@@ -173,3 +173,37 @@ describe('runtime errors', () => {
         )
     })
 })
+
+describe('review regressions', () => {
+    it('caps strings that replace() and join() can grow', () => {
+        const grow = `"ab"${'.replace("", "ab")'.repeat(15)} == ""`
+        expect(code(grow)).toBe('EXP-203')
+        expect(
+            code('release.tag.split("").join(release.tag.split("").join(release.tag)) == ""', 'rule.when', {
+                release: { tag: 'x'.repeat(1000) }
+            })
+        ).toBe('EXP-203')
+        expect(run('["a", "b"].join("-") == "a-b" && ["a"].join() == "a"').value).toBe(true)
+    })
+
+    it('replaces an empty string the way cel-go does', () => {
+        expect(run('"abc".replace("", "-") == "-a-b-c-" && "".replace("", "-") == "-"').value).toBe(true)
+    })
+
+    it('refuses strings in the activation longer than the cap', () => {
+        expect(code('release.tag == ""', 'rule.when', { release: { tag: 'x'.repeat(64 * 1024 + 1) } })).toBe(
+            'EXP-203'
+        )
+    })
+
+    it('costs pathsChanged() as a scan of every changed path', () => {
+        expect(must(compileCel('pathsChanged("a/**")', 'rule.when').program).cost).toBeGreaterThan(1000)
+        expect(code('release.changedPaths.exists(x, x == "zz" || pathsChanged("zz/**"))')).toBe('EXP-142')
+    })
+
+    it('explains that pathsChanged() needs the release', () => {
+        const { issues } = compileCel('pathsChanged("a/**")', 'routing.when')
+        expect(issues[0]).toMatchObject({ code: 'EXP-111', range: { start: 0, end: 20 } })
+        expect(issues[0]?.message).toContain('pathsChanged')
+    })
+})

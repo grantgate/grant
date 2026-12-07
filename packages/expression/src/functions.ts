@@ -43,7 +43,11 @@ export function globToRe2(glob: string): string {
         const char = glob[index] as string
 
         if (char === '*') {
-            if (glob[index + 1] === '*') {
+            if (glob[index + 1] === '*' && glob[index + 2] === '/') {
+                // `**/` also matches no directory at all, so `**/*.md` matches `README.md` (as minimatch does).
+                out += '(?:.*/)?'
+                index += 2
+            } else if (glob[index + 1] === '*') {
                 out += '.*'
                 index += 1
             } else {
@@ -70,6 +74,42 @@ export function globToRe2(glob: string): string {
 }
 
 export const globMatches = (value: string, glob: string) => re2(globToRe2(glob)).matcher(value).matches()
+
+// Strings. Every function whose output can outgrow its input is capped, because the static cost bound
+// counts calls, not lengths (.plan/07 §7.2: result strings ≤ 64 KB).
+
+export const MAX_STRING = 64 * 1024
+
+const capped = (length: number) => {
+    if (length > MAX_STRING) {
+        throw new ExpressionError(
+            'EXP-203',
+            `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters`
+        )
+    }
+}
+
+/** CEL strings extension `replace`; an empty `from` inserts `to` around every code point, as cel-go does. */
+export function replaceAll(value: string, from: string, to: string): string {
+    const pieces = from === '' ? ['', ...value, ''] : value.split(from)
+
+    capped(pieces.reduce((sum, piece) => sum + piece.length, 0) + (pieces.length - 1) * to.length)
+
+    return pieces.join(to)
+}
+
+export function joinStrings(list: unknown[], separator = ''): string {
+    if (!list.every((item) => typeof item === 'string')) {
+        throw new ExpressionError('EXP-121', 'join() needs a list of strings')
+    }
+
+    capped(
+        list.reduce<number>((sum, item) => sum + (item as string).length, 0) +
+            Math.max(0, list.length - 1) * separator.length
+    )
+
+    return list.join(separator)
+}
 
 // SemVer 2.0 (.plan/07 §3.6)
 

@@ -15,8 +15,11 @@ import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globMatches,
     globToRe2,
+    joinStrings,
+    MAX_STRING,
     re2,
     re2Matches,
+    replaceAll,
     semver,
     semverCompare,
     semverSatisfies,
@@ -58,9 +61,9 @@ const base = new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })
     .registerFunction('grant_paths_changed(list, string): bool', (paths: unknown[], glob: string) =>
         paths.some((path) => typeof path === 'string' && globMatches(path, glob))
     )
-    .registerFunction('string.replace(string, string): string', (value: string, from: string, to: string) =>
-        value.split(from).join(to)
-    )
+    .registerFunction('string.replace(string, string): string', replaceAll)
+    .registerFunction('grant_join(list): string', (list: unknown[]) => joinStrings(list))
+    .registerFunction('grant_join(list, string): string', joinStrings)
     .registerFunction('string.glob(string): bool', (value: string, glob: string) => globMatches(value, glob))
     .registerFunction('semver(string): map', (value: string) => new Map(Object.entries(semver(value))))
     .registerFunction('semverCompare(string, string): int', semverCompare)
@@ -177,6 +180,21 @@ function inspect(node: Node, walk: Walk): number {
 
             checkLiteralArguments(name, args)
 
+            if (name === 'pathsChanged') {
+                if (!allows(walk.context, 'release')) {
+                    throw Object.assign(
+                        new ExpressionError(
+                            'EXP-111',
+                            '`pathsChanged()` reads the release, which is not available here'
+                        ),
+                        { node }
+                    )
+                }
+
+                // One glob match per changed path.
+                return 2 + (LIST_BOUNDS['release.changedPaths'] ?? MAX_LIST) + children(args)
+            }
+
             return 2 + children(args)
         }
         case 'rcall': {
@@ -243,7 +261,10 @@ function checkLiteralArguments(name: string, args: Node[]): void {
     }
 }
 
-/** Routes regex work to RE2: x.matches(p) → grant_re2_matches(x, p); pathsChanged(g) → over release.changedPaths. */
+/**
+ * Routes regex work to RE2 (x.matches(p) → grant_re2_matches(x, p), pathsChanged(g) → over
+ * release.changedPaths) and list joins to a size-capped join (D-07.19).
+ */
 function rewrite(node: unknown, changedPaths: Node): unknown {
     if (Array.isArray(node)) {
         return node.map((item) => rewrite(item, changedPaths))
@@ -261,6 +282,19 @@ function rewrite(node: unknown, changedPaths: Node): unknown {
             op: 'call',
             args: [
                 'grant_re2_matches',
+                [rewrite(receiver, changedPaths), ...args.map((arg) => rewrite(arg, changedPaths))]
+            ]
+        }
+    }
+
+    if (node.op === 'rcall' && (node.args as unknown[])[0] === 'join') {
+        const [, receiver, args] = node.args as [string, Node, Node[]]
+
+        return {
+            ...node,
+            op: 'call',
+            args: [
+                'grant_join',
                 [rewrite(receiver, changedPaths), ...args.map((arg) => rewrite(arg, changedPaths))]
             ]
         }
@@ -398,14 +432,19 @@ function normalize(value: unknown): unknown {
 }
 
 /**
- * The static cost bound only holds if lists are no longer than the sizes it assumed. Grant caps the
- * lists it collects; this check makes the bound hold for anything else a caller passes in.
+ * The static cost bound only holds if lists are no longer than the sizes it assumed, and strings no longer
+ * than MAX_STRING. Grant caps what it collects; this check makes the bound hold for anything else a
+ * caller passes in.
  */
-function findOversizedList(
+function findOversized(
     value: unknown,
     path: string,
     depth: number
-): { path: string; size: number; bound: number } | undefined {
+): { path: string; size: number; bound: number; unit: string } | undefined {
+    if (typeof value === 'string' && value.length > MAX_STRING) {
+        return { path, size: value.length, bound: MAX_STRING, unit: 'characters' }
+    }
+
     if (depth > 32 || value === null || typeof value !== 'object' || value instanceof Date) {
         return undefined
     }
@@ -419,12 +458,12 @@ function findOversizedList(
     if (Array.isArray(value)) {
         const bound = LIST_BOUNDS[path] ?? MAX_LIST
         if (value.length > bound) {
-            return { path, size: value.length, bound }
+            return { path, size: value.length, bound, unit: 'items' }
         }
     }
 
     for (const [childPath, child] of entries) {
-        const found = findOversizedList(child, childPath, depth + 1)
+        const found = findOversized(child, childPath, depth + 1)
         if (found) {
             return found
         }
@@ -449,13 +488,13 @@ export function evaluateCel(program: CompiledProgram, activation: Record<string,
         }
     }
 
-    const oversized = findOversizedList(scoped, '', 0)
+    const oversized = findOversized(scoped, '', 0)
 
     if (oversized) {
         return {
             error: issue(
                 'EXP-203',
-                `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} items, more than ${oversized.bound}`
+                `Cost budget exceeded: \`${oversized.path}\` has ${oversized.size} ${oversized.unit}, more than ${oversized.bound}`
             ),
             ms: 0
         }

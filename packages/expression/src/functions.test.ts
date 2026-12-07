@@ -82,7 +82,12 @@ describe('glob', () => {
         ['d.ts', '[!abc].ts', true],
         ['a.ts', '[!abc].ts', false],
         ['a+b(c).ts', 'a+b(c).ts', true],
-        ['axb', 'a.b', false]
+        ['axb', 'a.b', false],
+        ['README.md', '**/*.md', true],
+        ['docs/a/b.md', '**/*.md', true],
+        ['apps/b', 'apps/**/b', true],
+        ['apps/x/y/b', 'apps/**/b', true],
+        ['apps/xb', 'apps/**/b', false]
     ])('%s ~ %s → %s', (value, glob, expected) => {
         expect(globMatches(value, glob)).toBe(expected)
     })
