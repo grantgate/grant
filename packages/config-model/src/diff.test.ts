@@ -183,6 +183,17 @@ describe('mergeConfig', () => {
         expect(conflicts.map((conflict) => conflict.path)).toEqual(['actions[deploy].label'])
     })
 
+    it('does not confuse fields whose names start alike', () => {
+        const ours = edit(base, (d) => (d.environments[1].policies.freeze = []))
+        const theirs = edit(base, (d) => (d.environments[1].policies.freezeBehavior = 'break_glass'))
+        const { merged, conflicts } = mergeConfig(base, ours, theirs)
+        expect(conflicts).toEqual([])
+        expect((merged as Doc).environments[1].policies).toMatchObject({
+            freeze: [],
+            freezeBehavior: 'break_glass'
+        })
+    })
+
     it('reports an edit inside an item the other side removed', () => {
         const ours = edit(base, (d) => (d.actions[1].label = 'Ours'))
         const theirs = edit(base, (d) => d.actions.splice(1, 1))

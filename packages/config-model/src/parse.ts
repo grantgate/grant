@@ -96,19 +96,41 @@ function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
     }
 }
 
-/** `__proto__`, `constructor` and `prototype` are refused as keys anywhere (§3.3). */
-function forbiddenKeys(raw: unknown): ConfigIssue[] {
+/**
+ * Walks the whole raw document without recursion: forbidden keys (`__proto__`, `constructor`, `prototype`)
+ * are refused at any depth (§3.3), and nesting beyond LIMITS.depth is refused before anything recursive
+ * (JSON.stringify, the schema) can run out of stack. Cycles in an object input count as too deep.
+ */
+function inspectRaw(raw: unknown): ConfigIssue[] {
     const issues: ConfigIssue[] = []
-    const walk = (value: unknown, pointer: Segment[], depth: number) => {
-        if (depth > 64 || value === null || typeof value !== 'object') {
-            return
+    const stack: [unknown, Segment[]][] = [[raw, []]]
+
+    while (stack.length > 0) {
+        const [value, pointer] = stack.pop() as [unknown, Segment[]]
+
+        if (value === null || typeof value !== 'object') {
+            continue
+        }
+
+        if (pointer.length > LIMITS.depth) {
+            return [
+                configIssue(
+                    raw,
+                    'CFG-407',
+                    pointer.slice(0, LIMITS.depth),
+                    `Document is nested more than ${LIMITS.depth} levels deep`,
+                    {
+                        max: LIMITS.depth
+                    }
+                )
+            ]
         }
 
         if (Array.isArray(value)) {
             value.forEach((item, index) => {
-                walk(item, [...pointer, index], depth + 1)
+                stack.push([item, [...pointer, index]])
             })
-            return
+            continue
         }
 
         for (const key of Object.keys(value)) {
@@ -117,13 +139,13 @@ function forbiddenKeys(raw: unknown): ConfigIssue[] {
                     configIssue(raw, 'CFG-114', [...pointer, key], `Reserved key \`${key}\``, { key })
                 )
             } else {
-                walk((value as Record<string, unknown>)[key], [...pointer, key], depth + 1)
+                stack.push([(value as Record<string, unknown>)[key], [...pointer, key]])
             }
         }
     }
 
-    walk(raw, [], 0)
-    return issues
+    // The stack visits later keys first; report in document order.
+    return issues.reverse()
 }
 
 /** Arrays whose items must have distinct ids (§3.2, CFG-105). */
@@ -229,7 +251,9 @@ export function parseConfig(input: unknown): ParseResult {
     let raw = input
 
     if (typeof input === 'string') {
-        if (input.length > LIMITS.documentBytes) {
+        // A loose guard before parsing: formatting whitespace does not count against the real limit, which
+        // is checked on compact JSON below.
+        if (input.length > LIMITS.documentBytes * 4) {
             return {
                 issues: [
                     configIssue(
@@ -262,18 +286,18 @@ export function parseConfig(input: unknown): ParseResult {
         return { issues: [configIssue(raw, 'CFG-100', [], 'Document must be a JSON object')] }
     }
 
+    const structural = inspectRaw(raw)
+
+    if (structural.length > 0) {
+        return { issues: structural }
+    }
+
     if (utf8(JSON.stringify(raw)).length > LIMITS.documentBytes) {
         return {
             issues: [
                 configIssue(raw, 'CFG-407', [], `Document is larger than ${LIMITS.documentBytes / 1024} KB`)
             ]
         }
-    }
-
-    const forbidden = forbiddenKeys(raw)
-
-    if (forbidden.length > 0) {
-        return { issues: forbidden }
     }
 
     const migrated = migrate(raw as Record<string, unknown>)

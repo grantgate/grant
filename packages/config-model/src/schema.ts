@@ -50,6 +50,8 @@ export const SCHEMA_VERSION = 1
 
 export const LIMITS = {
     documentBytes: 256 * 1024,
+    /** Nesting of the document, including free-form executor config and mapping trees. */
+    depth: 32,
     environments: 20,
     releaseTypes: 20,
     fields: 30,

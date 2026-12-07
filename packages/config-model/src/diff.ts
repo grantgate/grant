@@ -231,16 +231,20 @@ export interface Conflict {
 
 const keyOf = (pointer: readonly DiffSegment[]) => pointer.map(segmentKey).join('')
 
-function overlaps(a: Change, b: Change): boolean {
-    const left = keyOf(a.pointer)
-    const right = keyOf(b.pointer)
+/** True when one pointer is the other or lies inside it, comparing whole segments (`freeze` ≠ `freezeDates`). */
+function within(a: readonly DiffSegment[], b: readonly DiffSegment[]): boolean {
+    const shorter = a.length <= b.length ? a : b
+    const longer = shorter === a ? b : a
+    return shorter.every((segment, index) => segmentKey(segment) === segmentKey(longer[index] as DiffSegment))
+}
 
+function overlaps(a: Change, b: Change): boolean {
     // A reorder only clashes with another reorder of the same list: item edits keep working after a move.
     if (a.op === 'reorder' || b.op === 'reorder') {
-        return a.op === 'reorder' && b.op === 'reorder' && left === right
+        return a.op === 'reorder' && b.op === 'reorder' && keyOf(a.pointer) === keyOf(b.pointer)
     }
 
-    return left === right || left.startsWith(right) || right.startsWith(left)
+    return within(a.pointer, b.pointer)
 }
 
 const result = (change: Change) =>

@@ -213,7 +213,46 @@ describe('parseConfig', () => {
         expect(parseWith((doc) => (doc.project.description = 'x'.repeat(300 * 1024))).issues[0]?.code).toBe(
             'CFG-407'
         )
-        expect(parseConfig(' '.repeat(257 * 1024)).issues[0]?.code).toBe('CFG-407')
+        expect(parseConfig(' '.repeat(1100 * 1024)).issues[0]?.code).toBe('CFG-407')
+    })
+
+    it('refuses deep nesting with an issue instead of running out of stack', () => {
+        const deep = `{"schemaVersion":1,"x":${'['.repeat(100_000)}${']'.repeat(100_000)}}`
+        expect(parseConfig(deep).issues[0]).toMatchObject({ code: 'CFG-407', params: { max: 32 } })
+
+        const cyclic: Doc = JSON.parse(JSON.stringify(minimal))
+        cyclic.actions[0].executor.config.self = cyclic
+        expect(parseConfig(cyclic).issues[0]?.code).toBe('CFG-407')
+    })
+
+    it('refuses forbidden keys at any depth the document allows', () => {
+        const nested = (depth: number) => {
+            let value: unknown = JSON.parse('{"__proto__": {"polluted": 1}}')
+            for (let level = 0; level < depth; level++) {
+                value = { next: value }
+            }
+            return value
+        }
+        const { issues } = parseWith((doc) => (doc.actions[0].executor.config.deep = nested(24)))
+        expect(issues).toHaveLength(1)
+        expect(issues[0]).toMatchObject({ code: 'CFG-114' })
+        expect(issues[0]?.pointer).toHaveLength(30)
+        expect(parseWith((doc) => (doc.actions[0].executor.config.deep = nested(70))).issues[0]?.code).toBe(
+            'CFG-407'
+        )
+    })
+
+    it('measures the size limit on compact JSON, not on formatting', () => {
+        const big = JSON.parse(JSON.stringify(minimal)) as Doc
+        big.variables = Array.from({ length: 100 }, (_, index) => ({
+            key: `V${index}`,
+            value: 'x'.repeat(1900)
+        }))
+        const compact = JSON.stringify(big)
+        const pretty = `{${' '.repeat(100_000)}${compact.slice(1)}`
+        expect(compact.length).toBeLessThan(256 * 1024)
+        expect(pretty.length).toBeGreaterThan(256 * 1024)
+        expect(parseConfig(pretty).issues).toEqual([])
     })
 
     it('needs schemaVersion', () => {
