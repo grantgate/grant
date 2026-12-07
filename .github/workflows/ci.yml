@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Phase 0 gates. Contract matrix, e2e, Storybook and Lighthouse join as those layers land (09 §23).
+# Contract tests run on SQLite, D1 and Postgres. e2e, Storybook and Lighthouse join as those layers land (09 §23).
 name: CI
 
 on:
@@ -38,6 +38,33 @@ jobs:
             - run: pnpm build
             - run: pnpm depcruise
             - run: pnpm test
+
+    contract:
+        name: Repository contract on Postgres
+        runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+        services:
+            postgres:
+                image: postgres:17
+                env:
+                    POSTGRES_USER: grant
+                    POSTGRES_PASSWORD: grant
+                ports: ["5432:5432"]
+                options: >-
+                    --health-cmd "pg_isready -U grant"
+                    --health-interval 5s
+                    --health-retries 10
+        env:
+            GRANT_TEST_PG_URL: postgres://grant:grant@localhost:5432/postgres
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version-file: .nvmrc
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            # SQLite, D1 (miniflare) and Postgres run the same scenarios (09 §24).
+            - run: pnpm turbo run test --filter=@grantgate/db
 
     image:
         name: Build container image (no push)
