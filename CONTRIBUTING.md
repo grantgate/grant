@@ -1,0 +1,53 @@
+# Contributing to Grant
+
+Thanks for helping. Code, docs, translations, templates, connectors, design and triage are all welcome.
+
+## Dev setup
+
+```bash
+npm install -g pnpm@12.26.0   # or `corepack enable` on Node 24, which reads packageManager
+pnpm install
+cp .env.example .env.local
+pnpm dev
+```
+
+Node 24 or newer is required.
+
+## Before you open a pull request
+
+```bash
+pnpm check
+```
+
+This runs Biome, the SPDX header check, TypeScript, the package boundary rules
+(dependency-cruiser) and the unit tests.
+
+## Rules that CI enforces
+
+- **Formatting and lint:** Biome. Run `pnpm format` to fix most issues.
+- **SPDX header:** every source file starts with `// SPDX-License-Identifier: Apache-2.0`.
+- **Package boundaries:** `config-model`, `expression` and `card-model` stay free of Node APIs, `core`
+  talks to the database and connectors only through ports, and connectors use `ctx.http`, never the
+  global `fetch`.
+- **Exact versions:** dependencies are pinned exactly, and pnpm refuses versions younger than 7 days.
+
+## Commits and pull requests
+
+- **Work on a branch** and open a pull request. `main` is protected and only takes squash merges.
+- **PR title:** Conventional Commits, for example `feat(builder): add rule tester`. The squash commit
+  on `main` uses the PR title as its whole message, so keep it to one line that says what changed.
+- **DCO (contributors outside the `grantgate` organisation):** sign off every commit with
+  `git commit -s` to certify the [Developer Certificate of Origin](https://developercertificate.org/).
+  Forgot? `git rebase --signoff main`. Members of the organisation are exempt, as configured in
+  `.github/dco.yml`; their contributions are covered by section 5 of the Apache License.
+- **Changesets:** run `pnpm changeset` when a published package or the server's behaviour changes.
+  Pick `patch` for fixes, `minor` for features, and `major` only for breaking changes after 1.0.
+
+## Security-sensitive areas
+
+Changes under `packages/expression`, `packages/auth`, `packages/connector-sdk`,
+`packages/connector-http` and `.github/workflows` need two maintainer reviews.
+
+## Getting help
+
+Ask in GitHub Discussions, category "Contributors".
