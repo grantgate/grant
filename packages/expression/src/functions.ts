@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: Apache-2.0
+// Grant extensions to CEL (.plan/07 §3.6) and the RE2-backed regex every pattern goes through (D-07.1).
+// Pure functions only: no I/O, no clock, no randomness.
+
+import { RE2JS } from 're2js'
+import { ExpressionError } from './issues.ts'
+
+const MAX_PATTERN = 512
+const patterns = new Map<string, RE2JS>()
+
+/** Linear-time regex (RE2). The JS RegExp engine backtracks, so it is never used on user patterns. */
+export function re2(pattern: string): RE2JS {
+    let compiled = patterns.get(pattern)
+
+    if (!compiled) {
+        if (pattern.length > MAX_PATTERN) {
+            throw new ExpressionError('EXP-130', `Regex is longer than ${MAX_PATTERN} characters`)
+        }
+
+        try {
+            compiled = RE2JS.compile(pattern)
+        } catch {
+            throw new ExpressionError('EXP-130', `\`${pattern}\` is not a valid RE2 regex`)
+        }
+
+        if (patterns.size >= 1000) {
+            patterns.delete(patterns.keys().next().value as string)
+        }
+
+        patterns.set(pattern, compiled)
+    }
+
+    return compiled
+}
+
+/** CEL `matches` is a search, not a full match. */
+export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()
+
+export function globToRe2(glob: string): string {
+    let out = '^'
+
+    for (let index = 0; index < glob.length; index += 1) {
+        const char = glob[index] as string
+
+        if (char === '*') {
+            if (glob[index + 1] === '*' && glob[index + 2] === '/') {
+                // `**/` also matches no directory at all, so `**/*.md` matches `README.md` (as minimatch does).
+                out += '(?:.*/)?'
+                index += 2
+            } else if (glob[index + 1] === '*') {
+                out += '.*'
+                index += 1
+            } else {
+                out += '[^/]*'
+            }
+        } else if (char === '?') {
+            out += '[^/]'
+        } else if (char === '[') {
+            const end = glob.indexOf(']', index + 1)
+
+            if (end === -1) {
+                throw new ExpressionError('EXP-403', `\`${glob}\` is not a valid glob`)
+            }
+
+            const body = glob.slice(index + 1, end).replace(/\\/g, '\\\\')
+            out += `[${body.startsWith('!') ? `^${body.slice(1)}` : body}]`
+            index = end
+        } else {
+            out += /[\\^$.|+(){}]/.test(char) ? `\\${char}` : char
+        }
+    }
+
+    return `${out}$`
+}
+
+export const globMatches = (value: string, glob: string) => re2(globToRe2(glob)).matcher(value).matches()
+
+// Strings. Every function whose output can outgrow its input is capped, because the static cost bound
+// counts calls, not lengths (.plan/07 §7.2: result strings ≤ 64 KB).
+
+export const MAX_STRING = 64 * 1024
+
+const capped = (length: number) => {
+    if (length > MAX_STRING) {
+        throw new ExpressionError(
+            'EXP-203',
+            `Cost budget exceeded: a string would be longer than ${MAX_STRING} characters`
+        )
+    }
+}
+
+/** CEL strings extension `replace`; an empty `from` inserts `to` around every code point, as cel-go does. */
+export function replaceAll(value: string, from: string, to: string): string {
+    const pieces = from === '' ? ['', ...value, ''] : value.split(from)
+
+    capped(pieces.reduce((sum, piece) => sum + piece.length, 0) + (pieces.length - 1) * to.length)
+
+    return pieces.join(to)
+}
+
+export function joinStrings(list: unknown[], separator = ''): string {
+    if (!list.every((item) => typeof item === 'string')) {
+        throw new ExpressionError('EXP-121', 'join() needs a list of strings')
+    }
+
+    capped(
+        list.reduce<number>((sum, item) => sum + (item as string).length, 0) +
+            Math.max(0, list.length - 1) * separator.length
+    )
+
+    return list.join(separator)
+}
+
+// SemVer 2.0 (.plan/07 §3.6)
+
+export interface SemVer {
+    major: bigint
+    minor: bigint
+    patch: bigint
+    prerelease: string
+    build: string
+}
+
+const SEMVER =
+    /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
+
+export function semver(value: string): SemVer {
+    // Trusted constant pattern, bounded input: JS RegExp is fine here.
+    const match = SEMVER.exec(value.trim())
+
+    if (!match) {
+        throw new ExpressionError('EXP-401', `\`${value}\` is not a valid semantic version`)
+    }
+
+    return {
+        major: BigInt(match[1] as string),
+        minor: BigInt(match[2] as string),
+        patch: BigInt(match[3] as string),
+        prerelease: match[4] ?? '',
+        build: match[5] ?? ''
+    }
+}
+
+function compareIdentifiers(a: string, b: string): number {
+    const numericA = /^\d+$/.test(a)
+    const numericB = /^\d+$/.test(b)
+
+    if (numericA && numericB) {
+        return Math.sign(Number(BigInt(a) - BigInt(b)))
+    }
+
+    if (numericA !== numericB) {
+        return numericA ? -1 : 1
+    }
+
+    return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function compareSemver(left: SemVer, right: SemVer): number {
+    for (const key of ['major', 'minor', 'patch'] as const) {
+        if (left[key] !== right[key]) {
+            return left[key] < right[key] ? -1 : 1
+        }
+    }
+
+    if (left.prerelease === right.prerelease) {
+        return 0
+    }
+
+    // A version without a prerelease ranks above any prerelease of it.
+    if (!left.prerelease || !right.prerelease) {
+        return left.prerelease ? -1 : 1
+    }
+
+    const a = left.prerelease.split('.')
+    const b = right.prerelease.split('.')
+
+    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+        if (a[index] === undefined || b[index] === undefined) {
+            return a[index] === undefined ? -1 : 1
+        }
+
+        const result = compareIdentifiers(a[index] as string, b[index] as string)
+
+        if (result !== 0) {
+            return result
+        }
+    }
+
+    return 0
+}
+
+export const semverCompare = (a: string, b: string) => BigInt(compareSemver(semver(a), semver(b)))
+
+interface Bounds {
+    low?: SemVer
+    lowInclusive: boolean
+    high?: SemVer
+    highInclusive: boolean
+}
+
+const at = (major: bigint, minor: bigint, patch: bigint): SemVer => ({
+    major,
+    minor,
+    patch,
+    prerelease: '',
+    build: ''
+})
+const sameTuple = (a: SemVer, b: SemVer) => a.major === b.major && a.minor === b.minor && a.patch === b.patch
+
+/**
+ * npm-style range subset: ^, ~, x/*, partial versions, comparators, space = AND, || = OR. As in npm, a
+ * prerelease version only satisfies a set that names a prerelease of the same major.minor.patch.
+ */
+export function semverSatisfies(value: string, range: string): boolean {
+    const version = semver(value)
+    const invalid = () => new ExpressionError('EXP-402', `\`${range}\` is not a valid version range`)
+
+    const parse = (comparator: string): Bounds => {
+        const [, op = '', rest = ''] = /^(\^|~|>=|<=|>|<|=)?(.+)$/.exec(comparator) ?? []
+        const text = rest.replace(/^v/, '')
+        const parts = text.split(/[-+]/)[0]?.split('.') ?? []
+
+        if (parts.length > 3 || parts.some((part) => !/^(0|[1-9]\d*|x|X|\*)$/.test(part))) {
+            throw invalid()
+        }
+
+        const [major = null, minor = null, patch = null] = parts.map((part) =>
+            /^\d+$/.test(part) ? BigInt(part) : null
+        )
+        const full = major !== null && minor !== null && patch !== null
+
+        if (!full && /[-+]/.test(text)) {
+            throw invalid()
+        }
+        let low: SemVer
+
+        try {
+            low = full ? semver(text) : at(major ?? 0n, minor ?? 0n, 0n)
+        } catch {
+            throw invalid()
+        }
+
+        if (major === null) {
+            if (op !== '' && op !== '=' && op !== '>=' && op !== '<=') {
+                throw invalid()
+            }
+            return { lowInclusive: true, highInclusive: true }
+        }
+
+        // The first version past the partial or caret/tilde range.
+        const next = (level: 'major' | 'minor' | 'patch') =>
+            level === 'major'
+                ? at(major + 1n, 0n, 0n)
+                : level === 'minor'
+                  ? at(major, (minor ?? 0n) + 1n, 0n)
+                  : at(major, minor ?? 0n, (patch ?? 0n) + 1n)
+        const precision = minor === null ? 'major' : patch === null ? 'minor' : 'patch'
+
+        switch (op) {
+            case '^':
+                return {
+                    low,
+                    lowInclusive: true,
+                    high: next(
+                        major > 0n || minor === null
+                            ? 'major'
+                            : minor > 0n || patch === null
+                              ? 'minor'
+                              : 'patch'
+                    ),
+                    highInclusive: false
+                }
+            case '~':
+                return {
+                    low,
+                    lowInclusive: true,
+                    high: next(minor === null ? 'major' : 'minor'),
+                    highInclusive: false
+                }
+            case '>=':
+                return { low, lowInclusive: true, highInclusive: false }
+            case '>':
+                return full
+                    ? { low, lowInclusive: false, highInclusive: false }
+                    : { low: next(precision), lowInclusive: true, highInclusive: false }
+            case '<':
+                return { high: low, highInclusive: false, lowInclusive: false }
+            case '<=':
+                return full
+                    ? { high: low, highInclusive: true, lowInclusive: false }
+                    : { high: next(precision), highInclusive: false, lowInclusive: false }
+            default:
+                return full
+                    ? { low, lowInclusive: true, high: low, highInclusive: true }
+                    : { low, lowInclusive: true, high: next(precision), highInclusive: false }
+        }
+    }
+
+    const within = ({ low, lowInclusive, high, highInclusive }: Bounds) => {
+        const fromLow = low ? compareSemver(version, low) : 1
+        const fromHigh = high ? compareSemver(version, high) : -1
+        return (lowInclusive ? fromLow >= 0 : fromLow > 0) && (highInclusive ? fromHigh <= 0 : fromHigh < 0)
+    }
+
+    const alternatives = range.split('||').map((part) => part.trim())
+
+    if (alternatives.some((part) => part === '')) {
+        throw invalid()
+    }
+
+    return alternatives.some((alternative) => {
+        const set = alternative.split(/\s+/).map(parse)
+        const prereleaseAllowed =
+            version.prerelease === '' ||
+            set.some((bounds) =>
+                [bounds.low, bounds.high].some((bound) => bound?.prerelease && sameTuple(bound, version))
+            )
+
+        return prereleaseAllowed && set.every(within)
+    })
+}
+
+export function timeOfDay(at: Date, timeZone: string): string {
+    try {
+        return new Intl.DateTimeFormat('en-GB', {
+            timeZone,
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+        }).format(at)
+    } catch {
+        throw new ExpressionError('EXP-404', `Unknown time zone \`${timeZone}\``)
+    }
+}

@@ -2,15 +2,32 @@
 // CEL conditions and `{{ path }}` templates (.plan/07). The CEL engine stays behind this module so it
 // can be replaced without touching callers (D-04).
 
-import { evaluate } from '@marcbachmann/cel-js'
-
-/** Evaluate a boolean CEL condition, such as a rule's `when`, against a variable context. */
-export function evaluateCondition(expression: string, context: Record<string, unknown>): boolean {
-    const result = evaluate(expression, context)
-
-    if (typeof result !== 'boolean') {
-        throw new TypeError(`Condition must evaluate to a boolean, got ${typeof result}`)
-    }
-
-    return result
-}
+export {
+    type CompiledProgram,
+    compileCel,
+    type Evaluation,
+    evaluateCel,
+    evaluateCondition,
+    LIMITS
+} from './cel.ts'
+export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
+export { globMatches, re2Matches, semverCompare, semverSatisfies } from './functions.ts'
+export { ExpressionError, type Issue } from './issues.ts'
+export {
+    type ConfigNode,
+    checkTemplate,
+    type FieldPolicy,
+    isSecret,
+    parseTemplate,
+    type Rendered,
+    type RenderOptions,
+    render,
+    SecretRef,
+    SecretString,
+    stableJson,
+    stringify,
+    type Target,
+    TEMPLATE_LIMITS,
+    type TemplateAst,
+    type TemplatePart
+} from './template.ts'
