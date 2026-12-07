@@ -125,6 +125,7 @@ export const authInvitation = sqliteTable(
             .references(() => authOrganization.id, { onDelete: 'cascade' }),
         email: text('email').notNull(),
         role: text('role'),
+        // Better Auth stores invitations to several teams as a comma-separated list of ids.
         teamId: text('team_id'),
         status: text('status').notNull(),
         expiresAt: timestamp('expires_at').notNull(),

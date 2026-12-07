@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "5a15c4c8-47e0-460c-a008-697634910cad",
+  "id": "94a3e04e-830c-4d38-8ce6-adafe24803ad",
   "prevIds": [
     "dd7c7a92-6c94-4cea-ab0c-02b99b4fbc6f"
   ],
@@ -1139,7 +1139,7 @@
         "schema": "public",
         "table": "auth_invitation",
         "name": "team_id",
-        "type": "uuid",
+        "type": "text",
         "typeSchema": null,
         "notNull": false,
         "dimensions": 0,
@@ -1475,7 +1475,7 @@
         "schema": "public",
         "table": "auth_passkey",
         "name": "counter",
-        "type": "integer",
+        "type": "bigint",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,

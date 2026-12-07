@@ -2,6 +2,7 @@
 // Better Auth tables on Postgres. Must stay logically identical to schema/sqlite-auth.ts (.plan/10 §20).
 
 import {
+    bigint,
     boolean,
     index,
     integer,
@@ -127,7 +128,8 @@ export const authInvitation = pgTable(
             .references(() => authOrganization.id, { onDelete: 'cascade' }),
         email: text('email').notNull(),
         role: text('role'),
-        teamId: uuid('team_id'),
+        // Better Auth stores invitations to several teams as a comma-separated list of ids.
+        teamId: text('team_id'),
         status: text('status').notNull(),
         expiresAt: timestamp('expires_at').notNull(),
         inviterId: uuid('inviter_id')
@@ -183,7 +185,8 @@ export const authPasskey = pgTable(
             .notNull()
             .references(() => authUser.id, { onDelete: 'cascade' }),
         credentialID: text('credential_id').notNull(),
-        counter: integer('counter').notNull(),
+        // WebAuthn's signCount is an unsigned 32-bit value: past 2^31 it no longer fits `integer`.
+        counter: bigint('counter', { mode: 'number' }).notNull(),
         deviceType: text('device_type').notNull(),
         backedUp: bool('backed_up').notNull(),
         transports: text('transports'),
