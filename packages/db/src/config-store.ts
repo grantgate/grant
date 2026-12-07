@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+// Config revisions and their read model (.plan/10 §7, 03 §19). The store keeps documents and enforces the
+// lifecycle; validation, diff and projections come from @grantgate/config-model and are passed in.
+
+import type { ChangeSummary, Projections } from '@grantgate/config-model'
+import type { RevisionStatus } from './schema/shared.ts'
+
+export interface NewProject {
+    id: string
+    orgId: string
+    slug: string
+    name: string
+    now: Date
+}
+
+export interface ProjectRow {
+    id: string
+    orgId: string
+    slug: string
+    name: string
+    publishedRevisionId: string | null
+    revisionSeq: number
+}
+
+export interface RevisionRow {
+    id: string
+    projectId: string
+    number: number | null
+    status: RevisionStatus
+    schemaVersion: number
+    document: unknown
+    documentHash: string | null
+    baseRevisionId: string | null
+    draftVersion: number
+    changeSummary: ChangeSummary | null
+    requiresApproval: boolean
+    authorId: string | null
+    publishedBy: string | null
+    publishedAt: Date | null
+}
+
+export interface OpenDraft {
+    id: string
+    orgId: string
+    projectId: string
+    /** Usually a copy of the published document; a revert passes an older revision's document. */
+    document: unknown
+    schemaVersion: number
+    authorId: string
+    now: Date
+}
+
+export type OpenDraftResult =
+    | { created: true; draft: RevisionRow }
+    | { created: false; existing: RevisionRow }
+
+export interface SaveDraft {
+    id: string
+    /** Drafts may be invalid while someone is editing; they are validated at publish. */
+    document: unknown
+    schemaVersion: number
+    /** The `draftVersion` the editor started from: the save fails if someone saved in between (HTTP 412). */
+    expectedVersion: number
+    now: Date
+}
+
+export interface PublishRevision {
+    id: string
+    expectedVersion: number
+    /** The validated, normalized document (every default filled in). */
+    document: unknown
+    documentHash: string
+    schemaVersion: number
+    changeSummary: ChangeSummary
+    projections: Projections
+    /** Mirrored onto the project row (.plan/10 §7.1). */
+    project: {
+        slug: string
+        name: string
+        icon: string | null
+        color: string | null
+        description: string | null
+    }
+    publishedBy: string
+    now: Date
+}
+
+export type PublishResult =
+    | { published: true; number: number }
+    | {
+          published: false
+          /** `stale`: the draft changed or left draft; `rebase`: another revision was published since it began. */
+          reason: 'not_found' | 'stale' | 'rebase' | 'slug_taken'
+      }
+
+/**
+ * The projections kept as tables. Rules and secret references are read from the published document: the
+ * rule tester needs the whole rule anyway, and secret names are few.
+ */
+export type StoredProjections = Omit<Projections, 'rules' | 'secretRefs'> & {
+    /** Revision each row was written for; all equal to the published revision. */
+    revisionIds: string[]
+}
+
+export const PROJECTION_TABLES = [
+    'project_environment',
+    'project_release_type',
+    'project_action',
+    'project_channel',
+    'project_connection_usage'
+] as const
+
+export interface ConfigStore {
+    createProject(project: NewProject): Promise<void>
+    getProject(id: string): Promise<ProjectRow | undefined>
+    /** Opens the project's single draft (D-03.1), based on the published revision. */
+    openDraft(draft: OpenDraft): Promise<OpenDraftResult>
+    /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */
+    saveDraft(save: SaveDraft): Promise<RevisionRow | undefined>
+    discardDraft(id: string, now: Date): Promise<boolean>
+    /** draft → pending_approval when publishing needs approval (12). Edits are refused until it is decided. */
+    requestApproval(id: string, expectedVersion: number, summary: ChangeSummary, now: Date): Promise<boolean>
+    /** pending_approval → draft, so the author can keep editing. */
+    rejectApproval(id: string, now: Date): Promise<boolean>
+    /**
+     * Publishes a draft or an approved pending revision in one atomic group: numbers it, supersedes the
+     * previous revision, moves the project pointer and rebuilds every projection.
+     */
+    publish(revision: PublishRevision): Promise<PublishResult>
+    getRevision(id: string): Promise<RevisionRow | undefined>
+    getOpenRevision(projectId: string): Promise<RevisionRow | undefined>
+    getPublished(projectId: string): Promise<RevisionRow | undefined>
+    listRevisions(projectId: string): Promise<RevisionRow[]>
+    /** Environments and actions by order, everything else by id or path. */
+    readProjections(projectId: string): Promise<StoredProjections>
+    /** Where a connection is used, to refuse deleting one that is still referenced. */
+    connectionUsages(connectionId: string): Promise<{ projectId: string; path: string }[]>
+}

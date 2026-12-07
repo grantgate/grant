@@ -9,9 +9,11 @@ import { migrate as migrateSqlite } from 'drizzle-orm/better-sqlite3/migrator'
 import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Pool } from 'pg'
+import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore } from './pg-store.ts'
-import { createSqliteStore, type SqliteDb } from './sqlite-store.ts'
-import type { RunStore } from './store.ts'
+import { createSqliteConfigStore } from './sqlite-config-store.ts'
+import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
+import type { Store } from './store.ts'
 
 /** Absolute path of a migrations folder; fileURLToPath copes with spaces, non-ASCII and Windows drives. */
 export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
@@ -20,7 +22,7 @@ export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
 const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
 
 /** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
-export function openSqlite(path: string): RunStore {
+export function openSqlite(path: string): Store {
     const client = new Database(path)
 
     try {
@@ -30,7 +32,7 @@ export function openSqlite(path: string): RunStore {
         const db = drizzleSqlite({ client })
         migrateSqlite(db, { migrationsFolder: migrationsFolder('sqlite') })
 
-        return createSqliteStore({
+        const driver: SqliteDriver = {
             db: db as unknown as SqliteDb,
             async atomic(statements) {
                 const changes: number[] = []
@@ -49,7 +51,9 @@ export function openSqlite(path: string): RunStore {
             async close() {
                 client.close()
             }
-        })
+        }
+
+        return { ...createSqliteStore(driver), ...createSqliteConfigStore(driver) }
     } catch (error) {
         client.close()
         throw error
@@ -65,7 +69,7 @@ export interface PgOptions {
 export async function openPg(
     url: string,
     { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
-): Promise<RunStore> {
+): Promise<Store> {
     const pool = new Pool({ connectionString: url, max: 10 })
 
     // Without a listener, an error on an idle client is an unhandled 'error' event and kills the process.
@@ -75,7 +79,7 @@ export async function openPg(
         const db = drizzlePg({ client: pool })
         await migratePg(db, { migrationsFolder: migrationsFolder('pg') })
 
-        return createPgStore(db)
+        return { ...createPgStore(db), ...createPgConfigStore(db) }
     } catch (error) {
         await pool.end()
         throw error

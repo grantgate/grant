@@ -2,7 +2,21 @@
 // Repositories implementing core ports (.plan/10). This entry is the Node edition (SQLite, Postgres);
 // the Workers edition imports `@grantgate/db/d1`.
 
+export {
+    type ConfigStore,
+    type NewProject,
+    type OpenDraft,
+    type OpenDraftResult,
+    PROJECTION_TABLES,
+    type ProjectRow,
+    type PublishResult,
+    type PublishRevision,
+    type RevisionRow,
+    type SaveDraft,
+    type StoredProjections
+} from './config-store.ts'
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
+export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
 export {
     type CreateRunResult,
     type JobRow,
@@ -11,6 +25,7 @@ export {
     type NewRun,
     type RunRow,
     type RunStore,
+    type Store,
     type Transition
 } from './store.ts'
 

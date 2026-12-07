@@ -9,6 +9,7 @@ import {
     integer,
     jsonb,
     pgTable,
+    primaryKey,
     smallint,
     text,
     timestamp,
@@ -16,10 +17,13 @@ import {
     uuid
 } from 'drizzle-orm/pg-core'
 import {
+    channelModeCheck,
     envHoldingPredicate,
     jobOpenPredicate,
     jobStatusCheck,
     lockHoldingPredicate,
+    openRevisionPredicate,
+    revisionStatusCheck,
     runSourceCheck,
     runStatusCheck
 } from './shared.ts'
@@ -85,5 +89,143 @@ export const job = pgTable(
         check('job_status_check', jobStatusCheck),
         uniqueIndex('job_dedupe_open').on(t.dedupeKey).where(jobOpenPredicate),
         index('job_ready').on(t.priority.desc(), t.runAt).where(sql`status = 'pending'`)
+    ]
+)
+
+export const project = pgTable(
+    'project',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        slug: text('slug').notNull(),
+        name: text('name').notNull(),
+        icon: text('icon'),
+        color: text('color'),
+        description: text('description'),
+        // No foreign key: it would make project and config_revision depend on each other (.plan/10 §7.1).
+        publishedRevisionId: uuid('published_revision_id'),
+        revisionSeq: integer('revision_seq').notNull().default(0),
+        archivedAt: timestamp('archived_at', tz),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [uniqueIndex('project_org_slug').on(t.orgId, t.slug)]
+)
+
+export const configRevision = pgTable(
+    'config_revision',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        projectId: uuid('project_id')
+            .notNull()
+            .references(() => project.id, { onDelete: 'cascade' }),
+        number: integer('number'),
+        status: text('status').notNull(),
+        schemaVersion: integer('schema_version').notNull(),
+        document: jsonb('document').notNull(),
+        documentHash: text('document_hash'),
+        baseRevisionId: uuid('base_revision_id'),
+        draftVersion: integer('draft_version').notNull().default(1),
+        changeSummary: jsonb('change_summary'),
+        requiresApproval: boolean('requires_approval').notNull().default(false),
+        opToken: text('op_token'),
+        authorId: text('author_id'),
+        publishedBy: text('published_by'),
+        publishedAt: timestamp('published_at', tz),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [
+        check('config_revision_status_check', revisionStatusCheck),
+        uniqueIndex('config_revision_number').on(t.projectId, t.number),
+        uniqueIndex('config_revision_one_open').on(t.projectId).where(openRevisionPredicate),
+        index('config_revision_history').on(t.projectId, t.number.desc()).where(sql`number IS NOT NULL`)
+    ]
+)
+
+const projectionColumns = {
+    projectId: uuid('project_id')
+        .notNull()
+        .references(() => project.id, { onDelete: 'cascade' }),
+    orgId: uuid('org_id').notNull(),
+    revisionId: uuid('revision_id').notNull()
+}
+
+export const projectEnvironment = pgTable(
+    'project_environment',
+    {
+        ...projectionColumns,
+        environmentId: text('environment_id').notNull(),
+        name: text('name').notNull(),
+        orderIndex: integer('order_index').notNull(),
+        color: text('color'),
+        protected: boolean('protected').notNull()
+    },
+    (t) => [primaryKey({ columns: [t.projectId, t.environmentId] })]
+)
+
+export const projectReleaseType = pgTable(
+    'project_release_type',
+    {
+        ...projectionColumns,
+        releaseTypeId: text('release_type_id').notNull(),
+        name: text('name').notNull(),
+        sourceKinds: jsonb('source_kinds').notNull(),
+        tagPattern: text('tag_pattern').notNull(),
+        tagSyntax: text('tag_syntax').notNull(),
+        versionScheme: text('version_scheme').notNull()
+    },
+    (t) => [primaryKey({ columns: [t.projectId, t.releaseTypeId] })]
+)
+
+export const projectAction = pgTable(
+    'project_action',
+    {
+        ...projectionColumns,
+        actionId: text('action_id').notNull(),
+        label: text('label').notNull(),
+        style: text('style').notNull(),
+        orderIndex: integer('order_index').notNull(),
+        executorKind: text('executor_kind').notNull(),
+        connectionId: uuid('connection_id'),
+        environmentIds: jsonb('environment_ids').notNull(),
+        releaseTypeIds: jsonb('release_type_ids').notNull(),
+        lockScope: text('lock_scope').notNull(),
+        lockGroup: text('lock_group').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.actionId] }),
+        index('project_action_connection').on(t.connectionId)
+    ]
+)
+
+export const projectChannel = pgTable(
+    'project_channel',
+    {
+        ...projectionColumns,
+        channelId: text('channel_id').notNull(),
+        kind: text('kind').notNull(),
+        connectionId: uuid('connection_id'),
+        target: text('target').notNull(),
+        mode: text('mode').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.channelId] }),
+        check('project_channel_mode_check', channelModeCheck),
+        index('project_channel_connection').on(t.connectionId)
+    ]
+)
+
+export const projectConnectionUsage = pgTable(
+    'project_connection_usage',
+    {
+        ...projectionColumns,
+        connectionId: uuid('connection_id').notNull(),
+        path: text('path').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.path] }),
+        index('project_connection_usage_connection').on(t.connectionId)
     ]
 )

@@ -3,6 +3,7 @@
 // contract tests run the same scenarios against SQLite, D1 and Postgres.
 
 import type { RunStatus } from '@grantgate/config-model'
+import type { ConfigStore } from './config-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -98,3 +99,6 @@ export interface RunStore {
 export const MAX_CREATE_ATTEMPTS = 5
 
 export const LOCK_SECONDS = 60
+
+/** Every repository of one database, sharing its connection. */
+export type Store = RunStore & ConfigStore
