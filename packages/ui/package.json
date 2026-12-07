@@ -1,0 +1,36 @@
+{
+    "name": "@grantgate/ui",
+    "version": "0.0.0",
+    "description": "Grant design system: tokens and React components (06).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "private": true,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/ui"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/config-model": "workspace:*",
+        "@grantgate/expression": "workspace:*",
+        "@grantgate/card-model": "workspace:*",
+        "@grantgate/sdk": "workspace:*"
+    },
+    "peerDependencies": {
+        "react": "^19.0.0"
+    }
+}

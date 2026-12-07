@@ -1,0 +1,36 @@
+{
+    "name": "@grantgate/cli",
+    "version": "0.0.0",
+    "description": "The `grant` command line: announce releases, report run results, import and export projects.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/cli"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "bin": {
+        "grant": "./dist/main.js"
+    },
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/sdk": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+}

@@ -1,0 +1,10 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "types": [],
+        "lib": ["es2023", "dom", "dom.iterable"],
+        "jsx": "react-jsx"
+    },
+    "include": ["src"]
+}

@@ -1,0 +1,30 @@
+{
+    "name": "@grantgate/sdk",
+    "version": "0.0.0",
+    "description": "Typed client for the Grant REST API, generated from OpenAPI.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/sdk"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+}
