@@ -13,7 +13,8 @@
             "!**/.turbo",
             "!**/coverage",
             "!pnpm-lock.yaml",
-            "!**/migrations"
+            "!**/migrations",
+            "!.changeset/*.md"
         ]
     },
     "formatter": {
