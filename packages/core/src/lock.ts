@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Lock key of a run (.plan/10 §15). Runs with the same key exclude each other while active (D-10.4).
+// Locks of a run (.plan/10 §15). Two keys work together:
+//
+// - lockKey: runs with the same key exclude each other while active (unique partial index, D-10.4).
+// - envKey + envExclusive: a reader/writer lock on one environment. Every locked run in an environment
+//   takes it shared; scope `environment` takes it exclusive, so a production migration and an OTA
+//   update on production never run at the same time, whatever their actions or groups.
 
 import type { LockScope } from '@grantgate/config-model'
 
@@ -16,23 +21,41 @@ export interface LockTarget {
     environmentId?: string | null
 }
 
-/** null means the run takes no lock at all. */
-export function lockKey({ scope, group }: LockSettings, target: LockTarget): string | null {
+export interface RunLocks {
+    /** null: the run takes no lock of its own (scope `none`). */
+    lockKey: string | null
+    /** null: the run does not touch an environment lock. */
+    envKey: string | null
+    envExclusive: boolean
+}
+
+// Every part is percent-encoded, so ":", "|" and "=" inside ids or group names can never make two
+// different locks produce the same key.
+const part = (name: string, value: string) => `${name}=${encodeURIComponent(value)}`
+
+export function runLocks({ scope, group }: LockSettings, target: LockTarget): RunLocks {
+    const environmentId = target.environmentId ?? null
+    const project = part('p', target.projectId)
+    const envKey = environmentId === null ? null : `${project}|${part('e', environmentId)}`
+
     if (scope === 'none') {
-        return null
+        return { lockKey: null, envKey: null, envExclusive: false }
     }
 
     if (scope === 'environment') {
-        if (!target.environmentId) {
+        if (envKey === null) {
             throw new Error('Lock scope "environment" needs an environment (CFG-211)')
         }
 
-        // Environment locks ignore the group: one active run per environment, whatever the action (D-10.17).
-        return `${target.projectId}:e:${target.environmentId}`
+        // The group is ignored: the environment itself is the lock (D-10.17).
+        return { lockKey: envKey, envKey, envExclusive: true }
     }
 
-    const owner = group ?? `action:${target.actionId}`
-    const base = `${target.projectId}:${owner}:r:${target.releaseId}`
+    // A named group and the default per-action group use different prefixes, so they cannot collide.
+    const owner = group === undefined ? part('a', target.actionId) : part('g', group)
+    const base = `${project}|${owner}|${part('r', target.releaseId)}`
+    const lockKey =
+        scope === 'release' ? base : `${base}|${environmentId === null ? 'noenv' : part('e', environmentId)}`
 
-    return scope === 'release' ? base : `${base}:e:${target.environmentId ?? '-'}`
+    return { lockKey, envKey, envExclusive: false }
 }
