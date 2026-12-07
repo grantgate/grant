@@ -1,0 +1,33 @@
+{
+    "name": "@grantgate/config-model",
+    "version": "0.0.0",
+    "description": "Project config document schema, validation, diff and canonical enums (03).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/config-model"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "zod": "4.6.7"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+}
