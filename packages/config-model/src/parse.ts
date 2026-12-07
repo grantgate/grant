@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: Apache-2.0
+// Structure validation (.plan/03 §15.1, §15.4): raw JSON in, a normalized ProjectConfig or CFG issues out.
+// Cross-references (§14) are checked separately by validateReferences(); CEL and templates by the
+// publish pipeline in core, which also has @grantgate/expression.
+
+import type { z } from 'zod'
+import { type ConfigIssue, configIssue, identityOf, type Segment, valueAt } from './issues.ts'
+import { utf8 } from './json.ts'
+import { migrate } from './migrate.ts'
+import { DURATION, FORBIDDEN_KEYS, INPUT_KEY, SLUG, VAR_NAME } from './primitives.ts'
+import { LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
+
+const ARRAY_LIMIT_CODES: Record<string, string> = {
+    actions: 'CFG-400',
+    inputs: 'CFG-401',
+    rules: 'CFG-403',
+    environments: 'CFG-404',
+    releaseTypes: 'CFG-405',
+    fields: 'CFG-406',
+    channels: 'CFG-408',
+    routing: 'CFG-408'
+}
+
+const PATTERN_CODES: [RegExp, string, string][] = [
+    [SLUG, 'CFG-104', 'Invalid id: use lower-case letters, digits and `-`, starting with a letter'],
+    [INPUT_KEY, 'CFG-104', 'Invalid key: use lower-case letters, digits and `_`, starting with a letter'],
+    [VAR_NAME, 'CFG-104', 'Invalid name: use upper-case letters, digits and `_`, starting with a letter'],
+    [DURATION, 'CFG-108', 'Invalid duration: write it like `90s`, `2h` or `1h30m`']
+]
+
+type ZodIssue = z.core.$ZodIssue
+
+function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
+    const pointer = zodIssue.path as Segment[]
+    const at = (code: string, message: string, params?: Record<string, unknown>) =>
+        configIssue(raw, code, pointer, message, params)
+
+    switch (zodIssue.code) {
+        case 'unrecognized_keys':
+            return zodIssue.keys.map((key) =>
+                configIssue(raw, 'CFG-101', [...pointer, key], `Unknown field \`${key}\``, { key })
+            )
+        case 'invalid_type':
+            return valueAt(raw, pointer) === undefined
+                ? [at('CFG-102', 'Missing required field')]
+                : [at('CFG-103', `Expected ${zodIssue.expected}`, { expected: zodIssue.expected })]
+        case 'invalid_value':
+            return [
+                at(
+                    'CFG-106',
+                    `Expected one of ${zodIssue.values.map((value) => `\`${String(value)}\``).join(', ')}`,
+                    {
+                        allowed: zodIssue.values
+                    }
+                )
+            ]
+        case 'invalid_union':
+            return [at('CFG-106', zodIssue.message)]
+        case 'invalid_format': {
+            const source = 'pattern' in zodIssue ? String(zodIssue.pattern) : ''
+            const match = PATTERN_CODES.find(([pattern]) => String(pattern) === source)
+            return [
+                match
+                    ? at(match[1], match[2], { value: valueAt(raw, pointer) })
+                    : at(
+                          'CFG-103',
+                          `Expected ${zodIssue.format === 'regex' ? 'a different format' : zodIssue.format}`
+                      )
+            ]
+        }
+        case 'too_big': {
+            const max = Number(zodIssue.maximum)
+            if (zodIssue.origin === 'array') {
+                const key = [...pointer].reverse().find((segment) => typeof segment === 'string') as
+                    | string
+                    | undefined
+                return [at(ARRAY_LIMIT_CODES[key ?? ''] ?? 'CFG-113', `Too many items (max ${max})`, { max })]
+            }
+            return zodIssue.origin === 'string'
+                ? [at('CFG-113', `Longer than ${max} characters`, { max })]
+                : [at('CFG-103', `Must be at most ${max}`, { max })]
+        }
+        case 'too_small': {
+            const min = Number(zodIssue.minimum)
+            if (zodIssue.origin === 'string' || zodIssue.origin === 'array') {
+                return [at('CFG-102', min === 1 ? 'Cannot be empty' : `Needs at least ${min}`, { min })]
+            }
+            return [at('CFG-103', `Must be at least ${min}`, { min })]
+        }
+        case 'custom': {
+            const code = (zodIssue.params as { cfg?: string } | undefined)?.cfg ?? 'CFG-103'
+            return [at(code, zodIssue.message)]
+        }
+        default:
+            return [at('CFG-103', zodIssue.message)]
+    }
+}
+
+/** `__proto__`, `constructor` and `prototype` are refused as keys anywhere (§3.3). */
+function forbiddenKeys(raw: unknown): ConfigIssue[] {
+    const issues: ConfigIssue[] = []
+    const walk = (value: unknown, pointer: Segment[], depth: number) => {
+        if (depth > 64 || value === null || typeof value !== 'object') {
+            return
+        }
+
+        if (Array.isArray(value)) {
+            value.forEach((item, index) => {
+                walk(item, [...pointer, index], depth + 1)
+            })
+            return
+        }
+
+        for (const key of Object.keys(value)) {
+            if ((FORBIDDEN_KEYS as readonly string[]).includes(key)) {
+                issues.push(
+                    configIssue(raw, 'CFG-114', [...pointer, key], `Reserved key \`${key}\``, { key })
+                )
+            } else {
+                walk((value as Record<string, unknown>)[key], [...pointer, key], depth + 1)
+            }
+        }
+    }
+
+    walk(raw, [], 0)
+    return issues
+}
+
+/** Arrays whose items must have distinct ids (§3.2, CFG-105). */
+const UNIQUE: [string, (config: ProjectConfig) => [Segment[], unknown[]][]][] = [
+    ['sources', (c) => [[['sources'], c.sources]]],
+    ['environments', (c) => [[['environments'], c.environments]]],
+    ['releaseTypes', (c) => [[['releaseTypes'], c.releaseTypes]]],
+    ['actions', (c) => [[['actions'], c.actions]]],
+    ['rules', (c) => [[['rules'], c.rules]]],
+    ['channels', (c) => [[['channels'], c.channels]]],
+    ['routing', (c) => [[['routing'], c.routing]]],
+    ['variables', (c) => [[['variables'], c.variables]]],
+    ['secrets', (c) => [[['secrets'], c.secrets]]],
+    ['inputs', (c) => c.actions.map((action, index) => [['actions', index, 'inputs'], action.inputs])],
+    ['fields', (c) => c.releaseTypes.map((type, index) => [['releaseTypes', index, 'fields'], type.fields])],
+    [
+        'freeze',
+        (c) =>
+            c.environments.flatMap((env, index) => [
+                [['environments', index, 'policies', 'freeze'], env.policies.freeze],
+                [['environments', index, 'policies', 'freezeDates'], env.policies.freezeDates]
+            ])
+    ],
+    [
+        'checklist items',
+        (c) =>
+            c.actions.map((action, index) => [
+                ['actions', index, 'executor', 'config', 'items'],
+                Array.isArray(action.executor.config.items) ? action.executor.config.items : []
+            ])
+    ]
+]
+
+function duplicates(config: ProjectConfig): ConfigIssue[] {
+    const issues: ConfigIssue[] = []
+
+    for (const [collection, lists] of UNIQUE) {
+        for (const [pointer, items] of lists(config)) {
+            const seen = new Set<string>()
+
+            items.forEach((item, index) => {
+                const id = identityOf(item)
+
+                if (id !== undefined && seen.has(id)) {
+                    issues.push(
+                        configIssue(
+                            config,
+                            'CFG-105',
+                            [...pointer, index],
+                            `Duplicate id \`${id}\` in ${collection}`,
+                            {
+                                value: id,
+                                collection
+                            }
+                        )
+                    )
+                }
+
+                if (id !== undefined) {
+                    seen.add(id)
+                }
+            })
+        }
+    }
+
+    return issues
+}
+
+const ENVIRONMENT_COLORS = ['teal', 'amber', 'orange'] as const
+
+/**
+ * Fills the defaults that depend on other values (§6.1, §6.2, §8.1), so a published revision says
+ * exactly what the engine will do.
+ */
+function normalize(config: ProjectConfig): ProjectConfig {
+    for (const [index, env] of config.environments.entries()) {
+        env.order ??= index
+        env.color ??= ENVIRONMENT_COLORS[Math.min(index, ENVIRONMENT_COLORS.length - 1)]
+        env.policies.approvals.required ??= env.protected ? 1 : 0
+        env.policies.stepUp ??= env.protected
+    }
+
+    for (const [index, action] of config.actions.entries()) {
+        action.order ??= index
+    }
+
+    for (const type of config.releaseTypes) {
+        type.enrich.commits ??= config.sources.length > 0
+    }
+
+    return config
+}
+
+export interface ParseResult {
+    config?: ProjectConfig
+    issues: ConfigIssue[]
+    /** The schemaVersion the document was written with, before migration. */
+    fromVersion?: number
+}
+
+/** Parses JSON text or an already-parsed value. */
+export function parseConfig(input: unknown): ParseResult {
+    let raw = input
+
+    if (typeof input === 'string') {
+        if (input.length > LIMITS.documentBytes) {
+            return {
+                issues: [
+                    configIssue(
+                        null,
+                        'CFG-407',
+                        [],
+                        `Document is larger than ${LIMITS.documentBytes / 1024} KB`
+                    )
+                ]
+            }
+        }
+
+        try {
+            raw = JSON.parse(input)
+        } catch (error) {
+            return {
+                issues: [
+                    configIssue(
+                        null,
+                        'CFG-100',
+                        [],
+                        `Document is not valid JSON: ${(error as Error).message}`
+                    )
+                ]
+            }
+        }
+    }
+
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { issues: [configIssue(raw, 'CFG-100', [], 'Document must be a JSON object')] }
+    }
+
+    if (utf8(JSON.stringify(raw)).length > LIMITS.documentBytes) {
+        return {
+            issues: [
+                configIssue(raw, 'CFG-407', [], `Document is larger than ${LIMITS.documentBytes / 1024} KB`)
+            ]
+        }
+    }
+
+    const forbidden = forbiddenKeys(raw)
+
+    if (forbidden.length > 0) {
+        return { issues: forbidden }
+    }
+
+    const migrated = migrate(raw as Record<string, unknown>)
+
+    if (migrated.issue) {
+        return { issues: [migrated.issue] }
+    }
+
+    const result = projectConfigSchema.safeParse(migrated.document)
+
+    if (!result.success) {
+        return {
+            issues: result.error.issues.flatMap((item) => toIssues(migrated.document, item)),
+            fromVersion: migrated.from
+        }
+    }
+
+    const config = normalize(result.data)
+    const issues = duplicates(config)
+
+    return issues.length > 0
+        ? { issues, fromVersion: migrated.from }
+        : { config, issues: [], fromVersion: migrated.from }
+}
