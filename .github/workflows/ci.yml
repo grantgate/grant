@@ -64,7 +64,7 @@ jobs:
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             # SQLite, D1 (miniflare) and Postgres run the same scenarios (09 §24).
-            - run: pnpm turbo run test --filter=@grantgate/db
+            - run: pnpm turbo run test --filter=@grantgate/db --filter=@grantgate/auth
 
     image:
         name: Build container image (no push)
