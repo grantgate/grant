@@ -1,0 +1,57 @@
+// @vitest-environment node
+// SPDX-License-Identifier: Apache-2.0
+// The package must stay small enough for the dashboard and run the same in workerd (.plan/07 §14, 09 §5.2).
+import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
+import { Miniflare } from 'miniflare'
+import { build } from 'vite'
+import { describe, expect, it } from 'vitest'
+import { golden } from './golden.ts'
+
+// re2js is ~50 KB of it (Unicode tables) and has no smaller build; the dashboard loads this package as a
+// lazy chunk on builder and preview pages only (.plan/07 §10, D-07.18).
+const GZIP_BUDGET = 90 * 1024
+
+async function bundle(entry: string): Promise<string> {
+    const output = await build({
+        configFile: false,
+        logLevel: 'silent',
+        build: {
+            write: false,
+            minify: true,
+            target: 'es2023',
+            lib: {
+                entry: fileURLToPath(new URL(entry, import.meta.url)),
+                formats: ['es'],
+                fileName: 'bundle'
+            }
+        }
+    })
+    const [result] = Array.isArray(output) ? output : [output]
+    const chunk = (result as { output: { type: string; code?: string }[] }).output.find(
+        (item) => item.type === 'chunk'
+    )
+    return chunk?.code ?? ''
+}
+
+describe('runtime', () => {
+    it(`bundles to at most ${GZIP_BUDGET / 1024} KB gzip`, async () => {
+        const size = gzipSync(await bundle('../src/index.ts')).length
+        expect(size).toBeGreaterThan(1024)
+        expect(size).toBeLessThanOrEqual(GZIP_BUDGET)
+    }, 60_000)
+
+    it('gives the same golden results in workerd as in Node', async () => {
+        const script = await bundle('./worker.ts')
+        const mf = new Miniflare({ modules: true, script, compatibilityDate: '2026-07-01' })
+
+        try {
+            const response = await mf.dispatchFetch('http://golden.test/')
+            const inWorkers = await response.json()
+            expect(inWorkers).toEqual(golden())
+            expect(golden()).toMatchSnapshot()
+        } finally {
+            await mf.dispose()
+        }
+    }, 60_000)
+})
