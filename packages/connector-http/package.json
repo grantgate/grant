@@ -1,0 +1,33 @@
+{
+    "name": "@grantgate/connector-http",
+    "version": "0.0.0",
+    "description": "HTTP request executor connector (11).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/connector-http"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/connector-sdk": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+}
