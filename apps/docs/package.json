@@ -1,0 +1,16 @@
+{
+    "name": "@grantgate/docs",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Grant documentation site (Starlight, D-25).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "scripts": {
+        "build": "astro build",
+        "dev": "astro dev"
+    },
+    "dependencies": {
+        "@astrojs/starlight": "0.43.2",
+        "astro": "7.4.13"
+    }
+}

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+import starlight from '@astrojs/starlight'
+import { defineConfig } from 'astro/config'
+
+export default defineConfig({
+    site: 'https://docs.grantgate.dev',
+    integrations: [
+        starlight({
+            title: 'Grant',
+            defaultLocale: 'root',
+            locales: {
+                root: { label: 'English', lang: 'en' },
+                th: { label: 'ไทย', lang: 'th' }
+            },
+            sidebar: [{ label: 'Start here', items: ['index'] }]
+        })
+    ]
+})
