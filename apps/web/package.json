@@ -1,0 +1,31 @@
+{
+    "name": "@grantgate/web",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Grant dashboard: React + Vite SPA served by the server (D-13).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "scripts": {
+        "build": "vite build",
+        "dev": "vite",
+        "preview": "vite preview",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/sdk": "workspace:*",
+        "@grantgate/ui": "workspace:*",
+        "@tanstack/react-query": "5.108.4",
+        "@tanstack/react-router": "1.170.46",
+        "react": "19.3.1",
+        "react-dom": "19.3.1"
+    },
+    "devDependencies": {
+        "@tailwindcss/vite": "4.3.5",
+        "@types/react": "19.3.3",
+        "@types/react-dom": "19.3.0",
+        "@vitejs/plugin-react": "6.3.0",
+        "tailwindcss": "4.3.5",
+        "vite": "8.4.0"
+    }
+}

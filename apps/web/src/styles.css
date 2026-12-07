@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+@import "tailwindcss";
+
+/* Design tokens are generated from packages/ui tokens in Phase 2 (D-06.2). */
+@theme {
+    --color-brand: oklch(0.51 0.235 267);
+}
