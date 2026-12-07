@@ -28,6 +28,9 @@ CREATE TABLE "run" (
 	"environment_id" text,
 	"status" text NOT NULL,
 	"lock_key" text,
+	"env_key" text,
+	"env_exclusive" boolean DEFAULT false NOT NULL,
+	"op_token" text,
 	"actor_id" text NOT NULL,
 	"source" text NOT NULL,
 	"idempotency_key" text,
@@ -43,4 +46,5 @@ CREATE INDEX "job_ready" ON "job" ("priority" DESC NULLS LAST,"run_at") WHERE st
 CREATE UNIQUE INDEX "run_project_number" ON "run" ("project_id","number");--> statement-breakpoint
 CREATE UNIQUE INDEX "run_org_idempotency" ON "run" ("org_id","idempotency_key");--> statement-breakpoint
 CREATE UNIQUE INDEX "run_one_active_per_lock" ON "run" ("lock_key") WHERE lock_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running');--> statement-breakpoint
+CREATE INDEX "run_env_active" ON "run" ("env_key") WHERE env_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running');--> statement-breakpoint
 CREATE INDEX "run_project_recent" ON "run" ("project_id","created_at" DESC NULLS LAST);

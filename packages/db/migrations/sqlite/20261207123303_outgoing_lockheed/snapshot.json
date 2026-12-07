@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "99afcf4a-1c98-4db2-811a-3ab321b1ac75",
+  "id": "4fac9c22-436f-425b-8193-9a5b8c45fa71",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -266,6 +266,36 @@
     },
     {
       "table": "run",
+      "name": "env_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "run",
+      "name": "env_exclusive",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "run",
+      "name": "op_token",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "run",
       "name": "actor_id",
       "type": "text",
       "notNull": true,
@@ -403,6 +433,20 @@
       ],
       "isUnique": true,
       "where": "lock_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running')",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "run",
+      "name": "run_env_active",
+      "columns": [
+        {
+          "value": "env_key",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "env_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running')",
       "origin": "manual",
       "entityType": "indexes"
     },

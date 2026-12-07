@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "db41bcc6-f978-44aa-98da-164e9d405887",
+  "id": "1238cbd6-9a8e-4281-8efe-a8d3ea148706",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -146,6 +146,26 @@
         "n|tbl|public.run",
         "n|sch|public",
         "n|col|public.run.lock_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run",
+        "run_env_active"
+      ],
+      "writes": [
+        "s|idx|public.run_env_active",
+        "n|idx|public.run_env_active",
+        "e|idx|public.run_env_active",
+        "n|rel|public.run_env_active"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public",
+        "n|col|public.run.env_key"
       ]
     },
     {
@@ -511,6 +531,45 @@
     {
       "schema": "public",
       "table": "run",
+      "name": "env_key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "run",
+      "name": "env_exclusive",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "run",
+      "name": "op_token",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "run",
       "name": "actor_id",
       "type": "text",
       "typeSchema": null,
@@ -703,6 +762,26 @@
       ],
       "isUnique": true,
       "where": "lock_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running')",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "run",
+      "name": "run_env_active",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "env_key",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "env_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running')",
       "with": "",
       "method": "btree",
       "entityType": "indexes"

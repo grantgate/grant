@@ -5,6 +5,7 @@
 import { sql } from 'drizzle-orm'
 import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import {
+    envHoldingPredicate,
     jobOpenPredicate,
     jobStatusCheck,
     lockHoldingPredicate,
@@ -24,6 +25,11 @@ export const run = sqliteTable(
         environmentId: text('environment_id'),
         status: text('status').notNull(),
         lockKey: text('lock_key'),
+        envKey: text('env_key'),
+        envExclusive: integer('env_exclusive', { mode: 'boolean' }).notNull().default(false),
+        // Set by the statement that last wrote the row, so the side effects in the same atomic group
+        // can tell whether it was their own write that won (.plan/10 §12.2).
+        opToken: text('op_token'),
         actorId: text('actor_id').notNull(),
         source: text('source').notNull(),
         idempotencyKey: text('idempotency_key'),
@@ -34,9 +40,11 @@ export const run = sqliteTable(
     (t) => [
         check('run_status_check', runStatusCheck),
         check('run_source_check', runSourceCheck),
+        check('run_env_exclusive_bool', sql`env_exclusive IN (0, 1)`),
         uniqueIndex('run_project_number').on(t.projectId, t.number),
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
+        index('run_env_active').on(t.envKey).where(envHoldingPredicate),
         index('run_project_recent').on(t.projectId, t.createdAt)
     ]
 )

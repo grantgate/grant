@@ -14,5 +14,11 @@ export const jobStatusCheck = sql`status IN (${list(['pending', 'running', 'succ
 /** Partial index predicate behind the one-active-run-per-lock rule (D-10.4, .plan/10 §9.1). */
 export const lockHoldingPredicate = sql`lock_key IS NOT NULL AND status IN (${list(LOCK_HOLDING_STATUSES)})`
 
+/** Active runs that hold their environment, shared or exclusive. */
+export const envHoldingPredicate = sql`env_key IS NOT NULL AND status IN (${list(LOCK_HOLDING_STATUSES)})`
+
+/** Statuses that hold locks, as a SQL list for queries. */
+export const lockHoldingList = list(LOCK_HOLDING_STATUSES)
+
 /** Partial index predicate behind job dedupe (.plan/10 §11.1). */
 export const jobOpenPredicate = sql`dedupe_key IS NOT NULL AND status IN ('pending', 'running')`
