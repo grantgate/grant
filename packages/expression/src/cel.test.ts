@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { compileCel, evaluateCel, evaluateCondition, LIMITS } from './cel.ts'
+import type { ContextId } from './contexts.ts'
+
+const must = <T>(value: T | undefined): T => {
+    if (value === undefined) {
+        throw new Error('expected a compiled program')
+    }
+    return value
+}
+
+const release = {
+    tag: 'v1.4.0',
+    type: 'hotfix',
+    branch: 'release/1.4',
+    changes: [{ title: 'Fix login', author: 'ann' }],
+    authors: ['ann', 'bob'],
+    changedPaths: ['apps/api/src/main.ts', 'docs/readme.md'],
+    deployments: { 'pre-prod': { status: 'succeeded' } }
+}
+const activation = {
+    release,
+    project: { slug: 'acme-app', timezone: 'Asia/Bangkok' },
+    environment: { key: 'production', protected: true },
+    now: new Date('2026-12-07T03:00:00Z'),
+    actor: { login: 'ann', roles: ['deployer'] },
+    inputs: { percentage: 25 }
+}
+
+const run = (
+    source: string,
+    context: ContextId = 'rule.when',
+    values: Record<string, unknown> = activation
+) => {
+    const { program, issues } = compileCel(source, context)
+    if (!program) {
+        return { issues }
+    }
+    const { value, error } = evaluateCel(program, values)
+    return { value, error, issues }
+}
+
+const code = (source: string, context: ContextId = 'rule.when', values?: Record<string, unknown>) => {
+    const result = run(source, context, values)
+    return result.issues[0]?.code ?? result.error?.code
+}
+
+describe('compileCel and evaluateCel', () => {
+    it.each([
+        ['release.type == "hotfix"', true],
+        ['release.tag.startsWith("v") && environment.protected', true],
+        ['release.changes.size() > 0 && release.authors.exists(a, a == "bob")', true],
+        ['release.deployments["pre-prod"].status == "succeeded"', true],
+        ['has(release.notes) || release.branch.contains("release/")', true],
+        ['release.tag.matches("^v[0-9]+\\\\.[0-9]+")', true],
+        ['pathsChanged("apps/api/**")', true],
+        ['pathsChanged("apps/web/**")', false],
+        ['semverSatisfies(release.tag, "^1.2.0") && semverCompare(release.tag, "v2.0.0") < 0', true],
+        ['semver(release.tag).minor == 4', true],
+        ['release.branch.glob("release/*")', true],
+        ['timeOfDay(now, project.timezone) >= "09:00" && timeOfDay(now, project.timezone) < "18:00"', true],
+        ['"a-b-c".replace("-", "_") == "a_b_c"', true],
+        ['now > timestamp("2026-01-01T00:00:00Z")', true],
+        ['release.changes.filter(c, c.author == "ann").size() == 1', true],
+        ['["ann", "bob"].all(a, release.changes.exists(c, c.author == a || a == "bob"))', true]
+    ])('%s → %s', (source, expected) => {
+        expect(run(source)).toMatchObject({ value: expected, issues: [] })
+    })
+
+    it('returns JSON values, not CEL internals, from non-boolean contexts', () => {
+        expect(run('[release.authors.size(), 3]', 'input.default').value).toEqual([2, 3])
+        expect(run('{"tag": release.tag}', 'input.default').value).toEqual({ tag: 'v1.4.0' })
+    })
+
+    it('reports the source range of compile errors as written', () => {
+        const { issues } = compileCel('release.tag == actor.login', 'rule.when')
+        expect(issues[0]).toMatchObject({ code: 'EXP-111', range: { start: 15, end: 20 } })
+    })
+
+    it('caches compiled programs', () => {
+        expect(compileCel('release.tag == "x"', 'rule.when')).toBe(
+            compileCel('release.tag == "x"', 'rule.when')
+        )
+    })
+})
+
+describe('the subset and per-context namespaces', () => {
+    it.each([
+        ['actor.login == "ann"', 'rule.when', 'EXP-111'],
+        ['inputs.percentage > 10', 'action.visibleWhen', 'EXP-111'],
+        ['run.id != ""', 'rule.when', 'EXP-111'],
+        ['secrets.TOKEN == ""', 'executor.config', 'EXP-111'],
+        ['unknown == 1', 'rule.when', 'EXP-110'],
+        ['cel.bind(x, 1, x == 1)', 'rule.when', 'EXP-130'],
+        ['type(release) == map', 'rule.when', 'EXP-130'],
+        ['grant_re2_matches("a", "a")', 'rule.when', 'EXP-130'],
+        ['grant_paths_changed([], "a")', 'rule.when', 'EXP-130'],
+        ['release.?tag == "x"', 'rule.when', 'EXP-101'],
+        ['release.tag ==', 'rule.when', 'EXP-101'],
+        ['"abc', 'rule.when', 'EXP-102'],
+        ['release.tag + 1 == 2', 'rule.when', 'EXP-121'],
+        ['release.tag', 'rule.when', 'EXP-122'],
+        ['1 + 1', 'action.visibleWhen', 'EXP-122'],
+        ['release.tag.matches("(a")', 'rule.when', 'EXP-130'],
+        ['release.branch.glob("[abc")', 'rule.when', 'EXP-403'],
+        ['semverSatisfies(release.tag, ">=1 ||")', 'rule.when', 'EXP-402'],
+        ['timeOfDay(now, "Mars/Olympus") == "x"', 'rule.when', 'EXP-404']
+    ] as const)('%s in %s → %s', (source, context, expected) => {
+        expect(code(source, context)).toBe(expected)
+    })
+
+    it('allows actor and inputs where the context has them', () => {
+        expect(run('actor.login == "ann" && inputs.percentage == 25', 'input.visibleWhen').value).toBe(true)
+    })
+
+    it('never passes namespaces the context does not allow, even if the caller does', () => {
+        expect(run('has(release.tag)', 'field.default', activation).value).toBe(true)
+        expect(code('actor.login', 'field.default')).toBe('EXP-111')
+    })
+})
+
+describe('limits', () => {
+    it('rejects long sources and large ASTs', () => {
+        expect(code(`"${'a'.repeat(LIMITS.sourceChars)}" == ""`)).toBe('EXP-140')
+        expect(code(Array.from({ length: 300 }, () => 'true').join('&&'))).toBe('EXP-141')
+    })
+
+    it('allows two nested comprehensions and rejects three', () => {
+        expect(code('release.authors.all(a, a.size() > 0)')).toBeUndefined()
+        expect(code('release.changes.all(c, c.title.size() > 0 && [1, 2].all(x, x > 0))')).toBeUndefined()
+        expect(code('[1].all(a, [1].all(b, [1].all(c, true)))')).toBe('EXP-130')
+    })
+
+    it('bounds cost statically by the largest list each path can hold', () => {
+        expect(
+            compileCel('release.changedPaths.exists(p, p.startsWith("docs/"))', 'rule.when').program?.cost
+        ).toBeLessThan(LIMITS.cost)
+        expect(code('release.changes.all(c, release.authors.exists(a, c.author == a))')).toBe('EXP-142')
+    })
+
+    it('refuses lists longer than the static bound assumed', () => {
+        const many = {
+            ...activation,
+            release: { ...release, authors: Array.from({ length: 101 }, () => 'x') }
+        }
+        expect(code('release.authors.size() > 0', 'rule.when', many)).toBe('EXP-203')
+    })
+
+    it('records evaluation time', () => {
+        const { program } = compileCel('release.tag == "v1.4.0"', 'rule.when')
+        expect(evaluateCel(must(program), activation).ms).toBeGreaterThanOrEqual(0)
+    })
+})
+
+describe('runtime errors', () => {
+    it.each([
+        ['1 / 0 == 1', 'EXP-201'],
+        ['release.missing == 1', 'EXP-200'],
+        ['release.authors[5] == "x"', 'EXP-202'],
+        ['9223372036854775807 + 1 > 0', 'EXP-206'],
+        ['semverCompare(release.branch, "1.0.0") == 0', 'EXP-401'],
+        ['release.tag.matches(release.branch + "(")', 'EXP-130']
+    ])('%s → %s', (source, expected) => {
+        expect(code(source)).toBe(expected)
+    })
+
+    it('throws ExpressionError from evaluateCondition', () => {
+        expect(evaluateCondition('release.type == "hotfix"', activation)).toBe(true)
+        expect(() => evaluateCondition('release.missing', activation)).toThrow(/EXP|No such key/)
+        expect(() => evaluateCondition('actor.login == "x"', activation)).toThrowError(
+            expect.objectContaining({ code: 'EXP-111' })
+        )
+    })
+})

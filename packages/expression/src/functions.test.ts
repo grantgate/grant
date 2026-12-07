@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { globMatches, re2Matches, semver, semverCompare, semverSatisfies, timeOfDay } from './functions.ts'
+
+describe('semver', () => {
+    it('parses SemVer 2.0 with an optional v prefix', () => {
+        expect(semver('v1.2.3-rc.1+build.5')).toEqual({
+            major: 1n,
+            minor: 2n,
+            patch: 3n,
+            prerelease: 'rc.1',
+            build: 'build.5'
+        })
+    })
+
+    it.each(['1.2', '01.2.3', '1.2.3-', 'latest', ''])('rejects %j', (value) => {
+        expect(() => semver(value)).toThrowError(expect.objectContaining({ code: 'EXP-401' }))
+    })
+
+    it.each([
+        ['1.0.0', '2.0.0', -1n],
+        ['1.10.0', '1.9.0', 1n],
+        ['1.0.0-alpha', '1.0.0', -1n],
+        ['1.0.0-alpha', '1.0.0-alpha.1', -1n],
+        ['1.0.0-alpha.beta', '1.0.0-beta', -1n],
+        ['1.0.0-beta.2', '1.0.0-beta.11', -1n],
+        ['1.0.0-rc.1', '1.0.0-beta.11', 1n],
+        ['1.0.0+a', '1.0.0+b', 0n]
+    ])('compares %s with %s', (a, b, expected) => {
+        expect(semverCompare(a, b)).toBe(expected)
+    })
+
+    it.each([
+        ['1.4.0', '^1.2.0', true],
+        ['2.0.0', '^1.2.0', false],
+        ['0.2.5', '^0.2.0', true],
+        ['0.3.0', '^0.2.0', false],
+        ['0.0.3', '^0.0.3', true],
+        ['0.0.4', '^0.0.3', false],
+        ['1.2.9', '~1.2.0', true],
+        ['1.3.0', '~1.2.0', false],
+        ['1.9.0', '1.x', true],
+        ['2.0.0', '1.x', false],
+        ['5.0.0', '*', true],
+        ['1.5.0', '>=1.2.0 <2.0.0', true],
+        ['2.0.0', '>=1.2.0 <2.0.0', false],
+        ['3.1.0', '^1.0.0 || ^3.0.0', true],
+        ['1.2.3', '=1.2.3', true],
+        ['1.2.4', '1.2.3', false],
+        ['1.2.9', '1.2', true],
+        ['1.3.0', '>1.2', true],
+        ['1.2.9', '>1.2', false],
+        ['1.2.9', '<=1.2', true],
+        ['1.3.0', '<=1.2', false],
+        ['0.9.0', '^0', true],
+        ['1.4.0-rc.1', '>=1.4.0-rc.0 <2.0.0', true],
+        ['1.4.0-rc.1', '^1.4.0-rc.0', true],
+        ['1.4.0-alpha', '>=1.4.0-rc.0', false],
+        ['1.5.0-rc.1', '^1.0.0', false],
+        ['1.5.0-rc.1', '>=1.4.0-rc.0', false],
+        ['1.5.0', '>=1.4.0-rc.0', true]
+    ])('%s satisfies %s → %s', (value, range, expected) => {
+        expect(semverSatisfies(value, range)).toBe(expected)
+    })
+
+    it.each(['>=1 ||', '^1.2.3.4', '~a.b', '1.2-rc', '^*', '01.2.3'])('rejects range %j', (range) => {
+        expect(() => semverSatisfies('1.0.0', range)).toThrowError(
+            expect.objectContaining({ code: 'EXP-402' })
+        )
+    })
+})
+
+describe('glob', () => {
+    it.each([
+        ['src/main.ts', 'src/*.ts', true],
+        ['src/a/main.ts', 'src/*.ts', false],
+        ['src/a/main.ts', 'src/**', true],
+        ['src/a/b/main.ts', 'src/**/*.ts', true],
+        ['a.ts', '?.ts', true],
+        ['ab.ts', '?.ts', false],
+        ['b.ts', '[abc].ts', true],
+        ['d.ts', '[!abc].ts', true],
+        ['a.ts', '[!abc].ts', false],
+        ['a+b(c).ts', 'a+b(c).ts', true],
+        ['axb', 'a.b', false]
+    ])('%s ~ %s → %s', (value, glob, expected) => {
+        expect(globMatches(value, glob)).toBe(expected)
+    })
+
+    it('rejects an unclosed class', () => {
+        expect(() => globMatches('a', '[a')).toThrowError(expect.objectContaining({ code: 'EXP-403' }))
+    })
+})
+
+describe('re2Matches', () => {
+    it('searches rather than matching the whole string', () => {
+        expect(re2Matches('release/1.4', '[0-9]+\\.[0-9]+')).toBe(true)
+        expect(re2Matches('main', '^release/')).toBe(false)
+    })
+
+    it.each([
+        ['(?=a)', 'lookahead'],
+        ['(a)\\1', 'backreference'],
+        ['x'.repeat(513), 'too long']
+    ])('rejects %s (%s)', (pattern) => {
+        expect(() => re2Matches('a', pattern)).toThrowError(expect.objectContaining({ code: 'EXP-130' }))
+    })
+})
+
+describe('timeOfDay', () => {
+    it('formats HH:mm in the time zone, across DST', () => {
+        expect(timeOfDay(new Date('2026-12-07T03:05:00Z'), 'Asia/Bangkok')).toBe('10:05')
+        expect(timeOfDay(new Date('2026-12-07T00:00:00Z'), 'UTC')).toBe('00:00')
+        expect(timeOfDay(new Date('2026-03-08T07:30:00Z'), 'America/New_York')).toBe('03:30')
+        expect(timeOfDay(new Date('2026-03-08T06:30:00Z'), 'America/New_York')).toBe('01:30')
+    })
+
+    it('rejects unknown time zones', () => {
+        expect(() => timeOfDay(new Date(0), 'Mars/Olympus')).toThrowError(
+            expect.objectContaining({ code: 'EXP-404' })
+        )
+    })
+})
