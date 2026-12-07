@@ -11,6 +11,8 @@ import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Pool } from 'pg'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore } from './pg-store.ts'
+import { pgAuthSchema } from './schema/pg-auth.ts'
+import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 import type { Store } from './store.ts'
@@ -53,7 +55,11 @@ export function openSqlite(path: string): Store {
             }
         }
 
-        return { ...createSqliteStore(driver), ...createSqliteConfigStore(driver) }
+        return {
+            ...createSqliteStore(driver),
+            ...createSqliteConfigStore(driver),
+            authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
+        }
     } catch (error) {
         client.close()
         throw error
@@ -79,7 +85,11 @@ export async function openPg(
         const db = drizzlePg({ client: pool })
         await migratePg(db, { migrationsFolder: migrationsFolder('pg') })
 
-        return { ...createPgStore(db), ...createPgConfigStore(db) }
+        return {
+            ...createPgStore(db),
+            ...createPgConfigStore(db),
+            authDatabase: { db, provider: 'pg', schema: pgAuthSchema }
+        }
     } catch (error) {
         await pool.end()
         throw error
