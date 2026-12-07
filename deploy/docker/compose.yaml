@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# docker compose --profile sqlite up        (single container, data in a volume)
+# docker compose --profile postgres up      (Grant + Postgres)
+# Both need GRANT_BASE_URL and GRANT_MASTER_KEY in .env next to this file.
+
+services:
+    grant-sqlite:
+        profiles: [sqlite]
+        image: ghcr.io/grantgate/grant:edge
+        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+        ports: ["8080:8080"]
+        environment:
+            GRANT_BASE_URL: ${GRANT_BASE_URL}
+            GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}
+        volumes: [grant-data:/data]
+
+    grant-postgres:
+        profiles: [postgres]
+        image: ghcr.io/grantgate/grant:edge
+        build: { context: ../.., dockerfile: deploy/docker/Dockerfile }
+        ports: ["8080:8080"]
+        environment:
+            GRANT_BASE_URL: ${GRANT_BASE_URL}
+            GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}
+            GRANT_DATABASE_URL: postgres://grant:grant@postgres:5432/grant
+        depends_on:
+            postgres: { condition: service_healthy }
+
+    postgres:
+        profiles: [postgres]
+        image: postgres:17
+        environment:
+            POSTGRES_USER: grant
+            POSTGRES_PASSWORD: grant
+            POSTGRES_DB: grant
+        volumes: [postgres-data:/var/lib/postgresql/data]
+        healthcheck:
+            test: ["CMD", "pg_isready", "-U", "grant"]
+            interval: 5s
+            retries: 10
+
+volumes:
+    grant-data:
+    postgres-data:
