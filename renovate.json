@@ -1,0 +1,25 @@
+{
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": ["config:recommended", "helpers:pinGitHubActionDigests", ":semanticCommits"],
+    "rangeStrategy": "pin",
+    "minimumReleaseAge": "7 days",
+    "schedule": ["before 6am on monday"],
+    "timezone": "Asia/Bangkok",
+    "vulnerabilityAlerts": {
+        "enabled": true,
+        "minimumReleaseAge": null,
+        "schedule": ["at any time"]
+    },
+    "packageRules": [
+        {
+            "description": "Group minor and patch updates into one weekly PR",
+            "matchUpdateTypes": ["minor", "patch", "digest"],
+            "groupName": "weekly dependency updates"
+        },
+        {
+            "description": "Majors get their own PR and need a tracking issue",
+            "matchUpdateTypes": ["major"],
+            "dependencyDashboardApproval": true
+        }
+    ]
+}
