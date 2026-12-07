@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// SQLite and D1 schema. Spike subset of .plan/10 §9.1 (run) and §11.1 (job); Phase 1 completes it.
+// Types follow .plan/10 §3.2: uuid and timestamps as text, json as text checked with json_valid.
+
+import { sql } from 'drizzle-orm'
+import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import {
+    jobOpenPredicate,
+    jobStatusCheck,
+    lockHoldingPredicate,
+    runSourceCheck,
+    runStatusCheck
+} from './shared.ts'
+
+export const run = sqliteTable(
+    'run',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        projectId: text('project_id').notNull(),
+        number: integer('number').notNull(),
+        actionId: text('action_id').notNull(),
+        releaseId: text('release_id').notNull(),
+        environmentId: text('environment_id'),
+        status: text('status').notNull(),
+        lockKey: text('lock_key'),
+        actorId: text('actor_id').notNull(),
+        source: text('source').notNull(),
+        idempotencyKey: text('idempotency_key'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull(),
+        version: integer('version').notNull().default(1)
+    },
+    (t) => [
+        check('run_status_check', runStatusCheck),
+        check('run_source_check', runSourceCheck),
+        uniqueIndex('run_project_number').on(t.projectId, t.number),
+        uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
+        uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
+        index('run_project_recent').on(t.projectId, t.createdAt)
+    ]
+)
+
+export const job = sqliteTable(
+    'job',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id'),
+        type: text('type').notNull(),
+        payload: text('payload').notNull(),
+        status: text('status').notNull().default('pending'),
+        priority: integer('priority').notNull().default(0),
+        runAt: text('run_at').notNull(),
+        attempts: integer('attempts').notNull().default(0),
+        maxAttempts: integer('max_attempts').notNull().default(5),
+        lockedBy: text('locked_by'),
+        lockedUntil: text('locked_until'),
+        lastError: text('last_error'),
+        dedupeKey: text('dedupe_key'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull(),
+        finishedAt: text('finished_at')
+    },
+    (t) => [
+        check('job_status_check', jobStatusCheck),
+        check('job_payload_json', sql`json_valid(payload)`),
+        check('job_last_error_json', sql`last_error IS NULL OR json_valid(last_error)`),
+        uniqueIndex('job_dedupe_open').on(t.dedupeKey).where(jobOpenPredicate),
+        // SQLite walks an index backwards for ORDER BY … DESC, so column order needs no DESC here.
+        index('job_ready').on(t.priority, t.runAt).where(sql`status = 'pending'`)
+    ]
+)
