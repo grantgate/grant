@@ -8,9 +8,9 @@ import { migrationsFolder } from '@grantgate/db'
 import { Miniflare } from 'miniflare'
 import { build } from 'vite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createAuthenticator } from '../src/authenticator.fixtures.ts'
-import { Browser } from '../src/browser.fixtures.ts'
-import { createFakeIdp, type FakeIdp } from '../src/fake-idp.fixtures.ts'
+import { createAuthenticator } from './authenticator.fixtures.ts'
+import { Browser } from './browser.fixtures.ts'
+import { createFakeIdp, type FakeIdp } from './fake-idp.fixtures.ts'
 
 const APP = 'https://grant.test'
 
@@ -21,7 +21,7 @@ async function bundleWorker(): Promise<string> {
         resolve: { conditions: ['workerd', 'worker', 'import', 'module', 'default'] },
         ssr: { noExternal: true, target: 'webworker' },
         build: {
-            ssr: fileURLToPath(new URL('./worker.ts', import.meta.url).href),
+            ssr: fileURLToPath(new URL('./worker.fixtures.ts', import.meta.url).href),
             write: false,
             minify: false,
             target: 'es2023',
@@ -79,7 +79,7 @@ describe('Better Auth on Workers (D1)', () => {
     const worker = async (request: Request) =>
         (await mf.dispatchFetch(request.url, {
             method: request.method,
-            headers: Object.fromEntries(request.headers),
+            headers: { ...Object.fromEntries(request.headers), 'cf-connecting-ip': '198.51.100.20' },
             body: request.method === 'GET' ? undefined : await request.text(),
             redirect: 'manual'
         })) as unknown as Response

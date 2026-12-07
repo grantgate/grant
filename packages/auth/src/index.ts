@@ -33,7 +33,9 @@ export {
     type AuthSession,
     CLIENT_IP_HEADER,
     createAuth,
+    isFresh,
     type OidcProvider,
+    ORGANIZATION_LIMITS,
     SESSION,
     sessionCookieName
 } from './better-auth.ts'

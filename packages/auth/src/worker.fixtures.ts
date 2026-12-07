@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Grant's auth on Workers: Better Auth over D1, built per request from the bindings.
+// Grant's auth on Workers for the Workers test: Better Auth over D1, built per request from the bindings.
 import { openD1 } from '@grantgate/db/d1'
-import { createAuth } from '../src/better-auth.ts'
+import { createAuth } from './better-auth.ts'
 
 interface Env {
-    DB: D1Database
+    DB: Parameters<typeof openD1>[0]
     SECRET: string
     BASE_URL: string
     IDP_DISCOVERY: string
@@ -28,6 +28,7 @@ export default {
             ],
             canCreateOrganization: () => true
         })
-        return auth.handler(request)
+        // Cloudflare sets cf-connecting-ip itself; clients cannot forge it.
+        return auth.handler(request, request.headers.get('cf-connecting-ip'))
     }
 }

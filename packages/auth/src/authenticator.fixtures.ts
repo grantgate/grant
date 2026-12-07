@@ -77,7 +77,8 @@ export interface SoftwareAuthenticator {
     authenticate(options: { challenge: string; rpId?: string }, origin: string): Promise<unknown>
 }
 
-export function createAuthenticator(): SoftwareAuthenticator {
+/** `counter` is the signature counter the first sign-in reports (minus one); real authenticators vary. */
+export function createAuthenticator({ counter = 0 }: { counter?: number } = {}): SoftwareAuthenticator {
     const credentials: Credential[] = []
     const FLAGS = { up: 0x01, uv: 0x04, at: 0x40 }
 
@@ -93,7 +94,7 @@ export function createAuthenticator(): SoftwareAuthenticator {
                 id: crypto.getRandomValues(new Uint8Array(32)),
                 keys,
                 userHandle: options.user.id,
-                counter: 0
+                counter
             }
             credentials.push(credential)
 
