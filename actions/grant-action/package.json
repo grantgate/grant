@@ -1,0 +1,8 @@
+{
+    "name": "@grantgate/grant-action",
+    "version": "0.0.0",
+    "private": true,
+    "description": "GitHub Action that announces releases and reports run results to Grant (P-03, Phase 3).",
+    "license": "Apache-2.0",
+    "type": "module"
+}

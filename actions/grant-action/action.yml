@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Grant
+description: Announce a release to Grant, or report the result of a Grant run.
+author: Grant contributors
+inputs:
+    command:
+        description: "`release announce` or `run finish`"
+        required: true
+    grant-url:
+        description: Base URL of your Grant instance
+        required: true
+runs:
+    using: node24
+    main: dist/index.js
