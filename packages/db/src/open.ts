@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Node edition: opening a store on SQLite or Postgres with its migrations applied. Workers use
+// `@grantgate/db/d1` instead, which pulls in neither native drivers nor the filesystem.
+
+import { fileURLToPath } from 'node:url'
+import Database from 'better-sqlite3'
+import { drizzle as drizzleSqlite } from 'drizzle-orm/better-sqlite3'
+import { migrate as migrateSqlite } from 'drizzle-orm/better-sqlite3/migrator'
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
+import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
+import { Pool } from 'pg'
+import { createPgStore } from './pg-store.ts'
+import { createSqliteStore, type SqliteDb } from './sqlite-store.ts'
+import type { RunStore } from './store.ts'
+
+/** Absolute path of a migrations folder; fileURLToPath copes with spaces, non-ASCII and Windows drives. */
+export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
+    fileURLToPath(new URL(`../migrations/${dialect}`, import.meta.url).href)
+
+const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
+
+/** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
+export function openSqlite(path: string): RunStore {
+    const client = new Database(path)
+
+    try {
+        client.pragma('journal_mode = WAL')
+        client.pragma('foreign_keys = ON')
+
+        const db = drizzleSqlite({ client })
+        migrateSqlite(db, { migrationsFolder: migrationsFolder('sqlite') })
+
+        return createSqliteStore({
+            db: db as unknown as SqliteDb,
+            async atomic(statements) {
+                const changes: number[] = []
+
+                // better-sqlite3 transactions are synchronous; every statement runs inside BEGIN … COMMIT.
+                db.transaction(() => {
+                    for (const statement of statements) {
+                        const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
+                        // Builders are lazy and need run(); raw db.run(sql) has already executed.
+                        changes.push(changesOf(typeof query?.run === 'function' ? query.run() : query))
+                    }
+                })
+
+                return changes
+            },
+            async close() {
+                client.close()
+            }
+        })
+    } catch (error) {
+        client.close()
+        throw error
+    }
+}
+
+export interface PgOptions {
+    /** Called when an idle pooled connection fails (for example the server restarts). Defaults to console.error. */
+    onError?: (error: Error) => void
+}
+
+/** Node edition with Postgres, for multiple replicas. */
+export async function openPg(
+    url: string,
+    { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
+): Promise<RunStore> {
+    const pool = new Pool({ connectionString: url, max: 10 })
+
+    // Without a listener, an error on an idle client is an unhandled 'error' event and kills the process.
+    pool.on('error', onError)
+
+    try {
+        const db = drizzlePg({ client: pool })
+        await migratePg(db, { migrationsFolder: migrationsFolder('pg') })
+
+        return createPgStore(db)
+    } catch (error) {
+        await pool.end()
+        throw error
+    }
+}

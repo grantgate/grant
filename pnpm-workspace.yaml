@@ -13,3 +13,7 @@ minimumReleaseAge: 10080
 permissions:
     "@tanstack/react-router":
         skills: false
+    drizzle-kit:
+        skills: false
+    workerd:
+        build: true

@@ -14,17 +14,34 @@
         ".": {
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
+        },
+        "./d1": {
+            "types": "./dist/d1.d.ts",
+            "default": "./dist/d1.js"
         }
     },
     "files": [
-        "dist"
+        "dist",
+        "migrations"
     ],
     "scripts": {
         "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc -p tsconfig.json",
-        "test": "vitest run --passWithNoTests"
+        "test": "vitest run",
+        "db:generate": "drizzle-kit generate --config drizzle.sqlite.config.ts && drizzle-kit generate --config drizzle.pg.config.ts"
     },
     "dependencies": {
-        "@grantgate/core": "workspace:*"
+        "@grantgate/config-model": "workspace:*",
+        "@grantgate/core": "workspace:*",
+        "drizzle-orm": "1.0.0-rc.6",
+        "better-sqlite3": "13.2.0",
+        "pg": "8.23.1"
+    },
+    "devDependencies": {
+        "@types/better-sqlite3": "9.6.0",
+        "@types/pg": "8.23.1",
+        "drizzle-kit": "1.0.0-rc.6",
+        "miniflare": "4.20260730.0",
+        "@cloudflare/workers-types": "5.20261129.1"
     }
 }

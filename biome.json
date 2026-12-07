@@ -6,7 +6,15 @@
         "useIgnoreFile": true
     },
     "files": {
-        "includes": ["**", "!**/dist", "!**/.astro", "!**/.turbo", "!**/coverage", "!pnpm-lock.yaml"]
+        "includes": [
+            "**",
+            "!**/dist",
+            "!**/.astro",
+            "!**/.turbo",
+            "!**/coverage",
+            "!pnpm-lock.yaml",
+            "!**/migrations"
+        ]
     },
     "formatter": {
         "indentStyle": "space",
