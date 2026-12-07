@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Authentication wiring and RBAC (.plan/12). Roles and permissions are canonical (.plan/01 §19.2).
+
+export const ORG_ROLES = ['owner', 'admin', 'member'] as const
+export type OrgRole = (typeof ORG_ROLES)[number]
+
+export const PROJECT_ROLES = ['project_admin', 'builder', 'deployer', 'approver', 'viewer'] as const
+export type ProjectRole = (typeof PROJECT_ROLES)[number]
+
+export const PERMISSIONS = [
+    'org.manage',
+    'org.connections.manage',
+    'org.guardrails.manage',
+    'project.create',
+    'project.configure',
+    'project.publish',
+    'project.access.manage',
+    'release.create',
+    'action.run',
+    'run.approve',
+    'run.cancel',
+    'run.takeover',
+    'audit.read',
+    'audit.export',
+    'secret.write',
+    'token.manage'
+] as const
+export type Permission = (typeof PERMISSIONS)[number]

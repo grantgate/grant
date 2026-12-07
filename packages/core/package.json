@@ -1,0 +1,32 @@
+{
+    "name": "@grantgate/core",
+    "version": "0.0.0",
+    "description": "Run engine, state machine, locks, rules, guards and port interfaces (09).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "private": true,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/core"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/config-model": "workspace:*",
+        "@grantgate/expression": "workspace:*",
+        "@grantgate/card-model": "workspace:*"
+    }
+}

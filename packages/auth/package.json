@@ -1,0 +1,30 @@
+{
+    "name": "@grantgate/auth",
+    "version": "0.0.0",
+    "description": "Authentication wiring and RBAC evaluation (12).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "private": true,
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/grantgate/grant.git",
+        "directory": "packages/auth"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/core": "workspace:*"
+    }
+}
