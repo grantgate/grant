@@ -86,3 +86,40 @@ export const COLOR_TOKENS = [
     'pink'
 ] as const
 export type ColorToken = (typeof COLOR_TOKENS)[number]
+
+export const GUARD_FREEZE = ['block', 'break_glass'] as const
+export type GuardFreeze = (typeof GUARD_FREEZE)[number]
+
+export const INPUT_TYPES = [
+    'text',
+    'textarea',
+    'number',
+    'boolean',
+    'select',
+    'multiselect',
+    'release',
+    'environment',
+    'user',
+    'datetime',
+    'secret'
+] as const
+export type InputType = (typeof INPUT_TYPES)[number]
+
+export const RELEASE_SOURCE_KINDS = ['api', 'scm_tag', 'scm_release', 'ci_run', 'manual'] as const
+export type ReleaseSourceKind = (typeof RELEASE_SOURCE_KINDS)[number]
+
+export const SOURCE_KINDS = ['github', 'gitlab', 'gitea'] as const
+export type SourceKind = (typeof SOURCE_KINDS)[number]
+
+export const CARD_UPDATE_MODES = ['in_place', 'thread', 'new'] as const
+export type CardUpdateMode = (typeof CARD_UPDATE_MODES)[number]
+
+export const CHANNEL_MODES = ['app', 'webhook'] as const
+export type ChannelMode = (typeof CHANNEL_MODES)[number]
+
+export const RULE_OUTCOMES = ['recommend', 'warn', 'disable', 'hide', 'requireApproval'] as const
+export type RuleOutcome = (typeof RULE_OUTCOMES)[number]
+
+/** Project roles appear in the config document (guards, approvers), so the document's package owns them. */
+export const PROJECT_ROLES = ['project_admin', 'builder', 'deployer', 'approver', 'viewer'] as const
+export type ProjectRole = (typeof PROJECT_ROLES)[number]

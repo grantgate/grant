@@ -25,6 +25,7 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
+        "@grantgate/config-model": "workspace:*",
         "@grantgate/core": "workspace:*"
     }
 }
