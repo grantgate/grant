@@ -3,116 +3,14 @@
 // Postgres runs when GRANT_TEST_PG_URL points at a server where the user may create databases.
 // Time and ids come from a fixed Clock and a sequential IdGenerator, so failures replay exactly.
 
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { cpSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type Clock, type IdGenerator, type LockSettings, runLocks } from '@grantgate/core'
-import { Miniflare } from 'miniflare'
-import { Client } from 'pg'
+import { type LockSettings, runLocks } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { openD1 } from './d1.ts'
-import { migrationsFolder, openPg, openSqlite } from './open.ts'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { JobRow, NewJob, NewRun, RunStore } from './store.ts'
-
-const ids: IdGenerator = (() => {
-    let next = 0
-
-    return { next: () => `00000000-0000-7000-8000-${(++next).toString(16).padStart(12, '0')}` }
-})()
-
-const clock = (() => {
-    let at = Date.parse('2026-12-07T00:00:00.000Z')
-
-    return {
-        now: () => new Date(at),
-        advance: (ms: number) => {
-            at += ms
-        }
-    } satisfies Clock & { advance(ms: number): void }
-})()
-
-interface Harness {
-    open(): Promise<RunStore>
-    dispose(): Promise<void>
-}
-
-/** Applies migrations/sqlite to a D1 binding, the way wrangler does before a Worker starts. */
-async function migrateD1(binding: D1Database) {
-    const folder = migrationsFolder('sqlite')
-
-    for (const name of readdirSync(folder).sort()) {
-        const statements = readFileSync(join(folder, name, 'migration.sql'), 'utf8')
-            .split('--> statement-breakpoint')
-            .map((statement) => statement.trim())
-            .filter(Boolean)
-
-        await binding.batch(statements.map((statement) => binding.prepare(statement)))
-    }
-}
-
-function sqliteHarness(): Harness {
-    const dir = mkdtempSync(join(tmpdir(), 'grant-db-'))
-
-    return {
-        open: async () => openSqlite(join(dir, 'grant.db')),
-        dispose: async () => rmSync(dir, { recursive: true, force: true })
-    }
-}
-
-function d1Harness(): Harness {
-    const mf = new Miniflare({
-        modules: true,
-        script: 'export default { fetch() { return new Response("") } }',
-        d1Databases: { DB: ids.next() }
-    })
-
-    return {
-        async open() {
-            const binding = await mf.getD1Database('DB')
-            await migrateD1(binding)
-
-            return openD1(binding)
-        },
-        dispose: () => mf.dispose()
-    }
-}
-
-function pgHarness(adminUrl: string): Harness {
-    const name = `grant_test_${ids.next().replaceAll('-', '')}_${process.pid}`
-    const admin = () => new Client({ connectionString: adminUrl })
-    const url = new URL(adminUrl)
-    url.pathname = `/${name}`
-
-    return {
-        async open() {
-            const client = admin()
-            await client.connect()
-            await client.query(`CREATE DATABASE ${name}`)
-            await client.end()
-
-            return openPg(url.toString())
-        },
-        async dispose() {
-            const client = admin()
-            await client.connect()
-            await client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
-            await client.end()
-        }
-    }
-}
-
-const harnesses: [string, () => Harness][] = [
-    ['sqlite', sqliteHarness],
-    ['d1', d1Harness]
-]
-const pgUrl = process.env.GRANT_TEST_PG_URL
-
-if (pgUrl) {
-    harnesses.push(['postgres', () => pgHarness(pgUrl)])
-} else {
-    it.skip('postgres (set GRANT_TEST_PG_URL to run)', () => {})
-}
 
 const org = ids.next()
 const runIdOf = (job: JobRow) => (job.payload as { runId?: string }).runId
@@ -407,6 +305,13 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
             status: 'dead',
             attempts: 2
         })
+    })
+
+    it('treats run ids that are not UUIDs as not found', async () => {
+        expect(await store.getRun('abc')).toBeUndefined()
+        expect(await store.transition({ id: 'abc', from: ['queued'], to: 'running', now: clock.now() })).toBe(
+            false
+        )
     })
 })
 

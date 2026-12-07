@@ -5,6 +5,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
+import { isUuid } from './config-store.ts'
 import { job, run } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
@@ -46,8 +47,13 @@ async function insertJob(tx: Tx, item: NewJob): Promise<number> {
 }
 
 export function createPgStore(db: PgDb): RunStore {
+    // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
     const getRun = async (id: string) =>
-        (await db.select(runColumns).from(run).where(eq(run.id, id)).limit(1))[0] as RunRow | undefined
+        isUuid(id)
+            ? ((await db.select(runColumns).from(run).where(eq(run.id, id)).limit(1))[0] as
+                  | RunRow
+                  | undefined)
+            : undefined
 
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(input: NewRun): Promise<CreateRunResult | undefined> {
@@ -133,6 +139,10 @@ export function createPgStore(db: PgDb): RunStore {
         },
 
         async transition({ id, from, to, now }: Transition, jobs: readonly NewJob[] = []) {
+            if (!isUuid(id)) {
+                return false
+            }
+
             return db.transaction(async (tx) => {
                 const updated = await tx
                     .update(run)

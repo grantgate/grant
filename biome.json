@@ -52,6 +52,17 @@
                     }
                 }
             }
+        },
+        {
+            "includes": ["packages/config-model/src/**"],
+            "linter": {
+                "rules": {
+                    "suspicious": {
+                        "noThenProperty": "off",
+                        "noTemplateCurlyInString": "off"
+                    }
+                }
+            }
         }
     ],
     "css": {

@@ -1,7 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 // Project config document: schema, validation, diff and migrations (.plan/03).
 
+export { canonicalJson, documentHash } from './canonical.ts'
+export {
+    ApplyError,
+    applyChanges,
+    type Change,
+    type Conflict,
+    type DiffSegment,
+    diffConfig,
+    formatPointer,
+    mergeConfig
+} from './diff.ts'
 export * from './enums.ts'
-
-/** Version of the config document format written by this release (D-02.10). */
-export const SCHEMA_VERSION = 1
+export { type ConfigIssue, formatPath, type Segment, type Severity } from './issues.ts'
+export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
+export { type ParseResult, parseConfig } from './parse.ts'
+export { isCron, isTimeZone, PLACEHOLDER, parseDuration, RESERVED_SLUGS } from './primitives.ts'
+export {
+    type ChangeSummary,
+    type Projections,
+    projectConfig,
+    resultModeOf,
+    summarizeChanges
+} from './projections.ts'
+export {
+    EXECUTOR_CAPABILITIES,
+    type Guardrails,
+    type OrgConnection,
+    type ReferenceContext,
+    validateReferences
+} from './references.ts'
+export {
+    type Action,
+    type Channel,
+    type Environment,
+    LIMITS,
+    type ProjectConfig,
+    type ProjectConfigInput,
+    projectConfigSchema,
+    type ReleaseType,
+    type Rule,
+    SCHEMA_VERSION
+} from './schema.ts'

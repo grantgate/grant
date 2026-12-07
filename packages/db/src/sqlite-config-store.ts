@@ -1,0 +1,492 @@
+// SPDX-License-Identifier: Apache-2.0
+// ConfigStore on SQLite and D1. Publishing is one atomic group (a transaction, or batch() on D1): the
+// first statement decides the winner by moving the draft to `published` with this call's op token, and
+// every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
+// as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
+
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import {
+    type ConfigStore,
+    isSlugClash,
+    type NewProject,
+    type OpenDraft,
+    type ProjectRow,
+    type PublishResult,
+    type PublishRevision,
+    type RevisionRow,
+    type SaveDraft,
+    type StoredProjections
+} from './config-store.ts'
+import {
+    configRevision,
+    project,
+    projectAction,
+    projectChannel,
+    projectConnectionUsage,
+    projectEnvironment,
+    projectReleaseType
+} from './schema/sqlite.ts'
+import type { SqliteDriver, Statement } from './sqlite-store.ts'
+
+const iso = (date: Date) => date.toISOString()
+const json = (value: unknown) => JSON.stringify(value)
+
+type RevisionRecord = typeof configRevision.$inferSelect
+
+const toRevision = (row: RevisionRecord): RevisionRow => ({
+    id: row.id,
+    projectId: row.projectId,
+    number: row.number,
+    status: row.status as RevisionRow['status'],
+    schemaVersion: row.schemaVersion,
+    document: JSON.parse(row.document),
+    documentHash: row.documentHash,
+    baseRevisionId: row.baseRevisionId,
+    draftVersion: row.draftVersion,
+    changeSummary: row.changeSummary ? JSON.parse(row.changeSummary) : null,
+    requiresApproval: row.requiresApproval,
+    authorId: row.authorId,
+    publishedBy: row.publishedBy,
+    publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
+})
+
+/** Projection tables and the JSON field each column comes from. */
+const PROJECTIONS = [
+    {
+        table: 'project_environment',
+        rows: (p: PublishRevision['projections']) => p.environments,
+        columns: {
+            environment_id: 'environmentId',
+            name: 'name',
+            order_index: 'orderIndex',
+            color: 'color',
+            protected: 'protected'
+        }
+    },
+    {
+        table: 'project_release_type',
+        rows: (p: PublishRevision['projections']) => p.releaseTypes,
+        columns: {
+            release_type_id: 'releaseTypeId',
+            name: 'name',
+            source_kinds: 'sourceKinds',
+            tag_pattern: 'tagPattern',
+            tag_syntax: 'tagSyntax',
+            version_scheme: 'versionScheme'
+        }
+    },
+    {
+        table: 'project_action',
+        rows: (p: PublishRevision['projections']) => p.actions,
+        columns: {
+            action_id: 'actionId',
+            label: 'label',
+            style: 'style',
+            order_index: 'orderIndex',
+            executor_kind: 'executorKind',
+            connection_id: 'connectionId',
+            environment_ids: 'environmentIds',
+            release_type_ids: 'releaseTypeIds',
+            lock_scope: 'lockScope',
+            lock_group: 'lockGroup'
+        }
+    },
+    {
+        table: 'project_channel',
+        rows: (p: PublishRevision['projections']) => p.channels,
+        columns: {
+            channel_id: 'channelId',
+            kind: 'kind',
+            connection_id: 'connectionId',
+            target: 'target',
+            mode: 'mode'
+        }
+    },
+    {
+        table: 'project_connection_usage',
+        rows: (p: PublishRevision['projections']) => p.connectionUsages,
+        columns: { connection_id: 'connectionId', path: 'path' }
+    }
+] as const
+
+export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
+    const { db } = driver
+
+    const getRevision = async (id: string) => {
+        const [row] = await db.select().from(configRevision).where(eq(configRevision.id, id)).limit(1)
+        return row ? toRevision(row) : undefined
+    }
+
+    const getProject = async (id: string): Promise<ProjectRow | undefined> => {
+        const [row] = await db
+            .select({
+                id: project.id,
+                orgId: project.orgId,
+                slug: project.slug,
+                name: project.name,
+                publishedRevisionId: project.publishedRevisionId,
+                revisionSeq: project.revisionSeq
+            })
+            .from(project)
+            .where(eq(project.id, id))
+            .limit(1)
+        return row
+    }
+
+    const getOpenRevision = async (projectId: string) => {
+        const [row] = await db
+            .select()
+            .from(configRevision)
+            .where(
+                and(
+                    eq(configRevision.projectId, projectId),
+                    inArray(configRevision.status, ['draft', 'pending_approval'])
+                )
+            )
+            .limit(1)
+        return row ? toRevision(row) : undefined
+    }
+
+    /** Why a publish did not win. */
+    async function explain(input: PublishRevision): Promise<PublishResult> {
+        const revision = await getRevision(input.id)
+
+        if (!revision) {
+            return { published: false, reason: 'not_found' }
+        }
+
+        if (
+            !['draft', 'pending_approval'].includes(revision.status) ||
+            revision.draftVersion !== input.expectedVersion
+        ) {
+            return { published: false, reason: 'stale' }
+        }
+
+        const current = await getProject(revision.projectId)
+        return {
+            published: false,
+            reason: current?.publishedRevisionId === revision.baseRevisionId ? 'stale' : 'rebase'
+        }
+    }
+
+    return {
+        async createProject({ id, orgId, slug, name, now }: NewProject) {
+            await db
+                .insert(project)
+                .values({ id, orgId, slug, name, createdAt: iso(now), updatedAt: iso(now) })
+                .run()
+        },
+
+        getProject,
+
+        async openDraft(input: OpenDraft) {
+            const at = iso(input.now)
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db.run(sql`
+                        INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
+                                                     draft_version, author_id, created_at, updated_at)
+                        SELECT ${input.id}, ${input.orgId}, ${input.projectId}, 'draft', ${input.schemaVersion}, ${json(input.document)},
+                               published_revision_id, 1, ${input.authorId}, ${at}, ${at}
+                        FROM project WHERE id = ${input.projectId} AND published_revision_id IS ${input.baseRevisionId}
+                        ON CONFLICT DO NOTHING`)
+            ])
+
+            if (changes === 1) {
+                return { created: true, draft: (await getRevision(input.id)) as RevisionRow }
+            }
+
+            const existing = await getOpenRevision(input.projectId)
+
+            if (existing) {
+                return { created: false, reason: 'open', existing }
+            }
+
+            const current = await getProject(input.projectId)
+
+            if (!current) {
+                throw new Error(`Project ${input.projectId} does not exist`)
+            }
+
+            return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
+        },
+
+        async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(configRevision)
+                        .set({
+                            document: json(document),
+                            schemaVersion,
+                            draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            updatedAt: iso(now)
+                        })
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'draft'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
+            ])
+
+            return changes === 1 ? getRevision(id) : undefined
+        },
+
+        async discardDraft(id, now) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(configRevision)
+                        .set({ status: 'discarded', updatedAt: iso(now) })
+                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'draft')))
+            ])
+            return changes === 1
+        },
+
+        async requestApproval(id, expectedVersion, summary, now) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(configRevision)
+                        .set({
+                            status: 'pending_approval',
+                            requiresApproval: true,
+                            changeSummary: json(summary),
+                            updatedAt: iso(now)
+                        })
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'draft'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
+            ])
+            return changes === 1
+        },
+
+        async rejectApproval(id, now) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(configRevision)
+                        .set({
+                            status: 'draft',
+                            draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            updatedAt: iso(now)
+                        })
+                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'pending_approval')))
+            ])
+            return changes === 1
+        },
+
+        async publish(input: PublishRevision): Promise<PublishResult> {
+            const revision = await getRevision(input.id)
+
+            if (!revision) {
+                return { published: false, reason: 'not_found' }
+            }
+
+            const projectId = revision.projectId
+            const [current] = await db
+                .select({ orgId: project.orgId })
+                .from(project)
+                .where(eq(project.id, projectId))
+                .limit(1)
+            const [clash] = await db
+                .select({ id: project.id })
+                .from(project)
+                .where(
+                    and(
+                        eq(project.orgId, current?.orgId ?? ''),
+                        eq(project.slug, input.project.slug),
+                        sql`${project.id} <> ${projectId}`
+                    )
+                )
+                .limit(1)
+
+            if (clash) {
+                return { published: false, reason: 'slug_taken' }
+            }
+
+            const at = iso(input.now)
+            const token = crypto.randomUUID()
+            const owned = sql`EXISTS (SELECT 1 FROM config_revision WHERE id = ${input.id} AND op_token = ${token})`
+
+            const statements: Statement[] = [
+                (db) =>
+                    db.run(sql`
+                        UPDATE config_revision
+                        SET status = 'published',
+                            number = (SELECT revision_seq + 1 FROM project WHERE id = ${projectId}),
+                            document = ${json(input.document)}, document_hash = ${input.documentHash},
+                            schema_version = ${input.schemaVersion}, change_summary = ${json(input.changeSummary)},
+                            op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, updated_at = ${at}
+                        WHERE id = ${input.id} AND project_id = ${projectId}
+                          AND status IN ('draft', 'pending_approval') AND draft_version = ${input.expectedVersion}
+                          AND base_revision_id IS (SELECT published_revision_id FROM project WHERE id = ${projectId})`),
+                (db) =>
+                    db.run(sql`
+                        UPDATE config_revision SET status = 'superseded', updated_at = ${at}
+                        WHERE project_id = ${projectId} AND status = 'published' AND id <> ${input.id} AND ${owned}`),
+                (db) =>
+                    db.run(sql`
+                        UPDATE project
+                        SET revision_seq = revision_seq + 1, published_revision_id = ${input.id},
+                            slug = ${input.project.slug}, name = ${input.project.name}, icon = ${input.project.icon},
+                            color = ${input.project.color}, description = ${input.project.description}, updated_at = ${at}
+                        WHERE id = ${projectId} AND ${owned}`)
+            ]
+
+            for (const { table, rows, columns } of PROJECTIONS) {
+                const names = Object.keys(columns)
+                const values = Object.values(columns).map((field) =>
+                    sql.raw(`json_extract(value, '$.${field}')`)
+                )
+
+                statements.push(
+                    (db) =>
+                        db.run(
+                            sql`DELETE FROM ${sql.identifier(table)} WHERE project_id = ${projectId} AND ${owned}`
+                        ),
+                    (db) =>
+                        db.run(sql`
+                            INSERT INTO ${sql.identifier(table)} (project_id, org_id, revision_id, ${sql.raw(names.join(', '))})
+                            SELECT ${projectId}, ${current?.orgId ?? ''}, ${input.id}, ${sql.join(values, sql`, `)}
+                            FROM json_each(${json(rows(input.projections))})
+                            WHERE ${owned}`)
+                )
+            }
+
+            let changes: number | undefined
+
+            try {
+                ;[changes] = await driver.atomic(statements)
+            } catch (error) {
+                // Another project took the slug after the check above.
+                if (isSlugClash(error)) {
+                    return { published: false, reason: 'slug_taken' }
+                }
+                throw error
+            }
+
+            if (changes !== 1) {
+                return explain(input)
+            }
+
+            return { published: true, number: (await getRevision(input.id))?.number as number }
+        },
+
+        getRevision,
+        getOpenRevision,
+
+        async getPublished(projectId) {
+            const [row] = await db
+                .select()
+                .from(configRevision)
+                .innerJoin(project, eq(project.publishedRevisionId, configRevision.id))
+                .where(eq(project.id, projectId))
+                .limit(1)
+            return row ? toRevision(row.config_revision) : undefined
+        },
+
+        async listRevisions(projectId) {
+            const rows = await db
+                .select()
+                .from(configRevision)
+                .where(and(eq(configRevision.projectId, projectId), isNotNull(configRevision.number)))
+                .orderBy(desc(configRevision.number))
+            return rows.map(toRevision)
+        },
+
+        async readProjections(projectId): Promise<StoredProjections> {
+            const [environments, releaseTypes, actions, channels, usages] = await Promise.all([
+                db
+                    .select()
+                    .from(projectEnvironment)
+                    .where(eq(projectEnvironment.projectId, projectId))
+                    .orderBy(projectEnvironment.orderIndex),
+                db
+                    .select()
+                    .from(projectReleaseType)
+                    .where(eq(projectReleaseType.projectId, projectId))
+                    .orderBy(projectReleaseType.releaseTypeId),
+                db
+                    .select()
+                    .from(projectAction)
+                    .where(eq(projectAction.projectId, projectId))
+                    .orderBy(projectAction.orderIndex),
+                db
+                    .select()
+                    .from(projectChannel)
+                    .where(eq(projectChannel.projectId, projectId))
+                    .orderBy(projectChannel.channelId),
+                db
+                    .select()
+                    .from(projectConnectionUsage)
+                    .where(eq(projectConnectionUsage.projectId, projectId))
+                    .orderBy(projectConnectionUsage.path)
+            ])
+
+            return {
+                environments: environments.map(
+                    ({ environmentId, name, orderIndex, color, protected: isProtected }) => ({
+                        environmentId,
+                        name,
+                        orderIndex,
+                        color,
+                        protected: isProtected
+                    })
+                ),
+                releaseTypes: releaseTypes.map(
+                    ({ releaseTypeId, name, sourceKinds, tagPattern, tagSyntax, versionScheme }) => ({
+                        releaseTypeId,
+                        name,
+                        sourceKinds: JSON.parse(sourceKinds),
+                        tagPattern,
+                        tagSyntax,
+                        versionScheme
+                    })
+                ),
+                actions: actions.map(
+                    ({
+                        projectId: _p,
+                        orgId: _o,
+                        revisionId: _r,
+                        environmentIds,
+                        releaseTypeIds,
+                        ...row
+                    }) => ({
+                        ...row,
+                        environmentIds: JSON.parse(environmentIds),
+                        releaseTypeIds: JSON.parse(releaseTypeIds)
+                    })
+                ),
+                channels: channels.map(({ channelId, kind, connectionId, target, mode }) => ({
+                    channelId,
+                    kind,
+                    connectionId,
+                    target,
+                    mode: mode as 'app' | 'webhook'
+                })),
+                connectionUsages: usages.map(({ connectionId, path }) => ({ connectionId, path })),
+                revisionIds: [
+                    ...new Set(
+                        [...environments, ...releaseTypes, ...actions, ...channels, ...usages].map(
+                            (row) => row.revisionId
+                        )
+                    )
+                ]
+            }
+        },
+
+        async connectionUsages(connectionId) {
+            return db
+                .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
+                .from(projectConnectionUsage)
+                .where(eq(projectConnectionUsage.connectionId, connectionId))
+        }
+    }
+}

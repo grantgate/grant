@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { diffConfig } from './diff.ts'
+import { minimal, web } from './examples.fixtures.ts'
+import { parseConfig } from './parse.ts'
+import { projectConfig, resultModeOf, summarizeChanges } from './projections.ts'
+import type { ProjectConfig } from './schema.ts'
+
+const GITHUB = '0193f2c4-0000-7000-8000-000000000001'
+const parsed = (doc: object, edit: (d: Record<string, any>) => void = () => {}) => {
+    const copy = JSON.parse(JSON.stringify(doc))
+    edit(copy)
+    return parseConfig(copy).config as ProjectConfig
+}
+
+describe('projectConfig', () => {
+    it('projects what the engine and UI query (03 §22)', () => {
+        const projections = projectConfig(parsed(web, (d) => (d.actions[0].executor.connection = GITHUB)))
+
+        expect(projections.environments).toEqual([
+            { environmentId: 'staging', name: 'Staging', orderIndex: 0, color: 'amber', protected: false },
+            {
+                environmentId: 'production',
+                name: 'Production',
+                orderIndex: 1,
+                color: 'orange',
+                protected: true
+            }
+        ])
+        expect(projections.releaseTypes).toEqual([
+            {
+                releaseTypeId: 'image',
+                name: 'Container image',
+                sourceKinds: ['ci_run'],
+                tagPattern: 'v*.*.*',
+                tagSyntax: 'glob',
+                versionScheme: 'semver'
+            }
+        ])
+        expect(projections.actions[0]).toEqual({
+            actionId: 'deploy',
+            label: 'Deploy',
+            style: 'primary',
+            orderIndex: 0,
+            executorKind: 'github.workflow_dispatch',
+            connectionId: GITHUB,
+            environmentIds: ['staging', 'production'],
+            releaseTypeIds: ['image'],
+            lockScope: 'environment',
+            lockGroup: 'deploy'
+        })
+        expect(projections.actions[2]).toMatchObject({
+            actionId: 'smoke-check',
+            connectionId: null,
+            lockGroup: 'smoke-check'
+        })
+        expect(projections.rules).toEqual([{ ruleId: 'breaking-migration', actionIds: ['deploy'] }])
+        expect(projections.channels[0]).toEqual({
+            channelId: 'releases',
+            kind: 'slack',
+            connectionId: null,
+            target: '${RELEASES_CHANNEL}',
+            mode: 'app'
+        })
+        expect(projections.connectionUsages).toEqual([
+            { connectionId: GITHUB, path: 'actions[deploy].executor.connection' }
+        ])
+    })
+
+    it('gives each action its executor’s default result mode', () => {
+        const config = parsed(web)
+        expect(config.actions.map(resultModeOf)).toEqual(['callback', 'callback', 'manual'])
+        expect(resultModeOf(parsed(minimal).actions[0] as ProjectConfig['actions'][number])).toBe(
+            'provider_status'
+        )
+    })
+})
+
+describe('summarizeChanges', () => {
+    const before = parsed(web)
+    const summary = (edit: (d: Record<string, any>) => void) => {
+        const after = parsed(web, edit)
+        return summarizeChanges(diffConfig(before, after), before, after)
+    }
+
+    it('counts changes', () => {
+        expect(
+            summary((d) => {
+                d.environments[0].name = 'Stage'
+                d.actions.push({
+                    ...d.actions[2],
+                    id: 'extra',
+                    availability: { releaseTypes: ['image'], environments: ['staging'] }
+                })
+                d.rules = []
+            })
+        ).toMatchObject({ added: 1, removed: 1, changed: 1 })
+    })
+
+    it('flags changes that touch a protected environment', () => {
+        expect(summary((d) => (d.environments[0].name = 'Stage')).touchesProtected).toBe(false)
+        expect(summary((d) => (d.environments[1].policies.approvals.required = 0)).touchesProtected).toBe(
+            true
+        )
+        expect(summary((d) => (d.actions[1].label = 'Revert')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.rules[0].reason = 'Careful')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.environments[0].protected = true)).touchesProtected).toBe(true)
+    })
+})

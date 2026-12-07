@@ -4,18 +4,20 @@
 // ahead of time with the SQL files in migrations/sqlite (wrangler in the Workers edition, Phase 6).
 
 import { drizzle } from 'drizzle-orm/d1'
-import { createSqliteStore, type SqliteDb } from './sqlite-store.ts'
-import type { RunStore } from './store.ts'
+import { createSqliteConfigStore } from './sqlite-config-store.ts'
+import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
+import type { Store } from './store.ts'
 
 const changesOf = (result: unknown) =>
     (result as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0
 
-export type { RunStore } from './store.ts'
+export type { ConfigStore } from './config-store.ts'
+export type { RunStore, Store } from './store.ts'
 
-export function openD1(binding: D1Database): RunStore {
+export function openD1(binding: D1Database): Store {
     const db = drizzle(binding)
 
-    return createSqliteStore({
+    const driver: SqliteDriver = {
         db: db as unknown as SqliteDb,
         async atomic(statements) {
             if (statements.length === 0) {
@@ -28,5 +30,7 @@ export function openD1(binding: D1Database): RunStore {
             return (results as readonly unknown[]).map(changesOf)
         },
         async close() {}
-    })
+    }
+
+    return { ...createSqliteStore(driver), ...createSqliteConfigStore(driver) }
 }

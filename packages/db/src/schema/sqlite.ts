@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-// SQLite and D1 schema. Spike subset of .plan/10 §9.1 (run) and §11.1 (job); Phase 1 completes it.
+// SQLite and D1 schema. Spike subset of .plan/10 §7 (project, config), §9.1 (run) and §11.1 (job);
+// Phase 1 completes it.
 // Types follow .plan/10 §3.2: uuid and timestamps as text, json as text checked with json_valid.
 
 import { sql } from 'drizzle-orm'
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import {
+    channelModeCheck,
     envHoldingPredicate,
     jobOpenPredicate,
     jobStatusCheck,
     lockHoldingPredicate,
+    openRevisionPredicate,
+    revisionStatusCheck,
     runSourceCheck,
     runStatusCheck
 } from './shared.ts'
@@ -76,5 +80,145 @@ export const job = sqliteTable(
         uniqueIndex('job_dedupe_open').on(t.dedupeKey).where(jobOpenPredicate),
         // SQLite walks an index backwards for ORDER BY … DESC, so column order needs no DESC here.
         index('job_ready').on(t.priority, t.runAt).where(sql`status = 'pending'`)
+    ]
+)
+
+export const project = sqliteTable(
+    'project',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        slug: text('slug').notNull(),
+        name: text('name').notNull(),
+        icon: text('icon'),
+        color: text('color'),
+        description: text('description'),
+        // No foreign key: it would make project and config_revision depend on each other (.plan/10 §7.1).
+        publishedRevisionId: text('published_revision_id'),
+        revisionSeq: integer('revision_seq').notNull().default(0),
+        archivedAt: text('archived_at'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [uniqueIndex('project_org_slug').on(t.orgId, t.slug)]
+)
+
+export const configRevision = sqliteTable(
+    'config_revision',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        projectId: text('project_id')
+            .notNull()
+            .references(() => project.id, { onDelete: 'cascade' }),
+        number: integer('number'),
+        status: text('status').notNull(),
+        schemaVersion: integer('schema_version').notNull(),
+        document: text('document').notNull(),
+        documentHash: text('document_hash'),
+        baseRevisionId: text('base_revision_id'),
+        draftVersion: integer('draft_version').notNull().default(1),
+        changeSummary: text('change_summary'),
+        requiresApproval: integer('requires_approval', { mode: 'boolean' }).notNull().default(false),
+        opToken: text('op_token'),
+        authorId: text('author_id'),
+        publishedBy: text('published_by'),
+        publishedAt: text('published_at'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [
+        check('config_revision_status_check', revisionStatusCheck),
+        check('config_revision_document_json', sql`json_valid(document)`),
+        check('config_revision_summary_json', sql`change_summary IS NULL OR json_valid(change_summary)`),
+        uniqueIndex('config_revision_number').on(t.projectId, t.number),
+        uniqueIndex('config_revision_one_open').on(t.projectId).where(openRevisionPredicate),
+        index('config_revision_history').on(t.projectId, t.number).where(sql`number IS NOT NULL`)
+    ]
+)
+
+const projectionColumns = {
+    projectId: text('project_id')
+        .notNull()
+        .references(() => project.id, { onDelete: 'cascade' }),
+    orgId: text('org_id').notNull(),
+    revisionId: text('revision_id').notNull()
+}
+
+export const projectEnvironment = sqliteTable(
+    'project_environment',
+    {
+        ...projectionColumns,
+        environmentId: text('environment_id').notNull(),
+        name: text('name').notNull(),
+        orderIndex: integer('order_index').notNull(),
+        color: text('color'),
+        protected: integer('protected', { mode: 'boolean' }).notNull()
+    },
+    (t) => [primaryKey({ columns: [t.projectId, t.environmentId] })]
+)
+
+export const projectReleaseType = sqliteTable(
+    'project_release_type',
+    {
+        ...projectionColumns,
+        releaseTypeId: text('release_type_id').notNull(),
+        name: text('name').notNull(),
+        sourceKinds: text('source_kinds').notNull(),
+        tagPattern: text('tag_pattern').notNull(),
+        tagSyntax: text('tag_syntax').notNull(),
+        versionScheme: text('version_scheme').notNull()
+    },
+    (t) => [primaryKey({ columns: [t.projectId, t.releaseTypeId] })]
+)
+
+export const projectAction = sqliteTable(
+    'project_action',
+    {
+        ...projectionColumns,
+        actionId: text('action_id').notNull(),
+        label: text('label').notNull(),
+        style: text('style').notNull(),
+        orderIndex: integer('order_index').notNull(),
+        executorKind: text('executor_kind').notNull(),
+        connectionId: text('connection_id'),
+        environmentIds: text('environment_ids').notNull(),
+        releaseTypeIds: text('release_type_ids').notNull(),
+        lockScope: text('lock_scope').notNull(),
+        lockGroup: text('lock_group').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.actionId] }),
+        index('project_action_connection').on(t.connectionId)
+    ]
+)
+
+export const projectChannel = sqliteTable(
+    'project_channel',
+    {
+        ...projectionColumns,
+        channelId: text('channel_id').notNull(),
+        kind: text('kind').notNull(),
+        connectionId: text('connection_id'),
+        target: text('target').notNull(),
+        mode: text('mode').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.channelId] }),
+        check('project_channel_mode_check', channelModeCheck),
+        index('project_channel_connection').on(t.connectionId)
+    ]
+)
+
+export const projectConnectionUsage = sqliteTable(
+    'project_connection_usage',
+    {
+        ...projectionColumns,
+        connectionId: text('connection_id').notNull(),
+        path: text('path').notNull()
+    },
+    (t) => [
+        primaryKey({ columns: [t.projectId, t.path] }),
+        index('project_connection_usage_connection').on(t.connectionId)
     ]
 )

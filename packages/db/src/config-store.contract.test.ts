@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: Apache-2.0
+// ConfigStore contract (.plan/10 §7, 03 §19): the same scenarios on SQLite, D1 and Postgres.
+
+import {
+    diffConfig,
+    documentHash,
+    type ProjectConfig,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { Store } from './store.ts'
+
+const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
+const org = ids.next()
+
+/** A small valid project: one environment per entry in `envs`, one action per entry in `actions`. */
+function documentOf({
+    slug = 'shop',
+    name = 'Shop',
+    envs = ['staging', 'production'],
+    actions = ['deploy']
+} = {}) {
+    return {
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug, name, defaultChannel: 'releases' },
+        sources: [{ id: 'repo', connection: GITHUB, kind: 'github', repo: 'acme/shop' }],
+        environments: envs.map((id, index) => ({
+            id,
+            name: id.toUpperCase(),
+            protected: index === envs.length - 1
+        })),
+        releaseTypes: [
+            {
+                id: 'image',
+                name: 'Image',
+                detection: { sources: [{ kind: 'scm_tag', source: 'repo' }] },
+                matching: { tagPattern: { value: 'v*' } }
+            }
+        ],
+        actions: actions.map((id) => ({
+            id,
+            label: id,
+            availability: { releaseTypes: ['image'], environments: envs },
+            executor: {
+                connection: GITHUB,
+                kind: 'github.workflow_dispatch',
+                config: { workflow: 'deploy.yml' }
+            },
+            mapping: { tag: '{{ release.tag }}' }
+        })),
+        channels: [{ id: 'releases', kind: 'webhook', target: 'RELEASES_WEBHOOK_URL' }]
+    }
+}
+
+const parse = (document: unknown) => {
+    const { config, issues } = parseConfig(document)
+    if (!config) {
+        throw new Error(JSON.stringify(issues))
+    }
+    return config
+}
+
+describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
+    let harness: Harness
+    let store: Store
+    let projectId: string
+
+    /** A document for the current project: slugs are unique per organization. */
+    const doc = (options: Parameters<typeof documentOf>[0] = {}) =>
+        documentOf({ slug: `p-${projectId.slice(-6)}`, ...options })
+
+    /** Everything publish needs, computed the way core's publish pipeline will. */
+    async function publishInput(
+        id: string,
+        expectedVersion: number,
+        document: unknown,
+        before?: ProjectConfig
+    ): Promise<PublishRevision> {
+        const config = parse(document)
+        return {
+            id,
+            expectedVersion,
+            document: config,
+            documentHash: await documentHash(config),
+            schemaVersion: SCHEMA_VERSION,
+            changeSummary: summarizeChanges(diffConfig(before ?? {}, config), before, config),
+            projections: projectConfig(config),
+            project: {
+                slug: config.project.slug,
+                name: config.project.name,
+                icon: config.project.icon,
+                color: config.project.color,
+                description: config.project.description
+            },
+            publishedBy: 'alice',
+            now: clock.now()
+        }
+    }
+
+    /** Opens a draft based on the currently published revision, as the API will. */
+    const openDraft = async (document: unknown = doc(), base?: string | null) =>
+        store.openDraft({
+            id: ids.next(),
+            orgId: org,
+            projectId,
+            document,
+            baseRevisionId:
+                base === undefined
+                    ? ((await store.getProject(projectId))?.publishedRevisionId ?? null)
+                    : base,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: 'alice',
+            now: clock.now()
+        })
+
+    const draftOf = (result: OpenDraftResult): RevisionRow => {
+        if (result.created) {
+            return result.draft
+        }
+        if (result.reason === 'open') {
+            return result.existing
+        }
+        throw new Error('expected a draft')
+    }
+
+    /** Opens, saves and publishes a document; returns the revision id. */
+    async function publishDocument(document: unknown) {
+        const opened = await openDraft(document)
+        const draft = draftOf(opened)
+        const before = (await store.getPublished(projectId))?.document as ProjectConfig | undefined
+        const result = await store.publish(await publishInput(draft.id, draft.draftVersion, document, before))
+        expect(result.published).toBe(true)
+        return draft.id
+    }
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+    })
+
+    afterAll(async () => {
+        await store?.close()
+        await harness.dispose()
+    })
+
+    beforeEach(async () => {
+        projectId = ids.next()
+        await store.createProject({
+            id: projectId,
+            orgId: org,
+            slug: `p-${projectId.slice(-6)}`,
+            name: 'P',
+            now: clock.now()
+        })
+    })
+
+    it('opens one draft per project and saves it with compare-and-set', async () => {
+        const opened = await openDraft({ schemaVersion: 1, half: 'written' })
+        expect(opened).toMatchObject({
+            created: true,
+            draft: { status: 'draft', draftVersion: 1, baseRevisionId: null, number: null }
+        })
+        const draft = draftOf(opened)
+
+        // A second editor gets the same draft (D-03.1).
+        expect(await openDraft()).toMatchObject({ created: false, existing: { id: draft.id } })
+
+        const saved = await store.saveDraft({
+            id: draft.id,
+            document: { v: 2 },
+            schemaVersion: 1,
+            expectedVersion: 1,
+            now: clock.now()
+        })
+        expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 } })
+
+        // An editor still on version 1 loses (HTTP 412) and the winner's document stays.
+        expect(
+            await store.saveDraft({
+                id: draft.id,
+                document: { v: 'old' },
+                schemaVersion: 1,
+                expectedVersion: 1,
+                now: clock.now()
+            })
+        ).toBeUndefined()
+        expect((await store.getRevision(draft.id))?.document).toEqual({ v: 2 })
+    })
+
+    it('lets only one of many simultaneous editors open the draft', async () => {
+        const results = await Promise.all(Array.from({ length: 5 }, () => openDraft()))
+        const ids = new Set(results.map((result) => draftOf(result).id))
+        expect(results.filter((result) => result.created)).toHaveLength(1)
+        expect(ids.size).toBe(1)
+    })
+
+    it('publishes a draft: numbers it, moves the pointer, mirrors the project and writes projections', async () => {
+        const document = doc({ name: 'Shop web' })
+        const id = await publishDocument(document)
+        const config = parse(document)
+
+        expect(await store.getProject(projectId)).toMatchObject({
+            publishedRevisionId: id,
+            revisionSeq: 1,
+            name: 'Shop web',
+            slug: config.project.slug
+        })
+
+        const published = await store.getPublished(projectId)
+        expect(published).toMatchObject({
+            id,
+            number: 1,
+            status: 'published',
+            publishedBy: 'alice',
+            baseRevisionId: null
+        })
+        expect(published?.document).toEqual(config)
+        expect(published?.documentHash).toBe(await documentHash(config))
+        expect(published?.publishedAt).toEqual(clock.now())
+        expect(published?.changeSummary).toMatchObject({ touchesProtected: true })
+
+        const { rules: _rules, secretRefs: _secrets, ...expected } = projectConfig(config)
+        const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path)
+        expect(await store.readProjections(projectId)).toEqual({
+            ...expected,
+            connectionUsages: expected.connectionUsages.sort(byPath),
+            revisionIds: [id]
+        })
+        expect(await store.getOpenRevision(projectId)).toBeUndefined()
+    })
+
+    it('replaces the read model and supersedes the old revision on the next publish', async () => {
+        const first = await publishDocument(doc({ actions: ['deploy', 'rollback'] }))
+        const second = await publishDocument(doc({ envs: ['production'], actions: ['deploy'] }))
+
+        expect((await store.getRevision(first))?.status).toBe('superseded')
+        expect((await store.getRevision(second))?.baseRevisionId).toBe(first)
+        expect(
+            (await store.listRevisions(projectId)).map((revision) => [revision.number, revision.status])
+        ).toEqual([
+            [2, 'published'],
+            [1, 'superseded']
+        ])
+
+        const projections = await store.readProjections(projectId)
+        expect(projections.actions.map((action) => [action.actionId, action.environmentIds])).toEqual([
+            ['deploy', ['production']]
+        ])
+        expect(projections.environments.map((env) => env.environmentId)).toEqual(['production'])
+        expect(projections.revisionIds).toEqual([second])
+    })
+
+    it('reverts by publishing an old document again as a new revision', async () => {
+        await publishDocument(doc({ name: 'One' }))
+        await publishDocument(doc({ name: 'Two' }))
+        const [, oldest] = await store.listRevisions(projectId)
+
+        await publishDocument(oldest?.document)
+
+        expect(await store.getPublished(projectId)).toMatchObject({
+            number: 3,
+            document: { project: { name: 'One' } }
+        })
+    })
+
+    it('refuses a stale publish and leaves everything as it was', async () => {
+        const opened = await openDraft(doc())
+        const draft = draftOf(opened)
+        await store.saveDraft({
+            id: draft.id,
+            document: doc(),
+            schemaVersion: 1,
+            expectedVersion: 1,
+            now: clock.now()
+        })
+
+        expect(await store.publish(await publishInput(draft.id, 1, doc()))).toEqual({
+            published: false,
+            reason: 'stale'
+        })
+        expect(await store.publish(await publishInput(ids.next(), 1, doc()))).toEqual({
+            published: false,
+            reason: 'not_found'
+        })
+        expect(await store.getProject(projectId)).toMatchObject({ publishedRevisionId: null, revisionSeq: 0 })
+        expect((await store.readProjections(projectId)).actions).toEqual([])
+
+        expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
+            published: true,
+            number: 1
+        })
+        expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
+            published: false,
+            reason: 'stale'
+        })
+    })
+
+    it('lets exactly one of many simultaneous publishes of a draft win', async () => {
+        const opened = await openDraft(doc())
+        const draft = draftOf(opened)
+        const input = await publishInput(draft.id, 1, doc())
+
+        const results = await Promise.all(Array.from({ length: 5 }, () => store.publish(input)))
+
+        expect(results.filter((result) => result.published)).toEqual([{ published: true, number: 1 }])
+        expect(results.filter((result) => !result.published)).toEqual(
+            Array(4).fill({ published: false, reason: 'stale' })
+        )
+        expect(await store.getProject(projectId)).toMatchObject({
+            revisionSeq: 1,
+            publishedRevisionId: draft.id
+        })
+        expect((await store.readProjections(projectId)).actions).toHaveLength(1)
+    })
+
+    it('holds edits while a revision awaits approval, then publishes or returns it', async () => {
+        const opened = await openDraft(doc())
+        const draft = draftOf(opened)
+        const summary = { added: 1, removed: 0, changed: 0, touchesProtected: true }
+
+        expect(await store.requestApproval(draft.id, 1, summary, clock.now())).toBe(true)
+        expect(
+            await store.saveDraft({
+                id: draft.id,
+                document: {},
+                schemaVersion: 1,
+                expectedVersion: 1,
+                now: clock.now()
+            })
+        ).toBeUndefined()
+        expect(await openDraft()).toMatchObject({
+            created: false,
+            existing: { id: draft.id, status: 'pending_approval', requiresApproval: true }
+        })
+
+        expect(await store.rejectApproval(draft.id, clock.now())).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({ status: 'draft', draftVersion: 2 })
+
+        expect(await store.requestApproval(draft.id, 2, summary, clock.now())).toBe(true)
+        expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
+            published: true,
+            number: 1
+        })
+    })
+
+    it('lets a discarded draft make way for a new one', async () => {
+        const opened = await openDraft()
+        const draft = draftOf(opened)
+
+        expect(await store.discardDraft(draft.id, clock.now())).toBe(true)
+        expect(await store.discardDraft(draft.id, clock.now())).toBe(false)
+        expect(await openDraft()).toMatchObject({ created: true })
+    })
+
+    it('refuses a slug another project in the organization uses', async () => {
+        const other = ids.next()
+        await store.createProject({
+            id: other,
+            orgId: org,
+            slug: `taken-${other.slice(-6)}`,
+            name: 'Other',
+            now: clock.now()
+        })
+        const opened = await openDraft()
+        const draft = draftOf(opened)
+
+        expect(
+            await store.publish(
+                await publishInput(draft.id, 1, documentOf({ slug: `taken-${other.slice(-6)}` }))
+            )
+        ).toEqual({
+            published: false,
+            reason: 'slug_taken'
+        })
+        expect((await store.getRevision(draft.id))?.status).toBe('draft')
+    })
+
+    it('rolls the whole publish back when one projection row fails', async () => {
+        const opened = await openDraft()
+        const draft = draftOf(opened)
+        const input = await publishInput(draft.id, 1, doc())
+        input.projections.channels = [
+            { channelId: 'x', kind: 'slack', connectionId: null, target: 'C1', mode: 'smoke' as 'app' }
+        ]
+
+        await expect(store.publish(input)).rejects.toThrow()
+
+        expect(await store.getRevision(draft.id)).toMatchObject({ status: 'draft', number: null })
+        expect(await store.getProject(projectId)).toMatchObject({ publishedRevisionId: null, revisionSeq: 0 })
+        expect((await store.readProjections(projectId)).environments).toEqual([])
+    })
+
+    it('stores large read models in one statement per table (D1 allows 100 parameters)', async () => {
+        const actions = Array.from({ length: 50 }, (_, index) => `a${index}`)
+        const envs = Array.from({ length: 20 }, (_, index) => `e${index}`)
+        await publishDocument(doc({ envs, actions }))
+
+        const projections = await store.readProjections(projectId)
+        expect(projections.actions).toHaveLength(50)
+        expect(projections.environments).toHaveLength(20)
+        expect(projections.connectionUsages).toHaveLength(51)
+        expect(projections.actions[49]?.environmentIds).toHaveLength(20)
+    })
+
+    it('finds where a connection is used', async () => {
+        await publishDocument(doc({ actions: ['deploy'] }))
+        const usages = await store.connectionUsages(GITHUB)
+        expect(usages.filter((usage) => usage.projectId === projectId).map((usage) => usage.path)).toEqual(
+            expect.arrayContaining(['sources[repo].connection', 'actions[deploy].executor.connection'])
+        )
+    })
+
+    it('refuses a draft built from a revision that is no longer published', async () => {
+        const first = await publishDocument(doc({ name: 'One' }))
+        const staleCopy = (await store.getPublished(projectId))?.document
+
+        await publishDocument(doc({ name: 'Two' }))
+        const second = (await store.getProject(projectId))?.publishedRevisionId
+
+        expect(await openDraft(staleCopy, first)).toEqual({
+            created: false,
+            reason: 'rebase',
+            publishedRevisionId: second
+        })
+        expect(await store.getOpenRevision(projectId)).toBeUndefined()
+        expect(await openDraft(doc({ name: 'Three' }), second)).toMatchObject({
+            created: true,
+            draft: { baseRevisionId: second }
+        })
+    })
+
+    it('answers slug_taken when two projects publish the same slug at once', async () => {
+        const other = ids.next()
+        await store.createProject({
+            id: other,
+            orgId: org,
+            slug: `o-${other.slice(-6)}`,
+            name: 'Other',
+            now: clock.now()
+        })
+        const slug = `same-${projectId.slice(-6)}`
+        const mine = draftOf(await openDraft())
+        const theirs = draftOf(
+            await store.openDraft({
+                id: ids.next(),
+                orgId: org,
+                projectId: other,
+                document: {},
+                baseRevisionId: null,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'bob',
+                now: clock.now()
+            })
+        )
+
+        const results = await Promise.all([
+            store.publish(await publishInput(mine.id, 1, documentOf({ slug }))),
+            store.publish(await publishInput(theirs.id, 1, documentOf({ slug })))
+        ])
+
+        expect(results.filter((result) => result.published)).toHaveLength(1)
+        expect(results.filter((result) => !result.published)).toEqual([
+            { published: false, reason: 'slug_taken' }
+        ])
+    })
+
+    it('treats ids that are not UUIDs as not found on every dialect', async () => {
+        expect(await store.getRevision('abc')).toBeUndefined()
+        expect(await store.getProject('abc')).toBeUndefined()
+        expect(await store.getOpenRevision('abc')).toBeUndefined()
+        expect(await store.getPublished('abc')).toBeUndefined()
+        expect(await store.listRevisions('abc')).toEqual([])
+        expect(await store.connectionUsages('abc')).toEqual([])
+        expect((await store.readProjections('abc')).actions).toEqual([])
+        expect(
+            await store.saveDraft({
+                id: 'abc',
+                document: {},
+                schemaVersion: 1,
+                expectedVersion: 1,
+                now: clock.now()
+            })
+        ).toBeUndefined()
+        expect(await store.discardDraft('abc', clock.now())).toBe(false)
+        expect(await store.rejectApproval('abc', clock.now())).toBe(false)
+        expect(await store.publish(await publishInput('abc', 1, doc()))).toEqual({
+            published: false,
+            reason: 'not_found'
+        })
+        await expect(
+            store.openDraft({
+                id: ids.next(),
+                orgId: org,
+                projectId: 'abc',
+                document: {},
+                baseRevisionId: null,
+                schemaVersion: 1,
+                authorId: 'a',
+                now: clock.now()
+            })
+        ).rejects.toThrow(/does not exist/)
+    })
+})

@@ -4,8 +4,8 @@
 export const ORG_ROLES = ['owner', 'admin', 'member'] as const
 export type OrgRole = (typeof ORG_ROLES)[number]
 
-export const PROJECT_ROLES = ['project_admin', 'builder', 'deployer', 'approver', 'viewer'] as const
-export type ProjectRole = (typeof PROJECT_ROLES)[number]
+// Project roles are part of the config document, so @grantgate/config-model owns them.
+export { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 
 export const PERMISSIONS = [
     'org.manage',

@@ -22,3 +22,19 @@ export const lockHoldingList = list(LOCK_HOLDING_STATUSES)
 
 /** Partial index predicate behind job dedupe (.plan/10 §11.1). */
 export const jobOpenPredicate = sql`dedupe_key IS NOT NULL AND status IN ('pending', 'running')`
+
+export const REVISION_STATUSES = [
+    'draft',
+    'pending_approval',
+    'published',
+    'superseded',
+    'discarded'
+] as const
+export type RevisionStatus = (typeof REVISION_STATUSES)[number]
+
+export const revisionStatusCheck = sql`status IN (${list(REVISION_STATUSES)})`
+
+/** One draft or pending revision per project (D-03.1). */
+export const openRevisionPredicate = sql`status IN ('draft', 'pending_approval')`
+
+export const channelModeCheck = sql`mode IN ('app', 'webhook')`
