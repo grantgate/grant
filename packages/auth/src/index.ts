@@ -26,3 +26,14 @@ export const PERMISSIONS = [
     'token.manage'
 ] as const
 export type Permission = (typeof PERMISSIONS)[number]
+export {
+    type Auth,
+    type AuthConfig,
+    type AuthDatabase,
+    type AuthSession,
+    CLIENT_IP_HEADER,
+    createAuth,
+    type OidcProvider,
+    SESSION,
+    sessionCookieName
+} from './better-auth.ts'
