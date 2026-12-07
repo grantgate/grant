@@ -55,6 +55,8 @@ jobs:
                     --health-retries 10
         env:
             GRANT_TEST_PG_URL: postgres://grant:grant@localhost:5432/postgres
+            # Fail rather than skip if the Postgres suites cannot see the database.
+            GRANT_REQUIRE_PG: "1"
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
