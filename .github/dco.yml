@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+# DCO App: contributors outside the grantgate organisation must sign off every commit.
+# Organisation members are exempt; their commits are single-line Conventional Commits.
+require:
+    members: false

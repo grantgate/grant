@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [type/bug, status/needs-triage]
+body:
+    - type: input
+      id: version
+      attributes:
+          label: Grant version
+          placeholder: 0.1.0-alpha.3
+      validations:
+          required: true
+    - type: dropdown
+      id: edition
+      attributes:
+          label: Edition
+          options: [Docker + SQLite, Docker + Postgres, Helm, Cloudflare Workers]
+      validations:
+          required: true
+    - type: input
+      id: browser
+      attributes:
+          label: Browser
+    - type: textarea
+      id: steps
+      attributes:
+          label: Steps to reproduce
+      validations:
+          required: true
+    - type: textarea
+      id: expected
+      attributes:
+          label: Expected
+      validations:
+          required: true
+    - type: textarea
+      id: actual
+      attributes:
+          label: Actual
+      validations:
+          required: true
+    - type: textarea
+      id: logs
+      attributes:
+          label: Logs
+          description: Remove secrets and tokens before pasting.
+          render: text

@@ -1,0 +1,27 @@
+name: Connector request
+description: Ask for Grant to work with another system.
+labels: [type/feature, area/connectors, status/needs-triage]
+body:
+    - type: input
+      id: system
+      attributes:
+          label: Target system
+      validations:
+          required: true
+    - type: checkboxes
+      id: capability
+      attributes:
+          label: Capability
+          options:
+              - label: SCM (read repos, compare, tags)
+              - label: Executor (run something when a button is pressed)
+              - label: Notifier (post cards to chat or email)
+    - type: input
+      id: docs
+      attributes:
+          label: Link to the API docs
+    - type: dropdown
+      id: maintain
+      attributes:
+          label: Would you help maintain it?
+          options: ["Yes", "Maybe", "No"]
