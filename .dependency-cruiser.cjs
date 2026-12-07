@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Package boundaries from .plan/09 §5.2.
+//
+// This cruises the compiled JavaScript in dist, not src: dependency-cruiser cannot read TypeScript 7.0
+// sources (it needs the compiler API that 7.0 dropped and 7.1 restores). tsc keeps every import
+// specifier as written, so dist has exactly the same edges. Run `pnpm build` first. When TypeScript
+// 7.1 lands, point it back at src.
+
+/** Matches a workspace package by import specifier or by its resolved path. */
+const pkg = (names) => `^@grantgate/(${names})(/|$)|^packages/(${names})/`
+
+/** @type {import('dependency-cruiser').IConfiguration} */
+module.exports = {
+    forbidden: [
+        {
+            name: 'pure-packages-no-node',
+            comment: 'config-model, expression and card-model must also run in the browser and on Workers.',
+            severity: 'error',
+            from: { path: '^packages/(config-model|expression|card-model)/(src|dist)/' },
+            to: { dependencyTypes: ['core'] }
+        },
+        {
+            name: 'pure-packages-no-adapters',
+            severity: 'error',
+            from: { path: '^packages/(config-model|expression|card-model)/(src|dist)/' },
+            to: { path: pkg('core|db|auth|ui|sdk|cli|connector-[^/]+') }
+        },
+        {
+            name: 'core-only-through-ports',
+            comment: 'core reaches the database, auth and connectors only through port interfaces.',
+            severity: 'error',
+            from: { path: '^packages/core/(src|dist)/' },
+            to: { path: `${pkg('db|auth|ui|sdk|cli|connector-[^/]+')}|^node:` }
+        },
+        {
+            name: 'core-no-node',
+            severity: 'error',
+            from: { path: '^packages/core/(src|dist)/' },
+            to: { dependencyTypes: ['core'] }
+        },
+        {
+            name: 'connectors-only-sdk',
+            comment: 'A connector uses connector-sdk and card-model, never core, db or auth.',
+            severity: 'error',
+            from: { path: '^packages/connector-(?!sdk/)[^/]+/(src|dist)/' },
+            to: { path: pkg('core|db|auth|ui') }
+        },
+        {
+            name: 'ui-no-server-side',
+            severity: 'error',
+            from: { path: '^packages/ui/(src|dist)/' },
+            to: { path: pkg('core|db|auth|connector-[^/]+') }
+        },
+        {
+            name: 'no-circular',
+            severity: 'error',
+            from: {},
+            to: { circular: true }
+        }
+    ],
+    options: {
+        doNotFollow: { path: 'node_modules' },
+        exclude: { path: '(^|/)(coverage|\\.astro)/|\\.d\\.ts$|\\.map$' },
+        combinedDependencies: true,
+        preserveSymlinks: false
+    }
+}
