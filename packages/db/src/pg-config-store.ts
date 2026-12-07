@@ -3,16 +3,18 @@
 // and the published pointer move together; the draft update's RETURNING decides whether this call won.
 
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
-import type {
-    ConfigStore,
-    NewProject,
-    OpenDraft,
-    ProjectRow,
-    PublishResult,
-    PublishRevision,
-    RevisionRow,
-    SaveDraft,
-    StoredProjections
+import {
+    type ConfigStore,
+    isSlugClash,
+    isUuid,
+    type NewProject,
+    type OpenDraft,
+    type ProjectRow,
+    type PublishResult,
+    type PublishRevision,
+    type RevisionRow,
+    type SaveDraft,
+    type StoredProjections
 } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -48,11 +50,19 @@ const OPEN = ['draft', 'pending_approval']
 
 export function createPgConfigStore(db: PgDb): ConfigStore {
     const getRevision = async (id: string) => {
+        if (!isUuid(id)) {
+            return undefined
+        }
+
         const [row] = await db.select().from(configRevision).where(eq(configRevision.id, id)).limit(1)
         return row ? toRevision(row) : undefined
     }
 
     const getProject = async (id: string): Promise<ProjectRow | undefined> => {
+        if (!isUuid(id)) {
+            return undefined
+        }
+
         const [row] = await db
             .select({
                 id: project.id,
@@ -69,6 +79,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
     }
 
     const getOpenRevision = async (projectId: string) => {
+        if (!isUuid(projectId)) {
+            return undefined
+        }
+
         const [row] = await db
             .select()
             .from(configRevision)
@@ -85,13 +99,19 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         getProject,
 
         async openDraft(input: OpenDraft) {
+            if (!isUuid(input.projectId)) {
+                throw new Error(`Project ${input.projectId} does not exist`)
+            }
+
             const inserted = await db.execute<{ id: string }>(sql`
                 INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
                                              draft_version, author_id, created_at, updated_at)
                 SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid, 'draft', ${input.schemaVersion},
                        ${JSON.stringify(input.document)}::jsonb, published_revision_id, 1, ${input.authorId},
                        ${input.now}::timestamptz, ${input.now}::timestamptz
-                FROM project WHERE id = ${input.projectId}::uuid
+                FROM project
+                WHERE id = ${input.projectId}::uuid
+                  AND published_revision_id IS NOT DISTINCT FROM ${input.baseRevisionId}::uuid
                 ON CONFLICT DO NOTHING
                 RETURNING id`)
 
@@ -101,14 +121,24 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
 
             const existing = await getOpenRevision(input.projectId)
 
-            if (!existing) {
+            if (existing) {
+                return { created: false, reason: 'open', existing }
+            }
+
+            const current = await getProject(input.projectId)
+
+            if (!current) {
                 throw new Error(`Project ${input.projectId} does not exist`)
             }
 
-            return { created: false, existing }
+            return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
         async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
+            if (!isUuid(id)) {
+                return undefined
+            }
+
             const [row] = await db
                 .update(configRevision)
                 .set({
@@ -129,6 +159,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async discardDraft(id, now) {
+            if (!isUuid(id)) {
+                return false
+            }
+
             const rows = await db
                 .update(configRevision)
                 .set({ status: 'discarded', updatedAt: now })
@@ -138,6 +172,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async requestApproval(id, expectedVersion, summary, now) {
+            if (!isUuid(id)) {
+                return false
+            }
+
             const rows = await db
                 .update(configRevision)
                 .set({
@@ -158,6 +196,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async rejectApproval(id, now) {
+            if (!isUuid(id)) {
+                return false
+            }
+
             const rows = await db
                 .update(configRevision)
                 .set({
@@ -179,114 +221,138 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
 
             const projectId = revision.projectId
 
-            return db.transaction(async (tx) => {
-                const [current] = await tx
-                    .execute<{ org_id: string; published_revision_id: string | null; revision_seq: number }>(
-                        sql`SELECT org_id, published_revision_id, revision_seq FROM project WHERE id = ${projectId}::uuid FOR UPDATE`
-                    )
-                    .then((result) => result.rows)
-
-                if (!current) {
-                    return { published: false, reason: 'not_found' } as const
-                }
-
-                const [clash] = await tx
-                    .select({ id: project.id })
-                    .from(project)
-                    .where(
-                        and(
-                            eq(project.orgId, current.org_id),
-                            eq(project.slug, input.project.slug),
-                            sql`${project.id} <> ${projectId}::uuid`
+            try {
+                return await db.transaction(async (tx): Promise<PublishResult> => {
+                    const [current] = await tx
+                        .execute<{
+                            org_id: string
+                            published_revision_id: string | null
+                            revision_seq: number
+                        }>(
+                            sql`SELECT org_id, published_revision_id, revision_seq FROM project WHERE id = ${projectId}::uuid FOR UPDATE`
                         )
-                    )
-                    .limit(1)
+                        .then((result) => result.rows)
 
-                if (clash) {
-                    return { published: false, reason: 'slug_taken' } as const
-                }
-
-                const number = current.revision_seq + 1
-                const won = await tx
-                    .update(configRevision)
-                    .set({
-                        status: 'published',
-                        number,
-                        document: input.document,
-                        documentHash: input.documentHash,
-                        schemaVersion: input.schemaVersion,
-                        changeSummary: input.changeSummary,
-                        publishedBy: input.publishedBy,
-                        publishedAt: input.now,
-                        updatedAt: input.now
-                    })
-                    .where(
-                        and(
-                            eq(configRevision.id, input.id),
-                            inArray(configRevision.status, OPEN),
-                            eq(configRevision.draftVersion, input.expectedVersion),
-                            sql`${configRevision.baseRevisionId} IS NOT DISTINCT FROM ${current.published_revision_id}::uuid`
-                        )
-                    )
-                    .returning({ id: configRevision.id })
-
-                if (won.length === 0) {
-                    const stale =
-                        !OPEN.includes(revision.status) || revision.draftVersion !== input.expectedVersion
-                    return {
-                        published: false,
-                        reason:
-                            stale || revision.baseRevisionId === current.published_revision_id
-                                ? 'stale'
-                                : 'rebase'
-                    } as const
-                }
-
-                await tx
-                    .update(configRevision)
-                    .set({ status: 'superseded', updatedAt: input.now })
-                    .where(
-                        and(
-                            eq(configRevision.projectId, projectId),
-                            eq(configRevision.status, 'published'),
-                            sql`${configRevision.id} <> ${input.id}::uuid`
-                        )
-                    )
-                await tx
-                    .update(project)
-                    .set({
-                        revisionSeq: number,
-                        publishedRevisionId: input.id,
-                        ...input.project,
-                        updatedAt: input.now
-                    })
-                    .where(eq(project.id, projectId))
-
-                const base = { projectId, orgId: current.org_id, revisionId: input.id }
-                const tables = [
-                    [projectEnvironment, input.projections.environments],
-                    [projectReleaseType, input.projections.releaseTypes],
-                    [projectAction, input.projections.actions],
-                    [projectChannel, input.projections.channels],
-                    [projectConnectionUsage, input.projections.connectionUsages]
-                ] as const
-
-                for (const [table, rows] of tables) {
-                    await tx.delete(table).where(eq(table.projectId, projectId))
-
-                    if (rows.length > 0) {
-                        await tx.insert(table).values(rows.map((row) => ({ ...base, ...row })) as never)
+                    if (!current) {
+                        return { published: false, reason: 'not_found' } as const
                     }
-                }
 
-                return { published: true, number } as const
-            })
+                    const [clash] = await tx
+                        .select({ id: project.id })
+                        .from(project)
+                        .where(
+                            and(
+                                eq(project.orgId, current.org_id),
+                                eq(project.slug, input.project.slug),
+                                sql`${project.id} <> ${projectId}::uuid`
+                            )
+                        )
+                        .limit(1)
+
+                    if (clash) {
+                        return { published: false, reason: 'slug_taken' } as const
+                    }
+
+                    const number = current.revision_seq + 1
+                    const won = await tx
+                        .update(configRevision)
+                        .set({
+                            status: 'published',
+                            number,
+                            document: input.document,
+                            documentHash: input.documentHash,
+                            schemaVersion: input.schemaVersion,
+                            changeSummary: input.changeSummary,
+                            publishedBy: input.publishedBy,
+                            publishedAt: input.now,
+                            updatedAt: input.now
+                        })
+                        .where(
+                            and(
+                                eq(configRevision.id, input.id),
+                                inArray(configRevision.status, OPEN),
+                                eq(configRevision.draftVersion, input.expectedVersion),
+                                sql`${configRevision.baseRevisionId} IS NOT DISTINCT FROM ${current.published_revision_id}::uuid`
+                            )
+                        )
+                        .returning({ id: configRevision.id })
+
+                    if (won.length === 0) {
+                        // Read again now that the project row is locked: a publish that won meanwhile is visible.
+                        const [fresh] = await tx
+                            .select({
+                                status: configRevision.status,
+                                draftVersion: configRevision.draftVersion,
+                                base: configRevision.baseRevisionId
+                            })
+                            .from(configRevision)
+                            .where(eq(configRevision.id, input.id))
+                        const stale =
+                            !fresh ||
+                            !OPEN.includes(fresh.status) ||
+                            fresh.draftVersion !== input.expectedVersion
+                        return {
+                            published: false,
+                            reason: stale || fresh.base === current.published_revision_id ? 'stale' : 'rebase'
+                        } as const
+                    }
+
+                    await tx
+                        .update(configRevision)
+                        .set({ status: 'superseded', updatedAt: input.now })
+                        .where(
+                            and(
+                                eq(configRevision.projectId, projectId),
+                                eq(configRevision.status, 'published'),
+                                sql`${configRevision.id} <> ${input.id}::uuid`
+                            )
+                        )
+                    await tx
+                        .update(project)
+                        .set({
+                            revisionSeq: number,
+                            publishedRevisionId: input.id,
+                            ...input.project,
+                            updatedAt: input.now
+                        })
+                        .where(eq(project.id, projectId))
+
+                    const base = { projectId, orgId: current.org_id, revisionId: input.id }
+                    const tables = [
+                        [projectEnvironment, input.projections.environments],
+                        [projectReleaseType, input.projections.releaseTypes],
+                        [projectAction, input.projections.actions],
+                        [projectChannel, input.projections.channels],
+                        [projectConnectionUsage, input.projections.connectionUsages]
+                    ] as const
+
+                    for (const [table, rows] of tables) {
+                        await tx.delete(table).where(eq(table.projectId, projectId))
+
+                        if (rows.length > 0) {
+                            await tx.insert(table).values(rows.map((row) => ({ ...base, ...row })) as never)
+                        }
+                    }
+
+                    return { published: true, number } as const
+                })
+            } catch (error) {
+                // Another project took the slug after the check inside the transaction.
+                if (isSlugClash(error)) {
+                    return { published: false, reason: 'slug_taken' }
+                }
+                throw error
+            }
         },
 
         getRevision,
         getOpenRevision,
 
         async getPublished(projectId) {
+            if (!isUuid(projectId)) {
+                return undefined
+            }
+
             const [row] = await db
                 .select()
                 .from(configRevision)
@@ -297,6 +363,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async listRevisions(projectId) {
+            if (!isUuid(projectId)) {
+                return []
+            }
+
             const rows = await db
                 .select()
                 .from(configRevision)
@@ -306,6 +376,17 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async readProjections(projectId): Promise<StoredProjections> {
+            if (!isUuid(projectId)) {
+                return {
+                    environments: [],
+                    releaseTypes: [],
+                    actions: [],
+                    channels: [],
+                    connectionUsages: [],
+                    revisionIds: []
+                }
+            }
+
             const [environments, releaseTypes, actions, channels, usages] = await Promise.all([
                 db
                     .select()
@@ -364,6 +445,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async connectionUsages(connectionId) {
+            if (!isUuid(connectionId)) {
+                return []
+            }
+
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)

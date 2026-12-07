@@ -11,7 +11,7 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import type { PublishRevision } from './config-store.ts'
+import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
 
@@ -102,21 +102,36 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         }
     }
 
-    const openDraft = (document: unknown = doc()) =>
+    /** Opens a draft based on the currently published revision, as the API will. */
+    const openDraft = async (document: unknown = doc(), base?: string | null) =>
         store.openDraft({
             id: ids.next(),
             orgId: org,
             projectId,
             document,
+            baseRevisionId:
+                base === undefined
+                    ? ((await store.getProject(projectId))?.publishedRevisionId ?? null)
+                    : base,
             schemaVersion: SCHEMA_VERSION,
             authorId: 'alice',
             now: clock.now()
         })
 
+    const draftOf = (result: OpenDraftResult): RevisionRow => {
+        if (result.created) {
+            return result.draft
+        }
+        if (result.reason === 'open') {
+            return result.existing
+        }
+        throw new Error('expected a draft')
+    }
+
     /** Opens, saves and publishes a document; returns the revision id. */
     async function publishDocument(document: unknown) {
         const opened = await openDraft(document)
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
         const before = (await store.getPublished(projectId))?.document as ProjectConfig | undefined
         const result = await store.publish(await publishInput(draft.id, draft.draftVersion, document, before))
         expect(result.published).toBe(true)
@@ -150,7 +165,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             created: true,
             draft: { status: 'draft', draftVersion: 1, baseRevisionId: null, number: null }
         })
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
 
         // A second editor gets the same draft (D-03.1).
         expect(await openDraft()).toMatchObject({ created: false, existing: { id: draft.id } })
@@ -179,7 +194,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('lets only one of many simultaneous editors open the draft', async () => {
         const results = await Promise.all(Array.from({ length: 5 }, () => openDraft()))
-        const ids = new Set(results.map((result) => (result.created ? result.draft.id : result.existing.id)))
+        const ids = new Set(results.map((result) => draftOf(result).id))
         expect(results.filter((result) => result.created)).toHaveLength(1)
         expect(ids.size).toBe(1)
     })
@@ -255,7 +270,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('refuses a stale publish and leaves everything as it was', async () => {
         const opened = await openDraft(doc())
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
         await store.saveDraft({
             id: draft.id,
             document: doc(),
@@ -287,12 +302,15 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('lets exactly one of many simultaneous publishes of a draft win', async () => {
         const opened = await openDraft(doc())
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
         const input = await publishInput(draft.id, 1, doc())
 
         const results = await Promise.all(Array.from({ length: 5 }, () => store.publish(input)))
 
         expect(results.filter((result) => result.published)).toEqual([{ published: true, number: 1 }])
+        expect(results.filter((result) => !result.published)).toEqual(
+            Array(4).fill({ published: false, reason: 'stale' })
+        )
         expect(await store.getProject(projectId)).toMatchObject({
             revisionSeq: 1,
             publishedRevisionId: draft.id
@@ -302,7 +320,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('holds edits while a revision awaits approval, then publishes or returns it', async () => {
         const opened = await openDraft(doc())
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
         const summary = { added: 1, removed: 0, changed: 0, touchesProtected: true }
 
         expect(await store.requestApproval(draft.id, 1, summary, clock.now())).toBe(true)
@@ -332,7 +350,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('lets a discarded draft make way for a new one', async () => {
         const opened = await openDraft()
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
 
         expect(await store.discardDraft(draft.id, clock.now())).toBe(true)
         expect(await store.discardDraft(draft.id, clock.now())).toBe(false)
@@ -349,7 +367,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             now: clock.now()
         })
         const opened = await openDraft()
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
 
         expect(
             await store.publish(
@@ -364,7 +382,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('rolls the whole publish back when one projection row fails', async () => {
         const opened = await openDraft()
-        const draft = opened.created ? opened.draft : opened.existing
+        const draft = draftOf(opened)
         const input = await publishInput(draft.id, 1, doc())
         input.projections.channels = [
             { channelId: 'x', kind: 'slack', connectionId: null, target: 'C1', mode: 'smoke' as 'app' }
@@ -395,5 +413,96 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(usages.filter((usage) => usage.projectId === projectId).map((usage) => usage.path)).toEqual(
             expect.arrayContaining(['sources[repo].connection', 'actions[deploy].executor.connection'])
         )
+    })
+
+    it('refuses a draft built from a revision that is no longer published', async () => {
+        const first = await publishDocument(doc({ name: 'One' }))
+        const staleCopy = (await store.getPublished(projectId))?.document
+
+        await publishDocument(doc({ name: 'Two' }))
+        const second = (await store.getProject(projectId))?.publishedRevisionId
+
+        expect(await openDraft(staleCopy, first)).toEqual({
+            created: false,
+            reason: 'rebase',
+            publishedRevisionId: second
+        })
+        expect(await store.getOpenRevision(projectId)).toBeUndefined()
+        expect(await openDraft(doc({ name: 'Three' }), second)).toMatchObject({
+            created: true,
+            draft: { baseRevisionId: second }
+        })
+    })
+
+    it('answers slug_taken when two projects publish the same slug at once', async () => {
+        const other = ids.next()
+        await store.createProject({
+            id: other,
+            orgId: org,
+            slug: `o-${other.slice(-6)}`,
+            name: 'Other',
+            now: clock.now()
+        })
+        const slug = `same-${projectId.slice(-6)}`
+        const mine = draftOf(await openDraft())
+        const theirs = draftOf(
+            await store.openDraft({
+                id: ids.next(),
+                orgId: org,
+                projectId: other,
+                document: {},
+                baseRevisionId: null,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'bob',
+                now: clock.now()
+            })
+        )
+
+        const results = await Promise.all([
+            store.publish(await publishInput(mine.id, 1, documentOf({ slug }))),
+            store.publish(await publishInput(theirs.id, 1, documentOf({ slug })))
+        ])
+
+        expect(results.filter((result) => result.published)).toHaveLength(1)
+        expect(results.filter((result) => !result.published)).toEqual([
+            { published: false, reason: 'slug_taken' }
+        ])
+    })
+
+    it('treats ids that are not UUIDs as not found on every dialect', async () => {
+        expect(await store.getRevision('abc')).toBeUndefined()
+        expect(await store.getProject('abc')).toBeUndefined()
+        expect(await store.getOpenRevision('abc')).toBeUndefined()
+        expect(await store.getPublished('abc')).toBeUndefined()
+        expect(await store.listRevisions('abc')).toEqual([])
+        expect(await store.connectionUsages('abc')).toEqual([])
+        expect((await store.readProjections('abc')).actions).toEqual([])
+        expect(
+            await store.saveDraft({
+                id: 'abc',
+                document: {},
+                schemaVersion: 1,
+                expectedVersion: 1,
+                now: clock.now()
+            })
+        ).toBeUndefined()
+        expect(await store.discardDraft('abc', clock.now())).toBe(false)
+        expect(await store.rejectApproval('abc', clock.now())).toBe(false)
+        expect(await store.publish(await publishInput('abc', 1, doc()))).toEqual({
+            published: false,
+            reason: 'not_found'
+        })
+        await expect(
+            store.openDraft({
+                id: ids.next(),
+                orgId: org,
+                projectId: 'abc',
+                document: {},
+                baseRevisionId: null,
+                schemaVersion: 1,
+                authorId: 'a',
+                now: clock.now()
+            })
+        ).rejects.toThrow(/does not exist/)
     })
 })

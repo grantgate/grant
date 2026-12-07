@@ -306,6 +306,13 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
             attempts: 2
         })
     })
+
+    it('treats run ids that are not UUIDs as not found', async () => {
+        expect(await store.getRun('abc')).toBeUndefined()
+        expect(await store.transition({ id: 'abc', from: ['queued'], to: 'running', now: clock.now() })).toBe(
+            false
+        )
+    })
 })
 
 describe('openSqlite', () => {

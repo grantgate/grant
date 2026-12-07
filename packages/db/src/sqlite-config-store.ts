@@ -5,16 +5,17 @@
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
-import type {
-    ConfigStore,
-    NewProject,
-    OpenDraft,
-    ProjectRow,
-    PublishResult,
-    PublishRevision,
-    RevisionRow,
-    SaveDraft,
-    StoredProjections
+import {
+    type ConfigStore,
+    isSlugClash,
+    type NewProject,
+    type OpenDraft,
+    type ProjectRow,
+    type PublishResult,
+    type PublishRevision,
+    type RevisionRow,
+    type SaveDraft,
+    type StoredProjections
 } from './config-store.ts'
 import {
     configRevision,
@@ -187,7 +188,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                                                      draft_version, author_id, created_at, updated_at)
                         SELECT ${input.id}, ${input.orgId}, ${input.projectId}, 'draft', ${input.schemaVersion}, ${json(input.document)},
                                published_revision_id, 1, ${input.authorId}, ${at}, ${at}
-                        FROM project WHERE id = ${input.projectId}
+                        FROM project WHERE id = ${input.projectId} AND published_revision_id IS ${input.baseRevisionId}
                         ON CONFLICT DO NOTHING`)
             ])
 
@@ -197,11 +198,17 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
             const existing = await getOpenRevision(input.projectId)
 
-            if (!existing) {
+            if (existing) {
+                return { created: false, reason: 'open', existing }
+            }
+
+            const current = await getProject(input.projectId)
+
+            if (!current) {
                 throw new Error(`Project ${input.projectId} does not exist`)
             }
 
-            return { created: false, existing }
+            return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
         async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
@@ -353,7 +360,17 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 )
             }
 
-            const [changes] = await driver.atomic(statements)
+            let changes: number | undefined
+
+            try {
+                ;[changes] = await driver.atomic(statements)
+            } catch (error) {
+                // Another project took the slug after the check above.
+                if (isSlugClash(error)) {
+                    return { published: false, reason: 'slug_taken' }
+                }
+                throw error
+            }
 
             if (changes !== 1) {
                 return explain(input)

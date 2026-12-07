@@ -45,6 +45,12 @@ export interface OpenDraft {
     projectId: string
     /** Usually a copy of the published document; a revert passes an older revision's document. */
     document: unknown
+    /**
+     * The published revision the caller read before building `document` (null before the first publish).
+     * The draft is only opened while that revision is still the published one, so a publish in between
+     * cannot be undone silently by a draft built from the older document.
+     */
+    baseRevisionId: string | null
     schemaVersion: number
     authorId: string
     now: Date
@@ -52,7 +58,39 @@ export interface OpenDraft {
 
 export type OpenDraftResult =
     | { created: true; draft: RevisionRow }
-    | { created: false; existing: RevisionRow }
+    /** Someone already has the project's draft open (D-03.1). */
+    | { created: false; reason: 'open'; existing: RevisionRow }
+    /** Another revision was published since the caller read `baseRevisionId`: read it again and retry. */
+    | { created: false; reason: 'rebase'; publishedRevisionId: string | null }
+
+/** The unique project slug per organization, by the name each dialect reports it with. */
+export function isSlugClash(error: unknown): boolean {
+    let current = error
+
+    for (let depth = 0; current && depth < 5; depth++) {
+        const {
+            message = '',
+            constraint,
+            cause
+        } = current as { message?: string; constraint?: string; cause?: unknown }
+
+        if (
+            constraint === 'project_org_slug' ||
+            /project_org_slug|project\.org_id, project\.slug/.test(message)
+        ) {
+            return true
+        }
+
+        current = cause
+    }
+
+    return false
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Ids are UUIDs everywhere; anything else is simply not found, on every dialect. */
+export const isUuid = (value: string) => UUID.test(value)
 
 export interface SaveDraft {
     id: string
