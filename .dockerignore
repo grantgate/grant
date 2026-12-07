@@ -1,0 +1,9 @@
+.git
+.plan
+**/node_modules
+**/dist
+**/.turbo
+**/.astro
+**/coverage
+.env*
+!.env.example

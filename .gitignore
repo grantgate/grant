@@ -1,0 +1,24 @@
+# Internal plan (kept out of the public repository)
+.plan
+
+# Dependencies and build output
+node_modules
+dist
+.turbo
+coverage
+storybook-static
+.astro
+
+# Local state and secrets
+.env*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+data/
+
+# Editors and OS
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,35 @@
+{
+    "name": "grant",
+    "private": true,
+    "description": "Design your own release buttons. Approve from chat. Self-hosted and free.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "packageManager": "pnpm@12.26.0",
+    "engines": {
+        "node": ">=24"
+    },
+    "scripts": {
+        "build": "turbo run build",
+        "dev": "turbo run dev --filter=@grantgate/server --filter=@grantgate/web",
+        "typecheck": "turbo run typecheck",
+        "test": "turbo run test",
+        "lint": "biome check .",
+        "format": "biome check --write .",
+        "depcruise": "depcruise packages/*/dist apps/server/dist --config .dependency-cruiser.cjs",
+        "spdx": "node scripts/check-spdx.mjs",
+        "check": "pnpm lint && pnpm spdx && pnpm terms && pnpm typecheck && pnpm build && pnpm depcruise && pnpm test",
+        "changeset": "changeset",
+        "terms": "node scripts/check-terms.mjs"
+    },
+    "devDependencies": {
+        "@biomejs/biome": "2.6.9",
+        "@changesets/cli": "3.1.0",
+        "@types/node": "26.6.11",
+        "@vitest/coverage-v8": "5.1.2",
+        "dependency-cruiser": "18.9.0",
+        "happy-dom": "21.0.4",
+        "turbo": "2.11.13",
+        "typescript": "7.0.2",
+        "vitest": "5.1.2"
+    }
+}

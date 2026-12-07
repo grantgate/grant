@@ -1,0 +1,15 @@
+packages:
+    - apps/*
+    - packages/*
+    - actions/*
+
+# D-09.17: exact versions only, and nothing younger than 7 days (10080 minutes) unless a
+# maintainer approves a security patch by adding it to minimumReleaseAgeExclude.
+saveExact: true
+minimumReleaseAge: 10080
+
+# pnpm blocks dependency build scripts and other requests (such as installing agent skills) by
+# default. Decisions are recorded below by `pnpm approve`; keep this list short and justified.
+permissions:
+    "@tanstack/react-router":
+        skills: false
