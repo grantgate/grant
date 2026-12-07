@@ -1,0 +1,23 @@
+{
+    "name": "@grantgate/server",
+    "version": "0.0.0",
+    "private": true,
+    "description": "Grant server: REST API, workers and the dashboard's static files in one Node process (09).",
+    "license": "Apache-2.0",
+    "type": "module",
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "dev": "node --watch --env-file-if-exists=../../.env.local src/main.ts",
+        "start": "node dist/main.js",
+        "typecheck": "tsc -p tsconfig.json",
+        "test": "vitest run --passWithNoTests"
+    },
+    "dependencies": {
+        "@grantgate/config-model": "workspace:*",
+        "@grantgate/core": "workspace:*",
+        "@hono/node-server": "2.1.11",
+        "hono": "4.13.23",
+        "pino": "10.4.0",
+        "zod": "4.6.7"
+    }
+}
