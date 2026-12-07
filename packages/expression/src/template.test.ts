@@ -279,3 +279,58 @@ describe('secrets', () => {
         expect(error('{{ secrets.A.B }}', header)).toBe('TPL-102')
     })
 })
+
+describe('review regressions', () => {
+    const url: RenderOptions = { context: 'executor.config', target: 'url' }
+    const withInput = (x: unknown) => ({ ...activation, inputs: { x } })
+
+    it.each(['//evil.example/{{ inputs.x }}', '/\\evil.example/{{ inputs.x }}', '/a\\b'])(
+        'refuses %s as a URL path',
+        (source) => {
+            expect(render(source, withInput('y'), url).error?.code).toBe('TPL-131')
+        }
+    )
+
+    it('refuses a path that renders to another host or a dot segment', () => {
+        expect(render('/{{ inputs.x }}/evil.example', withInput(''), url).error?.code).toBe('TPL-131')
+        expect(render('/a/{{ inputs.x }}/b', withInput('..'), url).error?.code).toBe('TPL-131')
+        expect(render('/a/{{ inputs.x }}', withInput('.'), url).error?.code).toBe('TPL-131')
+        expect(render('/a/../b', withInput(''), url).error?.code).toBe('TPL-131')
+        expect(render('/a/{{ inputs.x }}?q=1', withInput('%2e%2e'), url).value).toBe('/a/%252e%252e?q=1')
+        expect(render('/a/{{ inputs.x }}', withInput('v..1'), url).value).toBe('/a/v..1')
+    })
+
+    it('reads date strings only with an explicit offset', () => {
+        expect(render('{{ inputs.x | date }}', withInput('2026-03-08 06:59:30'), display).error?.code).toBe(
+            'TPL-133'
+        )
+        expect(render('{{ inputs.x | date }}', withInput('2026-03-08T06:59:30'), display).error?.code).toBe(
+            'TPL-133'
+        )
+        expect(
+            render('{{ inputs.x | date("time", "UTC") }}', withInput('2026-03-08T06:59:30+07:00'), display)
+                .value
+        ).toBe('23:59')
+        expect(render('{{ inputs.x | date }}', withInput('2026-03-08'), display).value).toBe(
+            '2026-03-08T00:00:00Z'
+        )
+    })
+
+    it('renders Map values like objects', () => {
+        const fields = new Map<string, unknown>([
+            ['b', 1],
+            ['a', new Map([['name', 'Ann']])]
+        ])
+        const at = { ...activation, inputs: { x: fields, list: [new Map([['name', 'Bob']])] } }
+        expect(render('{{ inputs.x }}', at, display).value).toBe('{"a":{"name":"Ann"},"b":1}')
+        expect(render('{{ inputs.x }}', at, mapping).value).toEqual({ b: 1, a: { name: 'Ann' } })
+        expect(render('{{ inputs.list | join }}', at, display).value).toBe('Bob')
+        expect(
+            render({ v: '{{ inputs.x.a.name }}' }, at, { context: 'mapping', target: 'inputs' }).value
+        ).toEqual({ v: 'Ann' })
+    })
+
+    it('refuses a negative truncate length', () => {
+        expect(render('{{ release.tag | truncate(-2) }}', activation, display).error?.code).toBe('TPL-104')
+    })
+})

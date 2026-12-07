@@ -1,5 +1,5 @@
-// @vitest-environment node
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment node
 // The package must stay small enough for the dashboard and run the same in workerd (.plan/07 §14, 09 §5.2).
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'

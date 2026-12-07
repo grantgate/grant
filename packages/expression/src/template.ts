@@ -489,7 +489,7 @@ export function checkTemplate(
     if (target === 'url') {
         const first = ast.parts[0]
 
-        if (first?.kind !== 'text' || !first.value.startsWith('/')) {
+        if (first?.kind !== 'text' || !first.value.startsWith('/') || /^\/[/\\]/.test(first.value)) {
             issues.push(
                 issue(
                     'TPL-131',
@@ -498,6 +498,8 @@ export function checkTemplate(
             )
         } else if (ast.parts.some((part) => part.kind === 'text' && part.value.includes('#'))) {
             issues.push(issue('TPL-131', 'A URL path cannot contain a fragment (`#`)'))
+        } else if (ast.parts.some((part) => part.kind === 'text' && part.value.includes('\\'))) {
+            issues.push(issue('TPL-131', 'A URL path cannot contain `\\`; use `/`'))
         }
     }
 
@@ -613,7 +615,28 @@ function resolve(path: Segment[], activation: Record<string, unknown>): Value {
         return MISSING
     }
 
-    return current
+    return plain(current, 0)
+}
+
+/** Maps (as CEL and some callers produce) become plain objects, so every later step sees JSON-like data. */
+function plain(value: unknown, depth: number): unknown {
+    if (depth > 32) {
+        throw new RenderError('TPL-132', 'Value is nested more than 32 levels deep')
+    }
+
+    if (value instanceof Map) {
+        return Object.fromEntries([...value].map(([key, item]) => [String(key), plain(item, depth + 1)]))
+    }
+
+    if (Array.isArray(value)) {
+        return value.map((item) => plain(item, depth + 1))
+    }
+
+    if (value !== null && typeof value === 'object' && !(value instanceof Date) && !isSecret(value)) {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item, depth + 1)]))
+    }
+
+    return value
 }
 
 const graphemes = (value: string) => {
@@ -652,11 +675,23 @@ const DATE_FORMATS: Record<string, string> = {
     time: 'HH:mm'
 }
 
+const RFC3339 = /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2}))?$/
+
 function formatDate(value: Value, format: string, timeZone: string, range: Issue['range']): string {
-    const date = value instanceof Date ? value : typeof value === 'string' ? new Date(value) : undefined
+    // Strings must carry their offset: `new Date('2026-03-08 06:59')` depends on the host's time zone.
+    const date =
+        value instanceof Date
+            ? value
+            : typeof value === 'string' && RFC3339.test(value)
+              ? new Date(value)
+              : undefined
 
     if (!date || Number.isNaN(date.getTime())) {
-        throw new RenderError('TPL-133', `\`${typeName(value)}\` cannot be used as a date`, range)
+        throw new RenderError(
+            'TPL-133',
+            `\`${typeName(value)}\` cannot be used as a date; use a timestamp or an RFC 3339 string with Z or an offset`,
+            range
+        )
     }
 
     const pattern = DATE_FORMATS[format] ?? format
@@ -725,6 +760,10 @@ function applyFilter(value: Value, { name, args }: Filter, options: FilterOption
             return asString(value, name, range).trim()
         case 'truncate': {
             const limit = integer(args[0] ?? 0, name, range)
+
+            if (limit < 0) {
+                throw new RenderError('TPL-104', 'Filter `truncate` expects a length of 0 or more', range)
+            }
             const suffix = typeof args[1] === 'string' ? args[1] : '…'
             const chars = graphemes(asString(value, name, range))
 
@@ -926,6 +965,25 @@ function checkHeader(value: Rendered): void {
     }
 }
 
+/**
+ * The rendered path must stay a path on the connection's host: one leading `/` (`//host` would switch host)
+ * and no `.` or `..` segment, which URL parsers resolve even when written as `%2e` (WHATWG URL §4.4).
+ */
+function checkUrlPath(value: Rendered): void {
+    const path = typeof value === 'string' ? (value.split('?')[0] ?? '') : ''
+
+    if (!path.startsWith('/') || path.startsWith('//')) {
+        throw new RenderError(
+            'TPL-131',
+            'A URL path must start with a single `/`; scheme and host come from the connection'
+        )
+    }
+
+    if (path.split('/').some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
+        throw new RenderError('TPL-131', 'A URL path cannot contain a `.` or `..` segment')
+    }
+}
+
 /** Mapping targets (GitHub inputs, GitLab variables) are flat string maps (03 §8.5). */
 function toStrings(value: Rendered): Rendered {
     if (Array.isArray(value)) {
@@ -990,6 +1048,9 @@ export function render(
                 break
             case 'header':
                 checkHeader(value)
+                break
+            case 'url':
+                checkUrlPath(value)
                 break
             case 'body-form':
                 value = toForm(value)
