@@ -52,6 +52,20 @@ module.exports = {
             to: { path: pkg('core|db|auth|connector-[^/]+') }
         },
         {
+            name: 'db-workers-entry-no-node',
+            comment:
+                '@grantgate/db/d1 runs on Workers: no Node APIs, native drivers or the Node entry (10 §21).',
+            severity: 'error',
+            from: { path: '^packages/db/(src|dist)/(d1|sqlite-store|store|schema/)' },
+            to: { dependencyTypes: ['core'] }
+        },
+        {
+            name: 'db-workers-entry-no-drivers',
+            severity: 'error',
+            from: { path: '^packages/db/(src|dist)/(d1|sqlite-store|store|schema/)' },
+            to: { path: '(^|/)(better-sqlite3|pg)(/|$)|^packages/db/(src|dist)/open\\.' }
+        },
+        {
             name: 'no-circular',
             severity: 'error',
             from: {},

@@ -2,13 +2,14 @@
 // Every source file carries an SPDX header (16 §3.1). Runs in CI and in `pnpm check`.
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
     encoding: 'utf8'
 })
     .split('\n')
-    .filter((file) => /\.(ts|tsx|mjs|cjs|js|css)$/.test(file))
+    // A tracked file deleted in the working tree is still listed by git until the deletion is committed.
+    .filter((file) => /\.(ts|tsx|mjs|cjs|js|css)$/.test(file) && existsSync(file))
 
 const missing = files.filter((file) => {
     const head = readFileSync(file, 'utf8').split('\n').slice(0, 3).join('\n')
