@@ -8,6 +8,7 @@ export { STATUS_ICONS, strings } from './i18n.ts'
 export {
     cardHash,
     chatHtml,
+    chatPlainText,
     escapeChatHtml,
     GOOGLE_CHAT_LIMITS,
     type GoogleChatMessage,

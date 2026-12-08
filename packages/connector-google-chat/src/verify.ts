@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+// Checks the bearer token on every request from Google Chat before the body is read (.plan/11 §20.3,
+// BH-18). Add-ons and apps with an endpoint-URL audience get a Google-signed OIDC ID token for the
+// signer's email; apps with a project-number audience get a JWT the Chat system account signs itself.
+
+import {
+    type ConnectorContext,
+    ConnectorError,
+    decodeJwt,
+    type InboundRequest,
+    sha256,
+    toHex,
+    type VerifyResult,
+    verifyRs256
+} from '@grantgate/connector-sdk'
+import type { GoogleChatConfig } from './config.ts'
+
+export const GOOGLE_OIDC_CERTS = 'https://www.googleapis.com/oauth2/v3/certs'
+const OIDC_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com'])
+const SKEW_SECONDS = 60
+const JWKS_TTL_SECONDS = 3600
+/** A token with an unknown `kid` refetches the keys, but not more often than this (key rotation). */
+const REFETCH_AFTER_MS = 5 * 60_000
+
+interface CachedKeys {
+    keys: Array<JsonWebKey & { kid?: string }>
+    fetchedAt: number
+}
+
+/** The signer is one of two fixed shapes (config.ts), so it goes into the path as written. */
+const jwksUrl = (signer: string) => `https://www.googleapis.com/service_accounts/v1/jwk/${signer}`
+
+async function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
+    const response = await ctx.http(url, { operation: 'google_chat.jwks', signal: ctx.signal })
+
+    if (!response.ok) {
+        throw await ConnectorError.fromResponse(response, 'Loading Google’s signing keys', {
+            message:
+                'Grant could not load Google’s signing keys, so it cannot check requests from Google Chat yet.',
+            hint: 'It retries on the next request; check that Grant can reach www.googleapis.com.',
+            now: ctx.clock.now()
+        })
+    }
+
+    const body = (await response.json()) as { keys?: unknown }
+    const keys = Array.isArray(body.keys) ? (body.keys as CachedKeys['keys']) : []
+    const cached = { keys, fetchedAt: ctx.clock.now().getTime() }
+
+    await ctx.kv.set(`google_chat:jwks:${url}`, cached, JWKS_TTL_SECONDS)
+    return cached
+}
+
+/** The key with `kid` from the set at `url`, refetching once if it is newer than the cached set. */
+async function findKey(ctx: ConnectorContext, url: string, kid: string): Promise<JsonWebKey | undefined> {
+    let cached = (await ctx.kv.get<CachedKeys>(`google_chat:jwks:${url}`)) ?? (await fetchKeys(ctx, url))
+    let key = cached.keys.find((candidate) => candidate.kid === kid)
+
+    if (!key && ctx.clock.now().getTime() - cached.fetchedAt >= REFETCH_AFTER_MS) {
+        cached = await fetchKeys(ctx, url)
+        key = cached.keys.find((candidate) => candidate.kid === kid)
+    }
+
+    return key
+}
+
+type Failure = Extract<VerifyResult, { ok: false }>['reason']
+
+export interface VerifiedToken {
+    claims: Record<string, unknown>
+}
+
+/**
+ * A Google-signed OIDC ID token, checked for signature, issuer and time. The caller checks whose it is
+ * (`email`) and for whom (`aud`).
+ */
+export async function verifyIdToken(
+    ctx: ConnectorContext,
+    token: string
+): Promise<{ ok: true; claims: Record<string, unknown> } | { ok: false; reason: Failure }> {
+    return verifyToken(
+        ctx,
+        token,
+        () => GOOGLE_OIDC_CERTS,
+        (claims) => OIDC_ISSUERS.has(String(claims.iss))
+    )
+}
+
+async function verifyToken(
+    ctx: ConnectorContext,
+    token: string,
+    keysFor: (claims: Record<string, unknown>) => string,
+    issuerOk: (claims: Record<string, unknown>) => boolean
+): Promise<{ ok: true; claims: Record<string, unknown> } | { ok: false; reason: Failure }> {
+    const jwt = decodeJwt(token)
+
+    if (jwt?.header.alg !== 'RS256' || typeof jwt.header.kid !== 'string') {
+        return { ok: false, reason: 'bad_signature' }
+    }
+
+    // The issuer only picks which key set to look in; nothing is trusted until the signature checks.
+    const key = await findKey(ctx, keysFor(jwt.claims), jwt.header.kid)
+
+    if (!key) {
+        return { ok: false, reason: 'unknown_key' }
+    }
+
+    if (!(await verifyRs256(key, jwt.signingInput, jwt.signature))) {
+        return { ok: false, reason: 'bad_signature' }
+    }
+
+    if (!issuerOk(jwt.claims)) {
+        return { ok: false, reason: 'wrong_signer' }
+    }
+
+    const { exp, iat } = jwt.claims
+    const now = Math.floor(ctx.clock.now().getTime() / 1000)
+
+    if (
+        typeof exp !== 'number' ||
+        exp + SKEW_SECONDS <= now ||
+        (typeof iat === 'number' && iat > now + SKEW_SECONDS)
+    ) {
+        return { ok: false, reason: 'stale' }
+    }
+
+    return { ok: true, claims: jwt.claims }
+}
+
+/** VerifyResult for a request from Chat; logs one line with what to fix when it fails (20.3). */
+export async function verifyChatRequest(
+    ctx: ConnectorContext,
+    config: GoogleChatConfig,
+    request: InboundRequest
+): Promise<VerifyResult> {
+    const header = request.headers.get('authorization') ?? ''
+    const token = /^Bearer\s+(\S+)$/i.exec(header)?.[1]
+
+    if (!token) {
+        return { ok: false, reason: 'missing_signature' }
+    }
+
+    // A self-signed JWT from the signer itself (project-number audience) or Google's OIDC ID token.
+    const selfSigned = (claims: Record<string, unknown>) => claims.iss === config.signer
+    const result = await verifyToken(
+        ctx,
+        token,
+        (claims) => (selfSigned(claims) ? jwksUrl(config.signer) : GOOGLE_OIDC_CERTS),
+        (claims) =>
+            selfSigned(claims) ||
+            (OIDC_ISSUERS.has(String(claims.iss)) &&
+                claims.email === config.signer &&
+                claims.email_verified === true)
+    )
+    const claims = decodeJwt(token)?.claims ?? {}
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
+    const reason: Failure | undefined = !result.ok
+        ? result.reason
+        : audiences.some((aud) => typeof aud === 'string' && config.audiences.includes(aud))
+          ? undefined
+          : 'wrong_audience'
+
+    if (reason) {
+        // The token's own claims, never the token: they say which setting does not match (20.3).
+        ctx.log.warn('Rejected a request that did not come from Google Chat as configured', {
+            reason,
+            kid: decodeJwt(token)?.header.kid,
+            iss: claims.iss,
+            aud: claims.aud,
+            email: claims.email,
+            expected: { signer: config.signer, audiences: config.audiences }
+        })
+        return { ok: false, reason }
+    }
+
+    // Chat sends no delivery id: the body's hash makes a retried delivery the same one.
+    return { ok: true, deliveryId: `sha256:${toHex(await sha256(request.rawBody))}` }
+}

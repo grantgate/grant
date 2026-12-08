@@ -3,3 +3,4 @@
 
 export * from './context.ts'
 export * from './fake-github.ts'
+export * from './fake-google-chat.ts'

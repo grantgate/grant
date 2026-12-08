@@ -1,7 +1,7 @@
 {
     "name": "@grantgate/connector-google-chat",
     "version": "0.0.0",
-    "description": "Google Chat (Workspace add-on) notifier and interaction handler (11).",
+    "description": "Google Chat notifier and interaction handler, for a Workspace add-on or a Chat app (11).",
     "license": "Apache-2.0",
     "type": "module",
     "repository": {
@@ -24,8 +24,8 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
-        "@grantgate/connector-sdk": "workspace:*",
-        "@grantgate/card-model": "workspace:*"
+        "@grantgate/card-model": "workspace:*",
+        "@grantgate/connector-sdk": "workspace:*"
     },
     "publishConfig": {
         "access": "public",

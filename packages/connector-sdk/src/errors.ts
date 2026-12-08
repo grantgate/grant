@@ -118,7 +118,12 @@ async function readProviderMessage(response: Response): Promise<string> {
 
     try {
         const body = JSON.parse(text) as { message?: unknown; error?: unknown }
-        const message = body.message ?? body.error
+        // Google APIs wrap it: `{ error: { code, message, status } }`.
+        const nested =
+            body.error && typeof body.error === 'object'
+                ? (body.error as { message?: unknown }).message
+                : undefined
+        const message = body.message ?? nested ?? body.error
 
         if (typeof message === 'string') {
             return message.slice(0, MAX_PROVIDER_MESSAGE)

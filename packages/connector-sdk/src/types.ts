@@ -2,7 +2,8 @@
 // The connector contract (.plan/11 §5–§9). Connectors see Grant only through these types: they never
 // import core, db or auth, and every HTTP call goes through `ctx.http`.
 
-import type { ExecutorKind, ResultMode } from '@grantgate/config-model'
+import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
+import type { ChannelMode, ExecutorKind, ResultMode } from '@grantgate/config-model'
 
 export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_source'
 
@@ -38,6 +39,7 @@ export interface ConnectorManifest {
     capabilities: readonly Capability[]
     sdkVersion: typeof SDK_VERSION
     executors?: readonly ExecutorManifest[]
+    notifier?: NotifierManifest
 }
 
 // ── Context ───────────────────────────────────────────────────────────────────────────────────────────
@@ -261,11 +263,115 @@ export type VerifyResult =
 export type NormalizedEvent =
     | { type: 'run.status'; deliveryId: string; externalRef: ExternalRef; report: StatusReport }
     | { type: 'ping'; deliveryId: string }
+    | { type: 'interaction.button'; deliveryId: string; button: ButtonPayload; context: InteractionContext }
+    | {
+          type: 'interaction.message'
+          deliveryId: string
+          /** `added`: the app joined a space; `mention`/`command`: someone asked it something (20.8). */
+          trigger: 'added' | 'mention' | 'command'
+          text: string
+          context: InteractionContext
+      }
+
+/** Who pressed or wrote, as the chat platform reports it (11 §9, D-19). */
+export interface ChatActor {
+    provider: 'google_chat' | 'slack' | 'teams' | 'discord'
+    /** `users/123`, `U012AB`, … */
+    externalId: string
+    /** Only when the platform verified it: the one thing identity linking may trust (D-19). */
+    email?: string
+    emailVerified: boolean
+    /** Never used for authorization. */
+    displayName?: string
+}
+
+/** Where a platform keeps a message, stored as `card_message.platform_ref`: `{ name: 'spaces/A/messages/B' }`. */
+export type MessageRef = Readonly<Record<string, string>>
+
+export interface InteractionContext {
+    actor: ChatActor
+    /** The space or channel the interaction came from. */
+    channel?: string
+    /** The message that carried the pressed button. */
+    messageRef?: MessageRef
+}
 
 export interface InboundHandler {
     /** Must not parse the body: it runs before anything trusts it. */
     verify(request: InboundRequest): Promise<VerifyResult>
     parse(request: InboundRequest, verified: Extract<VerifyResult, { ok: true }>): Promise<NormalizedEvent[]>
+}
+
+// ── Notifier ──────────────────────────────────────────────────────────────────────────────────────────
+
+export interface NotifierManifest {
+    platform: 'google_chat' | 'slack' | 'teams' | 'discord' | 'email' | 'webhook'
+    modes: readonly ChannelMode[]
+    supportsUpdate: boolean
+    supportsThread: boolean
+    supportsDm: boolean
+    supportsEphemeral: boolean
+    /** `intent`: `g1:{intentId}` backed by `button_intent` (D-11.7). */
+    buttonEncoding: 'payload' | 'intent'
+}
+
+/**
+ * A channel's address on the platform. `app`: the space or channel name; `webhook`: the name of the
+ * connection secret that holds the incoming-webhook URL, which is itself a credential (20.9).
+ */
+export interface ChannelTarget {
+    mode: ChannelMode
+    address: string
+}
+
+export interface NotifierRenderOptions {
+    mode: ChannelMode
+    /** Webhook mode: the signed link that opens Grant's confirm page for a button (08 §10.2). */
+    signedLink?: (payload: ButtonPayload) => string
+}
+
+export interface RenderedMessage {
+    /** The platform's JSON, ready to send. */
+    body: unknown
+    warnings: CardIssue[]
+    /** Canonical payloads in render order: core stores one `button_intent` row each for `intent` encoding. */
+    buttons: ButtonPayload[]
+}
+
+export type InteractionReply =
+    | { kind: 'replace_card'; card: CardDocument }
+    /** Only the actor sees it. */
+    | { kind: 'ephemeral'; text: string }
+    | { kind: 'message'; text: string }
+    | { kind: 'ack' }
+
+export interface PlatformResponse {
+    status: number
+    headers: Record<string, string>
+    body: unknown
+}
+
+export interface HealthCheck {
+    id: string
+    status: 'ok' | 'warn' | 'fail'
+    /** What is wrong and how to fix it, for the connection page. */
+    message: string
+}
+
+export interface Notifier {
+    /** Pure: the card as the platform's message, plus limit warnings. */
+    render(card: CardDocument, options: NotifierRenderOptions): RenderedMessage
+    post(
+        target: ChannelTarget,
+        message: RenderedMessage,
+        options?: { threadKey?: string }
+    ): Promise<MessageRef>
+    update?(ref: MessageRef, message: RenderedMessage): Promise<void>
+    /** Undefined when the platform has no direct conversation with that user yet. */
+    sendDm?(user: { externalId: string }, message: RenderedMessage): Promise<MessageRef | undefined>
+    /** Pure: the synchronous HTTP answer to an interaction. */
+    reply(reply: InteractionReply, context: InteractionContext): PlatformResponse
+    health?(targets: readonly ChannelTarget[]): Promise<HealthCheck[]>
 }
 
 // ── Module ────────────────────────────────────────────────────────────────────────────────────────────
@@ -274,6 +380,7 @@ export interface ConnectorInstance {
     /** Keyed by executor kind. */
     executors?: Partial<Record<ExecutorKind, Executor>>
     inbound?: InboundHandler
+    notifier?: Notifier
 }
 
 export interface ConnectorModule {

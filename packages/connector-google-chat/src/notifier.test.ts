@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: Apache-2.0
+// Posting, updating and answering in Google Chat (.plan/11 §20.5–§20.10) against the fake Chat API, and
+// the old bot's behaviours this connector keeps (15 §4.7: BH-01, BH-05, BH-08, BH-15, BH-16, BH-17).
+
+import { type CardDocument, type CardInput, defaultCards, renderCard } from '@grantgate/card-model'
+import type { ConnectorError, InteractionContext, Notifier } from '@grantgate/connector-sdk'
+import { createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import { describe, expect, it } from 'vitest'
+import { googleChat } from './index.ts'
+
+const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
+
+const input = (overrides: Partial<CardInput> = {}): CardInput => ({
+    cardKey: 'release:r1',
+    rev: 7,
+    locale: 'en',
+    context: {
+        project: { name: 'Acme Web' },
+        release: { tag: 'v1.4.2', commit: { shortSha: 'a1b2c3d4e' } },
+        recommendations: [{ name: 'Deploy · Staging' }]
+    },
+    lists: {
+        authors: [{ name: 'Alice', commits: 3 }],
+        changes: [{ sha: 'a1b2c3d4e5', shortSha: 'a1b2c3d4e', message: 'Fix <b>login</b> & signup' }]
+    },
+    buttons: {
+        auto: [
+            {
+                label: 'Deploy · Staging',
+                style: 'primary',
+                recommended: true,
+                payload: { op: 'run', releaseId: 'r1', actionId: 'deploy', environmentId: 'staging', rev: 7 },
+                url: null
+            }
+        ]
+    },
+    // No release notes or build log: the card must still be valid (BH-01, PV-06).
+    urls: { openInGrant: 'https://grant.example.com/acme-web/releases/v1.4.2' },
+    ...overrides
+})
+
+const readyCard = (overrides?: Partial<CardInput>): CardDocument =>
+    renderCard(defaultCards('en')['release.ready'], input(overrides))
+
+async function setup(options: { config?: Record<string, unknown>; secrets?: Record<string, string> } = {}) {
+    let now = () => new Date()
+    const chat = await fakeGoogleChat({
+        hookUrl: HOOK,
+        spaces: ['spaces/AAAA'],
+        directMessages: { 'users/1001': 'spaces/DM1' },
+        now: () => now()
+    })
+    const ctx = createTestContext({
+        fakes: chat.servers,
+        connection: { kind: 'google_chat', config: { signer: chat.addonSigner, ...options.config } },
+        secrets: { SERVICE_ACCOUNT_KEY: chat.serviceAccount.json, ...options.secrets }
+    })
+
+    now = () => ctx.clock.now()
+    return { chat, ctx, notifier: googleChat.create(ctx).notifier as Required<Notifier> }
+}
+
+const actor = { provider: 'google_chat', externalId: 'users/1001', emailVerified: true } as const
+const context: InteractionContext = {
+    actor,
+    channel: 'spaces/AAAA',
+    messageRef: { name: 'spaces/AAAA/messages/m1' }
+}
+
+describe('render', () => {
+    it('sends presses to the hook URL for an add-on and to `grant` for a plain Chat app', async () => {
+        const addon = await setup()
+        const plain = await setup({ config: { signer: 'chat@system.gserviceaccount.com' } })
+        const functionOf = (notifier: Notifier) =>
+            /"function":"([^"]+)"/.exec(
+                JSON.stringify(notifier.render(readyCard(), { mode: 'app' }).body)
+            )?.[1]
+
+        expect(functionOf(addon.notifier)).toBe(HOOK)
+        expect(functionOf(plain.notifier)).toBe('grant')
+    })
+
+    it('lists the card’s button payloads in order, and escapes HTML in values (BH-17)', async () => {
+        const { notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        expect(message.buttons).toEqual([
+            { op: 'run', releaseId: 'r1', actionId: 'deploy', environmentId: 'staging', rev: 7 }
+        ])
+        expect(JSON.stringify(message.body)).toContain('Fix &lt;b&gt;login&lt;/b&gt; &amp; signup')
+    })
+})
+
+describe('post and update', () => {
+    it('posts a card Chat accepts, signing in once for several messages', async () => {
+        const { chat, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        expect(await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).toEqual({
+            name: 'spaces/AAAA/messages/m1'
+        })
+        await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
+
+        expect(chat.counts.token).toBe(1)
+        expect(chat.messages[0]?.body).toMatchObject({ fallbackText: 'Release ready · Acme Web · v1.4.2' })
+        expect(chat.messages[0]?.body).not.toHaveProperty('text')
+    })
+
+    it('replies in a thread by key in the body', async () => {
+        const { chat, ctx, notifier } = await setup()
+
+        await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' }),
+            { threadKey: 'grant-abc' }
+        )
+
+        expect(chat.messages[0]?.threadKey).toBe('grant-abc')
+        expect(ctx.http.recorder.requests.at(-1)?.url).toContain(
+            'messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD'
+        )
+    })
+
+    it('updates the card in place (BH-08)', async () => {
+        const { chat, notifier } = await setup()
+        const ref = await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' })
+        )
+        const started = renderCard(defaultCards('en')['run.started'], {
+            ...input(),
+            status: 'running',
+            buttons: {}
+        })
+
+        await notifier.update(ref, notifier.render(started, { mode: 'app' }))
+
+        expect(chat.messages[0]?.updates).toBe(1)
+        expect(JSON.stringify(chat.messages[0]?.body.cardsV2)).toContain('Running')
+    })
+
+    it('says what to fix when the app is not in the space (BH-16)', async () => {
+        const { notifier } = await setup()
+        const error = (await notifier
+            .post({ mode: 'app', address: 'spaces/BBBB' }, notifier.render(readyCard(), { mode: 'app' }))
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error).toMatchObject({
+            code: 'permission_denied',
+            message: 'The Grant app cannot post to spaces/BBBB: it is not a member of it.',
+            options: { hint: expect.stringContaining('Apps & integrations'), sentToProvider: 'yes' }
+        })
+    })
+
+    it('passes on Chat’s rate limit with its wait', async () => {
+        const { chat, ctx, notifier } = await setup()
+
+        chat.failNext('create', {
+            status: 429,
+            body: { error: { code: 429, message: 'Quota exceeded', status: 'RESOURCE_EXHAUSTED' } },
+            headers: { 'retry-after': '2' }
+        })
+        const error = (await notifier
+            .post({ mode: 'app', address: 'spaces/AAAA' }, notifier.render(readyCard(), { mode: 'app' }))
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error).toMatchObject({
+            code: 'rate_limited',
+            options: { retryable: true, retryAfterMs: 2000 }
+        })
+        expect(ctx.logs).toEqual([])
+    })
+
+    it('signs in again after Chat refuses a token', async () => {
+        const { chat, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
+        chat.failNext('create', {
+            status: 401,
+            body: { error: { code: 401, message: 'Invalid credentials' } }
+        })
+        await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message).catch(() => undefined)
+        await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
+
+        expect(chat.counts.token).toBe(2)
+    })
+
+    it('refuses a target that is not a space name before calling Chat', async () => {
+        const { ctx, notifier } = await setup()
+        const error = (await notifier
+            .post(
+                { mode: 'app', address: 'spaces/AAAA/../../v1/x' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error.code).toBe('invalid_request')
+        expect(ctx.http.recorder.requests).toEqual([])
+    })
+
+    it('explains a service account key Google refuses', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('token', {
+            status: 400,
+            body: { error: 'invalid_grant', error_description: 'Invalid JWT Signature.' }
+        })
+        const error = (await notifier
+            .post({ mode: 'app', address: 'spaces/AAAA' }, notifier.render(readyCard(), { mode: 'app' }))
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error).toMatchObject({
+            code: 'auth_failed',
+            message: `Google refused the sign-in of ${chat.serviceAccount.clientEmail} (Invalid JWT Signature.).`,
+            options: { hint: expect.stringContaining('new JSON key') }
+        })
+    })
+})
+
+describe('webhook mode', () => {
+    it('posts through the incoming webhook without a token, with buttons as signed links', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const ctx = createTestContext({
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: { signer: chat.addonSigner } },
+            secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
+        })
+        const notifier = googleChat.create(ctx).notifier as Required<Notifier>
+        const message = notifier.render(readyCard(), {
+            mode: 'webhook',
+            signedLink: (payload) => `https://grant.example.com/l/${payload.op}`
+        })
+        const ref = await notifier.post({ mode: 'webhook', address: 'WEBHOOK_RELEASES' }, message)
+
+        expect(ref).toEqual({ name: 'spaces/WEBH/messages/m1', via: 'webhook' })
+        expect(ctx.http.recorder.requests[0]?.headers).not.toHaveProperty('authorization')
+        expect(JSON.stringify(chat.messages[0]?.body)).toContain('https://grant.example.com/l/run')
+        expect(message.warnings.map((warning) => warning.code)).toContain('CARD-301')
+        await expect(notifier.update(ref, message)).rejects.toMatchObject({ code: 'invalid_request' })
+    })
+
+    it('refuses a secret that is not a Google Chat webhook URL, without sending it anywhere', async () => {
+        const { ctx, notifier } = await setup({
+            secrets: { WEBHOOK_RELEASES: 'https://evil.example/v1/spaces/A/messages?key=a&token=b' }
+        })
+        const error = (await notifier
+            .post(
+                { mode: 'webhook', address: 'WEBHOOK_RELEASES' },
+                notifier.render(readyCard(), { mode: 'webhook' })
+            )
+            .catch((caught) => caught)) as ConnectorError
+
+        expect(error).toMatchObject({
+            code: 'invalid_request',
+            options: { hint: expect.stringContaining('Webhooks') }
+        })
+        expect(error.message).not.toContain('evil.example')
+        expect(ctx.http.recorder.requests).toEqual([])
+    })
+})
+
+describe('direct messages', () => {
+    it('posts in the user’s direct message when there is one', async () => {
+        const { chat, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        expect(await notifier.sendDm({ externalId: 'users/1001' }, message)).toEqual({
+            name: 'spaces/DM1/messages/m1'
+        })
+        expect(await notifier.sendDm({ externalId: 'users/2002' }, message)).toBeUndefined()
+        expect(chat.messages).toHaveLength(1)
+    })
+
+    it('does not look up a user by email, which app authentication cannot do', async () => {
+        const { ctx, notifier } = await setup()
+
+        expect(
+            await notifier.sendDm(
+                { externalId: 'alice@example.com' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).toBeUndefined()
+        expect(ctx.http.recorder.requests).toEqual([])
+    })
+})
+
+describe('reply', () => {
+    it('wraps every add-on answer in the DataActions envelope', async () => {
+        const { notifier } = await setup()
+        const replace = notifier.reply({ kind: 'replace_card', card: readyCard() }, context)
+        const ephemeral = notifier.reply(
+            { kind: 'ephemeral', text: 'You cannot deploy to production.' },
+            context
+        )
+
+        expect(replace).toMatchObject({
+            status: 200,
+            body: {
+                hostAppDataAction: {
+                    chatDataAction: { updateMessageAction: { message: { cardsV2: expect.any(Array) } } }
+                }
+            }
+        })
+        // BH-05: only the person who pressed sees it.
+        expect(ephemeral.body).toEqual({
+            hostAppDataAction: {
+                chatDataAction: {
+                    createMessageAction: {
+                        message: {
+                            text: 'You cannot deploy to production.',
+                            privateMessageViewer: { name: 'users/1001' }
+                        }
+                    }
+                }
+            }
+        })
+        expect(notifier.reply({ kind: 'ack' }, context).body).toEqual({})
+    })
+
+    it('answers a plain Chat app without the envelope', async () => {
+        const { notifier } = await setup({ config: { signer: 'chat@system.gserviceaccount.com' } })
+
+        expect(notifier.reply({ kind: 'replace_card', card: readyCard() }, context).body).toMatchObject({
+            actionResponse: { type: 'UPDATE_MESSAGE' },
+            cardsV2: expect.any(Array)
+        })
+        expect(notifier.reply({ kind: 'message', text: 'Ready.' }, context).body).toEqual({ text: 'Ready.' })
+    })
+
+    it('keeps mentions and formatting in reply text from working', async () => {
+        const { notifier } = await setup()
+        const body = JSON.stringify(
+            notifier.reply({ kind: 'message', text: 'Tag <users/all> *x*' }, context).body
+        )
+
+        expect(body).not.toContain('<users/all>')
+        expect(body).not.toContain('*x*')
+    })
+})
+
+describe('health', () => {
+    it('checks sign-in, each space and each webhook secret', async () => {
+        const { notifier } = await setup({ secrets: { WEBHOOK_RELEASES: 'https://example.com/x' } })
+        const checks = await notifier.health([
+            { mode: 'app', address: 'spaces/AAAA' },
+            { mode: 'app', address: 'spaces/BBBB' },
+            { mode: 'webhook', address: 'WEBHOOK_RELEASES' }
+        ])
+
+        expect(checks.map((check) => [check.id, check.status])).toEqual([
+            ['service_account', 'ok'],
+            ['space:spaces/AAAA', 'ok'],
+            ['space:spaces/BBBB', 'fail'],
+            ['webhook:WEBHOOK_RELEASES', 'fail']
+        ])
+        expect(checks[2]?.message).toContain('Apps & integrations')
+    })
+
+    it('warns when the registration setting does not match the signer', async () => {
+        const { notifier } = await setup({ config: { registration: 'chat_app' } })
+        const checks = await notifier.health([])
+
+        expect(checks.find((check) => check.id === 'registration')).toMatchObject({ status: 'warn' })
+    })
+
+    it('fails with the fix when the key is missing its email', async () => {
+        const { notifier } = await setup({ secrets: { SERVICE_ACCOUNT_KEY: '-----BEGIN PRIVATE KEY-----' } })
+        const [check] = await notifier.health([])
+
+        expect(check).toMatchObject({ id: 'service_account', status: 'fail' })
+        expect(check?.message).toMatch(/JSON key/)
+    })
+})
+
+describe('the old bot’s flow, end to end', () => {
+    it('posts the ready card, takes the press, and replaces the card with the started one', async () => {
+        const { chat, notifier } = await setup()
+        const ref = await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' })
+        )
+        const posted = JSON.stringify(chat.messages[0]?.body)
+        const parameters = Object.fromEntries(
+            (
+                JSON.parse(/"parameters":(\[[^\]]*\])/.exec(posted)?.[1] ?? '[]') as Array<{
+                    key: string
+                    value: string
+                }>
+            ).map(({ key, value }) => [key, value])
+        )
+        const instance = googleChat.create(
+            createTestContext({ fakes: chat.servers, connection: { config: { signer: chat.addonSigner } } })
+        )
+        const inbound = instance.inbound as NonNullable<typeof instance.inbound>
+        const token = await chat.idToken({ email: chat.addonSigner, email_verified: true, aud: HOOK })
+        const request = chat.request(chat.addonEvent('button', { parameters, message: ref.name }), token)
+        const verified = await inbound.verify(request)
+        const [event] = verified.ok ? await inbound.parse(request, verified) : []
+
+        expect(event).toMatchObject({
+            type: 'interaction.button',
+            button: { op: 'run', releaseId: 'r1', actionId: 'deploy', environmentId: 'staging', rev: 7 },
+            context: { messageRef: ref }
+        })
+
+        const started = renderCard(defaultCards('en')['run.started'], {
+            ...input(),
+            status: 'running',
+            buttons: {}
+        })
+        const reply = notifier.reply({ kind: 'replace_card', card: started }, context)
+
+        expect(JSON.stringify(reply.body)).toContain('Running')
+    })
+})

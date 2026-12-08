@@ -259,6 +259,80 @@ export async function signJwtRs256(
     return `${input}.${base64UrlEncode(new Uint8Array(signature))}`
 }
 
+export interface DecodedJwt {
+    header: Record<string, unknown>
+    claims: Record<string, unknown>
+    /** `header.payload`, the bytes the signature covers. */
+    signingInput: string
+    signature: Uint8Array
+}
+
+/** A compact JWS split and decoded, without checking anything; undefined when it is not one. */
+export function decodeJwt(token: string): DecodedJwt | undefined {
+    const parts = token.split('.')
+
+    if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
+        return undefined
+    }
+
+    try {
+        const [header, claims, signature] = parts as [string, string, string]
+        const parse = (part: string) => JSON.parse(new TextDecoder().decode(base64UrlDecode(part))) as unknown
+        const h = parse(header)
+        const c = parse(claims)
+
+        if (
+            !h ||
+            typeof h !== 'object' ||
+            Array.isArray(h) ||
+            !c ||
+            typeof c !== 'object' ||
+            Array.isArray(c)
+        ) {
+            return undefined
+        }
+
+        return {
+            header: h as Record<string, unknown>,
+            claims: c as Record<string, unknown>,
+            signingInput: `${header}.${claims}`,
+            signature: base64UrlDecode(signature)
+        }
+    } catch {
+        return undefined
+    }
+}
+
+/** Checks an RS256 signature with a public JWK; false for any key that is not an RSA signing key. */
+export async function verifyRs256(jwk: JsonWebKey, data: string, signature: Uint8Array): Promise<boolean> {
+    if (
+        jwk.kty !== 'RSA' ||
+        (jwk.use !== undefined && jwk.use !== 'sig') ||
+        (jwk.alg ?? 'RS256') !== 'RS256'
+    ) {
+        return false
+    }
+
+    try {
+        const key = await crypto.subtle.importKey(
+            'jwk',
+            { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
+            { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+            false,
+            ['verify']
+        )
+
+        return await crypto.subtle.verify(
+            'RSASSA-PKCS1-v1_5',
+            key,
+            signature as Uint8Array<ArrayBuffer>,
+            encoder.encode(data)
+        )
+    } catch {
+        return false
+    }
+}
+
 export const connectorCrypto: ConnectorCrypto = {
     normalizePrivateKey,
     signJwtRs256,

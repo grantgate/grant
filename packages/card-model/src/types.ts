@@ -6,7 +6,9 @@ import type { ActionStyle, CardEvent, CardUpdateMode, RunStatus } from '@grantga
 
 export type { CardEvent }
 export type Template = string
-export type ButtonOp = 'run' | 'request' | 'approve' | 'reject' | 'cancel'
+/** What a button on a card does (08 §9.1). */
+export const BUTTON_OPS = ['run', 'request', 'approve', 'reject', 'cancel'] as const
+export type ButtonOp = (typeof BUTTON_OPS)[number]
 export type ListSource = 'changes' | 'authors' | 'pullRequests' | 'approvals' | 'custom'
 export type LinkKind = 'release_notes' | 'build_log' | 'run_log' | 'open_in_grant'
 export type Locale = 'en' | 'th'
