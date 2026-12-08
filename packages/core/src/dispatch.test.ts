@@ -325,6 +325,31 @@ describe('reconcileUncertainDispatch', () => {
         })
         expect(run()?.executorState).toMatchObject({ correlationError: { code: 'permission_denied' } })
 
+        // Found on the next pass: the old error no longer describes the run.
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => ({ id: '9001' })
+            )
+        })
+        expect(run()?.status).toBe('running')
+        expect(run()?.executorState).toEqual({ dispatchedAt: '2026-12-07T08:00:00.000Z' })
+    })
+
+    it('reports the stored lookup error when the window closes on a quiet pass', async () => {
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => {
+                    throw failure('permission_denied', 'yes', { hint: 'Give the App Actions: read.' })
+                }
+            )
+        })
+
         // The last pass finds nothing without an error: the stored cause is still the explanation.
         clock.advance(CORRELATION_WINDOW_MS)
         expect(

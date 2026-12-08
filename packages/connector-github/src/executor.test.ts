@@ -192,6 +192,25 @@ describe('dispatch', () => {
         expect(fake.runs).toHaveLength(2)
     })
 
+    it('does not mistake an input named return_run_details for an old server', async () => {
+        await setup()
+        const error = await dispatchError(
+            executor.dispatch(
+                request({ workflow: 'bare.yml', includeGrantContext: false }, { return_run_details: 'x' })
+            )
+        )
+
+        expect(error).toMatchObject({
+            code: 'invalid_request',
+            options: { hint: expect.stringContaining('Declare') }
+        })
+        expect(requests().filter((sent) => sent.operation === 'dispatch')).toHaveLength(1)
+
+        // Run details are still requested next time.
+        await executor.dispatch(request())
+        expect(JSON.parse(requests().at(-1)?.body ?? '{}')).toHaveProperty('return_run_details', true)
+    })
+
     it('leaves grant_context out when the action turns it off', async () => {
         await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
 
@@ -433,7 +452,7 @@ describe('status, cancel and correlate', () => {
         )
     })
 
-    it('pages through a busy workflow, on the dispatched branch only', async () => {
+    it('pages through a busy workflow', async () => {
         await setup({ returnRunDetails: false })
         const since = ctx.clock.now()
 
@@ -454,9 +473,11 @@ describe('status, cancel and correlate', () => {
 
         const query = new URL(requests().at(-1)?.url ?? '').searchParams
 
-        expect(Object.fromEntries(query)).toMatchObject({ branch: 'main', per_page: '100', page: '2' })
-        // A run on another branch is not ours, whatever its title says.
-        expect(await executor.correlate?.(request({ ref: 'release' }), since)).toBeUndefined()
+        expect(Object.fromEntries(query)).toMatchObject({ per_page: '100', page: '2' })
+        // The marker alone identifies the run, so a tag ref finds it too.
+        expect(await executor.correlate?.(request({ ref: 'refs/tags/v1.4.2' }), since)).toMatchObject({
+            id: String(ours?.id)
+        })
     })
 
     it('does not correlate a workflow without the run-name marker', async () => {

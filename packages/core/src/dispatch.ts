@@ -310,8 +310,11 @@ export async function reconcileUncertainDispatch(
     }
 
     if (found) {
+        const { correlationError: _resolved, ...state } = run.executorState ?? {}
         const outcome = await finish(ports, run, 'running', {
             externalRef: found,
+            // The lookup errors on the way are history now (they stay in run_event).
+            executorState: state,
             startedAt: now,
             nextReconcileAt: new Date(now.getTime() + RECONCILE_FIRST_MS)
         })

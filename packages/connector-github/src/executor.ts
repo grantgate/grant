@@ -19,6 +19,13 @@ import { GRANT_CONTEXT_INPUT, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
 
+/**
+ * A server that predates run details refuses the key itself. An input the user happened to name
+ * `return_run_details` also shows up in a 422 ("Unexpected inputs provided"), which is not that.
+ */
+const refusesRunDetailsKey = (body: string) =>
+    /return_run_details/.test(body) && !/unexpected inputs|required input/i.test(body)
+
 /** Up to 500 runs of the same workflow in the correlation window. */
 const CORRELATION_PAGES = 5
 const CORRELATION_PAGE_SIZE = 100
@@ -329,7 +336,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 )
             let response = await send(await github().acceptsRunDetails())
 
-            if (response.status === 422 && /return_run_details/.test(await response.clone().text())) {
+            if (response.status === 422 && refusesRunDetailsKey(await response.clone().text())) {
                 // A server that predates run details refused the key, so it started nothing: send the
                 // dispatch again without it, and find the run by correlation (D-11.18).
                 await github().rememberNoRunDetails()
@@ -411,7 +418,6 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 const query = new URLSearchParams({
                     event: 'workflow_dispatch',
                     created: `>=${created}`,
-                    branch: config.ref.replace(/^refs\/heads\//, ''),
                     per_page: String(CORRELATION_PAGE_SIZE),
                     page: String(page)
                 })
