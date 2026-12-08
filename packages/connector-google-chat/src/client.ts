@@ -277,10 +277,16 @@ function explain(
 
     switch (status) {
         case 400:
-            return {
-                message: `Google Chat refused the message for ${what} as invalid.`,
-                hint: 'Check the card in the Card Designer; if it shows no warning, report it with the card’s event.'
-            }
+            // Only a post or an update carries a card; a lookup's 400 is about the name it asked for.
+            return ['google_chat.post', 'google_chat.update', 'google_chat.webhook'].includes(operation)
+                ? {
+                      message: `Google Chat refused the message for ${what} as invalid.`,
+                      hint: 'Check the card in the Card Designer; if it shows no warning, report it with the card’s event.'
+                  }
+                : {
+                      message: `Google Chat refused the request for ${what} as invalid.`,
+                      hint: 'Check the name: a space looks like spaces/AAAA and a user like users/123.'
+                  }
         case 401:
             return {
                 message: 'Google Chat did not accept Grant’s access token, even after signing in again.',
@@ -313,10 +319,15 @@ function explain(
                       message: `${what} was not found in Google Chat.`,
                       hint: 'The user may have left the organization; link the Grant account to the user’s current Chat identity.'
                   }
-                : {
-                      message: `${what} was not found in Google Chat.`,
-                      hint: 'Check the space name on the channel, such as spaces/AAAA, and that the message was not deleted.'
-                  }
+                : operation === 'google_chat.update'
+                  ? {
+                        message: `${what} was not found in Google Chat: it may have been deleted.`,
+                        hint: 'Grant posts the card again as a new message.'
+                    }
+                  : {
+                        message: `${what} was not found in Google Chat.`,
+                        hint: 'Check the space name on the channel, such as spaces/AAAA, and that the space still exists.'
+                    }
         default:
             return {}
     }

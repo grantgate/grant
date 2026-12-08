@@ -187,6 +187,13 @@ export function googleChatNotifier(
         async sendDm(user, message) {
             // App authentication finds a direct message by the user's id only, not by email.
             if (!/^users\/\d+$/.test(user.externalId)) {
+                ctx.log.info(
+                    'Did not send a Google Chat direct message: the user is not known by a numeric id',
+                    {
+                        user: user.externalId,
+                        hint: 'App authentication finds a direct message by users/{id} only; link the account from a press in Chat.'
+                    }
+                )
                 return undefined
             }
 
@@ -271,8 +278,14 @@ export function googleChatNotifier(
                 try {
                     config()
                 } catch (error) {
-                    // A missing or contradicting signer: presses and mentions cannot be checked.
-                    checks.push(fail('registration', error))
+                    // A missing or contradicting signer: cards without buttons still post, but presses,
+                    // mentions and replies cannot be checked. A warning, since posting alone works.
+                    checks.push({
+                        id: 'registration',
+                        status: 'warn',
+                        message:
+                            `Buttons and replies will not work: ${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                    })
                 }
             }
 

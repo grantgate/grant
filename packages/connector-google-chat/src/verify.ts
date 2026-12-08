@@ -47,19 +47,27 @@ const unavailable = () =>
 
 /**
  * One fetch per key set and per kv at a time: requests of the same connection that arrive while it runs
- * wait for it. A request that joined a fetch its starter cancelled fetches again with its own signal.
+ * wait for it. Whether a failure says anything about Google is decided by the starter's own signal, not
+ * by the error's code: a caller's deadline can surface as `timeout` as well as `cancelled`.
  */
-const inFlight = new WeakMap<Kv, Map<string, Promise<CachedKeys>>>()
+const inFlight = new WeakMap<Kv, Map<string, { promise: Promise<CachedKeys>; signal: AbortSignal }>>()
 
-/** The caller gave up (its signal): that says nothing about Google, so it is never remembered. */
-const cancelled = (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled'
-
-/** Only RSA signing keys with a `kid`: anything else in the set is left out, never cached to break later. */
+/** Only RSA signing keys for RS256 with a `kid`: anything else is left out, never cached to shadow one. */
 const usableKeys = (keys: unknown[]): CachedKeys['keys'] =>
-    keys.filter(
-        (key): key is JsonWebKey & { kid: string } =>
-            !!key && typeof key === 'object' && typeof (key as { kid?: unknown }).kid === 'string'
-    )
+    keys.filter((key): key is JsonWebKey & { kid: string } => {
+        if (!key || typeof key !== 'object') {
+            return false
+        }
+
+        const { kid, kty, use, alg } = key as Record<string, unknown>
+
+        return (
+            typeof kid === 'string' &&
+            kty === 'RSA' &&
+            (use === undefined || use === 'sig') &&
+            (alg === undefined || alg === 'RS256')
+        )
+    })
 
 function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
     let running = inFlight.get(ctx.kv)
@@ -72,8 +80,9 @@ function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
     const joined = running.get(url)
 
     if (joined) {
-        return joined.catch((error: unknown) =>
-            cancelled(error) && !ctx.signal.aborted ? fetchKeys(ctx, url) : Promise.reject(error)
+        // The starter gave up, not Google: a request whose own signal is fine fetches again.
+        return joined.promise.catch((error: unknown) =>
+            joined.signal.aborted && !ctx.signal.aborted ? fetchKeys(ctx, url) : Promise.reject(error)
         )
     }
 
@@ -88,17 +97,20 @@ function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
             const body = response.ok
                 ? ((await response.json().catch(() => undefined)) as { keys?: unknown } | undefined)
                 : undefined
+            const keys = body && Array.isArray(body.keys) ? usableKeys(body.keys) : []
 
-            if (!body || !Array.isArray(body.keys)) {
+            // No usable key is a failed load (a proxy's empty answer), not a set to refuse tokens with.
+            if (keys.length === 0) {
                 throw unavailable()
             }
 
-            const cached = { keys: usableKeys(body.keys), fetchedAt: ctx.clock.now().getTime() }
+            const cached = { keys, fetchedAt: ctx.clock.now().getTime() }
 
             await ctx.kv.set(`google_chat:jwks:${url}`, cached, JWKS_TTL_SECONDS)
             return cached
         } catch (error) {
-            if (!cancelled(error)) {
+            // The caller's own signal stopped it (cancelled, or its deadline as `timeout`): not Google.
+            if (!ctx.signal.aborted) {
                 await ctx.kv.set(`google_chat:jwks-failed:${url}`, true, FAILURE_TTL_SECONDS)
             }
 
@@ -106,7 +118,7 @@ function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
         }
     })().finally(() => running.delete(url))
 
-    running.set(url, fetching)
+    running.set(url, { promise: fetching, signal: ctx.signal })
     return fetching
 }
 
@@ -222,10 +234,14 @@ export async function verifyChatRequest(
             throw error
         }
 
-        // Nothing is trusted, and Chat may retry (503, not 401).
-        ctx.log.warn('Could not check a Google Chat request: the signing keys are unavailable', {
-            error: (error as Error).message
-        })
+        // Nothing is trusted, and Chat may retry (503, not 401). The code tells an outage from a caller
+        // that hung up or Grant's own egress policy.
+        ctx.log.warn(
+            ctx.signal.aborted
+                ? 'Stopped checking a Google Chat request: the request was cancelled'
+                : 'Could not check a Google Chat request: the signing keys could not be loaded',
+            { code: error.code, error: error.message }
+        )
         return { ok: false, reason: 'unavailable' }
     }
 

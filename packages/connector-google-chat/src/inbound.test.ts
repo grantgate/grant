@@ -252,50 +252,126 @@ describe('verify when the key fetch is cut short or odd', () => {
             server.fetch = (request) => answer(() => original(request))
         }
     }
-    const cancelledFetch = () =>
-        new ConnectorError('cancelled', 'The request was cancelled.', {
-            retryable: false,
-            sentToProvider: 'unknown'
-        })
 
-    it('does not remember a fetch its caller cancelled as Google being down', async () => {
+    /** The connector bound to `ctx` with its own signal, as the server gives each request one. */
+    const inboundWith = (s: Awaited<ReturnType<typeof setup>>, signal: AbortSignal) =>
+        googleChat.create({ ...s.ctx, signal }).inbound as NonNullable<
+            ReturnType<typeof googleChat.create>['inbound']
+        >
+
+    it.each([
+        ['cancelled', 'cancelled'],
+        ['its deadline, which SafeFetch reports as a timeout', 'timeout']
+    ] as const)(
+        'does not remember a fetch stopped by the caller (%s) as Google being down',
+        async (_, code) => {
+            const s = await setup()
+            const caller = new AbortController()
+            let first = true
+
+            intercept(s, async (original) => {
+                if (first) {
+                    first = false
+                    caller.abort()
+                    throw new ConnectorError(code, 'Stopped.', {
+                        retryable: false,
+                        sentToProvider: 'unknown'
+                    })
+                }
+
+                return original()
+            })
+
+            expect(
+                failed(await inboundWith(s, caller.signal).verify(s.chat.request({}, await s.addonToken())))
+            ).toBe('unavailable')
+            expect(s.ctx.logs.at(-1)).toMatchObject({
+                message: expect.stringContaining('cancelled'),
+                fields: { code }
+            })
+            expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+        }
+    )
+
+    it('fetches again for a request that joined a fetch its starter’s deadline stopped', async () => {
         const s = await setup()
-        let first = true
-
-        intercept(s, async (original) => {
-            if (first) {
-                first = false
-                throw cancelledFetch()
-            }
-
-            return original()
-        })
-
-        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
-        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
-    })
-
-    it('fetches again for a request that joined a fetch another request cancelled', async () => {
-        const s = await setup()
+        const starter = new AbortController()
         let first = true
 
         intercept(s, async (original) => {
             if (first) {
                 first = false
                 await new Promise((resolve) => setTimeout(resolve, 5))
-                throw cancelledFetch()
+                starter.abort()
+                throw new ConnectorError('timeout', 'Stopped.', {
+                    retryable: true,
+                    sentToProvider: 'unknown'
+                })
             }
 
             return original()
         })
 
-        const [starter, joiner] = await Promise.all([
-            s.inbound.verify(s.chat.request({}, await s.addonToken())),
+        const [started, joined] = await Promise.all([
+            inboundWith(s, starter.signal).verify(s.chat.request({}, await s.addonToken())),
             s.inbound.verify(s.chat.request({}, await s.addonToken({ iat: 1 })))
         ])
 
-        expect(failed(starter)).toBe('unavailable')
-        expect(failed(joiner)).toBe('ok')
+        expect(failed(started)).toBe('unavailable')
+        expect(failed(joined)).toBe('ok')
+    })
+
+    it('remembers a real outage, and logs it with its code', async () => {
+        const s = await setup()
+
+        intercept(s, async () => {
+            throw new ConnectorError('egress_blocked', 'Blocked.', { retryable: false, sentToProvider: 'no' })
+        })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        expect(s.ctx.logs.at(-1)).toMatchObject({
+            message: expect.stringContaining('could not be loaded'),
+            fields: { code: 'egress_blocked' }
+        })
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        expect(s.chat.counts.jwks).toBe(0)
+    })
+
+    it('treats a key set with no usable key as a failed load, not as keys to refuse with', async () => {
+        const s = await setup()
+        let calls = 0
+
+        intercept(s, async (original) => {
+            calls++
+            return calls === 1 ? new Response(JSON.stringify({ keys: [] }), { status: 200 }) : original()
+        })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        s.ctx.clock.advance(30_000)
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+    })
+
+    it('skips keys that are not RSA signing keys, even under the right kid', async () => {
+        const s = await setup()
+
+        intercept(s, async (original) => {
+            const { keys } = (await (await original()).json()) as { keys: Array<Record<string, unknown>> }
+            const kid = keys[0]?.kid
+
+            return new Response(
+                JSON.stringify({
+                    keys: [
+                        { kty: 'EC', kid },
+                        { ...keys[0], use: 'enc' },
+                        { ...keys[0], alg: 'RS512' },
+                        ...keys
+                    ]
+                }),
+                { status: 200 }
+            )
+        })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
     })
 
     it('lets a bug surface instead of reporting Google as unavailable', async () => {

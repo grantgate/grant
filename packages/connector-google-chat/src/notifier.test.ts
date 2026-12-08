@@ -344,6 +344,48 @@ describe('post and update', () => {
         })
     })
 
+    it('explains a refused or missing lookup as the name, not as a card', async () => {
+        const { chat, notifier } = await setup()
+        const invalid = {
+            status: 400,
+            body: { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Invalid' } }
+        }
+
+        chat.failNext('space', invalid)
+        chat.failNext('space', {
+            status: 404,
+            body: { error: { code: 404, status: 'NOT_FOUND', message: 'Not found' } }
+        })
+        const checks = await notifier.health([
+            { mode: 'app', address: 'spaces/AAAA' },
+            { mode: 'app', address: 'spaces/AAAA' }
+        ])
+
+        expect(checks[1]?.message).toContain('Check the name')
+        expect(checks[1]?.message).not.toContain('Card Designer')
+        expect(checks[2]?.message).toContain('still exists')
+        expect(checks[2]?.message).not.toContain('message')
+    })
+
+    it('explains an update of a deleted message by posting again', async () => {
+        const { chat, notifier } = await setup()
+        const ref = await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' })
+        )
+
+        chat.failNext('patch', {
+            status: 404,
+            body: { error: { code: 404, status: 'NOT_FOUND', message: 'Not found' } }
+        })
+        await expect(
+            notifier.update(ref, notifier.render(readyCard(), { mode: 'app' }))
+        ).rejects.toMatchObject({
+            message: expect.stringContaining('may have been deleted'),
+            options: { hint: expect.stringContaining('posts the card again') }
+        })
+    })
+
     it('does not mistake a word containing "iat" for a clock problem', async () => {
         const { chat, notifier } = await setup()
 
@@ -558,6 +600,15 @@ describe('webhook mode', () => {
 describe('a connection that only posts', () => {
     it('renders and posts cards without buttons in app mode with no inbound settings', async () => {
         const { chat, notifier } = await setup({ config: { signer: undefined } })
+
+        expect(
+            (await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }])).find(
+                (check) => check.id === 'registration'
+            )
+        ).toMatchObject({
+            status: 'warn',
+            message: expect.stringContaining('Buttons and replies will not work')
+        })
         const noButtons = readyCard({ buttons: {} })
 
         await notifier.post(
@@ -642,7 +693,7 @@ describe('direct messages', () => {
         })
     })
 
-    it('does not look up a user by email, which app authentication cannot do', async () => {
+    it('does not look up a user by email, which app authentication cannot do, and logs why', async () => {
         const { ctx, notifier } = await setup()
 
         expect(
@@ -652,6 +703,9 @@ describe('direct messages', () => {
             )
         ).toBeUndefined()
         expect(ctx.http.recorder.requests).toEqual([])
+        expect(ctx.logs).toEqual([
+            expect.objectContaining({ fields: expect.objectContaining({ user: 'alice@example.com' }) })
+        ])
     })
 })
 
@@ -794,14 +848,14 @@ describe('health', () => {
         })
     })
 
-    it('fails when the registration setting contradicts the signer', async () => {
+    it('warns when the registration setting contradicts the signer: posting still works', async () => {
         const { notifier } = await setup({
             config: { registration: 'chat_app', audiences: ['123456789012'] }
         })
         const checks = await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }])
 
         expect(checks.find((check) => check.id === 'registration')).toMatchObject({
-            status: 'fail',
+            status: 'warn',
             message: expect.stringContaining('the registration says chat_app')
         })
     })
