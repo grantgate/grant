@@ -28,5 +28,8 @@
         "@grantgate/config-model": "workspace:*",
         "@grantgate/expression": "workspace:*",
         "@grantgate/card-model": "workspace:*"
+    },
+    "devDependencies": {
+        "fast-check": "4.11.0"
     }
 }

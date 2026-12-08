@@ -5,7 +5,7 @@ CREATE TABLE "release" (
 	"release_type_id" text NOT NULL,
 	"tag" text NOT NULL,
 	"version" jsonb NOT NULL,
-	"version_sort" text NOT NULL,
+	"version_sort" text COLLATE "C" NOT NULL,
 	"commit_sha" text,
 	"ref" text,
 	"url" text,
@@ -35,7 +35,7 @@ CREATE TABLE "release_event" (
 	"payload" jsonb DEFAULT '{}' NOT NULL,
 	"actor" text NOT NULL,
 	"created_at" timestamp with time zone NOT NULL,
-	CONSTRAINT "release_event_type_check" CHECK (type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'withdrawn', 'fields_updated'))
+	CONSTRAINT "release_event_type_check" CHECK (type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'restored', 'withdrawn', 'fields_updated'))
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX "release_project_type_tag" ON "release" ("project_id","release_type_id","tag");--> statement-breakpoint

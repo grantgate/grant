@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { type AnnounceInput, announceRelease, MAX_ANNOUNCE_ATTEMPTS } from './announce.ts'
-import type { ReleaseRecord } from './ports.ts'
+import type { ReleaseRecord, ReleaseWrite } from './ports.ts'
 import { memoryReleases, releaseType } from './releases.fixtures.ts'
 
 const ids = () => {
@@ -13,19 +13,19 @@ const ids = () => {
 }
 const clock = { now: () => new Date('2026-12-08T10:00:00Z') }
 
-const mobile = releaseType('mobile', {
-    pattern: 'mobile-v*',
-    fields: [
-        {
-            key: 'artifact',
-            label: 'Artifact',
-            type: 'text',
-            required: true,
-            default: null,
-            showOnCard: true,
-            showOnList: false
-        }
-    ]
+const artifact = {
+    key: 'artifact',
+    label: 'Artifact',
+    type: 'text',
+    required: true,
+    default: null,
+    showOnCard: true,
+    showOnList: false
+} as const
+const mobile = releaseType('mobile', { pattern: 'mobile-v*', fields: [artifact] })
+const lifecycle = (changes: Partial<typeof mobile.lifecycle>) => ({
+    ...mobile,
+    lifecycle: { ...mobile.lifecycle, ...changes }
 })
 
 function setup() {
@@ -36,23 +36,25 @@ function setup() {
         projectId: 'project-1',
         configRevisionId: 'revision-1',
         releaseTypes: [mobile],
-        source: 'api',
+        source: { kind: 'api' },
         tag: 'mobile-v1.4.2',
         commitSha: '9f2c1ab4e',
         payload: { fields: { artifact: 'app.aab' } },
         actor: 'token:ci',
         ...overrides
     })
+    const write = (index: number) => releases.writes[index]?.write as ReleaseWrite
 
     return {
         releases,
-        ports,
         input,
+        write,
+        jobs: (index: number) => write(index).jobs.map((job) => job.type),
+        /** The stored release, to set up a state such as superseded or enriched. */
+        stored: () => releases.releases[0] as ReleaseRecord,
         announce: (overrides?: Partial<AnnounceInput>) => announceRelease(ports, input(overrides))
     }
 }
-
-const jobTypes = (write: { jobs: readonly { type: string }[] }) => write.jobs.map((job) => job.type)
 
 describe('a first announce', () => {
     it('creates a ready release with its version, fields, card and enrich (US-035)', async () => {
@@ -74,46 +76,39 @@ describe('a first announce', () => {
                 announcedBy: 'token:ci'
             }
         })
-        expect(s.releases.writes[0]?.write).toMatchObject({
+        expect(s.write(0)).toMatchObject({
             events: [{ type: 'announced', actor: 'token:ci' }],
             supersede: true
         })
-        expect(jobTypes(s.releases.writes[0]?.write ?? { jobs: [] })).toEqual([
-            'notify.card',
-            'release.enrich'
-        ])
-        expect(s.releases.writes[0]?.write.jobs[0]).toMatchObject({
-            payload: { event: 'release.ready', revision: 1 },
-            dedupeKey: expect.stringContaining('notify.card:release:'),
-            onDuplicate: 'skip'
+        expect(s.jobs(0)).toEqual(['notify.card', 'release.enrich'])
+        // The card job reads the release when it runs; it carries no state that could go stale.
+        expect(s.write(0).jobs[0]).toEqual({
+            id: expect.any(String),
+            orgId: 'org-1',
+            type: 'notify.card',
+            payload: { releaseId: (result as { release: ReleaseRecord }).release.id },
+            runAt: clock.now()
+        })
+        expect(s.write(0).jobs[1]).toMatchObject({
+            dedupeKey: expect.stringMatching(/^release\.enrich:.+:1$/)
+        })
+    })
+
+    it('stores the commit SHA in lowercase', async () => {
+        expect(await setup().announce({ commitSha: '9F2C1AB4E' })).toMatchObject({
+            release: { commitSha: '9f2c1ab4e' }
         })
     })
 
     it('records a failed build as failed, with the failure card and no enrich (US-038)', async () => {
         const s = setup()
-        const result = await s.announce({ status: 'failed' })
 
-        expect(result).toMatchObject({ ok: true, release: { status: 'failed', readyAt: null } })
-        expect(s.releases.writes[0]?.write.events[0]?.type).toBe('failed')
-        expect(s.releases.writes[0]?.write.supersede).toBe(false)
-        expect(s.releases.writes[0]?.write.jobs).toEqual([
-            expect.objectContaining({
-                type: 'notify.card',
-                payload: expect.objectContaining({ event: 'release.failed' })
-            })
-        ])
-    })
-
-    it('waits as building for missing required fields when the type is ready on complete fields', async () => {
-        const s = setup()
-        const result = await s.announce({
-            payload: {},
-            releaseTypes: [{ ...mobile, lifecycle: { ...mobile.lifecycle, readyOn: 'fields_complete' } }]
+        expect(await s.announce({ status: 'failed' })).toMatchObject({
+            ok: true,
+            release: { status: 'failed', readyAt: null }
         })
-
-        expect(result).toMatchObject({ ok: true, release: { status: 'building' } })
-        // No card for a building release (10 §13).
-        expect(jobTypes(s.releases.writes[0]?.write ?? { jobs: [] })).toEqual(['release.enrich'])
+        expect(s.write(0)).toMatchObject({ events: [{ type: 'failed' }], supersede: false })
+        expect(s.jobs(0)).toEqual(['notify.card'])
     })
 
     it('records a failed build even when its required fields are missing', async () => {
@@ -121,6 +116,16 @@ describe('a first announce', () => {
             ok: true,
             release: { status: 'failed', fields: {} }
         })
+    })
+
+    it('waits as building for missing required fields when the type is ready on complete fields', async () => {
+        const s = setup()
+
+        expect(
+            await s.announce({ payload: {}, releaseTypes: [lifecycle({ readyOn: 'fields_complete' })] })
+        ).toMatchObject({ ok: true, release: { status: 'building' } })
+        // No card for a building release (10 §13).
+        expect(s.jobs(0)).toEqual(['release.enrich'])
     })
 
     it('refuses missing required fields when the type is ready on announce, naming them', async () => {
@@ -136,9 +141,25 @@ describe('a first announce', () => {
 
     it.each([
         [{ tag: 'desktop-v1.0.0' }, 'release.no_matching_type', /mobile-v\*/],
+        [{ tag: 'mobile-v1.0.0\u0000' }, 'release.invalid_tag', /control characters/],
+        [{ typeId: 'mobil' }, 'release.unknown_type', /no release type mobil/],
+        [{ source: { kind: 'manual' } }, 'release.source_not_accepted', /detection sources/],
         [{ commitSha: 'not-a-sha' }, 'release.invalid_commit', /commit/],
         [{ url: 'http://ci.example.com/1' }, 'release.invalid_url', /https/],
-        [{ payload: { fields: { artifact: { a: 1 } } } }, 'release.invalid_fields', /Artifact must be text/]
+        [{ url: 'https://ci.example.com/\u0000' }, 'release.invalid_url', /https/],
+        [{ ref: 'refs/heads/\u0000' }, 'release.invalid_ref', /control characters/],
+        [{ payload: { fields: { artifact: { a: 1 } } } }, 'release.invalid_fields', /Artifact must be text/],
+        [{ payload: { fields: { artifact: 'a\u0000b' } } }, 'release.invalid_fields', /control characters/],
+        [
+            { releaseTypes: [releaseType('mobile', { syntax: 'regex', pattern: 'mobile-(' })] },
+            'release.invalid_pattern',
+            /Release type mobile cannot be used/
+        ],
+        [
+            { ref: 'refs/heads/feature/x', releaseTypes: [releaseType('mobile', { branches: ['main'] })] },
+            'release.branch_not_allowed',
+            /built from feature\/x.*Build it from main/
+        ]
     ] as const)('refuses %o with %s and what to fix', async (overrides, code, text) => {
         const s = setup()
         const result = await s.announce(overrides as Partial<AnnounceInput>)
@@ -147,38 +168,85 @@ describe('a first announce', () => {
         expect(JSON.stringify(result)).toMatch(text)
         expect(s.releases.writes).toEqual([])
     })
+
+    it('takes a build from the right branch, and a tag ref without a branch', async () => {
+        const main = [releaseType('mobile', { branches: ['main'] })]
+
+        expect(await setup().announce({ ref: 'refs/heads/main', releaseTypes: main })).toMatchObject({
+            ok: true
+        })
+        expect(await setup().announce({ ref: 'main', releaseTypes: main })).toMatchObject({ ok: true })
+        expect(await setup().announce({ ref: 'refs/tags/mobile-v1.4.2', releaseTypes: main })).toMatchObject({
+            ok: true
+        })
+    })
 })
 
-describe('a re-announce (10 §14)', () => {
+describe('a re-announce of the same build (10 §14)', () => {
     it('changes nothing when the tag, commit, fields and status are the same (US-035 idempotent)', async () => {
         const s = setup()
 
         await s.announce()
-        const again = await s.announce()
-
-        expect(again).toMatchObject({ ok: true, outcome: 'unchanged', release: { revision: 1 } })
+        expect(await s.announce()).toMatchObject({ ok: true, outcome: 'unchanged', release: { revision: 1 } })
+        // The same commit written another way, or not sent at all, is the same commit.
+        expect(await s.announce({ commitSha: '9F2C1AB' })).toMatchObject({ outcome: 'unchanged' })
+        expect(await s.announce({ commitSha: null })).toMatchObject({ outcome: 'unchanged' })
         expect(s.releases.writes).toHaveLength(1)
     })
 
-    it('moves the status alone, with a card and no new revision or enrich', async () => {
+    it('keeps the full SHA when it arrives after the short one, without a new revision', async () => {
+        const s = setup()
+        const full = '9f2c1ab4e0000000000000000000000000000000'
+
+        await s.announce({ commitSha: '9f2c1ab' })
+        expect(await s.announce({ commitSha: full })).toMatchObject({
+            outcome: 'updated',
+            release: { commitSha: full, revision: 1 }
+        })
+        expect(s.write(1).events).toEqual([
+            expect.objectContaining({ type: 'fields_updated', payload: { changed: ['commitSha'] } })
+        ])
+        expect(await s.announce({ commitSha: '9f2c1ab' })).toMatchObject({ outcome: 'unchanged' })
+    })
+
+    it('takes a build link or ref sent later, and keeps them when a later announce leaves them out', async () => {
+        const s = setup()
+
+        await s.announce({ status: 'building' })
+        expect(
+            await s.announce({ url: 'https://ci.example.com/build/7', ref: 'refs/heads/main' })
+        ).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'ready', url: 'https://ci.example.com/build/7', ref: 'refs/heads/main' }
+        })
+        expect(await s.announce()).toMatchObject({
+            outcome: 'unchanged',
+            release: { url: 'https://ci.example.com/build/7' }
+        })
+    })
+
+    it('moves the status alone, with a card, no new revision, and the superseded releases restored', async () => {
         const s = setup()
 
         await s.announce()
-        const failed = await s.announce({ status: 'failed' })
-
-        expect(failed).toMatchObject({
+        s.stored().enrichedAt = clock.now()
+        expect(await s.announce({ status: 'failed' })).toMatchObject({
             ok: true,
             outcome: 'status_changed',
             release: { status: 'failed', revision: 1 }
         })
         expect(s.releases.writes[1]).toMatchObject({
             update: { expected: { revision: 1, status: 'ready' }, expireOpenRuns: false },
-            write: { events: [{ type: 'failed', payload: { from: 'ready', to: 'failed' } }] }
+            write: {
+                events: [{ type: 'failed', payload: { from: 'ready', to: 'failed' } }],
+                supersede: false,
+                restore: true
+            }
         })
-        expect(jobTypes(s.releases.writes[1]?.write ?? { jobs: [] })).toEqual(['notify.card'])
+        expect(s.jobs(1)).toEqual(['notify.card'])
     })
 
-    it('makes a building release ready with a card, and enriches the commit only once', async () => {
+    it('makes a building release ready with a card, enriching only if it never was', async () => {
         const s = setup()
 
         await s.announce({ status: 'building' })
@@ -186,17 +254,92 @@ describe('a re-announce (10 §14)', () => {
             outcome: 'status_changed',
             release: { status: 'ready', readyAt: clock.now() }
         })
-        expect(s.releases.writes[1]?.write.supersede).toBe(true)
-        expect(jobTypes(s.releases.writes[1]?.write ?? { jobs: [] })).toEqual(['notify.card'])
+        expect(s.write(1)).toMatchObject({ supersede: true, restore: false })
+        // Enrich of revision 1 may still be pending: the same dedupe key keeps it to one job.
+        expect(s.write(1).jobs.map((job) => job.dedupeKey ?? job.type)).toEqual([
+            'notify.card',
+            s.write(0).jobs[0]?.dedupeKey
+        ])
+
+        s.stored().enrichedAt = clock.now()
+        await s.announce({ status: 'failed' })
+        await s.announce()
+        expect(s.jobs(3)).toEqual(['notify.card'])
     })
 
+    it('enriches a build first announced as failed once it is ready', async () => {
+        const s = setup()
+
+        await s.announce({ status: 'failed' })
+        expect(await s.announce()).toMatchObject({ outcome: 'status_changed', release: { status: 'ready' } })
+        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+    })
+
+    it('fills the fields of a building release in place, even when the type rejects re-announcements', async () => {
+        const s = setup()
+        const strict = [lifecycle({ readyOn: 'fields_complete', reannounce: 'reject' })]
+
+        await s.announce({ payload: {}, releaseTypes: strict })
+        expect(await s.announce({ releaseTypes: strict })).toMatchObject({
+            ok: true,
+            outcome: 'status_changed',
+            release: { status: 'ready', revision: 1, fields: { artifact: 'app.aab' } }
+        })
+        expect(s.releases.writes[1]).toMatchObject({
+            update: { expireOpenRuns: false },
+            write: {
+                events: [
+                    { type: 'announced', payload: { from: 'building', to: 'ready' } },
+                    { type: 'fields_updated', payload: { changed: ['fields'] } }
+                ]
+            }
+        })
+    })
+})
+
+describe('a superseded release announced again', () => {
+    async function superseded() {
+        const s = setup()
+
+        await s.announce()
+        Object.assign(s.stored(), { status: 'superseded', supersededBy: 'newer', enrichedAt: clock.now() })
+        return s
+    }
+
+    it('stays superseded and posts no card when the build is the same', async () => {
+        const s = await superseded()
+
+        expect(await s.announce()).toMatchObject({ outcome: 'unchanged', release: { status: 'superseded' } })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('stays superseded through a new revision', async () => {
+        const s = await superseded()
+
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { status: 'superseded', supersededBy: 'newer', revision: 2, readyAt: clock.now() }
+        })
+        expect(s.write(1)).toMatchObject({ supersede: false, restore: false })
+        expect(s.jobs(1)).toEqual(['release.enrich'])
+    })
+
+    it('is no longer superseded by anything once it fails', async () => {
+        const s = await superseded()
+
+        expect(await s.announce({ status: 'failed' })).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'failed', supersededBy: null }
+        })
+    })
+})
+
+describe('a re-announce of another build (10 §14)', () => {
     it('makes a new revision for a new commit, expiring runs that had not started', async () => {
         const s = setup()
 
         await s.announce()
-        const result = await s.announce({ commitSha: 'abcdef1234' })
-
-        expect(result).toMatchObject({
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
             ok: true,
             outcome: 'reannounced',
             release: { revision: 2, commitSha: 'abcdef1234', enrichedAt: null, status: 'ready' }
@@ -204,16 +347,14 @@ describe('a re-announce (10 §14)', () => {
         expect(s.releases.writes[1]).toMatchObject({
             update: { expireOpenRuns: true, set: { revision: 2 } },
             write: {
-                events: [{ type: 'reannounced', payload: { revision: 2, previousCommitSha: '9f2c1ab4e' } }]
+                events: [{ type: 'reannounced', payload: { revision: 2, previousCommitSha: '9f2c1ab4e' } }],
+                restore: false
             }
         })
-        expect(jobTypes(s.releases.writes[1]?.write ?? { jobs: [] })).toEqual([
-            'notify.card',
-            'release.enrich'
-        ])
+        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
     })
 
-    it('treats changed fields like a new commit', async () => {
+    it('treats changed fields of a release already built like a new commit', async () => {
         const s = setup()
 
         await s.announce()
@@ -223,24 +364,32 @@ describe('a re-announce (10 §14)', () => {
         })
     })
 
+    it('restores what a ready release superseded when its new revision fails', async () => {
+        const s = setup()
+
+        await s.announce()
+        await s.announce({ commitSha: 'abcdef1234', status: 'failed' })
+        expect(s.write(1)).toMatchObject({ restore: true, supersede: false })
+    })
+
     it('refuses a different commit when the type does not take re-announcements', async () => {
         const s = setup()
-        const strict = { ...mobile, lifecycle: { ...mobile.lifecycle, reannounce: 'reject' as const } }
+        const strict = [lifecycle({ reannounce: 'reject' })]
 
-        await s.announce({ releaseTypes: [strict] })
-        expect(await s.announce({ releaseTypes: [strict], commitSha: 'abcdef1234' })).toMatchObject({
+        await s.announce({ releaseTypes: strict })
+        expect(await s.announce({ releaseTypes: strict, commitSha: 'abcdef1234' })).toMatchObject({
             ok: false,
             error: { code: 'release.reannounce_rejected', status: 409 }
         })
         // The same content is still fine.
-        expect(await s.announce({ releaseTypes: [strict] })).toMatchObject({ ok: true, outcome: 'unchanged' })
+        expect(await s.announce({ releaseTypes: strict })).toMatchObject({ ok: true, outcome: 'unchanged' })
     })
 
     it('refuses a withdrawn release', async () => {
         const s = setup()
 
         await s.announce()
-        ;(s.releases.releases[0] as ReleaseRecord).status = 'withdrawn'
+        s.stored().status = 'withdrawn'
         expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
             ok: false,
             error: { code: 'release.withdrawn', status: 409 }

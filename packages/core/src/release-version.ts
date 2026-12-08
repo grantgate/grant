@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // A release's version from its tag (.plan/03 §7.4, D-03.4) and the key it sorts by (.plan/10 §8.4).
-// Pure: no I/O. User patterns go through RE2; the fixed semver and calver patterns are built here.
+// Pure: no I/O. Calver formats and user patterns go through RE2 (D-07.1); semver is a fixed pattern.
 
-import type { ReleaseType } from '@grantgate/config-model'
-import { re2Groups } from '@grantgate/expression'
+import { CALVER_ROLES, type CalverRole, parseCalverFormat, type ReleaseType } from '@grantgate/config-model'
+import { re2Groups, re2LastMatch } from '@grantgate/expression'
 
 export type VersionSpec = ReleaseType['version']
 
@@ -16,13 +16,15 @@ export interface ReleaseVersion {
     patch?: number
     prerelease: string[]
     build: string[]
+    /** calver: every token's value, year, month, day, MINOR, MICRO in that order; what it sorts by. */
+    parts?: number[]
 }
 
 const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?/g
 
-/** A number that keeps its exact value: anything past 2^53 would sort wrong. */
+/** A version number: at most 10 digits, the width version_sort pads to (10 §8.4). */
 const int = (text: string | undefined) => {
-    if (text === undefined || !/^\d{1,15}$/.test(text)) {
+    if (text === undefined || !/^\d{1,10}$/.test(text)) {
         return undefined
     }
 
@@ -42,7 +44,11 @@ function semver(tag: string): ReleaseVersion | undefined {
     const [raw, major, minor, patch, prerelease, build] = match
     const numbers = [int(major), int(minor), int(patch)]
 
-    if (numbers.some((value) => value === undefined)) {
+    // version_sort writes a numeric identifier's length in two digits.
+    if (
+        numbers.some((value) => value === undefined) ||
+        parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier))
+    ) {
         return undefined
     }
 
@@ -57,63 +63,55 @@ function semver(tag: string): ReleaseVersion | undefined {
     }
 }
 
-/** calverFormat tokens, longest first so `YYYY` is not read as two `YY`. */
-const CALVER_TOKENS: Array<[string, string, 'major' | 'minor' | 'patch']> = [
-    ['YYYY', '(\\d{4})', 'major'],
-    ['MINOR', '(\\d+)', 'minor'],
-    ['MICRO', '(\\d+)', 'patch'],
-    ['YY', '(\\d{2})', 'major'],
-    ['0M', '(\\d{2})', 'minor'],
-    ['MM', '(\\d{1,2})', 'minor'],
-    ['0D', '(\\d{2})', 'patch'],
-    ['DD', '(\\d{1,2})', 'patch']
-]
-
+/** Digits a calver token reads, by role. */
 function calver(tag: string, format: string): ReleaseVersion | undefined {
-    const roles: Array<{ part: 'major' | 'minor' | 'patch'; token: string }> = []
-    let pattern = ''
+    const parsed = parseCalverFormat(format)
 
-    for (let i = 0; i < format.length; ) {
-        const token = CALVER_TOKENS.find(([name]) => format.startsWith(name, i))
-
-        if (token) {
-            pattern += token[1]
-            roles.push({ part: token[2], token: token[0] })
-            i += token[0].length
-        } else {
-            pattern += (format[i] as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            i += 1
-        }
+    if (!parsed.ok) {
+        // Publish refuses such a format; one published before that rule cannot be read either.
+        throw new Error(`calverFormat ${parsed.message}`)
     }
 
-    const match = [...tag.matchAll(new RegExp(pattern, 'g'))].at(-1)
+    const tokens = parsed.parts.flatMap((part) => ('token' in part ? [part.token] : []))
+    const pattern = parsed.parts
+        .map((part) =>
+            'token' in part ? `(${part.token.digits})` : part.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        )
+        .join('')
+    // RE2: linear in the tag's length whatever the format (D-07.1).
+    const match = re2LastMatch(tag, pattern)
 
     if (!match) {
         return undefined
     }
 
-    const version: ReleaseVersion = { scheme: 'calver', raw: match[0], prerelease: [], build: [] }
+    const values = new Map<CalverRole, number>()
 
-    for (const [index, { part, token }] of roles.entries()) {
+    for (const [index, token] of tokens.entries()) {
         const value = int(match[index + 1])
 
-        if (value === undefined) {
-            return undefined
-        }
-
         // Months and days must be real ones; `YY` is a year of this century.
-        if ((token === 'MM' || token === '0M') && (value < 1 || value > 12)) {
+        if (
+            value === undefined ||
+            (token.role === 'month' && (value < 1 || value > 12)) ||
+            (token.role === 'day' && (value < 1 || value > 31))
+        ) {
             return undefined
         }
 
-        if ((token === 'DD' || token === '0D') && (value < 1 || value > 31)) {
-            return undefined
-        }
-
-        version[part] = token === 'YY' ? 2000 + value : value
+        values.set(token.role, token.name === 'YY' ? 2000 + value : value)
     }
 
-    return version
+    return {
+        scheme: 'calver',
+        raw: match[0] as string,
+        major: values.get('year'),
+        minor: values.get('month') ?? values.get('minor'),
+        patch: values.get('day') ?? values.get('micro'),
+        prerelease: [],
+        build: [],
+        parts: CALVER_ROLES.flatMap((role) => (values.has(role) ? [values.get(role) as number] : []))
+    }
 }
 
 function regex(tag: string, pattern: string): ReleaseVersion | undefined {
@@ -157,13 +155,21 @@ export function parseVersion(tag: string, spec: VersionSpec): ReleaseVersion | u
 
 const pad = (value: number | undefined) => String(value ?? 0).padStart(10, '0')
 
-/** Numeric identifiers padded, so `rc.10` sorts after `rc.2`. */
+/**
+ * Prerelease identifiers in semver precedence when compared byte by byte: `!` between identifiers sorts
+ * before every identifier character, so `alpha.1` < `alpha-beta` and `alpha` < `alpha.1`; a numeric
+ * identifier is `#`, its length in two digits, then its digits, so it sorts by value and before every
+ * alphanumeric identifier.
+ */
 const prereleaseKey = (identifiers: readonly string[]) =>
-    identifiers.map((part) => (/^\d+$/.test(part) ? part.padStart(10, '0') : part)).join('.')
+    identifiers
+        .map((part) => (/^\d+$/.test(part) ? `#${String(part.length).padStart(2, '0')}${part}` : part))
+        .join('!')
 
 /**
- * release.version_sort (.plan/10 §8.4): semver and calver by number, a stable release after its
- * prereleases (`~` sorts after every prerelease character); regex and none by when it was created.
+ * release.version_sort (.plan/10 §8.4), compared byte by byte (Postgres: COLLATE "C"): semver and calver
+ * by number, a stable release after its prereleases (`~` sorts after every prerelease character); regex
+ * and none by when it was created.
  */
 export function versionSortKey(version: ReleaseVersion, createdAt: Date): string {
     switch (version.scheme) {
@@ -172,7 +178,7 @@ export function versionSortKey(version: ReleaseVersion, createdAt: Date): string
                 version.prerelease.length > 0 ? `-${prereleaseKey(version.prerelease)}` : '~'
             }`
         case 'calver':
-            return `c:${pad(version.major)}.${pad(version.minor)}.${pad(version.patch)}`
+            return `c:${(version.parts ?? [version.major, version.minor, version.patch]).map(pad).join('.')}`
         default:
             return `r:${createdAt.toISOString()}`
     }

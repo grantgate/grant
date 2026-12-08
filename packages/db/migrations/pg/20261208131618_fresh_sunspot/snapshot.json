@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "53ae063d-ad03-4eb2-ba7b-c61c191a2ddf",
+  "id": "5c76f907-b9a0-46d3-97f1-5b6a44b9a788",
   "prevIds": [
     "380148ee-e16b-4c9e-92b3-77710e355f6b"
   ],
@@ -321,7 +321,7 @@
         "schema": "public",
         "table": "release",
         "name": "version_sort",
-        "type": "text",
+        "type": "text COLLATE \"C\"",
         "typeSchema": null,
         "notNull": true,
         "dimensions": 0,
@@ -987,7 +987,7 @@
         "schema": "public",
         "table": "release_event",
         "name": "release_event_type_check",
-        "value": "type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'withdrawn', 'fields_updated')",
+        "value": "type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'restored', 'withdrawn', 'fields_updated')",
         "entityType": "checks"
       }
     }

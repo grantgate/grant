@@ -210,6 +210,135 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         expect(await statusOf(old.id)).toBe('ready')
     })
 
+    scenario('orders versions by bytes, whatever the database collation (10 §8.4)', async () => {
+        // In semver and in byte order `B` < `a`; a linguistic collation puts `a` first.
+        const upper = release('web-v1.0.0-B')
+        const lower = release('web-v1.0.0-a')
+
+        await create(upper)
+        await create(lower, true)
+        expect(await statusOf(upper.id)).toBe('superseded')
+    })
+
+    /** The release leaves ready, restoring what it superseded. */
+    const fail = (id: string) =>
+        store.updateRelease(
+            { id, expected: { revision: 1, status: 'ready' }, set: { status: 'failed' }, now: clock.now() },
+            { events: [], jobs: [], restore: true }
+        )
+
+    scenario('restores what a release superseded when it leaves ready', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        expect(await statusOf(old.id)).toBe('superseded')
+        // Ready, but older than what it would take over: no reason to keep the old one superseded.
+        await create(release('web-v0.9.0'))
+
+        expect(await fail(current.id)).toMatchObject({ status: 'failed' })
+        expect(await store.getRelease(old.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect((await store.listReleaseEvents(old.id)).at(-1)).toMatchObject({
+            type: 'restored',
+            actor: 'system',
+            payload: { wasSupersededBy: current.id }
+        })
+    })
+
+    scenario('hands an undeployed release to the newer ready one instead of restoring it', async () => {
+        const old = release('web-v1.0.0')
+        const deployed = release('web-v1.1.0')
+        const current = release('web-v2.0.0')
+        const newest = release('web-v3.0.0')
+
+        await create(old)
+        await create(deployed)
+        await create(current, true)
+        await create(newest)
+        await runOf(deployed.id, 'succeeded')
+        await fail(current.id)
+
+        expect(await store.getRelease(old.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: newest.id
+        })
+        expect((await store.listReleaseEvents(old.id)).at(-1)).toMatchObject({
+            type: 'superseded',
+            payload: { supersededBy: newest.id }
+        })
+        // Deployed since it was superseded: never superseded again (03 §7.7), so it comes back.
+        expect(await store.getRelease(deployed.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect(await statusOf(newest.id)).toBe('ready')
+    })
+
+    scenario('a losing update, or one that stays ready, restores nothing', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        const events = await store.listReleaseEvents(old.id)
+
+        await store.updateRelease(
+            {
+                id: current.id,
+                expected: { revision: 9, status: 'ready' },
+                set: { status: 'failed' },
+                now: clock.now()
+            },
+            { events: [], jobs: [], restore: true }
+        )
+        await store.updateRelease(
+            {
+                id: current.id,
+                expected: { revision: 1, status: 'ready' },
+                set: { revision: 2 },
+                now: clock.now()
+            },
+            { events: [], jobs: [], restore: true }
+        )
+        expect(await store.getRelease(old.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: current.id
+        })
+        expect(await store.listReleaseEvents(old.id)).toEqual(events)
+
+        // Not ready any more, but a losing write still restores nothing.
+        await store.updateRelease(
+            {
+                id: current.id,
+                expected: { revision: 2, status: 'ready' },
+                set: { status: 'failed' },
+                now: clock.now()
+            },
+            { events: [], jobs: [] }
+        )
+        await store.updateRelease(
+            { id: current.id, expected: { revision: 9, status: 'failed' }, set: {}, now: clock.now() },
+            { events: [], jobs: [], restore: true }
+        )
+        expect(await statusOf(old.id)).toBe('superseded')
+    })
+
+    scenario('clears superseded_by when a change says so', async () => {
+        const old = release('web-v1.0.0')
+
+        await create(old)
+        await create(release('web-v2.0.0'), true)
+        expect(
+            await store.updateRelease(
+                {
+                    id: old.id,
+                    expected: { revision: 1, status: 'superseded' },
+                    set: { status: 'failed', supersededBy: null },
+                    now: clock.now()
+                },
+                { events: [], jobs: [] }
+            )
+        ).toMatchObject({ status: 'failed', supersededBy: null })
+    })
+
     scenario('updates only from the expected revision and status, with its side effects', async () => {
         const input = release('web-v1.0.0')
 
@@ -329,7 +458,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                     projectId: project,
                     configRevisionId: configRevision,
                     releaseTypes: [web],
-                    source: 'api',
+                    source: { kind: 'api' },
                     tag: 'web-v1.0.0',
                     commitSha,
                     payload: {},
@@ -348,7 +477,9 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             'announced',
             'reannounced'
         ])
+        // A card for each write that changed the release; an enrich for each revision.
         expect((await jobsOf(id)).map((job) => job.type).sort()).toEqual([
+            'notify.card',
             'notify.card',
             'release.enrich',
             'release.enrich'

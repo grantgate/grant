@@ -40,7 +40,7 @@ CREATE TABLE `release_event` (
 	`actor` text NOT NULL,
 	`created_at` text NOT NULL,
 	CONSTRAINT `fk_release_event_release_id_release_id_fk` FOREIGN KEY (`release_id`) REFERENCES `release`(`id`) ON DELETE CASCADE,
-	CONSTRAINT "release_event_type_check" CHECK(type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'withdrawn', 'fields_updated')),
+	CONSTRAINT "release_event_type_check" CHECK(type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'restored', 'withdrawn', 'fields_updated')),
 	CONSTRAINT "release_event_payload_json" CHECK(json_valid(payload))
 );
 --> statement-breakpoint

@@ -431,6 +431,10 @@ importers:
       '@grantgate/expression':
         specifier: workspace:*
         version: link:../expression
+    devDependencies:
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
 
   packages/db:
     dependencies:

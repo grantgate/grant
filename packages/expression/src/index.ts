@@ -15,6 +15,7 @@ export {
     globMatches,
     re2FullMatch,
     re2Groups,
+    re2LastMatch,
     re2Matches,
     semverCompare,
     semverSatisfies

@@ -57,6 +57,8 @@ export {
     matchReleaseType,
     type ResolvedFields,
     resolveFields,
+    type TagInput,
+    type TagSource,
     type TypeMatch
 } from './release-type.ts'
 export { parseVersion, type ReleaseVersion, versionSortKey } from './release-version.ts'

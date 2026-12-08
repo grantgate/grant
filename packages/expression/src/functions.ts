@@ -54,6 +54,21 @@ export function re2Groups(value: string, pattern: string): Record<string, string
     )
 }
 
+/**
+ * The groups of the last match of `pattern` in `value` (index 0 is the whole match, an unmatched group is
+ * ''), or undefined when nothing matches. Linear in the value's length, whatever the pattern.
+ */
+export function re2LastMatch(value: string, pattern: string): string[] | undefined {
+    const matcher = re2(pattern).matcher(value)
+    let last: string[] | undefined
+
+    while (matcher.find()) {
+        last = Array.from({ length: matcher.groupCount() + 1 }, (_, index) => matcher.group(index) ?? '')
+    }
+
+    return last
+}
+
 /** CEL `matches` is a search, not a full match. */
 export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()
 

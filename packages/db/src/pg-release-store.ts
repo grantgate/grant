@@ -72,6 +72,37 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
             FROM superseded`)
     }
 
+    if (write.restore) {
+        // What it superseded is ready again, unless it was never deployed and a newer ready release of its
+        // type is there, which supersedes it instead (03 §7.7).
+        await tx.execute(sql`
+            WITH prev AS (
+                SELECT p.id,
+                       (SELECT n.id FROM release AS n
+                        WHERE n.project_id = p.project_id AND n.release_type_id = p.release_type_id
+                          AND n.status = 'ready' AND n.version_sort > p.version_sort
+                        ORDER BY n.version_sort LIMIT 1) AS newer,
+                       NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = p.id AND run.status = 'succeeded')
+                           AS undeployed
+                FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id
+                WHERE cur.id = ${releaseId}::uuid AND cur.status <> 'ready' AND p.status = 'superseded'
+            ), moved AS (
+                UPDATE release
+                SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded' ELSE 'ready' END,
+                    superseded_by = CASE WHEN prev.undeployed THEN prev.newer END,
+                    updated_at = ${now}::timestamptz
+                FROM prev WHERE release.id = prev.id
+                RETURNING release.id, release.org_id, release.status, release.superseded_by
+            )
+            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+            SELECT org_id, id,
+                   CASE WHEN status = 'ready' THEN 'restored' ELSE 'superseded' END,
+                   CASE WHEN status = 'ready' THEN jsonb_build_object('wasSupersededBy', ${releaseId}::text)
+                        ELSE jsonb_build_object('supersededBy', superseded_by) END,
+                   'system', ${now}::timestamptz
+            FROM moved`)
+    }
+
     for (const item of write.jobs) {
         await insertJob(tx, item)
     }

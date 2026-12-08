@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+import { semverCompare } from '@grantgate/expression'
+import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { parseVersion, type ReleaseVersion, versionSortKey } from './release-version.ts'
 
@@ -25,9 +27,12 @@ describe('parseVersion: semver', () => {
         expect(parseVersion('app-1.0.0_2.3.4', semver)).toMatchObject({ major: 2, minor: 3, patch: 4 })
     })
 
-    it.each(['v1.4', 'mobile', 'v1.2.x', `v${'9'.repeat(16)}.0.0`])('finds no semver in %s', (tag) => {
-        expect(parseVersion(tag, semver)).toBeUndefined()
-    })
+    it.each(['v1.4', 'mobile', 'v1.2.x', `v${'9'.repeat(11)}.0.0`, `v1.0.0-rc.${'1'.repeat(100)}`])(
+        'finds no semver in %s',
+        (tag) => {
+            expect(parseVersion(tag, semver)).toBeUndefined()
+        }
+    )
 })
 
 describe('parseVersion: calver', () => {
@@ -51,6 +56,45 @@ describe('parseVersion: calver', () => {
             minor: 7,
             patch: 15
         })
+    })
+
+    it('keeps every token, and sorts by year, month, day, MINOR, MICRO whatever their order in the format', () => {
+        const at = (tag: string, calverFormat: string) =>
+            versionSortKey(
+                parseVersion(tag, { scheme: 'calver', calverFormat }) as ReleaseVersion,
+                new Date(0)
+            )
+
+        // Two tokens that would both have been the patch: the day and MICRO.
+        expect(
+            parseVersion('2026.12.08.1', { scheme: 'calver', calverFormat: 'YYYY.0M.0D.MICRO' })
+        ).toMatchObject({
+            major: 2026,
+            minor: 12,
+            patch: 8,
+            parts: [2026, 12, 8, 1]
+        })
+        expect(at('2026.12.09.0', 'YYYY.0M.0D.MICRO') > at('2026.12.08.1', 'YYYY.0M.0D.MICRO')).toBe(true)
+        expect(at('2026.12.08.2', 'YYYY.0M.0D.MICRO') > at('2026.12.08.1', 'YYYY.0M.0D.MICRO')).toBe(true)
+        expect(at('01.02.2027', 'DD.MM.YYYY') > at('31.12.2026', 'DD.MM.YYYY')).toBe(true)
+        expect(parseVersion('20261208', { scheme: 'calver', calverFormat: 'YYYY0M0D' })).toMatchObject({
+            parts: [2026, 12, 8]
+        })
+    })
+
+    it('reads a long run of digits in linear time (RE2)', () => {
+        const started = Date.now()
+
+        expect(
+            parseVersion(`v${'1'.repeat(250)}x`, { scheme: 'calver', calverFormat: 'MINOR.MICROx' })
+        ).toBeUndefined()
+        expect(Date.now() - started).toBeLessThan(1000)
+    })
+
+    it('throws for a format that cannot be read, so the release type can be named', () => {
+        expect(() => parseVersion('1.2', { scheme: 'calver', calverFormat: 'MINORMICRO' })).toThrow(
+            /calverFormat/
+        )
     })
 
     it.each([
@@ -111,6 +155,59 @@ describe('versionSortKey', () => {
             '2.0.0-rc.10',
             '2.0.0'
         ])
+    })
+
+    it('orders prerelease identifiers as semver does (semver.org §11)', () => {
+        const tags = [
+            '1.0.0',
+            '1.0.0-rc.1',
+            '1.0.0-beta.11',
+            '1.0.0-beta.2',
+            '1.0.0-beta',
+            '1.0.0-alpha-beta',
+            '1.0.0-alpha.beta',
+            '1.0.0-alpha.1',
+            '1.0.0-alpha',
+            '1.0.0-rc.9999999999',
+            '1.0.0-rc.10000000000'
+        ]
+
+        expect([...tags].sort((a, b) => (key(a) < key(b) ? -1 : 1))).toEqual([
+            '1.0.0-alpha',
+            '1.0.0-alpha.1',
+            '1.0.0-alpha.beta',
+            '1.0.0-alpha-beta',
+            '1.0.0-beta',
+            '1.0.0-beta.2',
+            '1.0.0-beta.11',
+            '1.0.0-rc.1',
+            '1.0.0-rc.9999999999',
+            '1.0.0-rc.10000000000',
+            '1.0.0'
+        ])
+    })
+
+    it('agrees with semverCompare on any two versions', () => {
+        const number = fc.oneof(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 0, max: 9_999_999_999 }))
+        const identifier = fc.oneof(
+            number.map(String),
+            fc.stringMatching(/^[0-9]?[A-Za-z-][0-9A-Za-z-]{0,6}$/)
+        )
+        const version = fc
+            .tuple(number, number, number, fc.array(identifier, { maxLength: 4 }))
+            .map(
+                ([major, minor, patch, pre]) =>
+                    `${major}.${minor}.${patch}${pre.length > 0 ? `-${pre.join('.')}` : ''}`
+            )
+
+        fc.assert(
+            fc.property(version, version, (a, b) => {
+                const byKey = key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0
+
+                expect(byKey).toBe(Number(semverCompare(a, b)))
+            }),
+            { numRuns: 2000 }
+        )
     })
 
     it('sorts calver by its numbers and the rest by creation time', () => {

@@ -4,6 +4,7 @@ import {
     globMatches,
     re2FullMatch,
     re2Groups,
+    re2LastMatch,
     re2Matches,
     semver,
     semverCompare,
@@ -123,6 +124,21 @@ describe('re2FullMatch and re2Groups', () => {
         })
         expect(re2Groups('v7', 'v(?P<major>\\d+)(?:-(?P<prerelease>\\w+))?')).toEqual({ major: '7' })
         expect(re2Groups('nope', '(?P<major>\\d+)')).toBeUndefined()
+    })
+})
+
+describe('re2LastMatch', () => {
+    it('returns the groups of the last match', () => {
+        expect(re2LastMatch('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})')).toEqual(['2027.01', '2027', '01'])
+        expect(re2LastMatch('v1', '(\\d)(x)?')).toEqual(['1', '1', ''])
+        expect(re2LastMatch('none', '\\d')).toBeUndefined()
+    })
+
+    it('stays fast on input that makes a backtracking engine explode', () => {
+        const started = Date.now()
+
+        expect(re2LastMatch('1'.repeat(5000), '(\\d+)(\\d+)(\\d+)(\\d+)x')).toBeUndefined()
+        expect(Date.now() - started).toBeLessThan(2000)
     })
 })
 

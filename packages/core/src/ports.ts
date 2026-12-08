@@ -181,6 +181,12 @@ export interface ReleaseWrite {
      * become `superseded` by it (03 §7.7, `lifecycle.supersede`), each with a `superseded` event.
      */
     supersede?: boolean
+    /**
+     * The written release left `ready` (failed, or back to building): the releases it superseded are
+     * ready again, each with a `restored` event, unless a newer ready release of their type now
+     * supersedes them instead.
+     */
+    restore?: boolean
 }
 
 /** Columns an update sets; undefined leaves a column as it is. */
@@ -195,6 +201,8 @@ export interface ReleaseChanges {
     announcedBy?: string
     enrichedAt?: null
     readyAt?: Date | null
+    /** A superseded release that becomes something else is no longer superseded by anything. */
+    supersededBy?: null
 }
 
 export interface ReleaseUpdate {

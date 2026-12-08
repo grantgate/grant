@@ -64,6 +64,8 @@ export const RELEASE_EVENT_TYPES = [
     'enriched',
     'failed',
     'superseded',
+    /** A release that had been superseded is ready again: the release that superseded it left ready. */
+    'restored',
     'withdrawn',
     'fields_updated'
 ] as const

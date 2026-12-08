@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "b775c179-a3ad-48fa-aa0b-138099ffdd16",
+  "id": "3d736b66-dd9f-468a-a987-729e89fef67f",
   "prevIds": [
     "e233c2fe-7e16-4dff-bd4b-02cb9748902a"
   ],
@@ -3611,7 +3611,7 @@
     {
       "table": "release_event",
       "name": "release_event_type_check",
-      "value": "type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'withdrawn', 'fields_updated')",
+      "value": "type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'restored', 'withdrawn', 'fields_updated')",
       "entityType": "checks"
     },
     {

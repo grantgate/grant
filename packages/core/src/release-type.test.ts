@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ReleaseType } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { matchReleaseType, resolveFields } from './release-type.ts'
+import { matchReleaseType, resolveFields, type TagInput } from './release-type.ts'
 import { releaseType } from './releases.fixtures.ts'
+
+const api = { kind: 'api' } as const
+const match = (types: ReleaseType[], tag: string, extra: Partial<TagInput> = {}) =>
+    matchReleaseType(types, { tag, source: api, ...extra })
 
 describe('matchReleaseType', () => {
     const web = releaseType('web', { pattern: 'web-v*' })
     const mobile = releaseType('mobile', { pattern: 'mobile-v*' })
 
     it('takes the one type whose pattern matches and whose version parses', () => {
-        const match = matchReleaseType([web, mobile], 'mobile-v1.4.2', 'api')
-
-        expect(match).toMatchObject({ ok: true, type: { id: 'mobile' }, version: { raw: '1.4.2' } })
+        expect(match([web, mobile], 'mobile-v1.4.2')).toMatchObject({
+            ok: true,
+            type: { id: 'mobile' },
+            version: { raw: '1.4.2' }
+        })
     })
 
     it('lists the expected patterns when nothing matches (03 §7.3)', () => {
-        expect(matchReleaseType([web, mobile], 'desktop-v1.0.0', 'api')).toEqual({
+        expect(match([web, mobile], 'desktop-v1.0.0')).toEqual({
             ok: false,
             reason: 'no_match',
             expected: [
@@ -26,51 +32,157 @@ describe('matchReleaseType', () => {
     })
 
     it('does not match a tag whose version does not parse', () => {
-        expect(matchReleaseType([web], 'web-vnext', 'api')).toMatchObject({ ok: false, reason: 'no_match' })
+        expect(match([web], 'web-vnext')).toMatchObject({ ok: false, reason: 'no_match' })
     })
 
-    it('only considers types that take releases from the source', () => {
+    it('says when no type takes releases from the source', () => {
         const tagsOnly = releaseType('web', {
             detection: { sources: [{ kind: 'scm_tag', source: 'gh', conclusion: ['success'] }] }
         })
 
-        expect(matchReleaseType([tagsOnly], 'web-v1.0.0', 'api')).toEqual({
+        expect(match([tagsOnly], 'web-v1.0.0')).toEqual({
             ok: false,
-            reason: 'no_match',
-            expected: []
+            reason: 'source_not_accepted',
+            types: ['web']
         })
-        expect(matchReleaseType([tagsOnly], 'web-v1.0.0', 'scm_tag')).toMatchObject({ ok: true })
+        expect(match([tagsOnly], 'web-v1.0.0', { source: { kind: 'scm_tag', source: 'gh' } })).toMatchObject({
+            ok: true
+        })
+    })
+
+    it('tells types apart by repository and workflow, not only by kind', () => {
+        const fromRepo = (id: string, source: string) =>
+            releaseType(id, {
+                pattern: 'v*',
+                detection: {
+                    sources: [{ kind: 'ci_run', source, workflow: 'release.yml', conclusion: ['success'] }]
+                }
+            })
+        const types = [fromRepo('web', 'web-repo'), fromRepo('api', 'api-repo')]
+        const from = (source: string, workflow = 'release.yml') => ({
+            kind: 'ci_run' as const,
+            source,
+            workflow
+        })
+
+        expect(match(types, 'v1.0.0', { source: from('api-repo') })).toMatchObject({
+            ok: true,
+            type: { id: 'api' }
+        })
+        expect(match(types, 'v1.0.0', { source: from('api-repo', 'nightly.yml') })).toMatchObject({
+            reason: 'source_not_accepted'
+        })
+    })
+
+    it('takes a failed build only from a source that lists failure among its conclusions', () => {
+        const failures = releaseType('web', {
+            detection: {
+                sources: [
+                    { kind: 'ci_run', source: 'gh', workflow: 'ci.yml', conclusion: ['success', 'failure'] }
+                ]
+            }
+        })
+        const failed = {
+            kind: 'ci_run' as const,
+            source: 'gh',
+            workflow: 'ci.yml',
+            conclusion: 'failure' as const
+        }
+
+        expect(
+            match(
+                [releaseType('web', { detection: { sources: [{ ...failed, conclusion: ['success'] }] } })],
+                'web-v1.0.0',
+                { source: failed }
+            )
+        ).toMatchObject({
+            reason: 'source_not_accepted'
+        })
+        expect(match([failures], 'web-v1.0.0', { source: failed })).toMatchObject({ ok: true })
+    })
+
+    it('refuses a build from a branch the type does not take, when the branch is known', () => {
+        const main = releaseType('web', { pattern: 'web-v*', branches: ['main', 'release/*'] })
+
+        expect(match([main], 'web-v1.0.0', { branch: 'release/1.0' })).toMatchObject({ ok: true })
+        expect(match([main], 'web-v1.0.0')).toMatchObject({ ok: true })
+        expect(match([main], 'web-v1.0.0', { branch: 'feature/x' })).toEqual({
+            ok: false,
+            reason: 'branch_not_allowed',
+            branch: 'feature/x',
+            types: [{ type: 'web', branches: ['main', 'release/*'] }]
+        })
     })
 
     it('refuses a tag two types take, rather than guess', () => {
         const any = releaseType('any', { pattern: '*' })
 
-        expect(matchReleaseType([web, any], 'web-v1.0.0', 'api')).toEqual({
+        expect(match([web, any], 'web-v1.0.0')).toEqual({
             ok: false,
             reason: 'ambiguous',
             types: ['web', 'any']
         })
         // Naming the type settles it.
-        expect(matchReleaseType([web, any], 'web-v1.0.0', 'api', 'web')).toMatchObject({
+        expect(match([web, any], 'web-v1.0.0', { typeId: 'web' })).toMatchObject({
             ok: true,
             type: { id: 'web' }
+        })
+    })
+
+    it('says when the named type does not exist', () => {
+        expect(match([web], 'web-v1.0.0', { typeId: 'webb' })).toEqual({
+            ok: false,
+            reason: 'unknown_type',
+            typeId: 'webb'
         })
     })
 
     it('anchors a regex pattern to the whole tag', () => {
         const regex = releaseType('web', { syntax: 'regex', pattern: 'web-v[0-9.]+' })
 
-        expect(matchReleaseType([regex], 'web-v1.0.0', 'api')).toMatchObject({ ok: true })
-        expect(matchReleaseType([regex], 'xweb-v1.0.0', 'api')).toMatchObject({ ok: false })
-        expect(matchReleaseType([regex], 'web-v1.0.0-hotfix', 'api')).toMatchObject({ ok: false })
+        expect(match([regex], 'web-v1.0.0')).toMatchObject({ ok: true })
+        expect(match([regex], 'xweb-v1.0.0')).toMatchObject({ ok: false })
+        expect(match([regex], 'web-v1.0.0-hotfix')).toMatchObject({ ok: false })
     })
 
-    it('refuses a tag longer than 255 characters before any pattern runs', () => {
-        expect(
-            matchReleaseType([releaseType('any', { pattern: '*' })], `v1.0.0${'x'.repeat(250)}`, 'api')
-        ).toMatchObject({
-            ok: false
+    it.each([
+        ['longer than 255 characters', `v1.0.0${'x'.repeat(250)}`, /longer than 255/],
+        ['with NUL', 'v1.0.0\u0000', /control/],
+        ['with a newline', 'v1.0.0\nx', /control/],
+        ['blank', ' ', /empty/]
+    ])('refuses a tag %s before any pattern runs', (_, tag, message) => {
+        expect(match([releaseType('any', { pattern: '*' })], tag)).toEqual({
+            ok: false,
+            reason: 'invalid_tag',
+            message: expect.stringMatching(message)
         })
+    })
+
+    it('names a type whose pattern or version format cannot be used, instead of saying nothing matched', () => {
+        const brokenTag = releaseType('tags', { syntax: 'regex', pattern: 'v(' })
+        const brokenVersion = releaseType('versions', {
+            pattern: 'r*',
+            version: { scheme: 'regex', pattern: '(?P<major' }
+        })
+        const brokenCalver = releaseType('calver', {
+            pattern: 'c*',
+            version: { scheme: 'calver', calverFormat: 'MINORMICRO' }
+        })
+
+        expect(match([brokenTag], 'v1.0.0')).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'tags' }]
+        })
+        expect(match([brokenVersion], 'r1')).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'versions' }]
+        })
+        expect(match([brokenCalver], 'c1.2')).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'calver', message: expect.stringMatching(/calverFormat/) }]
+        })
+        // A working type still takes its tags.
+        expect(match([brokenTag, web], 'web-v1.0.0')).toMatchObject({ ok: true, type: { id: 'web' } })
     })
 })
 
@@ -131,7 +243,16 @@ describe('resolveFields', () => {
         ['image_ref', { type: 'image_ref' }, 'ghcr.io/acme/web:1.4.2', 'not an image'],
         ['datetime', { type: 'datetime' }, '2026-12-08T10:00:00Z', '2026-12-08 10:00'],
         ['json', { type: 'json' }, { a: [1, 2] }, { big: 'x'.repeat(17 * 1024) }],
-        ['text', { type: 'text' }, 'ok', { not: 'text' }]
+        ['text', { type: 'text' }, 'ok', { not: 'text' }],
+        ['text without NUL', { type: 'text' }, 'two\nlines', 'a\u0000b'],
+        ['json without NUL', { type: 'json' }, { a: 'x\\u0000' }, { a: ['x\u0000'] }],
+        ['json keys without NUL', { type: 'json' }, { a: 1 }, { 'a\u0000': 1 }],
+        [
+            'url without control characters',
+            { type: 'url' },
+            'https://cdn.example.com/a',
+            'https://cdn.example.com/\u0000'
+        ]
     ] as const)('checks %s values', (_, def, good, bad) => {
         const ok = resolveFields([field(def as never)], { fields: { artifact: good } }, {})
         const wrong = resolveFields([field(def as never)], { fields: { artifact: bad } }, {})

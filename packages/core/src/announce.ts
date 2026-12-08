@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Release ingest (.plan/09 §7.1, .plan/10 §13–§14): a tag from a source becomes a release of the one type
-// that takes it, with its version and custom fields, and a re-announce of the same tag either changes
-// nothing, moves the status, or makes a new revision of the same release.
+// that takes it, with its version and custom fields. A re-announce of the same tag changes nothing, updates
+// the release in place (status, link, a longer SHA, fields of a release still building), or makes a new
+// revision when it is a different build: another commit, or other fields of a release already built.
 
-import {
-    canonicalJson,
-    type ReleaseSourceKind,
-    type ReleaseStatus,
-    type ReleaseType
-} from '@grantgate/config-model'
+import { canonicalJson, type ReleaseStatus, type ReleaseType } from '@grantgate/config-model'
 import type {
     Clock,
     IdGenerator,
@@ -19,7 +15,15 @@ import type {
     ReleaseRepository,
     ReleaseWrite
 } from './ports.ts'
-import { type FieldIssue, matchReleaseType, resolveFields } from './release-type.ts'
+import {
+    type FieldIssue,
+    hasControl,
+    isHttpsUrl,
+    matchReleaseType,
+    resolveFields,
+    type TagSource,
+    type TypeMatch
+} from './release-type.ts'
 import { versionSortKey } from './release-version.ts'
 
 export interface AnnouncePorts {
@@ -34,14 +38,15 @@ export interface AnnounceInput {
     /** The published revision the release is read against. */
     configRevisionId: string
     releaseTypes: readonly ReleaseType[]
-    source: ReleaseSourceKind
+    source: TagSource
     tag: string
     /** CLI `--type`: the tag must then match this type. */
     typeId?: string
     commitSha?: string | null
+    /** `refs/heads/<branch>`, `refs/tags/<tag>` or a branch name. */
     ref?: string | null
     url?: string | null
-    /** What the source says: a build in progress, done, or failed (03 §7.2 `conclusion`). */
+    /** What the source says: a build in progress, done, or failed. */
     status?: 'building' | 'ready' | 'failed'
     /** The announce body, read by each field's `from` path. */
     payload: Record<string, unknown>
@@ -49,14 +54,20 @@ export interface AnnounceInput {
     actor: string
 }
 
-export type AnnounceOutcome = 'created' | 'unchanged' | 'status_changed' | 'reannounced'
+export type AnnounceOutcome = 'created' | 'unchanged' | 'updated' | 'status_changed' | 'reannounced'
 
 export interface AnnounceError {
     code:
-        | 'release.no_matching_type'
-        | 'release.ambiguous_type'
+        | 'release.invalid_tag'
+        | 'release.invalid_ref'
         | 'release.invalid_commit'
         | 'release.invalid_url'
+        | 'release.unknown_type'
+        | 'release.source_not_accepted'
+        | 'release.no_matching_type'
+        | 'release.branch_not_allowed'
+        | 'release.ambiguous_type'
+        | 'release.invalid_pattern'
         | 'release.invalid_fields'
         | 'release.missing_fields'
         | 'release.reannounce_rejected'
@@ -75,56 +86,139 @@ export type AnnounceResult =
 /** A re-announce that loses a race reads the release again; past this, the caller retries later. */
 export const MAX_ANNOUNCE_ATTEMPTS = 5
 
-const COMMIT = /^[0-9a-f]{7,64}$/i
-const HTTPS = /^https:\/\/[^\s<>"]{1,2040}$/
+const COMMIT = /^[0-9a-f]{7,64}$/
+const MAX_REF = 255
 
 const fail = (error: AnnounceError): AnnounceResult => ({ ok: false, error })
 
-/** The card for a status, if the status has one (`building`: none, 10 §13). */
+/** The card for a status, if the status has one (`building` and `superseded`: none, 10 §13). */
 const cardEvent = (status: ReleaseStatus) =>
     status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
 
-function jobsFor(
+/** The branch a ref names; a tag ref names none. */
+function branchOf(ref: string | null): string | null {
+    if (!ref) {
+        return null
+    }
+
+    // refs/tags/…, refs/pull/… and the like name no branch.
+
+    return ref.startsWith('refs/heads/')
+        ? ref.slice('refs/heads/'.length)
+        : ref.startsWith('refs/')
+          ? null
+          : ref
+}
+
+/** Two SHAs of one commit: a short SHA is a prefix of the full one. An unknown SHA is no evidence of another. */
+const sameCommit = (a: string | null, b: string | null) => !a || !b || a.startsWith(b) || b.startsWith(a)
+
+/** The SHA to keep: the longer of two that agree, else the one given. */
+const mergedCommit = (stored: string | null, given: string | null) =>
+    !given ? stored : stored && sameCommit(stored, given) && stored.length > given.length ? stored : given
+
+function cardJob(ports: AnnouncePorts, release: { id: string; orgId: string }, now: Date): NewJob {
+    // No dedupe: one job per write that changed the release, each rendering the release as it is when it
+    // runs, so a change made while an earlier card job is running still reaches the card.
+    return {
+        id: ports.ids.next(),
+        orgId: release.orgId,
+        type: 'notify.card',
+        payload: { releaseId: release.id },
+        runAt: now
+    }
+}
+
+function enrichJob(
     ports: AnnouncePorts,
     release: { id: string; orgId: string },
-    status: ReleaseStatus,
     revision: number,
     now: Date
 ) {
-    const jobs: NewJob[] = []
-    const event = cardEvent(status)
+    return {
+        id: ports.ids.next(),
+        orgId: release.orgId,
+        type: 'release.enrich',
+        payload: { releaseId: release.id, revision },
+        runAt: now,
+        // One enrich per revision: a status change while it is pending or running adds nothing.
+        dedupeKey: `release.enrich:${release.id}:${revision}`,
+        onDuplicate: 'skip'
+    } satisfies NewJob
+}
 
-    if (event) {
-        // One pending card job per release is enough: it renders the release as it is when it runs.
-        jobs.push({
-            id: ports.ids.next(),
-            orgId: release.orgId,
-            type: 'notify.card',
-            payload: { releaseId: release.id, event, revision },
-            runAt: now,
-            dedupeKey: `notify.card:release:${release.id}`,
-            onDuplicate: 'skip'
-        })
+function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
+    const base = { status: 422 } as const
+    const kind = input.source.kind
+
+    switch (match.reason) {
+        case 'invalid_tag':
+            return {
+                ...base,
+                code: 'release.invalid_tag',
+                message: `The tag ${match.message}.`,
+                hint: 'Send the tag exactly as it is in the repository.'
+            }
+        case 'unknown_type':
+            return {
+                ...base,
+                code: 'release.unknown_type',
+                message: `There is no release type ${match.typeId} in this project.`,
+                hint: 'Use the id of a release type from the project settings, or leave the type out.',
+                details: { types: input.releaseTypes.map((type) => type.id) }
+            }
+        case 'source_not_accepted':
+            return {
+                ...base,
+                code: 'release.source_not_accepted',
+                message: input.typeId
+                    ? `Release type ${input.typeId} does not take releases from ${kind}.`
+                    : `No release type in this project takes releases from ${kind}.`,
+                hint: `Add ${kind} under the release type's detection sources${
+                    input.source.conclusion === 'failure' ? ', with failure among its conclusions' : ''
+                }.`
+            }
+        case 'no_match':
+            return {
+                ...base,
+                code: 'release.no_matching_type',
+                message: `${input.tag} does not match any release type that takes releases from ${kind}.`,
+                hint: `Expected a tag like ${match.expected.map((expected) => expected.pattern).join(' or ')}.`,
+                details: { expected: match.expected }
+            }
+        case 'branch_not_allowed':
+            return {
+                ...base,
+                code: 'release.branch_not_allowed',
+                message: `${input.tag} was built from ${match.branch}, a branch its release type does not take.`,
+                hint: `Build it from ${match.types.flatMap((type) => type.branches).join(' or ')}, or add the branch to the release type.`,
+                details: { branch: match.branch, types: match.types }
+            }
+        case 'ambiguous':
+            return {
+                ...base,
+                code: 'release.ambiguous_type',
+                message: `${input.tag} matches more than one release type: ${match.types.join(', ')}.`,
+                hint: 'Make the tag patterns of these release types not overlap, or pass the type.',
+                details: { types: match.types }
+            }
+        case 'invalid_pattern':
+            return {
+                ...base,
+                code: 'release.invalid_pattern',
+                message: match.types
+                    .map((type) => `Release type ${type.type} cannot be used: ${type.message}`)
+                    .join('; '),
+                hint: "Fix the release type's tag pattern or version format in the project settings and publish.",
+                details: { types: match.types }
+            }
     }
-
-    if (status !== 'failed') {
-        jobs.push({
-            id: ports.ids.next(),
-            orgId: release.orgId,
-            type: 'release.enrich',
-            payload: { releaseId: release.id, revision },
-            runAt: now,
-            dedupeKey: `release.enrich:${release.id}:${revision}`,
-            onDuplicate: 'skip'
-        })
-    }
-
-    return jobs
 }
 
 export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput): Promise<AnnounceResult> {
-    const commitSha = input.commitSha?.trim() || null
+    const commitSha = input.commitSha?.trim().toLowerCase() || null
     const url = input.url?.trim() || null
+    const ref = input.ref?.trim() || null
 
     if (commitSha && !COMMIT.test(commitSha)) {
         return fail({
@@ -135,7 +229,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         })
     }
 
-    if (url && !HTTPS.test(url)) {
+    if (url && !isHttpsUrl(url)) {
         return fail({
             code: 'release.invalid_url',
             status: 422,
@@ -144,27 +238,24 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         })
     }
 
-    const match = matchReleaseType(input.releaseTypes, input.tag, input.source, input.typeId)
+    if (ref && (ref.length > MAX_REF || hasControl(ref))) {
+        return fail({
+            code: 'release.invalid_ref',
+            status: 422,
+            message: `The ref must be at most ${MAX_REF} characters, without control characters.`,
+            hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
+        })
+    }
+
+    const match = matchReleaseType(input.releaseTypes, {
+        tag: input.tag,
+        source: input.source,
+        branch: branchOf(ref),
+        typeId: input.typeId
+    })
 
     if (!match.ok) {
-        return match.reason === 'ambiguous'
-            ? fail({
-                  code: 'release.ambiguous_type',
-                  status: 422,
-                  message: `${input.tag} matches more than one release type: ${match.types.join(', ')}.`,
-                  hint: 'Make the tag patterns of these release types not overlap, or pass the type.',
-                  details: { types: match.types }
-              })
-            : fail({
-                  code: 'release.no_matching_type',
-                  status: 422,
-                  message: `${input.tag} does not match any release type that takes releases from ${input.source}.`,
-                  hint:
-                      match.expected.length > 0
-                          ? `Expected a tag like ${match.expected.map((expected) => expected.pattern).join(' or ')}.`
-                          : `No release type lists ${input.source} under detection sources.`,
-                  details: { expected: match.expected }
-              })
+        return fail(matchError(input, match))
     }
 
     const { type, version } = match
@@ -173,7 +264,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         type: type.id,
         version,
         ...(commitSha && { commit: { sha: commitSha } }),
-        ...(input.ref && { ref: input.ref }),
+        ...(ref && { ref }),
         ...(url && { url })
     })
 
@@ -206,7 +297,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     }
 
     const { fields, warnings } = resolved
-    const supersede = status === 'ready' && type.lifecycle.supersede
+    const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
     for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
         const now = ports.clock.now()
@@ -214,25 +305,20 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
 
         if (!existing) {
             const id = ports.ids.next()
-            const event: NewReleaseEvent = {
-                type: status === 'failed' ? 'failed' : 'announced',
-                payload: { status, revision: 1, source: input.source },
-                actor: input.actor
-            }
+            const release = { id, orgId: input.orgId }
             const result = await ports.releases.createRelease(
                 {
-                    id,
-                    orgId: input.orgId,
+                    ...release,
                     projectId: input.projectId,
                     releaseTypeId: type.id,
                     tag: input.tag,
                     version,
                     versionSort: versionSortKey(version, now),
                     commitSha,
-                    ref: input.ref ?? null,
+                    ref,
                     url,
                     status,
-                    source: input.source,
+                    source: input.source.kind,
                     fields,
                     revision: 1,
                     configRevisionId: input.configRevisionId,
@@ -241,9 +327,18 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     createdAt: now
                 },
                 {
-                    events: [event],
-                    jobs: jobsFor(ports, { id, orgId: input.orgId }, status, 1, now),
-                    supersede
+                    events: [
+                        {
+                            type: status === 'failed' ? 'failed' : 'announced',
+                            payload: { status, revision: 1, source: input.source.kind },
+                            actor: input.actor
+                        }
+                    ],
+                    jobs: [
+                        ...(cardEvent(status) ? [cardJob(ports, release, now)] : []),
+                        ...(status !== 'failed' ? [enrichJob(ports, release, 1, now)] : [])
+                    ],
+                    supersede: supersedes(status)
                 }
             )
 
@@ -264,15 +359,17 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             })
         }
 
-        const sameContent =
-            existing.commitSha === commitSha && canonicalJson(existing.fields) === canonicalJson(fields)
+        const sameFields = canonicalJson(existing.fields) === canonicalJson(fields)
+        // Another commit is another build; other fields are one too, unless the release is still building
+        // and the announce is filling them in.
+        const rebuilt =
+            !sameCommit(existing.commitSha, commitSha) || (!sameFields && existing.status !== 'building')
+        // Announced ready again, a superseded release stays superseded: a newer release took its place.
+        const next: ReleaseStatus =
+            existing.status === 'superseded' && status === 'ready' ? 'superseded' : status
+        const commit = mergedCommit(existing.commitSha, commitSha)
 
-        if (sameContent && existing.status === status) {
-            // Same tag, commit, fields and status: nothing to do, no new card (10 §14).
-            return { ok: true, outcome: 'unchanged', release: existing, warnings }
-        }
-
-        if (!sameContent && type.lifecycle.reannounce === 'reject') {
+        if (rebuilt && type.lifecycle.reannounce === 'reject') {
             return fail({
                 code: 'release.reannounce_rejected',
                 status: 409,
@@ -282,56 +379,102 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             })
         }
 
-        const revision = sameContent ? existing.revision : existing.revision + 1
-        const set: ReleaseChanges = sameContent
-            ? { status, readyAt: status === 'ready' ? now : existing.readyAt }
-            : {
-                  status,
-                  commitSha,
-                  ref: input.ref ?? null,
-                  url,
-                  fields,
-                  revision,
-                  configRevisionId: input.configRevisionId,
-                  announcedBy: input.actor,
-                  enrichedAt: null,
-                  readyAt: status === 'ready' ? now : null
-              }
-        const event: NewReleaseEvent = sameContent
-            ? {
-                  type: status === 'failed' ? 'failed' : 'announced',
-                  payload: { from: existing.status, to: status, revision },
-                  actor: input.actor
-              }
-            : {
-                  type: 'reannounced',
-                  payload: { revision, previousCommitSha: existing.commitSha, status },
-                  actor: input.actor
-              }
-        const write: ReleaseWrite = {
-            events: [event],
-            // A status change needs a card, not another enrich of the same commit.
-            jobs: jobsFor(ports, existing, status, revision, now).filter(
-                (job) => !sameContent || job.type === 'notify.card'
-            ),
-            supersede
+        const statusChanged = next !== existing.status
+        const leftReady = existing.status === 'ready' && next !== 'ready'
+        let set: ReleaseChanges
+        let events: NewReleaseEvent[]
+        let revision = existing.revision
+
+        if (rebuilt) {
+            revision += 1
+            set = {
+                status: next,
+                commitSha: commit,
+                ref,
+                url,
+                fields,
+                revision,
+                configRevisionId: input.configRevisionId,
+                announcedBy: input.actor,
+                enrichedAt: null,
+                readyAt: next === 'ready' ? now : next === 'superseded' ? existing.readyAt : null,
+                ...(existing.status === 'superseded' && next !== 'superseded' && { supersededBy: null })
+            }
+            events = [
+                {
+                    type: 'reannounced',
+                    payload: { revision, previousCommitSha: existing.commitSha, status: next },
+                    actor: input.actor
+                }
+            ]
+        } else {
+            // The same build: keep what was stored, take what is new. An omitted URL or ref keeps the old one.
+            set = {
+                ...(statusChanged && {
+                    status: next,
+                    readyAt: next === 'ready' ? now : existing.readyAt,
+                    ...(existing.status === 'superseded' && { supersededBy: null })
+                }),
+                ...(commit !== existing.commitSha && { commitSha: commit }),
+                ...(url && url !== existing.url && { url }),
+                ...(ref && ref !== existing.ref && { ref }),
+                ...(!sameFields && { fields })
+            }
+
+            const updated = Object.keys(set).filter(
+                (key) => key !== 'status' && key !== 'readyAt' && key !== 'supersededBy'
+            )
+
+            if (!statusChanged && updated.length === 0) {
+                // Same tag, commit, fields, link and status: nothing to do, no new card (10 §14).
+                return { ok: true, outcome: 'unchanged', release: existing, warnings }
+            }
+
+            events = [
+                ...(statusChanged
+                    ? [
+                          {
+                              type: next === 'failed' ? ('failed' as const) : ('announced' as const),
+                              payload: { from: existing.status, to: next, revision },
+                              actor: input.actor
+                          }
+                      ]
+                    : []),
+                ...(updated.length > 0
+                    ? [{ type: 'fields_updated' as const, payload: { changed: updated }, actor: input.actor }]
+                    : [])
+            ]
         }
-        const updated = await ports.releases.updateRelease(
+
+        const write: ReleaseWrite = {
+            events,
+            jobs: [
+                ...(cardEvent(next) ? [cardJob(ports, existing, now)] : []),
+                // A new revision is a new build to enrich; the same build is enriched if it never was,
+                // such as one first announced as failed.
+                ...(next !== 'failed' && (rebuilt || existing.enrichedAt === null)
+                    ? [enrichJob(ports, existing, revision, now)]
+                    : [])
+            ],
+            supersede: supersedes(next),
+            restore: leftReady
+        }
+        const result = await ports.releases.updateRelease(
             {
                 id: existing.id,
                 expected: { revision: existing.revision, status: existing.status },
                 set,
-                expireOpenRuns: !sameContent,
+                expireOpenRuns: rebuilt,
                 now
             },
             write
         )
 
-        if (updated) {
+        if (result) {
             return {
                 ok: true,
-                outcome: sameContent ? 'status_changed' : 'reannounced',
-                release: updated,
+                outcome: rebuilt ? 'reannounced' : statusChanged ? 'status_changed' : 'updated',
+                release: result,
                 warnings
             }
         }

@@ -173,6 +173,12 @@ describe('parseConfig', () => {
             'releaseTypes[site].detection.sources[0].workflow'
         ],
         [
+            'calver format that cannot be read',
+            (d: Doc) => (d.releaseTypes[0].version = { scheme: 'calver', calverFormat: 'MINORMICRO' }),
+            'CFG-103',
+            'releaseTypes[site].version.calverFormat'
+        ],
+        [
             'enum field without options',
             (d: Doc) => (d.releaseTypes[0].fields = [{ key: 'k', label: 'K', type: 'enum' }]),
             'CFG-102',

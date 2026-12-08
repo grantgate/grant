@@ -59,7 +59,8 @@ function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert
         configRevisionId: set.configRevisionId,
         announcedBy: set.announcedBy,
         enrichedAt: set.enrichedAt === undefined ? undefined : null,
-        readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt)
+        readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt),
+        supersededBy: set.supersededBy
     }
 
     return Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
@@ -132,10 +133,56 @@ function expireRunsIf(
     ]
 }
 
+/** The lowest ready release of `prev`'s type above it: what supersedes it now, if anything. */
+const newerReady = (prev: string) =>
+    sql.raw(`(
+    SELECT n.id FROM release AS n
+    WHERE n.project_id = ${prev}.project_id AND n.release_type_id = ${prev}.release_type_id
+      AND n.status = 'ready' AND n.version_sort > ${prev}.version_sort
+    ORDER BY n.version_sort LIMIT 1)`)
+
+const undeployed = (prev: string) =>
+    sql.raw(`NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${prev}.id AND run.status = 'succeeded')`)
+
+/**
+ * The written release left ready: what it superseded is ready again, unless it was never deployed and a
+ * newer ready release of its type is there, which supersedes it instead (03 §7.7).
+ */
+function restoreIf(releaseId: string, now: Date, token: string): Statement[] {
+    const at = iso(now)
+    const supersededByIt = (repoint: boolean) => sql`
+        SELECT prev.id FROM release AS prev, release AS cur
+        WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status <> 'ready'
+          AND prev.superseded_by = cur.id AND prev.status = 'superseded'
+          AND ${repoint ? sql`` : sql`NOT`} (${undeployed('prev')} AND ${newerReady('prev')} IS NOT NULL)`
+
+    return [
+        (db) =>
+            db.run(sql`
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'restored', ${JSON.stringify({ wasSupersededBy: releaseId })}, 'system', ${at}
+                FROM release WHERE id IN (${supersededByIt(false)})`),
+        (db) =>
+            db.run(sql`
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'superseded', json_object('supersededBy', ${newerReady('release')}), 'system', ${at}
+                FROM release WHERE id IN (${supersededByIt(true)})`),
+        (db) =>
+            db.run(sql`
+                UPDATE release SET superseded_by = ${newerReady('release')}, updated_at = ${at}
+                WHERE id IN (${supersededByIt(true)})`),
+        (db) =>
+            db.run(sql`
+                UPDATE release SET status = 'ready', superseded_by = NULL, updated_at = ${at}
+                WHERE id IN (${supersededByIt(false)})`)
+    ]
+}
+
 function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
     return [
         ...eventsIf(releaseId, write.events, now, token),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
+        ...(write.restore ? restoreIf(releaseId, now, token) : []),
         ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
     ]
 }

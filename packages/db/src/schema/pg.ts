@@ -7,6 +7,7 @@ import {
     bigint,
     boolean,
     check,
+    customType,
     index,
     integer,
     jsonb,
@@ -36,6 +37,9 @@ import {
 } from './shared.ts'
 
 const tz = { withTimezone: true, mode: 'date' } as const
+
+/** text in the "C" collation: ordered by bytes, so sort keys order the same on every server. */
+const byteText = customType<{ data: string }>({ dataType: () => 'text COLLATE "C"' })
 
 export const run = pgTable(
     'run',
@@ -278,7 +282,8 @@ export const release = pgTable(
         releaseTypeId: text('release_type_id').notNull(),
         tag: text('tag').notNull(),
         version: jsonb('version').notNull(),
-        versionSort: text('version_sort').notNull(),
+        // Compared byte by byte, as SQLite does, whatever the database's collation (10 §8.4).
+        versionSort: byteText('version_sort').notNull(),
         commitSha: text('commit_sha'),
         ref: text('ref'),
         url: text('url'),

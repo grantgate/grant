@@ -15,12 +15,13 @@ import type {
 type Overrides = Omit<Partial<ReleaseType>, 'matching' | 'lifecycle'> & {
     pattern?: string
     syntax?: 'glob' | 'regex'
+    branches?: string[]
     lifecycle?: Partial<ReleaseType['lifecycle']>
 }
 
 /** A release type with every default filled in, as a published revision has it. */
 export function releaseType(id: string, overrides: Overrides = {}): ReleaseType {
-    const { pattern, syntax, lifecycle, ...rest } = overrides
+    const { pattern, syntax, branches, lifecycle, ...rest } = overrides
 
     return {
         id,
@@ -29,7 +30,7 @@ export function releaseType(id: string, overrides: Overrides = {}): ReleaseType 
         detection: { sources: [{ kind: 'api', conclusion: ['success'] }] },
         matching: {
             tagPattern: { syntax: syntax ?? 'glob', value: pattern ?? `${id}-v*` },
-            branches: [],
+            branches: branches ?? [],
             paths: []
         },
         version: { scheme: 'semver' },
