@@ -13,6 +13,8 @@ export type ConnectorErrorCode =
     | 'timeout'
     | 'response_too_large'
     | 'egress_blocked'
+    /** The caller cancelled the request (its AbortSignal): not retryable, it was asked to stop. */
+    | 'cancelled'
     | 'unknown'
 
 export interface ConnectorErrorOptions {

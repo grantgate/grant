@@ -2,21 +2,28 @@
 // SafeFetch over a scripted transport: the checks every edition shares. The Node transport is tested
 // against real sockets in node/transport.test.ts.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConnectorError } from '../errors.ts'
 import { formatAddress } from './ip.ts'
 import { NO_PRIVATE_ACCESS, parseEgressAllowPrivate } from './policy.ts'
 import {
+    abortError,
     createSafeFetch,
     type Transport,
     type TransportRequest,
     type TransportResponse
 } from './safe-fetch.ts'
 
-type Reply = { status?: number; headers?: Record<string, string>; body?: string | AsyncIterable<Uint8Array> }
+type Reply = {
+    status?: number
+    headers?: Record<string, string>
+    body?: string | AsyncIterable<Uint8Array>
+    /** Wait for the request's signal to fire, then fail as a transport does. */
+    hang?: boolean
+}
 
 function scripted(routes: Record<string, Reply>, dns?: Record<string, string[]>) {
-    const sent: Array<TransportRequest & { addressText?: string }> = []
+    const sent: Array<TransportRequest & { addressText: string }> = []
     const lookups: string[] = []
     const transport: Transport = {
         ...(dns && {
@@ -29,10 +36,17 @@ function scripted(routes: Record<string, Reply>, dns?: Record<string, string[]>)
             sent.push({
                 ...request,
                 headers: new Headers(request.headers),
-                ...(request.address && { addressText: formatAddress(request.address) })
+                addressText: request.addresses.map(formatAddress).join(',')
             })
             const reply = routes[`${request.method} ${request.url.href}`] ??
                 routes[request.url.href] ?? { status: 404 }
+
+            if (reply.hang) {
+                await new Promise((resolve) =>
+                    request.signal.addEventListener('abort', resolve, { once: true })
+                )
+                throw abortError(request.signal, request.url.hostname, 'unknown')
+            }
             const body = reply.body ?? ''
 
             return {
@@ -99,7 +113,7 @@ describe('SafeFetch', () => {
 
         await createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/')
         expect(lookups).toEqual(['api.example.com'])
-        expect(sent[0]?.addressText).toBe('140.82.112.3')
+        expect(sent[0]?.addressText).toBe('140.82.112.3,2606:4700:0:0:0:0:0:1')
     })
 
     it('refuses a host whose DNS answer mixes public and private addresses, before connecting', async () => {
@@ -231,7 +245,7 @@ describe('SafeFetch', () => {
         expect((await failure(fetch('https://[::ffff:127.0.0.1]/'))).code).toBe('egress_blocked')
         expect((await failure(fetch('https://metadata.google.internal/'))).code).toBe('egress_blocked')
         expect(await (await fetch('https://api.example.com/')).text()).toBe('ok')
-        expect(sent[0]?.address).toBeUndefined()
+        expect(sent[0]?.addresses).toEqual([])
     })
 
     it('refuses bodies it cannot send as bytes', async () => {
@@ -244,5 +258,153 @@ describe('SafeFetch', () => {
         )
 
         expect(error.code).toBe('invalid_request')
+    })
+
+    it('sends nothing for a caller that already cancelled', async () => {
+        const { transport, sent } = scripted({ 'https://api.example.com/': { body: 'ok' } })
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+                signal: AbortSignal.abort()
+            })
+        )
+
+        expect(error).toMatchObject({
+            code: 'cancelled',
+            options: { retryable: false, sentToProvider: 'no' }
+        })
+        expect(sent).toEqual([])
+    })
+
+    it('reports a caller cancelling mid-request as cancelled, not a retryable timeout', async () => {
+        const { transport } = scripted({ 'https://api.example.com/slow': { hang: true } })
+        const caller = new AbortController()
+        const pending = createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/slow', {
+            signal: caller.signal
+        })
+
+        caller.abort()
+        expect(await failure(pending)).toMatchObject({ code: 'cancelled', options: { retryable: false } })
+    })
+
+    it('reports its own deadline as a timeout', async () => {
+        const { transport } = scripted({ 'https://api.example.com/slow': { hang: true } })
+
+        expect(
+            await failure(
+                createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/slow', {
+                    timeoutMs: 20
+                })
+            )
+        ).toMatchObject({ code: 'timeout', options: { retryable: true } })
+    })
+
+    describe('with fake timers', () => {
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        it('cleans up its timer and listener, and logs, when the body is refused', async () => {
+            vi.useFakeTimers()
+            const { transport } = scripted({})
+            const logs: unknown[] = []
+            const caller = new AbortController()
+            const fetch = createSafeFetch({
+                transport,
+                policy,
+                version: '0',
+                log: { debug() {}, info: (_m, fields) => logs.push(fields), warn() {}, error() {} }
+            })
+
+            expect(
+                await failure(
+                    fetch('https://api.example.com/', {
+                        method: 'POST',
+                        body: new Blob(['x']),
+                        signal: caller.signal
+                    })
+                )
+            ).toMatchObject({ code: 'invalid_request' })
+            expect(vi.getTimerCount()).toBe(0)
+            expect(logs).toHaveLength(1)
+        })
+    })
+
+    it('sets the Content-Type fetch would for text and form bodies, unless the caller did', async () => {
+        const { transport, sent } = scripted({ 'POST https://api.example.com/token': { body: '{}' } })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+
+        await fetch('https://api.example.com/token', {
+            method: 'POST',
+            body: new URLSearchParams({ grant_type: 'client_credentials' })
+        })
+        await fetch('https://api.example.com/token', { method: 'POST', body: 'hi' })
+        await fetch('https://api.example.com/token', {
+            method: 'POST',
+            body: '{}',
+            headers: { 'content-type': 'application/json' }
+        })
+
+        expect(sent.map((request) => request.headers.get('content-type'))).toEqual([
+            'application/x-www-form-urlencoded;charset=UTF-8',
+            'text/plain;charset=UTF-8',
+            'application/json'
+        ])
+        expect(new TextDecoder().decode(sent[0]?.body)).toBe('grant_type=client_credentials')
+    })
+
+    it('turns a connection that breaks mid-body into a ConnectorError that says it was sent', async () => {
+        const broken = (async function* () {
+            yield new TextEncoder().encode('partial')
+            throw new Error('aborted')
+        })()
+        const { transport } = scripted({ 'https://api.example.com/': { body: broken } })
+
+        expect(
+            await failure(createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/'))
+        ).toMatchObject({ code: 'unavailable', options: { sentToProvider: 'yes', retryable: true } })
+    })
+
+    it('reports a malformed redirect as a ConnectorError', async () => {
+        const { transport } = scripted({
+            'https://api.example.com/': { status: 302, headers: { location: 'http://[bad' } }
+        })
+
+        expect(
+            await failure(createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/'))
+        ).toMatchObject({
+            code: 'invalid_request',
+            message: 'api.example.com sent an invalid redirect.',
+            options: { sentToProvider: 'yes', providerStatus: 302 }
+        })
+    })
+
+    it('refuses a status outside 200–599 instead of crashing', async () => {
+        const { transport } = scripted({ 'https://api.example.com/': { status: 999 } })
+
+        expect(
+            await failure(createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/'))
+        ).toMatchObject({ code: 'invalid_request', options: { providerStatus: 999, sentToProvider: 'yes' } })
+    })
+
+    it('hands a redirect back when asked, or refuses it with redirect: error', async () => {
+        const { transport, sent } = scripted({
+            'https://api.example.com/logs': {
+                status: 302,
+                headers: { location: 'https://blob.example.net/signed?sig=1' }
+            }
+        })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+
+        for (const init of [{ redirect: 'manual' as const }, { followRedirects: 0 }]) {
+            const response = await fetch('https://api.example.com/logs', init)
+
+            expect(response.status).toBe(302)
+            expect(response.headers.get('location')).toBe('https://blob.example.net/signed?sig=1')
+        }
+
+        expect(sent).toHaveLength(2)
+        expect(
+            (await failure(fetch('https://api.example.com/logs', { redirect: 'error' }))).message
+        ).toContain('does not allow')
     })
 })

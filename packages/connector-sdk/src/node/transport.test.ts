@@ -49,6 +49,11 @@ const routes: Record<string, Handler> = {
     '/slow-headers': () => {
         // Accepts the request and never answers: a slowloris server.
     },
+    '/reset': (request, response) => {
+        response.writeHead(200, { 'content-length': '100' })
+        response.write('part')
+        setTimeout(() => request.socket.destroy(), 10)
+    },
     '/slow-body': (_, response) => {
         response.writeHead(200)
         response.write('a')
@@ -87,6 +92,15 @@ const resolve = async (host: string) => {
         return lookups.filter((h) => h === host).length === 1 ? ['127.0.0.1'] : ['10.0.0.1']
     }
 
+    if (host === 'slow-dns.test') {
+        return new Promise<string[]>((done) => setTimeout(() => done(['127.0.0.1']), 2_000))
+    }
+
+    if (host === 'dual.test') {
+        // An IPv6 address first that this machine cannot reach, then a reachable IPv4 one.
+        return ['fd00::dead:beef', '127.0.0.1']
+    }
+
     if (host === 'mixed.test') {
         return ['140.82.112.3', '127.0.0.1']
     }
@@ -94,7 +108,7 @@ const resolve = async (host: string) => {
     return host.endsWith('.test') ? ['127.0.0.1'] : []
 }
 
-const privateAccess = parseEgressAllowPrivate('safe.test,other.test,rebind.test')
+const privateAccess = parseEgressAllowPrivate('safe.test,other.test,rebind.test,slow-dns.test,dual.test')
 const policy = { privateAccess, hostAllowlist: ['*.test'] }
 
 function safeFetch(options: NodeTransportOptions = {}): SafeFetch {
@@ -199,6 +213,36 @@ describe('SafeFetch on Node', () => {
         const error = await failure(safeFetch()(`http://safe.test:${port}/slow-body`, { timeoutMs: 300 }))
 
         expect(error).toMatchObject({ code: 'timeout', options: { sentToProvider: 'yes' } })
+    })
+
+    it('ends the request when its deadline passes during DNS, before connecting', async () => {
+        const started = Date.now()
+        const error = await failure(safeFetch()(`http://slow-dns.test:${port}/ok`, { timeoutMs: 200 }))
+
+        expect(error).toMatchObject({ code: 'timeout', options: { sentToProvider: 'no' } })
+        expect(Date.now() - started).toBeLessThan(1_500)
+    })
+
+    it('reports a caller cancelling a hanging request as cancelled', async () => {
+        const caller = new AbortController()
+        const pending = safeFetch()(`http://safe.test:${port}/slow-headers`, { signal: caller.signal })
+
+        setTimeout(() => caller.abort(), 100)
+        expect(await failure(pending)).toMatchObject({
+            code: 'cancelled',
+            options: { retryable: false, sentToProvider: 'unknown' }
+        })
+    })
+
+    it('turns a reset during the body into a ConnectorError that says it was sent', async () => {
+        expect(await failure(safeFetch()(`http://safe.test:${port}/reset`))).toMatchObject({
+            code: 'unavailable',
+            options: { sentToProvider: 'yes' }
+        })
+    })
+
+    it('falls back to another checked address when the first is unreachable', async () => {
+        expect(await (await safeFetch()(`http://dual.test:${port}/ok`)).text()).toBe('hello')
     })
 
     it('knows a refused connection never reached the server', async () => {

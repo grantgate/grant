@@ -13,8 +13,11 @@ export interface TransportRequest {
     method: string
     headers: Headers
     body?: Uint8Array
-    /** The checked address to connect to. Undefined where the platform resolves (Workers, 13 §7.4). */
-    address?: Address
+    /**
+     * Every address the host resolved to, all checked, in resolver order. The transport may try each
+     * (Happy Eyeballs) but nothing else. Empty where the platform resolves (Workers, 13 §7.4).
+     */
+    addresses: readonly Address[]
     signal: AbortSignal
 }
 
@@ -48,7 +51,7 @@ export const SAFE_FETCH_DEFAULTS = {
 const CREDENTIAL_HEADERS = ['authorization', 'cookie', 'proxy-authorization']
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
-const NULL_BODY = new Set([101, 103, 204, 205, 304])
+const NULL_BODY = new Set([204, 205, 304])
 
 export interface SafeFetchOptions {
     transport: Transport
@@ -59,21 +62,29 @@ export interface SafeFetchOptions {
     now?: () => number
 }
 
-async function bodyBytes(body: BodyInit | null | undefined): Promise<Uint8Array | undefined> {
+/** The body as bytes, and the Content-Type fetch would give it when the caller sets none. */
+function bodyBytes(body: BodyInit | null | undefined): { bytes?: Uint8Array; contentType?: string } {
     if (body === null || body === undefined) {
-        return undefined
+        return {}
     }
 
-    if (typeof body === 'string' || body instanceof URLSearchParams) {
-        return new TextEncoder().encode(String(body))
+    if (typeof body === 'string') {
+        return { bytes: new TextEncoder().encode(body), contentType: 'text/plain;charset=UTF-8' }
+    }
+
+    if (body instanceof URLSearchParams) {
+        return {
+            bytes: new TextEncoder().encode(body.toString()),
+            contentType: 'application/x-www-form-urlencoded;charset=UTF-8'
+        }
     }
 
     if (body instanceof Uint8Array) {
-        return body
+        return { bytes: body }
     }
 
     if (body instanceof ArrayBuffer) {
-        return new Uint8Array(body)
+        return { bytes: new Uint8Array(body) }
     }
 
     throw new ConnectorError(
@@ -93,7 +104,31 @@ function afterSending(error: unknown): unknown {
         : error
 }
 
-async function readCapped(response: TransportResponse, cap: number, host: string): Promise<Uint8Array> {
+/** Why the request's signal fired: SafeFetch's own deadline, or the caller cancelling. */
+export function abortError(
+    signal: AbortSignal,
+    host: string,
+    sentToProvider: 'no' | 'yes' | 'unknown'
+): ConnectorError {
+    const reason = signal.reason as { name?: string } | undefined
+
+    return reason?.name === 'TimeoutError'
+        ? new ConnectorError('timeout', `${host || 'The provider'} did not answer in time.`, {
+              retryable: true,
+              sentToProvider
+          })
+        : new ConnectorError('cancelled', `The request to ${host || 'the provider'} was cancelled.`, {
+              retryable: false,
+              sentToProvider
+          })
+}
+
+async function readCapped(
+    response: TransportResponse,
+    cap: number,
+    host: string,
+    signal: AbortSignal
+): Promise<Uint8Array> {
     const tooLarge = () =>
         new ConnectorError('response_too_large', `${host} sent more than ${Math.floor(cap / 1024)} KB.`, {
             retryable: false,
@@ -109,15 +144,29 @@ async function readCapped(response: TransportResponse, cap: number, host: string
     const chunks: Uint8Array[] = []
     let size = 0
 
-    for await (const chunk of response.body ?? []) {
-        size += chunk.length
+    try {
+        for await (const chunk of response.body ?? []) {
+            size += chunk.length
 
-        if (size > cap) {
-            response.cancel()
-            throw tooLarge()
+            if (size > cap) {
+                response.cancel()
+                throw tooLarge()
+            }
+
+            chunks.push(chunk)
+        }
+    } catch (error) {
+        if (error instanceof ConnectorError) {
+            throw error
         }
 
-        chunks.push(chunk)
+        // The server answered, then the body stopped: a timeout or cancel, or a broken connection.
+        throw signal.aborted
+            ? abortError(signal, host, 'yes')
+            : new ConnectorError('unavailable', `The connection to ${host} broke while reading its answer.`, {
+                  retryable: true,
+                  sentToProvider: 'yes'
+              })
     }
 
     const out = new Uint8Array(size)
@@ -137,11 +186,22 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
 
     return async (input: string | URL, init: SafeRequestInit = {}) => {
         const started = now()
+        let method = (init.method ?? 'GET').toUpperCase()
+        let host = ''
+        let status = 0
+
+        // A request whose caller already gave up is never sent.
+        if (init.signal?.aborted) {
+            throw abortError(init.signal, '', 'no')
+        }
+
         const timeoutMs = Math.min(
             init.timeoutMs ?? SAFE_FETCH_DEFAULTS.timeoutMs,
             SAFE_FETCH_DEFAULTS.maxTimeoutMs
         )
         const cap = init.maxResponseBytes ?? SAFE_FETCH_DEFAULTS.maxResponseBytes
+        // `redirect: 'manual'` or followRedirects 0 hands a 3xx back to the caller (to read Location).
+        const manual = init.redirect === 'manual' || init.followRedirects === 0
         const maxRedirects = Math.min(init.followRedirects ?? SAFE_FETCH_DEFAULTS.maxRedirects, 3)
         const credentials = [
             ...CREDENTIAL_HEADERS,
@@ -152,35 +212,44 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
             () => controller.abort(new DOMException('SafeFetch timed out', 'TimeoutError')),
             timeoutMs
         )
-        const onCallerAbort = () => controller.abort(init.signal?.reason)
+        const onCallerAbort = () =>
+            controller.abort(new DOMException('The caller cancelled the request', 'AbortError'))
 
         init.signal?.addEventListener('abort', onCallerAbort, { once: true })
 
-        let method = (init.method ?? 'GET').toUpperCase()
-        const headers = new Headers(init.headers)
-        let body = await bodyBytes(init.body)
-        let current: string | URL = input
-        let host = ''
-        let status = 0
-
-        headers.set('user-agent', `Grant/${options.version}`)
-        // The transport sets these from the checked URL and the body.
-        headers.delete('host')
-        headers.delete('content-length')
-
         try {
+            const headers = new Headers(init.headers)
+            const prepared = bodyBytes(init.body)
+            let body = prepared.bytes
+            let current: string | URL = input
+
+            headers.set('user-agent', `Grant/${options.version}`)
+            // The transport sets these from the checked URL and the body.
+            headers.delete('host')
+            headers.delete('content-length')
+
+            if (prepared.contentType && !headers.has('content-type')) {
+                headers.set('content-type', prepared.contentType)
+            }
+
             for (let hop = 0; ; hop++) {
                 try {
                     const checked = checkUrl(current, policy)
-                    let address = checked.literal
+                    let addresses = checked.literal ? [checked.literal] : []
 
                     host = checked.host
 
-                    if (!address && transport.resolve) {
-                        // Once per hop, and the connection goes to exactly this address: no rebinding.
-                        const resolved = await transport.resolve(checked.host, controller.signal)
+                    if (addresses.length === 0 && transport.resolve) {
+                        // Once per hop; the connection goes only to these checked addresses: no rebinding.
+                        addresses = checkResolved(
+                            await transport.resolve(checked.host, controller.signal),
+                            checked,
+                            policy
+                        )
+                    }
 
-                        address = checkResolved(resolved, checked, policy)[0]
+                    if (controller.signal.aborted) {
+                        throw abortError(controller.signal, host, 'no')
                     }
 
                     const response = await transport.send({
@@ -188,31 +257,58 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                         method,
                         headers,
                         ...(body && { body }),
-                        ...(address && { address }),
+                        addresses,
                         signal: controller.signal
                     })
 
                     status = response.status
+
+                    if (status < 200 || status > 599) {
+                        response.cancel()
+                        throw new ConnectorError(
+                            'invalid_request',
+                            `${checked.host} answered with HTTP ${status}, which is not a valid response.`,
+                            { retryable: false, sentToProvider: 'yes', providerStatus: status }
+                        )
+                    }
+
                     const location = response.headers.get('location')
 
-                    if (REDIRECTS.has(response.status) && location !== null) {
+                    if (REDIRECTS.has(status) && location !== null && !manual) {
                         response.cancel()
+                        const redirected = (message: string, code: 'invalid_request' | 'egress_blocked') =>
+                            new ConnectorError(code, message, {
+                                retryable: false,
+                                sentToProvider: 'yes',
+                                providerStatus: status
+                            })
 
-                        if (hop >= maxRedirects) {
-                            throw new ConnectorError(
-                                'invalid_request',
-                                `${checked.host} redirected more than ${maxRedirects} times.`,
-                                { retryable: false, sentToProvider: 'yes', providerStatus: response.status }
+                        if (init.redirect === 'error') {
+                            throw redirected(
+                                `${checked.host} redirected, which this request does not allow.`,
+                                'invalid_request'
                             )
                         }
 
-                        const next = new URL(location, checked.url)
+                        if (hop >= maxRedirects) {
+                            throw redirected(
+                                `${checked.host} redirected more than ${maxRedirects} times.`,
+                                'invalid_request'
+                            )
+                        }
+
+                        let next: URL
+
+                        try {
+                            next = new URL(location, checked.url)
+                        } catch {
+                            throw redirected(`${checked.host} sent an invalid redirect.`, 'invalid_request')
+                        }
 
                         if (checked.url.protocol === 'https:' && next.protocol === 'http:') {
-                            throw new ConnectorError(
-                                'egress_blocked',
+                            throw redirected(
                                 `${checked.host} redirected from https to http, which Grant does not follow.`,
-                                { retryable: false, sentToProvider: 'yes', providerStatus: response.status }
+                                'egress_blocked'
                             )
                         }
 
@@ -222,44 +318,40 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                             }
                         }
 
-                        if (
-                            response.status === 303 ||
-                            ((response.status === 301 || response.status === 302) && method === 'POST')
-                        ) {
+                        if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
                             method = method === 'HEAD' ? 'HEAD' : 'GET'
                             body = undefined
                             headers.delete('content-type')
-                            headers.delete('content-length')
                         }
 
                         current = next
                         continue
                     }
 
-                    const bytes = await readCapped(response, cap, checked.host)
+                    const bytes = await readCapped(response, cap, checked.host, controller.signal)
 
-                    return new Response(
-                        NULL_BODY.has(response.status) ? null : (bytes as Uint8Array<ArrayBuffer>),
-                        {
-                            status: response.status,
-                            statusText: response.statusText,
-                            headers: response.headers
-                        }
-                    )
+                    return new Response(NULL_BODY.has(status) ? null : (bytes as Uint8Array<ArrayBuffer>), {
+                        status,
+                        statusText: response.statusText,
+                        headers: response.headers
+                    })
                 } catch (error) {
                     throw hop > 0 ? afterSending(error) : error
                 }
             }
         } catch (error) {
-            if (controller.signal.aborted && !(error instanceof ConnectorError)) {
-                // Aborted while reading the body: the server had answered.
-                throw new ConnectorError('timeout', `${host || 'The provider'} did not answer in time.`, {
-                    retryable: true,
-                    sentToProvider: status > 0 ? 'yes' : 'unknown'
-                })
+            if (error instanceof ConnectorError) {
+                throw error
             }
 
-            throw error
+            // Nothing should get here; if it does, it still says what happened and whether it was sent.
+            throw controller.signal.aborted
+                ? abortError(controller.signal, host, status > 0 ? 'yes' : 'unknown')
+                : new ConnectorError(
+                      'unknown',
+                      `The request to ${host || 'the provider'} failed: ${error instanceof Error ? error.message : String(error)}`,
+                      { retryable: false, sentToProvider: status > 0 ? 'yes' : 'unknown' }
+                  )
         } finally {
             clearTimeout(timer)
             init.signal?.removeEventListener('abort', onCallerAbort)

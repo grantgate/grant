@@ -4,7 +4,7 @@
 // IP literals, metadata hostnames and every redirect itself.
 
 import { ConnectorError } from '../errors.ts'
-import type { Transport, TransportResponse } from './safe-fetch.ts'
+import { abortError, type Transport, type TransportResponse } from './safe-fetch.ts'
 
 async function* chunks(reader: ReadableStreamDefaultReader<Uint8Array>): AsyncIterable<Uint8Array> {
     for (;;) {
@@ -38,10 +38,7 @@ export function createFetchTransport(
             } catch {
                 // fetch does not say whether the request left before it failed.
                 throw request.signal.aborted
-                    ? new ConnectorError('timeout', `${request.url.hostname} did not answer in time.`, {
-                          retryable: true,
-                          sentToProvider: 'unknown'
-                      })
+                    ? abortError(request.signal, request.url.hostname, 'unknown')
                     : new ConnectorError('unavailable', `Could not reach ${request.url.hostname}.`, {
                           retryable: true,
                           sentToProvider: 'unknown'

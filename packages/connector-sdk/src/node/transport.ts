@@ -9,7 +9,12 @@ import { request as httpsRequest } from 'node:https'
 import type { LookupFunction } from 'node:net'
 import { formatAddress } from '../egress/ip.ts'
 import { normalizeHost } from '../egress/policy.ts'
-import type { Transport, TransportRequest, TransportResponse } from '../egress/safe-fetch.ts'
+import {
+    abortError,
+    type Transport,
+    type TransportRequest,
+    type TransportResponse
+} from '../egress/safe-fetch.ts'
 import { ConnectorError } from '../errors.ts'
 
 export interface NodeTransportOptions {
@@ -43,41 +48,72 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
     const headersTimeoutMs = options.headersTimeoutMs ?? 10_000
 
     return {
-        async resolve(hostname) {
+        async resolve(hostname, signal) {
+            // The total timeout covers DNS too: a lookup that outlives it ends the request here.
+            let onAbort: () => void = () => {}
+            const aborted = new Promise<never>((_, reject) => {
+                onAbort = () => reject(abortError(signal, hostname, 'no'))
+                signal.addEventListener('abort', onAbort, { once: true })
+            })
+
             try {
-                if (options.resolve) {
-                    return await options.resolve(hostname)
+                if (signal.aborted) {
+                    throw abortError(signal, hostname, 'no')
                 }
 
-                return (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address)
-            } catch {
+                const lookedUp = options.resolve
+                    ? options.resolve(hostname)
+                    : lookup(hostname, { all: true, verbatim: true }).then((all) =>
+                          all.map((entry) => entry.address)
+                      )
+
+                return await Promise.race([lookedUp, aborted])
+            } catch (error) {
+                if (error instanceof ConnectorError) {
+                    throw error
+                }
+
                 throw new ConnectorError('unavailable', `Could not resolve ${hostname}.`, {
                     retryable: true,
                     sentToProvider: 'no',
                     hint: 'Check the host name, and that Grant’s DNS can resolve it.'
                 })
+            } finally {
+                signal.removeEventListener('abort', onAbort)
+                aborted.catch(() => undefined)
             }
         },
 
         send(request: TransportRequest): Promise<TransportResponse> {
-            const { url, address } = request
+            const { url, addresses } = request
+            const host = normalizeHost(url.hostname)
 
-            if (!address) {
-                return Promise.reject(new Error('The Node transport connects only to a checked address.'))
+            if (addresses.length === 0) {
+                return Promise.reject(new Error('The Node transport connects only to checked addresses.'))
             }
 
-            const pinned = formatAddress(address)
-            const host = normalizeHost(url.hostname)
+            if (request.signal.aborted) {
+                return Promise.reject(abortError(request.signal, host, 'no'))
+            }
+
+            const pinned = addresses.map((address) => ({
+                address: formatAddress(address),
+                family: address.family
+            }))
             const https = url.protocol === 'https:'
-            // Every connection lookup answers with the checked address, whatever it is asked.
+            // Every connection lookup answers with the checked addresses, whatever it is asked. With `all`,
+            // Node tries each in turn (Happy Eyeballs, on by default since Node 20), so a host whose IPv6 is unreachable still connects
+            // over IPv4; it never reaches an address that was not checked.
             const pin: LookupFunction = (_hostname, lookupOptions, callback) => {
+                const [first] = pinned as [(typeof pinned)[number]]
+
                 if (lookupOptions.all) {
-                    ;(callback as (error: null, addresses: { address: string; family: number }[]) => void)(
+                    ;(callback as (error: null, all: { address: string; family: number }[]) => void)(
                         null,
-                        [{ address: pinned, family: address.family }]
+                        pinned
                     )
                 } else {
-                    callback(null, pinned, address.family)
+                    callback(null, first.address, first.family)
                 }
             }
 
@@ -118,7 +154,7 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                     connectTimeoutMs
                 )
                 let headersTimer: ReturnType<typeof setTimeout> | undefined
-                const onAbort = () => fail(failure('timeout', `${host} did not answer in time.`, connected))
+                const onAbort = () => fail(abortError(request.signal, host, connected ? 'unknown' : 'no'))
 
                 request.signal.addEventListener('abort', onAbort, { once: true })
 
@@ -136,9 +172,16 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                 outgoing.on('response', (incoming) => {
                     clearTimeout(connectTimer)
                     clearTimeout(headersTimer)
-                    settled = true
                     request.signal.removeEventListener('abort', onAbort)
-                    // The total timeout still applies while the body is read.
+
+                    if (request.signal.aborted) {
+                        incoming.destroy()
+                        fail(abortError(request.signal, host, 'yes'))
+                        return
+                    }
+
+                    settled = true
+                    // The total timeout and the caller's cancel still apply while the body is read.
                     request.signal.addEventListener('abort', () => incoming.destroy(request.signal.reason), {
                         once: true
                     })
