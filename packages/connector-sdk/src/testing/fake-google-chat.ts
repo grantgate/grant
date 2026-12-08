@@ -188,15 +188,27 @@ function invalidCard(body: Record<string, unknown>): string | undefined {
     return undefined
 }
 
+/**
+ * RSA keys are slow to make, so every fake in a test process shares one set: Google's, the Chat system
+ * account's, a rogue key under Google's kid, and the posting service account's.
+ */
+let sharedKeys:
+    | Promise<{ google: KeyPair; chatSystem: KeyPair; rogue: KeyPair; account: KeyPair }>
+    | undefined
+
+const keysOnce = () => {
+    sharedKeys ??= Promise.all([rsaKey('g1'), rsaKey('c1'), rsaKey('g1'), rsaKey('sa1')]).then(
+        ([google, chatSystem, rogue, account]) => ({ google, chatSystem, rogue, account })
+    )
+    return sharedKeys
+}
+
 export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<FakeGoogleChat> {
+    const { google, chatSystem, rogue, account } = await keysOnce()
     const now = options.now ?? (() => new Date())
     const projectNumber = options.projectNumber ?? '123456789012'
     const spaces = new Set(options.spaces ?? ['spaces/AAAA'])
     const directMessages = options.directMessages ?? {}
-    const google = await rsaKey('g1')
-    const chatSystem = await rsaKey('c1')
-    const rogue = await rsaKey('g1')
-    const account = await rsaKey('sa1')
     const clientEmail = `grant-poster@acme-${projectNumber}.iam.gserviceaccount.com`
     const privateKeyPem = toPem(
         'PRIVATE KEY',
