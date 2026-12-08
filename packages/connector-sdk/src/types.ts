@@ -152,6 +152,8 @@ export interface DispatchRequest {
     mapping: RenderedMapping
     /** Present when the action keeps `includeGrantContext` on (D-11.4). */
     grantContext?: GrantContext
+    /** How Grant learns the result; an executor that must correlate needs to know whether it may. */
+    resultMode?: ResultMode
     /** The run id. */
     idempotencyKey: string
 }
@@ -248,6 +250,8 @@ export type VerifyResult =
               | 'wrong_audience'
               | 'wrong_signer'
               | 'unknown_key'
+              /** The connection has no secret to check with: the fix is on Grant's side, not the sender's. */
+              | 'missing_secret'
       }
 
 export type NormalizedEvent =

@@ -4,6 +4,7 @@
 
 import {
     type ConnectorContext,
+    ConnectorError,
     fromHex,
     type InboundHandler,
     type InboundRequest,
@@ -20,7 +21,12 @@ export function githubInbound(ctx: ConnectorContext): InboundHandler {
             const header = request.headers.get('x-hub-signature-256') ?? ''
             const secret = await ctx.secrets.getOptional('WEBHOOK_SECRET')
 
-            if (!header.startsWith('sha256=') || !secret) {
+            if (!secret) {
+                // Every delivery fails until WEBHOOK_SECRET is saved on the connection.
+                return { ok: false, reason: 'missing_secret' }
+            }
+
+            if (!header.startsWith('sha256=')) {
                 return { ok: false, reason: 'missing_signature' }
             }
 
@@ -51,7 +57,23 @@ export function githubInbound(ctx: ConnectorContext): InboundHandler {
                 return []
             }
 
-            const payload = JSON.parse(new TextDecoder().decode(request.rawBody)) as {
+            let parsed: unknown
+
+            try {
+                parsed = JSON.parse(new TextDecoder().decode(request.rawBody))
+            } catch {
+                throw new ConnectorError(
+                    'invalid_request',
+                    'The GitHub workflow_run delivery is not valid JSON.',
+                    {
+                        retryable: false,
+                        sentToProvider: 'no',
+                        hint: 'Redeliver it from the App’s Advanced settings; a proxy may have cut the body short.'
+                    }
+                )
+            }
+
+            const payload = (parsed ?? {}) as {
                 action?: string
                 workflow_run?: WorkflowRunJson & { repository?: { full_name?: string } }
                 repository?: { full_name?: string }

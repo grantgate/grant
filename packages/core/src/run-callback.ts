@@ -152,9 +152,18 @@ export async function finishRunByCallback(
         })
 
         if (won) {
+            // The result is stored. If the run vanished right after, say what was recorded, not 401.
             const current = await ports.runs.getRunDetail(run.id)
 
-            return current ? { ok: true, run: current } : unauthenticated
+            return {
+                ok: true,
+                run: current ?? {
+                    ...run,
+                    status: input.status,
+                    finishedAt: now,
+                    result: { conclusion: input.status, ...details }
+                }
+            }
         }
 
         const current = await ports.runs.getRunDetail(run.id)
@@ -188,7 +197,7 @@ export async function appendRunEventByCallback(
         return conflict(run, 'It finished more than 15 minutes ago and takes no more events.')
     }
 
-    await ports.runs.appendRunEvent(
+    const added = await ports.runs.appendRunEvent(
         run.id,
         {
             type: 'callback_event',
@@ -201,5 +210,6 @@ export async function appendRunEventByCallback(
         now
     )
 
-    return { ok: true, run }
+    // The run was deleted after the token check: nothing was saved, and the token is no longer valid.
+    return added ? { ok: true, run } : unauthenticated
 }

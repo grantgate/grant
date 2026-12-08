@@ -11,6 +11,11 @@ export const MAX_DISPATCH_RETRIES = 3
 export const CORRELATION_WINDOW_MS = 2 * 60_000
 export const CORRELATION_INTERVAL_MS = 15_000
 export const RECONCILE_FIRST_MS = 30_000
+/**
+ * How long the reconciler leaves a dispatch in flight alone before looking for its run, in case the
+ * worker died after sending. Longer than SafeFetch's 30 s ceiling.
+ */
+export const IN_FLIGHT_GRACE_MS = 60_000
 /** The run token outlives the run timeout by this much (12 §9). */
 export const TOKEN_GRACE_MS = 60 * 60_000
 export const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000
@@ -99,12 +104,21 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     const now = ports.clock.now()
     const timeoutMs = input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS
     const { token, hash } = await ports.tokens.issue()
+    const dispatchedAt = now.toISOString()
+    // Claims the dispatch: only the caller that still sees the version it read wins, and the run is marked
+    // as possibly dispatched before the request leaves. A second worker (a job delivered twice, or retried
+    // after its lease expired) then skips it, and if this worker dies mid-request the reconciler looks for
+    // the run instead of anyone dispatching again.
     const prepared = await ports.runs.transition({
         id: run.id,
         from: ['queued'],
         to: 'queued',
         now,
+        expectedVersion: run.version,
         patch: {
+            dispatchUncertain: true,
+            executorState: { ...run.executorState, dispatchedAt },
+            nextReconcileAt: new Date(now.getTime() + IN_FLIGHT_GRACE_MS),
             callbackTokenHash: hash,
             callbackTokenExpiresAt: new Date(now.getTime() + timeoutMs + TOKEN_GRACE_MS),
             timeoutAt: new Date(now.getTime() + timeoutMs)
@@ -113,7 +127,12 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     })
 
     if (!prepared) {
-        return { kind: 'skipped', status: (await ports.runs.getRunDetail(run.id))?.status ?? 'missing' }
+        const current = await ports.runs.getRunDetail(run.id)
+
+        return {
+            kind: 'skipped',
+            status: current?.dispatchUncertain ? 'uncertain' : (current?.status ?? 'missing')
+        }
     }
 
     let accepted: DispatchAccepted
@@ -121,7 +140,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     try {
         accepted = await input.target.dispatch(token)
     } catch (error) {
-        return handleFailure(ports, run, input, error)
+        return handleFailure(ports, run, input, error, dispatchedAt)
     }
 
     const at = ports.clock.now()
@@ -132,7 +151,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
             return finish(ports, run, 'succeeded', { executorState: state, startedAt: at, finishedAt: at })
         }
 
-        return markUncertain(ports, run, { ...accepted.state, dispatchedAt: at.toISOString() }, 'accepted')
+        return markUncertain(ports, run, { ...accepted.state, dispatchedAt }, 'accepted')
     }
 
     if (accepted.completed === 'succeeded' || input.fireAndForget) {
@@ -156,30 +175,35 @@ async function handleFailure(
     ports: DispatchPorts,
     run: RunDetail,
     input: DispatchInput,
-    error: unknown
+    error: unknown,
+    dispatchedAt: string
 ): Promise<DispatchOutcome> {
     const at = ports.clock.now()
 
     // Anything Grant cannot classify may have reached the provider.
     if (!isFailure(error) || error.options.sentToProvider === 'unknown') {
-        return markUncertain(
-            ports,
-            run,
-            { dispatchedAt: at.toISOString() },
-            isFailure(error) ? error.code : 'error'
-        )
+        return markUncertain(ports, run, { dispatchedAt }, isFailure(error) ? error.code : 'error')
     }
 
-    if (error.code === 'rate_limited' && input.attempt <= MAX_DISPATCH_RETRIES) {
-        return { kind: 'retry', afterMs: error.options.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS }
-    }
+    const retryAfterMs =
+        error.code === 'rate_limited'
+            ? (error.options.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS)
+            : error.options.sentToProvider === 'no' && error.options.retryable
+              ? 1000 * 2 ** (input.attempt - 1)
+              : undefined
 
-    if (
-        error.options.sentToProvider === 'no' &&
-        error.options.retryable &&
-        input.attempt <= MAX_DISPATCH_RETRIES
-    ) {
-        return { kind: 'retry', afterMs: 1000 * 2 ** (input.attempt - 1) }
+    if (retryAfterMs !== undefined && input.attempt <= MAX_DISPATCH_RETRIES) {
+        // Certainly not dispatched: release the claim so the retried job may send it.
+        const released = await ports.runs.transition({
+            id: run.id,
+            from: ['queued'],
+            to: 'queued',
+            now: at,
+            patch: { dispatchUncertain: false, nextReconcileAt: null },
+            events: [{ type: 'dispatch_result', actor, payload: { retry: true, code: error.code } }]
+        })
+
+        return released ? { kind: 'retry', afterMs: retryAfterMs } : { kind: 'skipped', status: 'changed' }
     }
 
     return finish(ports, run, 'dispatch_failed', { finishedAt: at, result: failureResult(error) })

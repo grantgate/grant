@@ -30,6 +30,31 @@ describe('validateWorkflowDispatch', () => {
             'error:executor.github.invalid_input_name',
             'error:executor.github.invalid_input_name'
         ])
+        expect(
+            codes({
+                config,
+                mappingKeys: ['grant-context', 'GRANT_CONTEXT', 'a-b', 'a_b'],
+                resultMode: 'callback'
+            })
+        ).toEqual([
+            'error:executor.github.reserved_input',
+            'error:executor.github.reserved_input',
+            'error:executor.github.input_name_collision'
+        ])
+        expect(
+            codes({
+                config: { ...config, includeGrantContext: false },
+                mappingKeys: [],
+                resultMode: 'provider_status'
+            })
+        ).toEqual(['warning:executor.github.correlation_needs_context'])
+        expect(
+            codes({
+                config: { ...config, includeGrantContext: false },
+                mappingKeys: [],
+                resultMode: 'fire_and_forget'
+            })
+        ).toEqual([])
         expect(codes({ config, mappingKeys: ['grant_context'], resultMode: 'provider_status' })).toEqual([
             'error:executor.github.reserved_input'
         ])

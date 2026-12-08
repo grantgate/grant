@@ -172,7 +172,7 @@ export function createPgStore(db: PgDb): RunStore {
         },
 
         async transition(
-            { id, from, to, now, patch, events = [] }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
             jobs: readonly NewJob[] = []
         ) {
             if (!isUuid(id)) {
@@ -188,7 +188,13 @@ export function createPgStore(db: PgDb): RunStore {
                         updatedAt: now,
                         version: sql`${run.version} + 1`
                     })
-                    .where(and(eq(run.id, id), inArray(run.status, [...from])))
+                    .where(
+                        and(
+                            eq(run.id, id),
+                            inArray(run.status, [...from]),
+                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+                        )
+                    )
                     .returning({ id: run.id })
 
                 // Losing the race (0 rows) means no side effects at all.

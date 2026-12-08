@@ -15,7 +15,7 @@ import {
     type ValidationIssue
 } from '@grantgate/connector-sdk'
 import { GitHubClient, type Permissions, splitRepo } from './client.ts'
-import { GRANT_CONTEXT_INPUT, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
+import { GRANT_CONTEXT_INPUT, inputNameProblems, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
 
@@ -29,9 +29,6 @@ const refusesRunDetailsKey = (body: string) =>
 /** Up to 500 runs of the same workflow in the correlation window. */
 const CORRELATION_PAGES = 5
 const CORRELATION_PAGE_SIZE = 100
-
-/** GitHub's rule for workflow_dispatch input names. */
-const INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/
 
 const WRITE: Permissions = { actions: 'write' }
 const READ: Permissions = { actions: 'read' }
@@ -93,22 +90,8 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
     const keys = input.mappingKeys
     const count = keys.length + (config.includeGrantContext ? 1 : 0)
 
-    for (const key of keys.filter((name) => !INPUT_NAME.test(name))) {
-        issues.push({
-            code: 'executor.github.invalid_input_name',
-            severity: 'error',
-            message: `"${key}" cannot be a GitHub workflow input. Use letters, digits, - and _, starting with a letter or _.`,
-            path: 'mapping'
-        })
-    }
-
-    if (keys.includes(GRANT_CONTEXT_INPUT)) {
-        issues.push({
-            code: 'executor.github.reserved_input',
-            severity: 'error',
-            message: `"${GRANT_CONTEXT_INPUT}" is set by Grant. Rename this input.`,
-            path: 'mapping'
-        })
+    for (const problem of inputNameProblems(keys)) {
+        issues.push({ ...problem, severity: 'error', path: 'mapping' })
     }
 
     if (count > MAX_INPUTS) {
@@ -136,6 +119,19 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
             code: 'executor.github.callback_needs_context',
             severity: 'error',
             message: 'The callback result mode needs grant_context. Turn includeGrantContext on.',
+            path: 'config.includeGrantContext'
+        })
+    }
+
+    if (
+        !config.includeGrantContext &&
+        (input.resultMode === 'provider_status' || input.resultMode === 'manual')
+    ) {
+        issues.push({
+            code: 'executor.github.correlation_needs_context',
+            severity: 'warning',
+            message:
+                'Without grant_context, Grant can follow the run only on a GitHub that reports which run a dispatch started (github.com does; older GitHub Enterprise Server does not). Turn includeGrantContext on.',
             path: 'config.includeGrantContext'
         })
     }
@@ -178,14 +174,10 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
 
     const inputs = request.mapping.kind === 'inputs' ? { ...request.mapping.values } : {}
 
-    const invalid = Object.keys(inputs).find((name) => !INPUT_NAME.test(name))
+    const [problem] = inputNameProblems(Object.keys(inputs))
 
-    if (invalid !== undefined) {
-        throw notSent(`"${invalid}" cannot be a GitHub workflow input. Rename it in the action.`)
-    }
-
-    if (GRANT_CONTEXT_INPUT in inputs) {
-        throw notSent(`"${GRANT_CONTEXT_INPUT}" is set by Grant. Rename this input in the action.`)
+    if (problem) {
+        throw notSent(`${problem.message} (in the action's input mapping)`)
     }
 
     if (config.includeGrantContext) {
@@ -272,16 +264,34 @@ async function dispatchError(
     }
 }
 
+const cannotCorrelate = () =>
+    notSent(
+        'This GitHub does not say which run a dispatch started, so Grant finds the run by the grant:<run id> marker in its run-name, which needs grant_context.',
+        'Turn includeGrantContext on for this action and add run-name as the snippet shows, or use the fire_and_forget result mode.'
+    )
+
 /** Errors before the dispatch request leave Grant: whatever they say, GitHub never saw the dispatch. */
 async function beforeDispatch<T>(step: () => Promise<T>): Promise<T> {
     try {
         return await step()
     } catch (error) {
-        if (error instanceof ConnectorError && error.options.sentToProvider !== 'no') {
-            throw new ConnectorError(error.code, error.message, { ...error.options, sentToProvider: 'no' })
+        if (error instanceof ConnectorError) {
+            throw error.options.sentToProvider === 'no'
+                ? error
+                : new ConnectorError(error.code, error.message, { ...error.options, sentToProvider: 'no' })
         }
 
-        throw error
+        // Anything else (a proxy's HTML where JSON was expected, a crypto failure) also happened before the
+        // dispatch left, so it must not look like a dispatch that may have started.
+        throw new ConnectorError(
+            'unknown',
+            `Preparing the GitHub request failed: ${error instanceof Error ? error.message : String(error)}`,
+            {
+                retryable: true,
+                sentToProvider: 'no',
+                hint: 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+            }
+        )
     }
 }
 
@@ -334,12 +344,26 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                         body: { ref: config.ref, inputs, ...(runDetails && { return_run_details: true }) }
                     }
                 )
-            let response = await send(await github().acceptsRunDetails())
+            // Without run details the run is found only by the grant:<runId> marker in run-name, which comes
+            // from grant_context. Refuse before anything starts rather than start a run Grant cannot follow.
+            const needsMarker = !config.includeGrantContext && request.resultMode !== 'fire_and_forget'
+            const runDetails = await github().acceptsRunDetails()
+
+            if (!runDetails && needsMarker) {
+                throw cannotCorrelate()
+            }
+
+            let response = await send(runDetails)
 
             if (response.status === 422 && refusesRunDetailsKey(await response.clone().text())) {
                 // A server that predates run details refused the key, so it started nothing: send the
                 // dispatch again without it, and find the run by correlation (D-11.18).
                 await github().rememberNoRunDetails()
+
+                if (needsMarker) {
+                    throw cannotCorrelate()
+                }
+
                 response = await send(false)
             }
             const state = { repo: config.repo, workflow: config.workflow }
@@ -360,7 +384,12 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             }
 
             if (response.ok) {
-                // 204 from a GitHub Enterprise Server without run details: find the run by its title.
+                // 204 from a GitHub Enterprise Server without run details: find the run by its title, and
+                // do not ask this server for run details again.
+                if (runDetails) {
+                    await github().rememberNoRunDetails()
+                }
+
                 return { needsCorrelation: true, state }
             }
 

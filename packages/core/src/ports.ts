@@ -64,6 +64,8 @@ export interface RunTransition {
     from: readonly RunStatus[]
     to: RunStatus
     now: Date
+    /** Also require this version: the update loses if anyone wrote the run since it was read. */
+    expectedVersion?: number
     patch?: RunPatch
     /** Written in the same atomic group, and only when this transition wins. */
     events?: readonly NewRunEvent[]

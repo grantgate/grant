@@ -453,6 +453,33 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         expect(await store.listRunEvents(created.id)).toEqual([])
     })
 
+    scenario('lets only the caller that read the current version claim the run', async () => {
+        const created = press({ scope: 'none' })
+
+        await store.createRun(created)
+        const read = (await store.getRunDetail(created.id))?.version as number
+        const claim = () =>
+            store.transition({
+                id: created.id,
+                from: ['queued'],
+                to: 'queued',
+                now: clock.now(),
+                expectedVersion: read,
+                patch: { dispatchUncertain: true },
+                events: [{ type: 'dispatch_attempt', actor: 'system' }]
+            })
+        const results = await Promise.all([claim(), claim(), claim()])
+
+        expect(results.filter(Boolean)).toHaveLength(1)
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            version: read + 1,
+            dispatchUncertain: true
+        })
+        expect(await store.listRunEvents(created.id)).toHaveLength(1)
+        // A stale version loses even when the status still matches.
+        expect(await claim()).toBe(false)
+    })
+
     scenario('records one result when several finishes race', async () => {
         const created = press({ scope: 'none' })
 

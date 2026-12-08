@@ -192,6 +192,55 @@ describe('dispatch', () => {
         expect(fake.runs).toHaveLength(2)
     })
 
+    it('refuses, before anything starts, a run it could not find without run details or a marker', async () => {
+        await setup({ rejectsRunDetailsKey: true })
+        const noMarker = request({ workflow: 'bare.yml', includeGrantContext: false })
+
+        // The old server refuses the key; without grant_context there is no marker to correlate on.
+        const error = await dispatchError(executor.dispatch({ ...noMarker, resultMode: 'provider_status' }))
+
+        expect(error).toMatchObject({ code: 'invalid_request', options: { sentToProvider: 'no' } })
+        expect(error.options.hint).toMatch(/includeGrantContext/)
+        expect(fake.runs).toEqual([])
+
+        // Known now: refused without even trying.
+        await dispatchError(executor.dispatch({ ...noMarker, resultMode: 'manual' }))
+        expect(requests().filter((sent) => sent.operation === 'dispatch')).toHaveLength(1)
+
+        // fire_and_forget needs no correlation, so it still goes out.
+        expect(await executor.dispatch({ ...noMarker, resultMode: 'fire_and_forget' })).toMatchObject({
+            needsCorrelation: true
+        })
+        expect(fake.runs).toHaveLength(1)
+    })
+
+    it('stops asking a server for run details once it answered 204 without them', async () => {
+        await setup({ returnRunDetails: false })
+
+        await executor.dispatch(request())
+        await executor.dispatch(request())
+        const dispatches = requests().filter((sent) => sent.operation === 'dispatch')
+
+        expect(dispatches.map((sent) => 'return_run_details' in JSON.parse(sent.body))).toEqual([true, false])
+    })
+
+    it('marks a non-HTTP failure before the dispatch as never sent', async () => {
+        // A proxy answers the installation lookup with an HTML page and status 200.
+        const html = { ...fake, fetch: async () => new Response('<html>Sign in</html>', { status: 200 }) }
+
+        ctx = createTestContext({
+            fakes: [html],
+            connection: { config: { apiUrl: fake.url, clientId: fake.clientId } },
+            secrets: { PRIVATE_KEY: fake.privateKeyPem }
+        })
+        executor = github.create(ctx).executors?.['github.workflow_dispatch'] as Executor
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'unknown',
+            options: { sentToProvider: 'no', retryable: true, hint: expect.stringContaining('proxy') }
+        })
+    })
+
     it('does not mistake an input named return_run_details for an old server', async () => {
         await setup()
         const error = await dispatchError(
@@ -229,6 +278,16 @@ describe('dispatch', () => {
             'an input name GitHub refuses',
             request({}, { 'release version': 'v1' }),
             /cannot be a GitHub workflow input/
+        ],
+        [
+            'inputs read through the same env var',
+            request({}, { 'a-b': '1', a_b: '2' }),
+            /both be read as A_B/
+        ],
+        [
+            'an input that looks like grant_context',
+            request({}, { 'grant-context': 'x' }),
+            /too close to "grant_context"/
         ],
         ['oversized inputs', request({}, { big: 'x'.repeat(61 * 1024) }), /60 KB/],
         [

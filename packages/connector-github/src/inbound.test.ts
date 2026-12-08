@@ -100,12 +100,29 @@ describe('inbound', () => {
         expect(await inbound.verify(await toInbound(notHex))).toEqual({ ok: false, reason: 'bad_signature' })
     })
 
+    it('turns a signed body that is not JSON into a clear error', async () => {
+        const base = await toInbound(await fake.webhook('workflow_run', {}, 'whsec', 'd-9'))
+        const broken = { ...base, rawBody: new TextEncoder().encode('{"action":') }
+
+        await expect(inbound.parse(broken, { ok: true, deliveryId: 'd-9' })).rejects.toMatchObject({
+            code: 'invalid_request',
+            message: 'The GitHub workflow_run delivery is not valid JSON.'
+        })
+        expect(
+            await inbound.parse(
+                { ...base, rawBody: new TextEncoder().encode('null') },
+                { ok: true, deliveryId: 'd-9' }
+            )
+        ).toEqual([])
+    })
+
     it('refuses every delivery while the connection has no webhook secret', async () => {
         const handler = github.create(createTestContext({ connection: { config: { clientId: 'x' } } }))
             .inbound as InboundHandler
         const request = await toInbound(await fake.webhook('ping', {}, 'any'))
 
-        expect(await handler.verify(request)).toEqual({ ok: false, reason: 'missing_signature' })
+        // Not the sender's fault: the reason points at the missing secret.
+        expect(await handler.verify(request)).toEqual({ ok: false, reason: 'missing_secret' })
     })
 })
 

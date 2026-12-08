@@ -3,15 +3,13 @@
 // through `env:`, never by interpolation in `run:`, so a release name cannot inject commands.
 
 import type { Snippet, SnippetInput } from '@grantgate/connector-sdk'
-import { GRANT_CONTEXT_INPUT } from './limits.ts'
+import { envName, GRANT_CONTEXT_INPUT } from './limits.ts'
 
 /** actions/checkout, pinned by commit. */
 const CHECKOUT = 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2'
 
 /** Double-quoted YAML scalar: JSON string syntax is valid YAML. */
 const quote = (value: string) => JSON.stringify(value)
-
-const envName = (key: string) => key.toUpperCase().replace(/[^A-Z0-9]/g, '_')
 
 const describe = (key: string) => {
     const words = key.replace(/[_-]+/g, ' ').trim()

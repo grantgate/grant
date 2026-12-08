@@ -278,6 +278,29 @@ describe('finishRunByCallback while the run keeps changing', () => {
     })
 })
 
+describe('callbacks on a run deleted mid-request', () => {
+    it('still reports a recorded result as recorded', async () => {
+        const read = runs.getRunDetail
+        let reads = 0
+
+        // The token check reads the run; after the update wins, the re-read finds nothing.
+        runs.getRunDetail = async (id) => (++reads > 1 ? undefined : read(id))
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { id: 'r1', status: 'succeeded' }
+        })
+    })
+
+    it('does not claim an event was added when nothing was saved', async () => {
+        runs.appendRunEvent = async () => false
+
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'x' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+    })
+})
+
 describe('appendRunEventByCallback', () => {
     it('adds notes while the run is active and for 15 minutes after it finished', async () => {
         expect(await event({ runId: 'r1', token: 'tok-1', note: 'Building' })).toMatchObject({

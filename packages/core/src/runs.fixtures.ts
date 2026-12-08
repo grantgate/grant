@@ -63,7 +63,11 @@ export function memoryRuns(clock: Clock): MemoryRuns {
             repo.beforeTransition?.(transition)
             const run = runs.get(transition.id)
 
-            if (!run || !transition.from.includes(run.status)) {
+            if (
+                !run ||
+                !transition.from.includes(run.status) ||
+                (transition.expectedVersion !== undefined && run.version !== transition.expectedVersion)
+            ) {
                 return false
             }
 

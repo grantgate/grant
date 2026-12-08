@@ -72,6 +72,91 @@ describe('dispatchRun', () => {
         expect(JSON.stringify(runs.events)).not.toContain(tokens.issued[0])
     })
 
+    it('dispatches once when the same job runs twice at the same time', async () => {
+        let release: () => void = () => undefined
+        const slow = target(async () => {
+            await new Promise<void>((resolve) => {
+                release = resolve
+            })
+            return { externalRef: { id: '9001' } }
+        })
+
+        const first = dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1 })
+        const second = await dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1 })
+
+        expect(second).toEqual({ kind: 'skipped', status: 'uncertain' })
+        release()
+        expect(await first).toEqual({ kind: 'running' })
+        expect(slow.dispatch).toHaveBeenCalledTimes(1)
+        // The token the workflow received is still the one Grant checks.
+        expect(await tokens.verify(tokens.issued[0] ?? '', run()?.callbackTokenHash ?? '')).toBe(true)
+    })
+
+    it('loses the claim to a writer that changed the run after it was read', async () => {
+        runs.beforeTransition = () => {
+            runs.beforeTransition = undefined
+            Object.assign(runs.runs.get('r1') ?? {}, { version: 99 })
+        }
+        const never = target(async () => ({ externalRef: { id: '1' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: never, attempt: 1 })).toMatchObject({
+            kind: 'skipped'
+        })
+        expect(never.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('leaves a dispatch whose worker died to the reconciler, never to a second dispatch', async () => {
+        let sent: () => void = () => undefined
+        const requestLeft = new Promise<void>((resolve) => {
+            sent = resolve
+        })
+        const hung = target(() => {
+            sent()
+            return new Promise(() => undefined)
+        })
+
+        void dispatchRun(ports, { runId: 'r1', target: hung, attempt: 1 })
+        await requestLeft
+
+        expect(run()).toMatchObject({
+            status: 'queued',
+            dispatchUncertain: true,
+            executorState: { dispatchedAt: '2026-12-07T08:00:00.000Z' },
+            nextReconcileAt: new Date(clock.now().getTime() + 60_000)
+        })
+
+        // The job's lease expires and another worker picks it up.
+        clock.advance(61_000)
+        const retried = target(async () => ({ externalRef: { id: 'second' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: retried, attempt: 2 })).toEqual({
+            kind: 'skipped',
+            status: 'uncertain'
+        })
+        expect(retried.dispatch).not.toHaveBeenCalled()
+
+        const found = target(
+            async () => ({}),
+            async () => ({ id: '9001' })
+        )
+
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: found })).toEqual({
+            kind: 'running'
+        })
+    })
+
+    it('releases the claim when the request certainly never left', async () => {
+        await dispatchRun(ports, {
+            runId: 'r1',
+            target: target(async () => {
+                throw failure('unavailable', 'no')
+            }),
+            attempt: 1
+        })
+
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, nextReconcileAt: null })
+    })
+
     it('finishes fire-and-forget and synchronous executors at once', async () => {
         await dispatchRun(ports, {
             runId: 'r1',

@@ -192,7 +192,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
         },
 
         async transition(
-            { id, from, to, now, patch, events = [] }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
             jobs: readonly NewJob[] = []
         ) {
             const token = crypto.randomUUID()
@@ -206,7 +206,13 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                         version: sql`${run.version} + 1`,
                         opToken: token
                     })
-                    .where(and(eq(run.id, id), inArray(run.status, [...from])))
+                    .where(
+                        and(
+                            eq(run.id, id),
+                            inArray(run.status, [...from]),
+                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+                        )
+                    )
 
             const changes = await driver.atomic([
                 update,
