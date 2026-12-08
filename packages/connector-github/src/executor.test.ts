@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { DispatchRequest, Executor, GrantContext } from '@grantgate/connector-sdk'
+import {
+    createTestContext,
+    decodeJwtClaims,
+    type FakeGitHub,
+    fakeGitHub,
+    type TestContext
+} from '@grantgate/connector-sdk/testing'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { github } from './index.ts'
+
+const RUN_ID = '0193d1f2-7a00-7000-8000-00000000c0de'
+const TOKEN = 'grant_run_secretsecretsecret'
+
+let fake: FakeGitHub
+let ctx: TestContext
+let executor: Executor
+
+const runName = (inputs: Record<string, string>) =>
+    `Deploy · grant:${(JSON.parse(inputs.grant_context ?? '{}') as { runId?: string }).runId}`
+
+async function setup(options: { returnRunDetails?: boolean; privateKey?: 'pkcs1' | 'pkcs8' } = {}) {
+    const now = new Date('2026-12-07T08:00:00Z')
+
+    ctx = createTestContext({ now })
+    fake = await fakeGitHub({
+        now: () => ctx.clock.now(),
+        ...(options.returnRunDetails !== undefined && { returnRunDetails: options.returnRunDetails }),
+        repos: {
+            'acme/app': {
+                installationId: 41,
+                workflows: {
+                    'deploy.yml': { inputs: ['release_tag', 'grant_context'], runName },
+                    'bare.yml': { inputs: ['release_tag'] },
+                    'strict.yml': { inputs: ['release_tag', 'grant_context', 'env'], required: ['env'] }
+                }
+            },
+            'acme/other': { installationId: 77, workflows: { 'deploy.yml': {} } }
+        }
+    })
+    ctx = createTestContext({
+        now,
+        fakes: [fake],
+        connection: { kind: 'github', config: { apiUrl: fake.url, clientId: fake.clientId } },
+        secrets: {
+            PRIVATE_KEY: options.privateKey === 'pkcs8' ? fake.privateKeyPem : fake.privateKeyPkcs1Pem,
+            WEBHOOK_SECRET: 'whsec'
+        }
+    })
+    executor = github.create(ctx).executors?.['github.workflow_dispatch'] as Executor
+}
+
+function request(config: Record<string, unknown> = {}, values: Record<string, string> = {}): DispatchRequest {
+    return {
+        run: {
+            id: RUN_ID,
+            number: 7,
+            url: `https://grant.example.com/runs/${RUN_ID}`,
+            actor: { id: 'u1', label: 'alice@example.com' },
+            source: 'web'
+        },
+        release: { tag: 'v1.4.2' },
+        action: { id: 'deploy', label: 'Deploy' },
+        config: { repo: 'acme/app', workflow: 'deploy.yml', ref: 'main', ...config },
+        mapping: { kind: 'inputs', values: { release_tag: 'v1.4.2', ...values } },
+        grantContext: {
+            v: 1,
+            runId: RUN_ID,
+            runUrl: `https://grant.example.com/runs/${RUN_ID}`,
+            callbackUrl: `https://grant.example.com/api/v1/runs/${RUN_ID}`,
+            token: TOKEN
+        },
+        idempotencyKey: RUN_ID
+    }
+}
+
+const requests = () => ctx.http.recorder.requests
+const dispatchError = async (promise: Promise<unknown>) => {
+    try {
+        await promise
+    } catch (error) {
+        return error as { code: string; message: string; options: Record<string, unknown> }
+    }
+
+    throw new Error('expected the dispatch to fail')
+}
+
+beforeEach(() => setup())
+
+describe('dispatch', () => {
+    it('starts the workflow with grant_context and returns the run GitHub reports', async () => {
+        const result = await executor.dispatch(request())
+        const [run] = fake.runs
+
+        expect(result).toEqual({
+            externalRef: { id: String(run?.id), url: run?.htmlUrl, data: { repo: 'acme/app' } },
+            state: { repo: 'acme/app', workflow: 'deploy.yml' }
+        })
+        expect(run?.ref).toBe('main')
+        expect(run?.inputs.release_tag).toBe('v1.4.2')
+        expect(JSON.parse(run?.inputs.grant_context ?? '')).toEqual(request().grantContext)
+        expect(run?.displayTitle).toBe(`Deploy · grant:${RUN_ID}`)
+
+        const [installation, token, dispatch] = requests()
+
+        expect(installation?.url).toBe(`${fake.url}/repos/acme/app/installation`)
+        expect(decodeJwtClaims(installation?.headers.authorization?.slice(7) ?? '')).toEqual({
+            iss: fake.clientId,
+            iat: Date.parse('2026-12-07T08:00:00Z') / 1000 - 60,
+            exp: Date.parse('2026-12-07T08:00:00Z') / 1000 + 540
+        })
+        expect(JSON.parse(token?.body ?? '')).toEqual({
+            repositories: ['app'],
+            permissions: { actions: 'write' }
+        })
+        expect(JSON.parse(dispatch?.body ?? '')).toMatchObject({ ref: 'main', return_run_details: true })
+        expect(dispatch?.operation).toBe('dispatch')
+        expect(dispatch?.headers).toMatchObject({
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28'
+        })
+    })
+
+    it('reads a PKCS#8 key as well as the PKCS#1 key GitHub downloads', async () => {
+        await setup({ privateKey: 'pkcs8' })
+
+        await expect(executor.dispatch(request())).resolves.toHaveProperty('externalRef')
+    })
+
+    it('reuses the App JWT, installation and token until they expire', async () => {
+        await executor.dispatch(request())
+        await executor.dispatch(request())
+        expect(fake.counts).toMatchObject({ installation: 1, token: 1, dispatch: 2 })
+
+        ctx.clock.advance(56 * 60_000)
+        await executor.dispatch(request())
+        expect(fake.counts).toMatchObject({ installation: 1, token: 2, dispatch: 3 })
+    })
+
+    it('sends the private key and run token only where they belong', async () => {
+        await executor.dispatch(request())
+
+        const key = fake.privateKeyPkcs1Pem.split('\n')[1] as string
+
+        for (const sent of requests()) {
+            expect(JSON.stringify(sent)).not.toContain(key)
+        }
+
+        // The run token travels only inside grant_context, to GitHub, as the workflow needs it.
+        expect(
+            requests()
+                .filter((sent) => sent.body.includes(TOKEN))
+                .map((sent) => sent.operation)
+        ).toEqual(['dispatch'])
+        expect(JSON.stringify(ctx.logs)).not.toContain(TOKEN)
+    })
+
+    it('asks for correlation when GitHub answers 204 without run details', async () => {
+        await setup({ returnRunDetails: false })
+
+        expect(await executor.dispatch(request())).toEqual({
+            needsCorrelation: true,
+            state: { repo: 'acme/app', workflow: 'deploy.yml' }
+        })
+    })
+
+    it('leaves grant_context out when the action turns it off', async () => {
+        await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
+
+        expect(fake.runs[0]?.inputs).toEqual({ release_tag: 'v1.4.2' })
+    })
+
+    it.each([
+        ['an incomplete config', request({ repo: 'not a repo' }), /owner\/name/],
+        ['a mapped grant_context', request({}, { grant_context: 'mine' }), /set by Grant/],
+        [
+            'too many inputs',
+            request({}, Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}`, 'v']))),
+            /at most 25 inputs/
+        ],
+        ['oversized inputs', request({}, { big: 'x'.repeat(61 * 1024) }), /60 KB/],
+        [
+            'a JSON mapping',
+            { ...request(), mapping: { kind: 'json', value: {} } } as DispatchRequest,
+            /string inputs/
+        ]
+    ])('refuses %s before calling GitHub', async (_, bad, message) => {
+        const error = await dispatchError(executor.dispatch(bad))
+
+        expect(error).toMatchObject({
+            code: 'invalid_request',
+            options: { sentToProvider: 'no', retryable: false }
+        })
+        expect(error.message).toMatch(message)
+        expect(requests()).toEqual([])
+    })
+})
+
+describe('dispatch errors', () => {
+    it.each([
+        ['an unknown workflow', request({ workflow: 'nope.yml' }), 'not_found', /Check the file name/],
+        ['undeclared inputs', request({ workflow: 'bare.yml' }), 'invalid_request', /Declare the inputs/],
+        ['a missing required input', request({ workflow: 'strict.yml' }), 'invalid_request', /Map that input/]
+    ])('explains %s, which GitHub saw and refused', async (_, bad, code, hint) => {
+        const error = await dispatchError(executor.dispatch(bad))
+
+        expect(error).toMatchObject({ code, options: { sentToProvider: 'yes', retryable: false } })
+        expect(error.options.hint).toMatch(hint)
+    })
+
+    it.each([
+        [
+            'no workflow_dispatch trigger',
+            { status: 422, body: { message: "Workflow does not have 'workflow_dispatch' trigger" } },
+            'invalid_request',
+            /on: workflow_dispatch/
+        ],
+        [
+            'a missing permission',
+            { status: 403, body: { message: 'Resource not accessible by integration' } },
+            'permission_denied',
+            /Actions: Read and write/
+        ],
+        [
+            'bad credentials',
+            { status: 401, body: { message: 'Bad credentials' } },
+            'auth_failed',
+            /private key/
+        ]
+    ])('explains %s', async (_, failure, code, hint) => {
+        fake.failNext('dispatch', failure)
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error).toMatchObject({ code, options: { sentToProvider: 'yes' } })
+        expect(error.options.hint).toMatch(hint)
+    })
+
+    it('asks for a new installation token after a 401', async () => {
+        await executor.dispatch(request())
+        fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
+        await dispatchError(executor.dispatch(request()))
+        await executor.dispatch(request())
+
+        expect(fake.counts.token).toBe(2)
+    })
+
+    it('reports rate limits with their wait', async () => {
+        fake.failNext('dispatch', { status: 429, headers: { 'retry-after': '20' } })
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'rate_limited',
+            options: { retryable: true, retryAfterMs: 20_000 }
+        })
+    })
+
+    it('cannot tell whether GitHub started the run after a 5xx or a timeout', async () => {
+        fake.failNext('dispatch', { status: 502, afterAccept: true })
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'unavailable',
+            options: { sentToProvider: 'unknown', retryable: true }
+        })
+
+        fake.failNext('dispatch', { network: 'timeout', afterAccept: true })
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'timeout',
+            options: { sentToProvider: 'unknown' }
+        })
+        // Both runs exist on GitHub: retrying would have started a third.
+        expect(fake.runs).toHaveLength(2)
+    })
+
+    it('knows GitHub never saw a dispatch that failed to connect', async () => {
+        fake.failNext('dispatch', { network: 'connect' })
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'unavailable',
+            options: { sentToProvider: 'no' }
+        })
+        expect(fake.runs).toEqual([])
+    })
+
+    it.each([
+        ['installation', { status: 503 }, 'unavailable'],
+        ['installation', { status: 404 }, 'not_found'],
+        ['token', { status: 500 }, 'unavailable'],
+        ['token', { network: 'timeout' }, 'timeout']
+    ] as const)('marks a %s failure (%j) as never sent', async (route, failure, code) => {
+        fake.failNext(route, failure)
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error).toMatchObject({ code, options: { sentToProvider: 'no' } })
+        expect(fake.runs).toEqual([])
+    })
+
+    it('says which repository the App is missing from', async () => {
+        const error = await dispatchError(executor.dispatch(request({ repo: 'acme/missing' })))
+
+        expect(error).toMatchObject({
+            code: 'not_found',
+            message: 'The GitHub App is not installed on acme/missing.'
+        })
+        expect(error.options.hint).toBe('Add the repository to the App installation.')
+    })
+
+    it('refuses a JWT signed with another key', async () => {
+        const other = await fakeGitHub()
+
+        ctx = createTestContext({
+            fakes: [fake],
+            connection: { config: { apiUrl: fake.url, clientId: fake.clientId } },
+            secrets: { PRIVATE_KEY: other.privateKeyPem }
+        })
+        executor = github.create(ctx).executors?.['github.workflow_dispatch'] as Executor
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'auth_failed',
+            options: { sentToProvider: 'no' }
+        })
+    })
+})
+
+describe('status, cancel and correlate', () => {
+    it.each([
+        ['queued', null, 'running', undefined],
+        ['in_progress', null, 'running', undefined],
+        ['waiting', null, 'running', 'Waiting on a GitHub environment protection rule.'],
+        ['completed', 'success', 'succeeded', undefined],
+        ['completed', 'neutral', 'succeeded', undefined],
+        ['completed', 'failure', 'failed', undefined],
+        ['completed', 'timed_out', 'failed', 'GitHub timed out the run.'],
+        ['completed', 'startup_failure', 'failed', expect.stringContaining('failed to start')],
+        ['completed', 'action_required', 'failed', expect.stringContaining('approval')],
+        ['completed', 'stale', 'failed', expect.stringContaining('stale')],
+        ['completed', 'cancelled', 'cancelled', undefined],
+        ['completed', 'skipped', 'cancelled', undefined]
+    ] as const)('maps %s/%s to %s', async (status, conclusion, mapped, note) => {
+        const { externalRef } = await executor.dispatch(request())
+
+        fake.updateRun(Number(externalRef?.id), { status, conclusion })
+        const report = await executor.status?.(externalRef as never, undefined)
+
+        expect(report).toMatchObject({
+            status: mapped,
+            providerStatus: conclusion ? `${status}/${conclusion}` : status,
+            url: externalRef?.url
+        })
+        expect(report?.note).toEqual(note)
+        // Reading status asks for a read-only token.
+        expect(JSON.parse(requests().at(-2)?.body ?? '{}')).toEqual({
+            repositories: ['app'],
+            permissions: { actions: 'read' }
+        })
+    })
+
+    it('cancels a running run, and reports a finished one as a conflict', async () => {
+        const { externalRef } = await executor.dispatch(request())
+
+        await executor.cancel?.(externalRef as never)
+        expect(fake.runs[0]).toMatchObject({ status: 'completed', conclusion: 'cancelled' })
+        await expect(executor.cancel?.(externalRef as never)).rejects.toMatchObject({ code: 'conflict' })
+    })
+
+    it('finds the run by its grant:<run id> marker only', async () => {
+        await setup({ returnRunDetails: false })
+        const since = ctx.clock.now()
+
+        // Another run whose id merely starts with ours must not match.
+        await executor.dispatch({
+            ...request(),
+            grantContext: { ...(request().grantContext as GrantContext), runId: `${RUN_ID}1` }
+        })
+        expect(await executor.correlate?.(request(), since)).toBeUndefined()
+
+        ctx.clock.advance(5_000)
+        await executor.dispatch(request())
+        const found = await executor.correlate?.(request(), since)
+
+        expect(found).toEqual({
+            id: String(fake.runs[1]?.id),
+            url: fake.runs[1]?.htmlUrl,
+            data: { repo: 'acme/app' }
+        })
+        expect(new URL(requests().at(-1)?.url ?? '').searchParams.get('created')).toBe(
+            '>=2026-12-07T07:59:00Z'
+        )
+    })
+
+    it('does not correlate a workflow without the run-name marker', async () => {
+        await setup({ returnRunDetails: false })
+        const since = ctx.clock.now()
+
+        await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
+        expect(await executor.correlate?.(request({ workflow: 'bare.yml' }), since)).toBeUndefined()
+    })
+})

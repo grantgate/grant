@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { InboundHandler, InboundRequest } from '@grantgate/connector-sdk'
+import { createTestContext, type FakeGitHub, fakeGitHub } from '@grantgate/connector-sdk/testing'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { github } from './index.ts'
+import { snippet } from './snippet.ts'
+
+let fake: FakeGitHub
+let inbound: InboundHandler
+
+beforeAll(async () => {
+    fake = await fakeGitHub()
+    inbound = github.create(
+        createTestContext({
+            connection: { config: { clientId: fake.clientId } },
+            secrets: { WEBHOOK_SECRET: 'whsec' }
+        })
+    ).inbound as InboundHandler
+})
+
+async function toInbound(request: Request): Promise<InboundRequest> {
+    return {
+        method: request.method,
+        url: new URL(request.url),
+        headers: request.headers,
+        rawBody: new Uint8Array(await request.arrayBuffer()),
+        receivedAt: new Date()
+    }
+}
+
+const run = {
+    id: 9001,
+    repo: 'acme/app',
+    workflow: 'deploy.yml',
+    ref: 'main',
+    inputs: {},
+    event: 'workflow_dispatch' as const,
+    status: 'completed' as const,
+    conclusion: 'success',
+    displayTitle: 'Deploy',
+    createdAt: new Date(),
+    htmlUrl: 'https://github.test/acme/app/actions/runs/9001'
+}
+
+describe('inbound', () => {
+    it('turns a signed workflow_run into run.status', async () => {
+        const request = await toInbound(
+            await fake.webhook('workflow_run', fake.workflowRunPayload(run, 'completed'), 'whsec', 'd-1')
+        )
+        const verified = await inbound.verify(request)
+
+        expect(verified).toEqual({ ok: true, deliveryId: 'd-1' })
+        expect(await inbound.parse(request, verified as never)).toEqual([
+            {
+                type: 'run.status',
+                deliveryId: 'd-1',
+                externalRef: { id: '9001', url: run.htmlUrl, data: { repo: 'acme/app' } },
+                report: expect.objectContaining({ status: 'succeeded', providerStatus: 'completed/success' })
+            }
+        ])
+    })
+
+    it('answers ping and ignores events it does not handle yet', async () => {
+        const ping = await toInbound(await fake.webhook('ping', { zen: 'hi' }, 'whsec', 'd-2'))
+        const push = await toInbound(await fake.webhook('push', { ref: 'refs/heads/main' }, 'whsec', 'd-3'))
+
+        expect(await inbound.parse(ping, { ok: true, deliveryId: 'd-2' })).toEqual([
+            { type: 'ping', deliveryId: 'd-2' }
+        ])
+        expect(await inbound.parse(push, { ok: true, deliveryId: 'd-3' })).toEqual([])
+    })
+
+    it('refuses a missing or wrong signature, and a body changed after signing', async () => {
+        const signed = await fake.webhook('ping', { zen: 'hi' }, 'whsec')
+        const unsigned = new Request(signed.url, { method: 'POST', body: '{}' })
+        const wrongKey = await fake.webhook('ping', { zen: 'hi' }, 'other')
+        const tampered = new Request(signed.url, {
+            method: 'POST',
+            headers: signed.headers,
+            body: JSON.stringify({ zen: 'bye' })
+        })
+        const notHex = new Request(signed.url, {
+            method: 'POST',
+            headers: { 'x-hub-signature-256': 'sha256=zz' },
+            body: '{}'
+        })
+
+        expect(await inbound.verify(await toInbound(unsigned))).toEqual({
+            ok: false,
+            reason: 'missing_signature'
+        })
+        expect(await inbound.verify(await toInbound(wrongKey))).toEqual({
+            ok: false,
+            reason: 'bad_signature'
+        })
+        expect(await inbound.verify(await toInbound(tampered))).toEqual({
+            ok: false,
+            reason: 'bad_signature'
+        })
+        expect(await inbound.verify(await toInbound(notHex))).toEqual({ ok: false, reason: 'bad_signature' })
+    })
+
+    it('refuses every delivery while the connection has no webhook secret', async () => {
+        const handler = github.create(createTestContext({ connection: { config: { clientId: 'x' } } }))
+            .inbound as InboundHandler
+        const request = await toInbound(await fake.webhook('ping', {}, 'any'))
+
+        expect(await handler.verify(request)).toEqual({ ok: false, reason: 'missing_signature' })
+    })
+})
+
+describe('snippet', () => {
+    const base = {
+        action: { id: 'deploy', label: 'Publish "OTA" update' },
+        project: { slug: 'acme-app' },
+        config: { repo: 'acme/app', workflow: 'deploy-prod.yml', ref: 'main' },
+        mappingKeys: ['release_tag', 'requested-by']
+    }
+
+    it('declares every input, marks the run and reports back in callback mode', () => {
+        const { content, title, language } = snippet({ ...base, resultMode: 'callback' })
+
+        expect({ title, language }).toEqual({ title: '.github/workflows/deploy-prod.yml', language: 'yaml' })
+        expect(content).toContain(
+            '# Generated by Grant for action "Publish \\"OTA\\" update" (project acme-app)'
+        )
+        expect(content).toContain(
+            '      release_tag: { description: "Release tag", required: true, type: string }\n' +
+                '      requested-by: { description: "Requested by", required: true, type: string }\n' +
+                '      grant_context: { description: "Grant run context (do not edit)", required: true, type: string }'
+        )
+        expect(content).toContain(
+            'run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"'
+        )
+        expect(content).toContain(
+            '      REQUESTED_BY: ${{ inputs.requested-by }}\n      GRANT_CONTEXT: ${{ inputs.grant_context }}'
+        )
+        expect(content).toContain('npx --yes @grantgate/cli@0 run finish --status "${{ job.status }}"')
+        expect(content).toMatch(/actions\/checkout@[0-9a-f]{40} # v/)
+    })
+
+    it('never interpolates inputs inside run: commands', () => {
+        const { content } = snippet({ ...base, resultMode: 'callback' })
+
+        for (const line of content.split('\n').filter((l) => /^\s+(- )?run:/.test(l))) {
+            expect(line).not.toContain('inputs.')
+        }
+    })
+
+    it('leaves the report step and marker out when they are not used', () => {
+        const status = snippet({ ...base, resultMode: 'provider_status' })
+        const noContext = snippet({
+            ...base,
+            config: { ...base.config, includeGrantContext: false },
+            resultMode: 'callback'
+        })
+
+        expect(status.content).not.toContain('run finish')
+        expect(status.notes.join(' ')).toContain('webhooks')
+        expect(noContext.content).not.toContain('grant_context')
+        expect(noContext.content).not.toContain('run-name')
+        expect(noContext.notes.join(' ')).toContain('needs grant_context')
+    })
+})

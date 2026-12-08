@@ -3,6 +3,7 @@
 
 import { sql } from 'drizzle-orm'
 import {
+    bigint,
     boolean,
     check,
     index,
@@ -23,7 +24,9 @@ import {
     jobStatusCheck,
     lockHoldingPredicate,
     openRevisionPredicate,
+    reconcilePredicate,
     revisionStatusCheck,
+    runEventTypeCheck,
     runSourceCheck,
     runStatusCheck
 } from './shared.ts'
@@ -50,6 +53,17 @@ export const run = pgTable(
         actorId: text('actor_id').notNull(),
         source: text('source').notNull(),
         idempotencyKey: text('idempotency_key'),
+        // Dispatch and result (.plan/10 §9.1). The token hash is lowercase hex SHA-256, as on SQLite.
+        externalRef: jsonb('external_ref'),
+        executorState: jsonb('executor_state'),
+        dispatchUncertain: boolean('dispatch_uncertain').notNull().default(false),
+        callbackTokenHash: text('callback_token_hash'),
+        callbackTokenExpiresAt: timestamp('callback_token_expires_at', tz),
+        result: jsonb('result'),
+        startedAt: timestamp('started_at', tz),
+        finishedAt: timestamp('finished_at', tz),
+        timeoutAt: timestamp('timeout_at', tz),
+        nextReconcileAt: timestamp('next_reconcile_at', tz),
         createdAt: timestamp('created_at', tz).notNull(),
         updatedAt: timestamp('updated_at', tz).notNull(),
         version: integer('version').notNull().default(1)
@@ -61,8 +75,27 @@ export const run = pgTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
-        index('run_project_recent').on(t.projectId, t.createdAt.desc())
+        index('run_project_recent').on(t.projectId, t.createdAt.desc()),
+        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
     ]
+)
+
+export const runEvent = pgTable(
+    'run_event',
+    {
+        id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+        orgId: uuid('org_id').notNull(),
+        runId: uuid('run_id')
+            .notNull()
+            .references(() => run.id, { onDelete: 'cascade' }),
+        type: text('type').notNull(),
+        fromStatus: text('from_status'),
+        toStatus: text('to_status'),
+        payload: jsonb('payload').notNull().default({}),
+        actor: text('actor').notNull(),
+        createdAt: timestamp('created_at', tz).notNull()
+    },
+    (t) => [check('run_event_type_check', runEventTypeCheck), index('run_event_run').on(t.runId, t.id)]
 )
 
 export const job = pgTable(

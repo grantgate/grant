@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+// GitHub App authentication and REST calls (.plan/11 §17.3). App JWTs and installation tokens are cached
+// in ctx.kv; nothing here is persisted.
+
+import { type ConnectorContext, ConnectorError } from '@grantgate/connector-sdk'
+
+export interface GitHubConfig {
+    apiUrl: string
+    webUrl: string
+    clientId: string
+}
+
+export type Permissions = Readonly<Record<string, 'read' | 'write'>>
+
+const API_VERSION = '2022-11-28'
+const JWT_TTL_SECONDS = 480
+const INSTALLATION_TTL_SECONDS = 3600
+const TOKEN_TTL_SECONDS = 55 * 60
+
+const invalid = (message: string, hint?: string) =>
+    new ConnectorError('invalid_request', message, {
+        retryable: false,
+        sentToProvider: 'no',
+        ...(hint && { hint })
+    })
+
+export function parseConnectionConfig(config: unknown): GitHubConfig {
+    const { apiUrl, webUrl, clientId } = (config ?? {}) as Record<string, unknown>
+
+    if (typeof clientId !== 'string' || clientId === '') {
+        throw invalid(
+            'The GitHub connection has no client ID.',
+            'Copy the Client ID from the GitHub App settings.'
+        )
+    }
+
+    for (const [name, value] of [
+        ['apiUrl', apiUrl],
+        ['webUrl', webUrl]
+    ] as const) {
+        if (value !== undefined && (typeof value !== 'string' || !/^https:\/\//.test(value))) {
+            throw invalid(`The GitHub connection's ${name} must be an https:// URL.`)
+        }
+    }
+
+    return {
+        apiUrl: ((apiUrl as string | undefined) ?? 'https://api.github.com').replace(/\/+$/, ''),
+        webUrl: ((webUrl as string | undefined) ?? 'https://github.com').replace(/\/+$/, ''),
+        clientId
+    }
+}
+
+/** `owner/name`, both in GitHub's allowed characters. */
+export function splitRepo(repo: string): { owner: string; name: string } | undefined {
+    const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/.exec(repo)
+
+    return match && match[2] !== '.' && match[2] !== '..'
+        ? { owner: match[1] as string, name: match[2] as string }
+        : undefined
+}
+
+const scopeOf = (permissions: Permissions) =>
+    Object.entries(permissions)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, level]) => `${name}=${level}`)
+        .join(',')
+
+export interface RequestOptions {
+    method?: string
+    body?: unknown
+    operation: string
+    token: string
+}
+
+export class GitHubClient {
+    readonly config: GitHubConfig
+    readonly #ctx: ConnectorContext
+
+    constructor(ctx: ConnectorContext) {
+        this.#ctx = ctx
+        this.config = parseConnectionConfig(ctx.connection.config)
+    }
+
+    #key(...parts: (string | number)[]) {
+        return ['github', this.#ctx.connection.id, ...parts].join(':')
+    }
+
+    request(path: string, { method = 'GET', body, operation, token }: RequestOptions): Promise<Response> {
+        return this.#ctx.http(`${this.config.apiUrl}${path}`, {
+            method,
+            operation,
+            signal: this.#ctx.signal,
+            headers: {
+                accept: 'application/vnd.github+json',
+                authorization: `Bearer ${token}`,
+                'x-github-api-version': API_VERSION,
+                ...(body !== undefined && { 'content-type': 'application/json' })
+            },
+            ...(body !== undefined && { body: JSON.stringify(body) })
+        })
+    }
+
+    /** RS256, `iss` = client id, issued 60 s in the past against clock drift, valid 9 minutes. */
+    async appJwt(): Promise<string> {
+        const key = this.#key('jwt')
+        const cached = await this.#ctx.kv.get<string>(key)
+
+        if (cached) {
+            return cached
+        }
+
+        const pem = this.#ctx.crypto.normalizePrivateKey(
+            await this.#ctx.secrets.get('PRIVATE_KEY'),
+            'PRIVATE_KEY'
+        )
+        const now = Math.floor(this.#ctx.clock.now().getTime() / 1000)
+        const jwt = await this.#ctx.crypto.signJwtRs256(
+            { iat: now - 60, exp: now + 540, iss: this.config.clientId },
+            pem
+        )
+
+        await this.#ctx.kv.set(key, jwt, JWT_TTL_SECONDS)
+        return jwt
+    }
+
+    async #appError(response: Response, operation: string, repo: string): Promise<ConnectorError> {
+        if (response.status === 401) {
+            // The key or client id changed: forget the JWT so the next call signs a new one.
+            await this.#ctx.kv.delete(this.#key('jwt'))
+            return ConnectorError.fromResponse(response, operation, {
+                message: 'GitHub refused the App credentials.',
+                hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
+            })
+        }
+
+        if (response.status === 404) {
+            return ConnectorError.fromResponse(response, operation, {
+                message: `The GitHub App is not installed on ${repo}.`,
+                hint: 'Add the repository to the App installation.'
+            })
+        }
+
+        return ConnectorError.fromResponse(response, operation)
+    }
+
+    async installationId(repo: string): Promise<number> {
+        const key = this.#key('installation', repo)
+        const cached = await this.#ctx.kv.get<number>(key)
+
+        if (cached !== undefined) {
+            return cached
+        }
+
+        const operation = 'Finding the GitHub App installation'
+        const response = await this.request(`/repos/${repo}/installation`, {
+            operation,
+            token: await this.appJwt()
+        })
+
+        if (!response.ok) {
+            throw await this.#appError(response, operation, repo)
+        }
+
+        const { id } = (await response.json()) as { id: number }
+
+        await this.#ctx.kv.set(key, id, INSTALLATION_TTL_SECONDS)
+        return id
+    }
+
+    /** A token limited to one repository and the permissions the operation needs. */
+    async installationToken(repo: string, permissions: Permissions): Promise<string> {
+        const scope = scopeOf(permissions)
+        const key = this.#key('token', repo, scope)
+        const cached = await this.#ctx.kv.get<string>(key)
+
+        if (cached) {
+            return cached
+        }
+
+        const installation = await this.installationId(repo)
+        const operation = 'Requesting a GitHub installation token'
+        const response = await this.request(`/app/installations/${installation}/access_tokens`, {
+            method: 'POST',
+            operation,
+            token: await this.appJwt(),
+            body: { repositories: [splitRepo(repo)?.name], permissions }
+        })
+
+        if (response.status === 404 || response.status === 422) {
+            // Uninstalled, or the repository was removed from the installation since it was cached.
+            await this.#ctx.kv.delete(this.#key('installation', repo))
+        }
+
+        if (response.status === 403 || response.status === 422) {
+            throw await ConnectorError.fromResponse(response, operation, {
+                message: `The GitHub App may not use ${scope} on ${repo}.`,
+                hint: 'Grant the App these permissions and add the repository to its installation.'
+            })
+        }
+
+        if (!response.ok) {
+            throw await this.#appError(response, operation, repo)
+        }
+
+        const { token, expires_at } = (await response.json()) as { token: string; expires_at: string }
+        const secondsLeft =
+            Math.floor((Date.parse(expires_at) - this.#ctx.clock.now().getTime()) / 1000) - 300
+
+        await this.#ctx.kv.set(key, token, Math.max(0, Math.min(TOKEN_TTL_SECONDS, secondsLeft)))
+        return token
+    }
+
+    /** After a 401 on an installation token: it was revoked, so the next call asks for a new one. */
+    async forgetToken(repo: string, permissions: Permissions): Promise<void> {
+        await this.#ctx.kv.delete(this.#key('token', repo, scopeOf(permissions)))
+    }
+}

@@ -2,7 +2,8 @@
 // Run and job repositories (.plan/10 §9, §11, §12.2). One contract, one implementation per dialect; the
 // contract tests run the same scenarios against SQLite, D1 and Postgres.
 
-import type { RunStatus } from '@grantgate/config-model'
+import type { RunEventType, RunStatus } from '@grantgate/config-model'
+import type { NewRunEvent, RunDetail, RunRepository, RunTransition } from '@grantgate/core'
 import type { ConfigStore } from './config-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
@@ -67,22 +68,35 @@ export type CreateRunResult =
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow }
 
-export interface Transition {
-    id: string
-    from: readonly RunStatus[]
-    to: RunStatus
-    now: Date
+/** A conditional status change, with the columns and run events that go with it (core's RunTransition). */
+export type Transition = RunTransition
+
+export interface RunEventRow {
+    id: number
+    runId: string
+    type: RunEventType
+    fromStatus: RunStatus | null
+    toStatus: RunStatus | null
+    payload: Record<string, unknown>
+    actor: string
+    createdAt: Date
 }
 
-export interface RunStore {
+export type { NewRunEvent, RunDetail }
+
+export interface RunStore extends RunRepository {
     /**
      * Inserts the run and its jobs atomically. The run number is assigned here. If the run is not
      * inserted by this call (lock held, duplicate id or idempotency key), no job is written.
      */
     createRun(run: NewRun, jobs?: readonly NewJob[]): Promise<CreateRunResult>
-    /** Conditional status change. True only for the caller whose update changed the row; only that
-     *  caller's jobs are written. */
+    /**
+     * Conditional status change. True only for the caller whose update changed the row; only that
+     * caller's patch, run events and jobs are written.
+     */
     transition(transition: Transition, jobs?: readonly NewJob[]): Promise<boolean>
+    /** Oldest first. */
+    listRunEvents(runId: string): Promise<RunEventRow[]>
     /** Enqueue with dedupe: false when an open job with the same dedupe key exists. */
     enqueue(job: NewJob): Promise<boolean>
     /**

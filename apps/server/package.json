@@ -19,5 +19,12 @@
         "hono": "4.13.23",
         "pino": "10.4.0",
         "zod": "4.6.7"
+    },
+    "devDependencies": {
+        "@grantgate/auth": "workspace:*",
+        "@grantgate/cli": "workspace:*",
+        "@grantgate/connector-github": "workspace:*",
+        "@grantgate/connector-sdk": "workspace:*",
+        "@grantgate/db": "workspace:*"
     }
 }

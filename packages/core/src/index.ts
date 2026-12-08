@@ -1,6 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 // Domain services: run engine, locks, rules, guards and release ingest (.plan/09, .plan/10).
 
+export {
+    CORRELATION_INTERVAL_MS,
+    CORRELATION_WINDOW_MS,
+    DEFAULT_RUN_TIMEOUT_MS,
+    type DispatchAccepted,
+    type DispatchInput,
+    type DispatchOutcome,
+    type DispatchPorts,
+    type DispatchTarget,
+    dispatchRun,
+    MAX_DISPATCH_RETRIES,
+    RECONCILE_FIRST_MS,
+    type ReconcileOutcome,
+    reconcileUncertainDispatch,
+    TOKEN_GRACE_MS
+} from './dispatch.ts'
 export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
-export type { Clock, IdGenerator } from './ports.ts'
+export type {
+    Clock,
+    ExternalRunRef,
+    IdGenerator,
+    NewRunEvent,
+    RunDetail,
+    RunLink,
+    RunPatch,
+    RunRepository,
+    RunResult,
+    RunTokens,
+    RunTransition
+} from './ports.ts'
+export {
+    type AuthenticatedRun,
+    appendRunEventByCallback,
+    authenticateRunToken,
+    CALLBACK_STATUSES,
+    type CallbackError,
+    type CallbackPorts,
+    type CallbackResult,
+    type CallbackStatus,
+    EVENTS_GRACE_MS,
+    type EventInput,
+    type FinishInput,
+    finishRunByCallback
+} from './run-callback.ts'
