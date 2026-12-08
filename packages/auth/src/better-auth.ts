@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: Apache-2.0
+// Better Auth wired the way .plan/12 asks: no passwords (D-12.1), login with GitHub, Google or any OIDC
+// provider (ID tokens verified against the provider's JWKS, PKCE always), passkeys, organizations with
+// teams (D-10, D-10.13), `auth_` tables with UUIDv7 ids (D-10.1), no implicit account linking by email
+// (§4.3), and the session rules of §5. It runs on Node and on Workers (with `nodejs_compat`).
+
+import { passkey } from '@better-auth/passkey'
+import type { Clock, IdGenerator } from '@grantgate/core'
+import { uuidv7Generator } from '@grantgate/core'
+import { betterAuth } from 'better-auth'
+import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { APIError, createAuthMiddleware } from 'better-auth/api'
+import { genericOAuth, organization } from 'better-auth/plugins'
+
+/** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
+export interface AuthDatabase {
+    db: unknown
+    provider: 'sqlite' | 'pg'
+    schema: Record<string, unknown>
+}
+
+export interface OidcProvider {
+    /** Used in callback URLs: `/api/auth/callback/{id}`. */
+    id: string
+    discoveryUrl: string
+    clientId: string
+    clientSecret: string
+    scopes?: string[]
+}
+
+export interface AuthConfig {
+    database: AuthDatabase
+    /** GRANT_BASE_URL; https makes the session cookie `__Host-grant_session`. */
+    baseURL: string
+    /** Signs cookies and state and encrypts provider tokens; derive it from GRANT_MASTER_KEY. */
+    secret: string
+    github?: { clientId: string; clientSecret: string }
+    google?: { clientId: string; clientSecret: string }
+    oidc?: OidcProvider[]
+    /** Who may create organizations (instance setting, 12 §3.2). */
+    canCreateOrganization?: (user: { id: string; email: string }) => boolean | Promise<boolean>
+    /** Organization size limits (D-12.21). */
+    limits?: { membersPerOrganization?: number; pendingInvitations?: number }
+    /**
+     * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in, with a provider
+     * or a passkey, stays at 3 per 10 seconds. `false` turns it off, for tests only.
+     */
+    rateLimit?: false | { windowSeconds: number; max: number }
+    ids?: IdGenerator
+    clock?: Clock
+    /** Better Auth's log lines, routed to Grant's logger so redaction applies (13). Defaults to the console. */
+    log?: (
+        level: 'debug' | 'info' | 'success' | 'warn' | 'error',
+        message: string,
+        ...details: unknown[]
+    ) => void
+}
+
+const DAY = 24 * 60 * 60
+
+/** Session lifetimes from 12 §5.2. */
+export const SESSION = {
+    idleSeconds: 7 * DAY,
+    refreshSeconds: DAY,
+    freshSeconds: 5 * 60,
+    absoluteSeconds: 30 * DAY
+} as const
+
+export const ORGANIZATION_LIMITS = { membersPerOrganization: 10_000, pendingInvitations: 1_000 } as const
+
+/** Set inside `handler` from the address the server resolved; any copy a client sends is removed. */
+export const CLIENT_IP_HEADER = 'x-grant-client-ip'
+
+const invalidId = (key: string) =>
+    new APIError('BAD_REQUEST', {
+        code: 'INVALID_ID',
+        message: `\`${key}\` is not a valid id. Reload the page and try again.`
+    })
+
+/**
+ * Ids are UUIDs: refuse anything else up front, so every dialect answers the same 400 instead of Postgres
+ * failing on its uuid columns. Covers keys named `id` or `…Id` (also under `data`), `memberIdOrEmail` when
+ * it is not an email, and `filterValue` when `filterField` names an id.
+ */
+function refuseNonUuidIds(input: unknown, depth = 0): void {
+    if (depth > 8 || input === null || typeof input !== 'object' || Array.isArray(input)) {
+        return
+    }
+
+    const record = input as Record<string, unknown>
+
+    for (const [key, value] of Object.entries(record)) {
+        const isId =
+            key === 'id' ||
+            /Id$/.test(key) ||
+            (key === 'memberIdOrEmail' && typeof value === 'string' && !value.includes('@')) ||
+            (key === 'filterValue' &&
+                typeof record.filterField === 'string' &&
+                /^(id|.+Id)$/.test(record.filterField))
+
+        if (isId) {
+            for (const item of [value].flat()) {
+                if (typeof item === 'string' && !UUID.test(item)) {
+                    throw invalidId(key)
+                }
+            }
+        } else if (key === 'data') {
+            // Organization routes nest the fields they change under `data`. Other objects (such as a passkey
+            // response, whose `id` is a credential id) are not Grant ids.
+            refuseNonUuidIds(value, depth + 1)
+        }
+    }
+}
+
+/** Passkey sign-in gets the same 3 per 10 seconds Better Auth applies to `/sign-in/*`. */
+const PASSKEY_SIGN_IN_LIMITS = {
+    '/passkey/generate-authenticate-options': { window: 10, max: 3 },
+    '/passkey/verify-authentication': { window: 10, max: 3 }
+}
+
+const NO_PROVIDER_TOKENS = { accessToken: null, refreshToken: null, idToken: null }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function parseBaseURL(value: string): URL {
+    let url: URL
+
+    try {
+        url = new URL(value)
+    } catch {
+        throw new Error(
+            `GRANT_BASE_URL must be an absolute URL such as https://grant.example.com, not "${value}".`
+        )
+    }
+
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+        throw new Error(
+            `GRANT_BASE_URL must start with https:// (or http:// for local development), not "${value}".`
+        )
+    }
+
+    return url
+}
+
+export const sessionCookieName = (baseURL: string) =>
+    parseBaseURL(baseURL).protocol === 'https:' ? '__Host-grant_session' : 'grant_session'
+
+/** The signed-in identity, in Grant's own terms rather than Better Auth's types. */
+export interface AuthSession {
+    user: { id: string; email: string; name: string; emailVerified: boolean }
+    session: { id: string; createdAt: Date; expiresAt: Date; activeOrganizationId: string | null }
+}
+
+/**
+ * What the app uses. Keeping Better Auth behind this keeps it replaceable (01 §17 risk: library API changes).
+ */
+export interface Auth {
+    /**
+     * Serves `/api/auth/*`. `clientIp` is the address the server resolved from the socket and
+     * GRANT_TRUST_PROXY (on Workers, `cf-connecting-ip`); rate limits are kept per address.
+     */
+    handler(request: Request, clientIp: string | null): Promise<Response>
+    /**
+     * The session of an app request. Send `headers` back with the response: they carry the refreshed
+     * session cookie, or the cookie's removal when the session ended.
+     */
+    getSession(headers: Headers): Promise<{ session: AuthSession | null; headers: Headers }>
+}
+
+/**
+ * Step-up (12 §6): an operation on a protected scope needs a session started within the fresh-auth window.
+ * Signing in again with a passkey or the identity provider creates a new session, which is fresh.
+ */
+export const isFresh = (session: AuthSession, now: Date, windowSeconds: number = SESSION.freshSeconds) =>
+    now.getTime() - session.session.createdAt.getTime() <= windowSeconds * 1000
+
+interface FoundSession {
+    user: AuthSession['user']
+    session: AuthSession['session'] & { token: string }
+}
+
+export function createAuth(config: AuthConfig): Auth {
+    const url = parseBaseURL(config.baseURL)
+    const secure = url.protocol === 'https:'
+    const cookieName = sessionCookieName(config.baseURL)
+
+    // Better Auth skips this check in test environments; Grant checks it everywhere.
+    if (config.secret.length < 32) {
+        throw new Error('The auth secret must be at least 32 characters; derive it from GRANT_MASTER_KEY.')
+    }
+
+    const clock = config.clock ?? { now: () => new Date() }
+    const ids = config.ids ?? uuidv7Generator(clock)
+    const log = config.log ?? ((level, message) => console[level === 'error' ? 'error' : 'warn'](message))
+    let warnedNoAddress = false
+
+    const auth = betterAuth({
+        appName: 'Grant',
+        baseURL: config.baseURL,
+        basePath: '/api/auth',
+        secret: config.secret,
+        telemetry: { enabled: false },
+        ...(config.log ? { logger: { level: 'warn' as const, log: config.log } } : {}),
+        database: drizzleAdapter(config.database.db as never, {
+            provider: config.database.provider,
+            schema: config.database.schema,
+            // Multi-step writes (an organization and its owner, an accepted invitation and its teams) are atomic
+            // on Postgres. better-sqlite3 transactions are synchronous and D1 has none, so there they are not.
+            transaction: config.database.provider === 'pg'
+        }),
+        emailAndPassword: { enabled: false },
+        // On in every environment (Better Auth enables it only in production). The memory store is per
+        // replica or isolate; Grant's shared limiter for /api/auth/* (13) replaces it in Phase 2.
+        rateLimit:
+            config.rateLimit === false
+                ? { enabled: false }
+                : {
+                      enabled: true,
+                      window: config.rateLimit?.windowSeconds ?? 60,
+                      max: config.rateLimit?.max ?? 100,
+                      customRules: PASSKEY_SIGN_IN_LIMITS
+                  },
+        user: { modelName: 'auth_user' },
+        account: {
+            modelName: 'auth_account',
+            // Tokens are dropped by the hooks below; encryption covers any path that still stores one.
+            encryptOAuthTokens: true,
+            // Signing in with a new provider never attaches it to an existing user by email (12 §4.3).
+            accountLinking: { enabled: true, disableImplicitLinking: true }
+        },
+        verification: { modelName: 'auth_verification' },
+        session: {
+            modelName: 'auth_session',
+            expiresIn: SESSION.idleSeconds,
+            updateAge: SESSION.refreshSeconds,
+            freshAge: SESSION.freshSeconds
+        },
+        socialProviders: {
+            ...(config.github ? { github: { ...config.github, scope: ['read:user', 'user:email'] } } : {}),
+            ...(config.google ? { google: config.google } : {})
+        },
+        advanced: {
+            // Better Auth turns these off by itself when it thinks it runs in a test (NODE_ENV=test or a test
+            // runner). A deployment must never depend on that guess, so they are always on.
+            disableCSRFCheck: false,
+            disableOriginCheck: false,
+            // Read only the header `handler` sets, never X-Forwarded-For straight from a client (D-12.18).
+            ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+            database: { generateId: () => ids.next() },
+            cookiePrefix: 'grant',
+            // The name carries the prefix itself: Better Auth would otherwise add `__Secure-`, and
+            // `__Host-` is stricter (Secure, Path=/, no Domain).
+            useSecureCookies: false,
+            cookies: { session_token: { name: cookieName } },
+            defaultCookieAttributes: { httpOnly: true, secure, sameSite: 'lax', path: '/' }
+        },
+        hooks: {
+            // Ids are UUIDs. Refuse anything else up front, so every dialect answers the same 400 instead of
+            // Postgres failing on its uuid columns.
+            before: createAuthMiddleware(async (ctx) => {
+                if (/^\/(organization|passkey)\//.test(ctx.path)) {
+                    refuseNonUuidIds(ctx.body)
+                    refuseNonUuidIds(ctx.query)
+                }
+            })
+        },
+        databaseHooks: {
+            // Grant signs people in and never calls a provider on their behalf (repositories go through
+            // connections), so provider tokens are not kept at all: a database leak cannot expose them (13).
+            account: {
+                create: { before: async (account) => ({ data: { ...account, ...NO_PROVIDER_TOKENS } }) },
+                update: { before: async (account) => ({ data: { ...account, ...NO_PROVIDER_TOKENS } }) }
+            },
+            user: {
+                create: {
+                    // Every account comes from an identity provider; one that does not vouch for the email
+                    // cannot create a user (12 §4.3, AUTH_EMAIL_UNVERIFIED).
+                    async before(user) {
+                        if (!user.emailVerified) {
+                            throw new APIError('FORBIDDEN', {
+                                code: 'AUTH_EMAIL_UNVERIFIED',
+                                message:
+                                    'Your identity provider has not verified this email address. Verify it with the provider, then sign in again.'
+                            })
+                        }
+                        return { data: { ...user, email: user.email.toLowerCase() } }
+                    }
+                }
+            }
+        },
+        plugins: [
+            organization({
+                teams: { enabled: true },
+                allowUserToCreateOrganization: async (user) =>
+                    config.canCreateOrganization ? config.canCreateOrganization(user) : false,
+                membershipLimit:
+                    config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
+                invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
+                schema: {
+                    organization: { modelName: 'auth_organization' },
+                    member: { modelName: 'auth_member' },
+                    invitation: { modelName: 'auth_invitation' },
+                    team: { modelName: 'auth_team' },
+                    teamMember: { modelName: 'auth_team_member' }
+                }
+            }),
+            genericOAuth({
+                config: (config.oidc ?? []).map((provider) => ({
+                    providerId: provider.id,
+                    discoveryUrl: provider.discoveryUrl,
+                    clientId: provider.clientId,
+                    clientSecret: provider.clientSecret,
+                    scopes: provider.scopes ?? ['openid', 'email', 'profile'],
+                    pkce: true,
+                    requireIdTokenVerification: true
+                }))
+            }),
+            passkey({
+                rpID: url.hostname,
+                rpName: 'Grant',
+                origin: url.origin,
+                authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+                schema: { passkey: { modelName: 'auth_passkey' } }
+            })
+        ]
+    })
+
+    const expiredCookie = () =>
+        `${cookieName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`
+
+    /** Better Auth slides `expiresAt` forward on use; Grant also ends a session 30 days after sign-in. */
+    const tooOld = (found: FoundSession) =>
+        clock.now().getTime() - new Date(found.session.createdAt).getTime() > SESSION.absoluteSeconds * 1000
+
+    async function end(found: FoundSession) {
+        const context = await auth.$context
+        await context.internalAdapter.deleteSession(found.session.token)
+    }
+
+    const toSession = ({ user, session }: FoundSession): AuthSession => ({
+        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
+        session: {
+            id: session.id,
+            createdAt: new Date(session.createdAt),
+            expiresAt: new Date(session.expiresAt),
+            activeOrganizationId: session.activeOrganizationId ?? null
+        }
+    })
+
+    return {
+        async handler(request, clientIp) {
+            const headers = new Headers(request.headers)
+            headers.delete(CLIENT_IP_HEADER)
+
+            if (clientIp) {
+                headers.set(CLIENT_IP_HEADER, clientIp)
+            } else if (!warnedNoAddress) {
+                warnedNoAddress = true
+                log(
+                    'warn',
+                    'auth.handler got no client address, so all clients share one rate-limit bucket. Pass the address from the socket and GRANT_TRUST_PROXY.'
+                )
+            }
+
+            // The 30-day limit holds on Better Auth's own routes too: a session past it is deleted before the
+            // request runs, so every route sees no session, and the browser is told to drop the cookie.
+            let ended = false
+            if (headers.has('cookie')) {
+                let found: FoundSession | null
+                try {
+                    found = (await auth.api.getSession({
+                        headers,
+                        query: { disableRefresh: true }
+                    })) as FoundSession | null
+                } catch (error) {
+                    if (!(error instanceof APIError && error.status === 'UNAUTHORIZED')) {
+                        // Without this check a session past 30 days would get through; refuse rather than guess.
+                        log(
+                            'error',
+                            `Could not check the session age, so the request was refused: ${String(error)}`
+                        )
+                        throw error
+                    }
+                    found = null
+                }
+                if (found && tooOld(found)) {
+                    await end(found)
+                    ended = true
+                }
+            }
+
+            const response = await auth.handler(new Request(request, { headers }))
+
+            if (!ended) {
+                return response
+            }
+
+            // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it.
+            if (response.headers.getSetCookie().some((cookie) => cookie.startsWith(`${cookieName}=`))) {
+                return response
+            }
+
+            const copy = new Response(response.body, response)
+            copy.headers.append('set-cookie', expiredCookie())
+            return copy
+        },
+
+        async getSession(headers) {
+            let result: { headers: Headers; response: FoundSession | null }
+
+            try {
+                result = (await auth.api.getSession({ headers, returnHeaders: true })) as typeof result
+            } catch (error) {
+                // The session was deleted while this request refreshed it (signed out in another tab).
+                if (error instanceof APIError && error.status === 'UNAUTHORIZED') {
+                    return { session: null, headers: new Headers({ 'set-cookie': expiredCookie() }) }
+                }
+                throw error
+            }
+
+            const found = result.response
+
+            if (!found) {
+                return { session: null, headers: result.headers }
+            }
+
+            if (tooOld(found)) {
+                await end(found)
+                return { session: null, headers: new Headers({ 'set-cookie': expiredCookie() }) }
+            }
+
+            return { session: toSession(found), headers: result.headers }
+        }
+    }
+}

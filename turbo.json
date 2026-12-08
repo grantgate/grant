@@ -10,7 +10,8 @@
         },
         "test": {
             "dependsOn": ["^build"],
-            "outputs": ["coverage/**"]
+            "outputs": ["coverage/**"],
+            "env": ["GRANT_TEST_PG_URL", "GRANT_REQUIRE_PG"]
         },
         "dev": {
             "dependsOn": ["^build"],

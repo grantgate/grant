@@ -25,7 +25,17 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
+        "@better-auth/passkey": "1.7.29",
         "@grantgate/config-model": "workspace:*",
-        "@grantgate/core": "workspace:*"
+        "@grantgate/core": "workspace:*",
+        "better-auth": "1.7.29"
+    },
+    "devDependencies": {
+        "@grantgate/db": "workspace:*",
+        "@types/pg": "8.23.1",
+        "drizzle-orm": "1.0.0-rc.6",
+        "miniflare": "4.20260730.0",
+        "pg": "8.23.1",
+        "vite": "8.4.0"
     }
 }

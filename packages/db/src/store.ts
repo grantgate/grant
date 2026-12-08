@@ -100,5 +100,15 @@ export const MAX_CREATE_ATTEMPTS = 5
 
 export const LOCK_SECONDS = 60
 
+/**
+ * What @grantgate/auth needs to run Better Auth on this database: the Drizzle instance, its dialect and
+ * the `auth_` tables. The db package never imports Better Auth; the app wires the two together.
+ */
+export interface AuthDatabase {
+    db: unknown
+    provider: 'sqlite' | 'pg'
+    schema: Record<string, unknown>
+}
+
 /** Every repository of one database, sharing its connection. */
-export type Store = RunStore & ConfigStore
+export type Store = RunStore & ConfigStore & { authDatabase: AuthDatabase }

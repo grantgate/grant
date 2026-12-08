@@ -107,6 +107,11 @@ export const harnesses: [string, () => Harness][] = [
 ]
 const pgUrl = process.env.GRANT_TEST_PG_URL
 
+// The CI contract job sets this, so a missing database fails the job instead of skipping the suite.
+if (process.env.GRANT_REQUIRE_PG && !pgUrl) {
+    throw new Error('GRANT_REQUIRE_PG is set but GRANT_TEST_PG_URL is not: the Postgres suite would not run.')
+}
+
 if (pgUrl) {
     harnesses.push(['postgres', () => pgHarness(pgUrl)])
 } else {

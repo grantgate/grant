@@ -18,6 +18,7 @@ export {
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
 export {
+    type AuthDatabase,
     type CreateRunResult,
     type JobRow,
     MAX_CREATE_ATTEMPTS,
