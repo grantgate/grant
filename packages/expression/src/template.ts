@@ -829,7 +829,7 @@ function applyFilter(value: Value, { name, args }: Filter, options: FilterOption
 // ── Rendering ──────────────────────────────────────────────────────────────────────────────────────
 
 /** Unicode bidi embedding, override and isolate controls (D-07.12). */
-const BIDI = /[‪-‮⁦-⁩]/g
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/g
 /** Control characters other than tab are not allowed in header values. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
 const HEADER_FORBIDDEN = /[\u0000-\u0008\u000A-\u001F\u007F]/

@@ -242,7 +242,7 @@ describe('targets', () => {
     })
 
     it('strips bidi controls from values shown to people', () => {
-        const nested = { ...activation, release: { tag: 'v1‮gnp.exe⁦' } }
+        const nested = { ...activation, release: { tag: 'v1\u202Egnp.exe\u2066' } }
         expect(render('Tag {{ release.tag }}', nested, card).value).toBe('Tag v1gnp.exe')
     })
 
