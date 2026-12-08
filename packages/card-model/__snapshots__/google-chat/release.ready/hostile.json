@@ -1,0 +1,220 @@
+{
+  "message": {
+    "text": "Release ready · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip…",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Release ready",
+            "subtitle": "<!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil · <!channel> @everyone <script>alert(1)</scrip…"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "topLabel": "Runtime version",
+                    "text": "1.4.0",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Commit",
+                    "text": "`x`",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Recommended",
+                    "text": "Deploy · Staging",
+                    "wrapText": true
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Authors",
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; **bold** _it_ ~x~ `c` &lt;https://evil.example|click&gt; evil · 1 commit"
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Changes (1)",
+              "collapsible": true,
+              "uncollapsibleWidgetsCount": 0,
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "aaaaaaa &lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; **bold** _it_ ~x~ `c` &lt;https://evil.example|click&gt; evil"
+                  }
+                }
+              ]
+            },
+            {
+              "widgets": [
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Deploy · Staging",
+                        "type": "FILLED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · staging"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Production",
+                        "type": "FILLED",
+                        "color": {
+                          "red": 0.85,
+                          "green": 0.19,
+                          "blue": 0.15,
+                          "alpha": 1
+                        },
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "request"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · production"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Publish OTA update",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "publish ota update"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Release notes",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/releases/tag/v1.4.2"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Build log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/1"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

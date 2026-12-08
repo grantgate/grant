@@ -1,0 +1,233 @@
+{
+  "message": {
+    "text": "Deploy succeeded: v1.4.2 · Acme Web · Production — สำเร็จ",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Deploy succeeded: v1.4.2",
+            "subtitle": "Acme Web · Production"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "check_circle"
+                      }
+                    },
+                    "text": "<b>สำเร็จ</b>"
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Requested by",
+                    "text": "alice@example.com",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Duration",
+                    "text": "4m 12s",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Next",
+                    "text": "Promote to production when ready.",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Deploy · Region 1",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 1"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 2",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 2"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 3",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 3"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 6",
+                        "type": "FILLED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 6"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "การทำงานอื่น",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Run log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/9001"
+                          }
+                        }
+                      },
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

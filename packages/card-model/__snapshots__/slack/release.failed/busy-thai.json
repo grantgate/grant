@@ -1,0 +1,67 @@
+{
+  "message": {
+    "text": "Release failed · Acme Web · v1.4.2 — ล้มเหลว",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Release failed",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":x: *ล้มเหลว*"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "Nothing was published, so there is nothing to deploy."
+        }
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Build log",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://github.com/acme/web/actions/runs/1"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "เปิดใน Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:1",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

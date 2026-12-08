@@ -1,26 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-// Card Block Model shared by every notifier (.plan/08).
+// Card Block Model shared by every notifier (.plan/08): templates, rendering to a platform-neutral card,
+// validation, and the Google Chat and Slack renderers.
 
-export const BLOCK_KINDS = [
-    'header',
-    'text',
-    'facts',
-    'collapsible',
-    'list',
-    'divider',
-    'image',
-    'context',
-    'actions',
-    'links'
-] as const
-export type BlockKind = (typeof BLOCK_KINDS)[number]
-
-/** Lowest common denominator across chat platforms (08, D-08.12, D-08.14). */
-export const CARD_LIMITS = {
-    headerChars: 150,
-    textChars: 2000,
-    facts: 10,
-    interactiveButtons: 5,
-    buttonLabelChars: 30,
-    blocksPerTemplate: 30
-} as const
+export { DEFAULT_CARDS } from './defaults.ts'
+export { fitToBudget } from './fit.ts'
+export { STATUS_ICONS, strings } from './i18n.ts'
+export {
+    cardHash,
+    chatHtml,
+    escapeChatHtml,
+    GOOGLE_CHAT_LIMITS,
+    type GoogleChatMessage,
+    type GoogleChatOptions,
+    renderGoogleChat
+} from './platforms/google-chat.ts'
+export {
+    escapeSlack,
+    mrkdwn,
+    renderSlack,
+    SLACK_LIMITS,
+    type SlackMessage,
+    type SlackOptions
+} from './platforms/slack.ts'
+export {
+    type Approval,
+    type Author,
+    CARD_LIMITS,
+    type CardInput,
+    type Change,
+    type PullRequest,
+    renderCard,
+    VALUE_LIMITS
+} from './render.ts'
+export { graphemeLength, plainText, richText, truncate } from './text.ts'
+export * from './types.ts'
+export { type CardReferences, OPS_BY_EVENT, validateCardTemplate } from './validate.ts'

@@ -1,0 +1,50 @@
+{
+  "message": {
+    "text": "Approval needed: · Acme Web · v1.4.2 · — Awaiting approval · of",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Approval needed:",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2 ·"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":raised_hand: *Awaiting approval* · of"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

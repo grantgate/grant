@@ -1,0 +1,67 @@
+{
+  "message": {
+    "text": "Approval needed: Deploy · Acme Web · v1.4.2 · Production — รออนุมัติ · 1 of 2",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Approval needed: Deploy",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2 · Production"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":raised_hand: *รออนุมัติ* · 1 of 2"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Requested by*\nalice@example.com"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Reason*\nHotfix for checkout"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Expires*\n2026-12-08 17:00"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "เปิดใน Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

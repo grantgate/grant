@@ -1,0 +1,135 @@
+{
+  "message": {
+    "text": "Approval needed: Deploy · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip… — Awaiting approval · 1 of 2",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Approval needed: Deploy",
+            "subtitle": "<!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil · <!channel> @everyone <script>alert(1)</scrip…"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "front_hand"
+                      }
+                    },
+                    "text": "<b>Awaiting approval</b> · 1 of 2"
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Requested by",
+                    "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; **bold** _it_ ~x~ `c` &lt;https://evil.example|click&gt; evil",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Reason",
+                    "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; **bold** _it_ ~x~ `c` &lt;https://evil.example|click&gt; evil",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Expires",
+                    "text": "2026-12-08 17:00",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Approve",
+                        "type": "FILLED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "approve"
+                              },
+                              {
+                                "key": "runId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000u1"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Reject",
+                        "type": "FILLED",
+                        "color": {
+                          "red": 0.85,
+                          "green": 0.19,
+                          "blue": 0.15,
+                          "alpha": 1
+                        },
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "reject"
+                              },
+                              {
+                                "key": "runId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000u1"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

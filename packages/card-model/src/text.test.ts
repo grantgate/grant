@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { graphemeLength, plainText, richText, sanitizeValue, truncate, truncateRich } from './text.ts'
+
+const lit = (text: string) => ({ text, value: false })
+const val = (text: string) => ({ text, value: true })
+
+describe('markdown-lite', () => {
+    it('styles the builder’s own text', () => {
+        expect(
+            richText([lit('**Deploy** _now_ with `make ship` · [docs](https://docs.example.com/a)')])
+        ).toEqual([
+            { text: 'Deploy', bold: true },
+            { text: ' ' },
+            { text: 'now', italic: true },
+            { text: ' with ' },
+            { text: 'make ship', code: true },
+            { text: ' · ' },
+            { text: 'docs', href: 'https://docs.example.com/a' }
+        ])
+    })
+
+    it('keeps markup inside a value as plain text', () => {
+        expect(richText([lit('Tag: '), val('**v1** [x](https://evil.example) `c` _i_')])).toEqual([
+            { text: 'Tag: **v1** [x](https://evil.example) `c` _i_' }
+        ])
+    })
+
+    it('never pairs a marker inside a value with the builder’s own', () => {
+        expect(plainText(richText([val('**'), lit('x**')]))).toBe('**x**')
+        expect(richText([val('**'), lit('x**')]).some((inline) => inline.bold)).toBe(false)
+        expect(richText([val('['), lit('a](https://x.example)')]).some((inline) => inline.href)).toBe(false)
+        expect(richText([val('_'), lit('x_')]).some((inline) => inline.italic)).toBe(false)
+        expect(richText([val('`'), lit('x`')]).some((inline) => inline.code)).toBe(false)
+    })
+
+    it('styles a value wrapped by the builder', () => {
+        expect(richText([lit('**'), val('v1.4.2'), lit('** is ready')])).toEqual([
+            { text: 'v1.4.2', bold: true },
+            { text: ' is ready' }
+        ])
+    })
+
+    it('lets a link point at a value, but only over https', () => {
+        expect(
+            richText([lit('[Pull request]('), val('https://github.com/acme/web/pull/1'), lit(')')])
+        ).toEqual([{ text: 'Pull request', href: 'https://github.com/acme/web/pull/1' }])
+        expect(richText([lit('[x]('), val('javascript:alert(1)'), lit(')')])).toEqual([{ text: 'x' }])
+        expect(richText([lit('[x](http://plain.example)')])).toEqual([{ text: 'x' }])
+    })
+
+    it('leaves snake_case, lone markers and unpaired markers as written', () => {
+        for (const text of ['deploy_to_prod', 'a * b', '**open', '_open', 'a `b', '[x](y']) {
+            expect(plainText(richText([lit(text)]))).toBe(text)
+        }
+    })
+})
+
+/** Right-to-left override and left-to-right isolate, written as code points so the source stays readable. */
+const RLO = String.fromCharCode(0x202e)
+const LRI = String.fromCharCode(0x2066)
+
+describe('values and truncation', () => {
+    it('removes bidi controls and NUL from values', () => {
+        expect(sanitizeValue(`a${RLO}b${LRI}c${String.fromCharCode(0)}d`)).toBe('abcd')
+    })
+
+    it('counts and cuts Thai by grapheme, never splitting a vowel or tone mark', () => {
+        const thai = 'ที่นี่มีน้ำ'
+
+        // ที่ / นี่ / มี / น้ำ
+        expect(graphemeLength(thai)).toBe(4)
+        expect(truncate(thai, 3)).toEqual({ text: 'ที่นี่…', cut: true })
+        expect(truncate(thai, 4)).toEqual({ text: thai, cut: false })
+    })
+
+    it('cuts rich text but keeps its styles', () => {
+        expect(truncateRich([{ text: 'Deploy', bold: true }, { text: ' everything now' }], 9)).toEqual({
+            text: [{ text: 'Deploy', bold: true }, { text: ' e…' }],
+            cut: true
+        })
+    })
+})

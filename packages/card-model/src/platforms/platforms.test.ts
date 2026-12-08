@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+// Google Chat and Slack renderers (.plan/08 §17): golden snapshots of every default card with the standard
+// fixtures, escaping of hostile values, button encoding, webhook mode, and property tests that no card
+// leaves a platform's limits.
+
+import fc from 'fast-check'
+import { describe, expect, it } from 'vitest'
+import { FIXTURES } from '../cards.fixtures.ts'
+import { DEFAULT_CARDS } from '../defaults.ts'
+import { renderCard } from '../render.ts'
+import type {
+    CardDocument,
+    CardEvent,
+    RenderedBlock,
+    RenderedButton,
+    RenderedChild,
+    RichText
+} from '../types.ts'
+import { cardHash, chatParameters, GOOGLE_CHAT_LIMITS, renderGoogleChat } from './google-chat.ts'
+import { renderSlack, SLACK_LIMITS } from './slack.ts'
+
+const EVENTS = Object.keys(DEFAULT_CARDS) as CardEvent[]
+const chatApp = {
+    mode: 'app',
+    buttonFunction: 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
+} as const
+const signedLink = (payload: { op: string }) => `https://grant.example.com/l/signed-${payload.op}`
+
+const doc = (event: CardEvent, fixture: string) =>
+    renderCard(
+        DEFAULT_CARDS[event],
+        (FIXTURES.find((f) => f.name === fixture) as (typeof FIXTURES)[number]).input(event)
+    )
+
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
+
+describe('golden snapshots', () => {
+    for (const event of EVENTS) {
+        for (const fixture of FIXTURES) {
+            it(`${event} / ${fixture.name}`, async () => {
+                const card = doc(event, fixture.name)
+
+                await expect(json(renderGoogleChat(card, chatApp))).toMatchFileSnapshot(
+                    `../../__snapshots__/google-chat/${event}/${fixture.name}.json`
+                )
+                await expect(json(renderSlack(card, { mode: 'app' }))).toMatchFileSnapshot(
+                    `../../__snapshots__/slack/${event}/${fixture.name}.json`
+                )
+            })
+        }
+    }
+
+    it('release.ready / typical in webhook mode', async () => {
+        const card = doc('release.ready', 'typical')
+
+        await expect(
+            json(renderGoogleChat(card, { ...chatApp, mode: 'webhook', signedLink }))
+        ).toMatchFileSnapshot('../../__snapshots__/google-chat/release.ready/typical.webhook.json')
+        await expect(json(renderSlack(card, { mode: 'webhook', signedLink }))).toMatchFileSnapshot(
+            '../../__snapshots__/slack/release.ready/typical.webhook.json'
+        )
+    })
+})
+
+/** Values found under nodes that `keep` selects. */
+const collect = (value: unknown, keep: (node: Record<string, unknown>) => string[]): string[] =>
+    Array.isArray(value)
+        ? value.flatMap((item) => collect(item, keep))
+        : value && typeof value === 'object'
+          ? [
+                ...keep(value as Record<string, unknown>),
+                ...Object.values(value).flatMap((item) => collect(item, keep))
+            ]
+          : []
+
+/** The Chat fields that read HTML: textParagraph and decoratedText text. */
+const chatMarkup = (message: unknown) =>
+    collect(message, (node) =>
+        ['textParagraph', 'decoratedText'].flatMap((key) => {
+            const widget = node[key] as { text?: string } | undefined
+            return widget?.text ? [widget.text] : []
+        })
+    )
+
+/** The Slack fields that read mrkdwn. */
+const slackMarkup = (blocks: unknown) =>
+    collect(blocks, (node) => (node.type === 'mrkdwn' && typeof node.text === 'string' ? [node.text] : []))
+
+/** Every string anywhere in a value. */
+const allStrings = (value: unknown): string[] =>
+    typeof value === 'string'
+        ? [value]
+        : Array.isArray(value)
+          ? value.flatMap(allStrings)
+          : value && typeof value === 'object'
+            ? Object.values(value).flatMap(allStrings)
+            : []
+
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/
+
+describe('hostile values', () => {
+    for (const event of EVENTS) {
+        it(`cannot inject markup, mentions or links into ${event}`, () => {
+            const card = doc(event, 'hostile')
+            const chatMessage = renderGoogleChat(card, chatApp).message
+            const slackMessage = renderSlack(card, { mode: 'app' }).message
+            const chat = chatMarkup(chatMessage).join('\n')
+            const slack = [slackMessage.text, ...slackMarkup(slackMessage.blocks)].join('\n')
+
+            expect(allStrings([chatMessage, slackMessage]).join('\n')).not.toMatch(BIDI)
+            // Chat HTML: no tag or link from a value.
+            expect(chat).not.toMatch(
+                /<script|<!channel>|<https:\/\/evil|<b>bold<\/b>|<a href="https:\/\/evil/
+            )
+            // The text Chat shows in notifications: no mention syntax survives.
+            expect(chatMessage.text).not.toMatch(/<!|<users|<script/)
+            // Slack mrkdwn, the notification text included: no mention, link or formatting from a value.
+            expect(slack).not.toMatch(/<!channel>|<!|<https:\/\/evil|<script|\*bold\*|_it_|~x~/)
+        })
+    }
+
+    it('escapes for each platform rather than dropping the text', () => {
+        const card = doc('run.awaiting_approval', 'hostile')
+        const chat = chatMarkup(renderGoogleChat(card, chatApp).message).join('\n')
+        const slack = slackMarkup(renderSlack(card, { mode: 'app' }).message.blocks).join('\n')
+
+        expect(chat).toContain('&lt;!channel&gt; @everyone &lt;script&gt;')
+        expect(slack).toContain('&lt;!channel&gt; @everyone &lt;script&gt;')
+    })
+})
+
+describe('buttons', () => {
+    const card = doc('release.ready', 'typical')
+    const payload = (
+        card.blocks.find((b) => b.type === 'actions') as Extract<RenderedBlock, { type: 'actions' }>
+    ).buttons[0]?.payload
+
+    it('puts the canonical payload in Google Chat parameters, strings only', () => {
+        const chat = renderGoogleChat(card, chatApp).message
+        const widgets = chat.cardsV2[0]?.card.sections.flatMap(
+            (section) => section.widgets as Array<Record<string, unknown>>
+        )
+        const list = widgets?.find((widget) => 'buttonList' in widget) as {
+            buttonList: {
+                buttons: Array<{
+                    type: string
+                    onClick: { action: { function: string; parameters: unknown } }
+                }>
+            }
+        }
+
+        expect(list.buttonList.buttons[0]).toMatchObject({
+            type: 'FILLED',
+            onClick: {
+                action: { function: chatApp.buttonFunction, parameters: chatParameters(payload as never) }
+            }
+        })
+        expect(chatParameters(payload as never)).toEqual([
+            { key: 'v', value: '1' },
+            { key: 'op', value: 'run' },
+            { key: 'releaseId', value: '0193d1f2-0000-7000-8000-0000000000r1' },
+            { key: 'actionId', value: 'deploy' },
+            { key: 'environmentId', value: 'deploy · staging' },
+            { key: 'rev', value: '7' }
+        ])
+        expect(chat.cardsV2[0]?.cardId).toBe(`grant-${cardHash(card.cardKey)}`)
+    })
+
+    it('puts compact JSON in the Slack value, under 2,000 characters', () => {
+        const actions = renderSlack(card, { mode: 'app' }).message.blocks.find(
+            (block) => block.type === 'actions'
+        ) as {
+            elements: Array<{ action_id: string; value: string; style?: string }>
+        }
+
+        expect(actions.elements[0]).toMatchObject({ action_id: 'grant:run:0', style: 'primary' })
+        expect(JSON.parse(actions.elements[0]?.value ?? '')).toEqual({ v: 1, ...payload })
+        expect(actions.elements[1]).toMatchObject({ action_id: 'grant:request:1', style: 'danger' })
+        expect(actions.elements.every((element) => element.value.length <= SLACK_LIMITS.buttonValue)).toBe(
+            true
+        )
+    })
+
+    it('turns buttons into links to Grant in webhook mode, with a warning', () => {
+        const chat = renderGoogleChat(card, { ...chatApp, mode: 'webhook', signedLink })
+        const slack = renderSlack(card, { mode: 'webhook', signedLink })
+
+        expect(JSON.stringify(chat.message)).not.toContain('"action"')
+        expect(JSON.stringify(chat.message)).toContain('https://grant.example.com/l/signed-run')
+        expect(slack.message.blocks.some((block) => block.type === 'actions')).toBe(false)
+        expect(JSON.stringify(slack.message)).toContain(
+            '<https://grant.example.com/l/signed-run|Deploy · Staging>'
+        )
+        expect(chat.warnings.map((w) => w.code)).toContain('CARD-301')
+        expect(slack.warnings.map((w) => w.code)).toContain('CARD-301')
+    })
+})
+
+describe('collapsible sections', () => {
+    it('collapse on Google Chat and become a preview with a link on Slack', () => {
+        const card = doc('release.ready', 'busy-thai')
+        const chat = renderGoogleChat(card, chatApp).message.cardsV2[0]?.card.sections ?? []
+        const slack = renderSlack(card, { mode: 'app' })
+
+        expect(chat.find((section) => section.collapsible)).toMatchObject({
+            header: 'Changes (300)',
+            uncollapsibleWidgetsCount: 0
+        })
+        expect(slack.warnings.map((w) => w.code)).toContain('CARD-202')
+        expect(JSON.stringify(slack.message)).toContain('ดูทั้งหมดใน Grant')
+    })
+})
+
+describe('long lists on Slack', () => {
+    it('keeps as many whole items as fit and counts the rest', () => {
+        const card = doc('release.ready', 'typical')
+        const long = Array.from({ length: 50 }, (_, i) => [{ text: `${i} ${'ก'.repeat(190)}` }])
+        const blocks: RenderedBlock[] = [{ type: 'list', title: 'Changes', items: long, more: 0 }]
+        const section = renderSlack({ ...card, blocks }, { mode: 'app' }).message.blocks[0] as {
+            text: { text: string }
+        }
+        const items = section.text.text.split('\n').filter((line) => line.startsWith('• '))
+        const more = Number(/and (\d+) more/.exec(section.text.text)?.[1])
+
+        expect(section.text.text.length).toBeLessThanOrEqual(SLACK_LIMITS.sectionText)
+        expect(items.length).toBeGreaterThan(1)
+        expect(items.length + more).toBe(50)
+    })
+})
+
+// ── Limits ────────────────────────────────────────────────────────────────────────────────────────────
+
+const text = (max: number) => fc.string({ unit: 'grapheme', minLength: 1, maxLength: max })
+const rich = (max: number): fc.Arbitrary<RichText> =>
+    fc.array(
+        fc.record(
+            {
+                text: text(Math.ceil(max / 4)),
+                bold: fc.constant(true as const),
+                href: fc.constant('https://example.com/a')
+            },
+            { requiredKeys: ['text'] }
+        ),
+        { minLength: 1, maxLength: 4 }
+    )
+const facts = fc.record({
+    type: fc.constant('facts' as const),
+    items: fc.array(fc.record({ label: text(40), value: text(200), mono: fc.boolean() }), {
+        minLength: 1,
+        maxLength: 10
+    })
+})
+const list = fc.record({
+    type: fc.constant('list' as const),
+    title: text(150),
+    items: fc.array(rich(200), { minLength: 1, maxLength: 50 }),
+    more: fc.nat(500)
+})
+const child: fc.Arbitrary<RenderedChild> = fc.oneof(
+    fc.record({ type: fc.constant('text' as const), text: rich(2000) }),
+    list,
+    facts
+)
+const button: fc.Arbitrary<RenderedButton> = fc.record({
+    label: text(30),
+    style: fc.constantFrom('primary' as const, 'default' as const, 'danger' as const),
+    recommended: fc.boolean(),
+    payload: fc.constant({ op: 'run' as const, releaseId: 'r', actionId: 'a', rev: 1 }),
+    url: fc.constant(null)
+})
+const block: fc.Arbitrary<RenderedBlock> = fc.oneof(
+    child,
+    fc.record({
+        type: fc.constant('collapsible' as const),
+        title: text(150),
+        preview: fc.integer({ min: 0, max: 3 }),
+        blocks: fc.array(child, { minLength: 1, maxLength: 5 })
+    }),
+    fc.constant({ type: 'divider' as const }),
+    fc.record({
+        type: fc.constant('image' as const),
+        url: fc.constant('https://cdn.example.com/a.png'),
+        alt: text(100)
+    }),
+    fc.record({ type: fc.constant('context' as const), text: rich(300) })
+)
+const cards: fc.Arbitrary<CardDocument> = fc
+    .record({
+        title: text(150),
+        middle: fc.array(block, { maxLength: 26 }),
+        buttons: fc.array(button, { minLength: 1, maxLength: 5 })
+    })
+    .map(({ title, middle, buttons }) => ({
+        cardKey: 'release:r',
+        event: 'release.ready',
+        rev: 1,
+        locale: 'en',
+        grantUrl: 'https://grant.example.com/r',
+        blocks: [
+            { type: 'header', title, subtitle: title },
+            { type: 'status', status: 'running', label: 'Running' },
+            ...middle,
+            { type: 'actions', buttons },
+            {
+                type: 'links',
+                items: [{ label: 'Open in Grant', url: 'https://grant.example.com/r', kind: 'open_in_grant' }]
+            }
+        ],
+        fallbackText: title,
+        warnings: []
+    }))
+
+const countWidgets = (sections: Array<Record<string, unknown>>) =>
+    sections.reduce((sum, section) => sum + (section.widgets as unknown[]).length, 0)
+
+describe('platform limits (property tests)', () => {
+    it('never exceeds 100 Google Chat widgets, and keeps header, status, buttons and the Grant link', () => {
+        fc.assert(
+            fc.property(cards, (card) => {
+                const { message } = renderGoogleChat(card, chatApp)
+                const body = message.cardsV2[0]?.card
+                const all = JSON.stringify(message)
+
+                expect(countWidgets(body?.sections ?? [])).toBeLessThanOrEqual(GOOGLE_CHAT_LIMITS.widgets)
+                expect(body?.header).toBeDefined()
+                expect(all).toContain('"materialIcon"')
+                expect(all).toContain('"function"')
+                expect(all).toContain('https://grant.example.com/r')
+            }),
+            { numRuns: 150 }
+        )
+    }, 60_000)
+
+    it('never exceeds Slack’s block, section, field, context and button limits', () => {
+        fc.assert(
+            fc.property(cards, (card) => {
+                const { blocks } = renderSlack(card, { mode: 'app' }).message
+
+                expect(blocks.length).toBeLessThanOrEqual(SLACK_LIMITS.blocks)
+
+                for (const item of blocks as Array<Record<string, any>>) {
+                    if (item.type === 'header') {
+                        expect(item.text.text.length).toBeLessThanOrEqual(SLACK_LIMITS.headerText)
+                    }
+
+                    if (item.type === 'section' && item.text) {
+                        expect(item.text.text.length).toBeLessThanOrEqual(SLACK_LIMITS.sectionText)
+                    }
+
+                    if (item.type === 'section' && item.fields) {
+                        expect(item.fields.length).toBeLessThanOrEqual(SLACK_LIMITS.fieldsPerSection)
+
+                        for (const field of item.fields) {
+                            expect(field.text.length).toBeLessThanOrEqual(SLACK_LIMITS.fieldText)
+                        }
+                    }
+
+                    if (item.type === 'context') {
+                        expect(item.elements[0].text.length).toBeLessThanOrEqual(SLACK_LIMITS.contextText)
+                    }
+
+                    if (item.type === 'actions') {
+                        expect(item.elements.length).toBeLessThanOrEqual(SLACK_LIMITS.actionsElements)
+
+                        for (const element of item.elements) {
+                            expect(element.text.text.length).toBeLessThanOrEqual(SLACK_LIMITS.buttonText)
+                        }
+                    }
+                }
+
+                expect(blocks[0]?.type).toBe('header')
+                expect(
+                    blocks.some(
+                        (item) => item.type === 'actions' && String(item.block_id).startsWith('grant-actions')
+                    )
+                ).toBe(true)
+            }),
+            { numRuns: 150 }
+        )
+    }, 60_000)
+})

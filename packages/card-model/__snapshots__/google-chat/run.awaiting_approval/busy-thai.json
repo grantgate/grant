@@ -1,0 +1,69 @@
+{
+  "message": {
+    "text": "Approval needed: Deploy · Acme Web · v1.4.2 · Production — รออนุมัติ · 1 of 2",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Approval needed: Deploy",
+            "subtitle": "Acme Web · v1.4.2 · Production"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "front_hand"
+                      }
+                    },
+                    "text": "<b>รออนุมัติ</b> · 1 of 2"
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Requested by",
+                    "text": "alice@example.com",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Reason",
+                    "text": "Hotfix for checkout",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Expires",
+                    "text": "2026-12-08 17:00",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

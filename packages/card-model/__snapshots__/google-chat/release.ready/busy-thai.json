@@ -1,0 +1,258 @@
+{
+  "message": {
+    "text": "Release ready · Acme Web · v1.4.2",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Release ready",
+            "subtitle": "Acme Web · v1.4.2"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "topLabel": "Runtime version",
+                    "text": "1.4.0",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Commit",
+                    "text": "a1b2c3d",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Recommended",
+                    "text": "Deploy · Staging",
+                    "wrapText": true
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Authors",
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "ผู้พัฒนา 1<br>ผู้พัฒนา 2 · 1 commit<br>ผู้พัฒนา 3 · 2 commit<br>ผู้พัฒนา 4 · 3 commit<br>ผู้พัฒนา 5 · 4 commit<br>ผู้พัฒนา 6 · 5 commit<br>ผู้พัฒนา 7 · 6 commit<br>ผู้พัฒนา 8 · 7 commit<br>ผู้พัฒนา 9 · 8 commit<br>ผู้พัฒนา 10 · 9 commit<br>… และอีก 20 รายการ"
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Changes (300)",
+              "collapsible": true,
+              "uncollapsibleWidgetsCount": 0,
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "aaaaaa0 แก้ไขการแสดงผลภาษาไทยในหน้ารายละเอียดของรายการที่ยาวมาก<br>aaaaaa1 Change number 2<br>aaaaaa2 Change number 3<br>aaaaaa3 Change number 4<br>aaaaaa4 Change number 5<br>aaaaaa5 Change number 6<br>aaaaaa6 Change number 7<br>aaaaaa7 Change number 8<br>aaaaaa8 Change number 9<br>aaaaaa9 Change number 10<br>aaaaa10 Change number 11<br>aaaaa11 Change number 12<br>aaaaa12 Change number 13<br>aaaaa13 Change number 14<br>aaaaa14 Change number 15<br>aaaaa15 Change number 16<br>aaaaa16 Change number 17<br>aaaaa17 Change number 18<br>aaaaa18 Change number 19<br>aaaaa19 Change number 20<br>aaaaa20 Change number 21<br>aaaaa21 Change number 22<br>aaaaa22 Change number 23<br>aaaaa23 Change number 24<br>aaaaa24 Change number 25<br>aaaaa25 Change number 26<br>aaaaa26 Change number 27<br>aaaaa27 Change number 28<br>aaaaa28 Change number 29<br>aaaaa29 Change number 30<br>aaaaa30 Change number 31<br>aaaaa31 Change number 32<br>aaaaa32 Change number 33<br>aaaaa33 Change number 34<br>aaaaa34 Change number 35<br>aaaaa35 Change number 36<br>aaaaa36 Change number 37<br>aaaaa37 Change number 38<br>aaaaa38 Change number 39<br>aaaaa39 Change number 40<br>aaaaa40 Change number 41<br>aaaaa41 Change number 42<br>aaaaa42 Change number 43<br>aaaaa43 Change number 44<br>aaaaa44 Change number 45<br>aaaaa45 Change number 46<br>aaaaa46 Change number 47<br>aaaaa47 Change number 48<br>aaaaa48 Change number 49<br>aaaaa49 Change number 50<br>… และอีก 250 รายการ"
+                  }
+                }
+              ]
+            },
+            {
+              "widgets": [
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Deploy · Region 1",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 1"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 2",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 2"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 3",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 3"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Region 6",
+                        "type": "FILLED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · region 6"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "การทำงานอื่น",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Release notes",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/releases/tag/v1.4.2"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Build log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/1"
+                          }
+                        }
+                      },
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

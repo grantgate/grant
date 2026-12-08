@@ -1,0 +1,69 @@
+{
+  "message": {
+    "text": "Deploy: <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · Production — Running",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Deploy: <!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil",
+            "subtitle": "<!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil · Production"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "autorenew"
+                      }
+                    },
+                    "text": "<b>Running</b>"
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Started by",
+                    "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; **bold** _it_ ~x~ `c` &lt;https://evil.example|click&gt; evil",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "textParagraph": {
+                    "text": "<font color=\"#5f6368\">The outcome replaces this card.</font>"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Run log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/9001"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}
