@@ -116,6 +116,22 @@ describe('grant run finish', () => {
 })
 
 describe('grant run event', () => {
+    it('warns, without claiming a result was kept, when the run takes no more events', async () => {
+        const result = await cli(
+            ['run', 'event', '--note', 'late'],
+            answering(409, {
+                code: 'run.invalid_transition',
+                detail: 'Run #4 is succeeded. It finished more than 15 minutes ago and takes no more events.'
+            })
+        )
+
+        expect(result).toMatchObject({
+            code: 0,
+            err: 'Warning: Grant did not add the event: Run #4 is succeeded. It finished more than 15 minutes ago and takes no more events.'
+        })
+        expect(result.err).not.toContain('kept the earlier result')
+    })
+
     it('adds a note', async () => {
         const seen: Array<{ url: string; body: unknown }> = []
 

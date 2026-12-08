@@ -181,9 +181,13 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
 }
 
 /** GitHub's dispatch errors, with the fix for each (11 §17.4). */
-async function dispatchError(response: Response, config: WorkflowDispatchConfig): Promise<ConnectorError> {
+async function dispatchError(
+    response: Response,
+    config: WorkflowDispatchConfig,
+    now: Date
+): Promise<ConnectorError> {
     const operation = `Starting ${config.workflow} in ${config.repo}`
-    const error = await ConnectorError.fromResponse(response, operation)
+    const error = await ConnectorError.fromResponse(response, operation, { now })
     const said = error.options.providerMessage ?? ''
     const refine = (message: string, hint: string) =>
         new ConnectorError(error.code, message, { ...error.options, hint })
@@ -200,10 +204,14 @@ async function dispatchError(response: Response, config: WorkflowDispatchConfig)
                 'Give the App the Actions: Read and write permission, then accept it on the installation.'
             )
         case 'auth_failed':
-            return refine(
-                'GitHub refused the App credentials.',
-                'Check the App’s Client ID and paste a current private key.'
-            )
+            // GitHub refused the installation token itself (revoked, or permissions changed), so it started
+            // nothing. The token is forgotten; a retry asks for a new one.
+            return new ConnectorError('auth_failed', 'GitHub refused the installation token.', {
+                ...error.options,
+                retryable: true,
+                sentToProvider: 'no',
+                hint: 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
+            })
         case 'invalid_request':
             if (/workflow_dispatch/i.test(said)) {
                 return refine(
@@ -322,7 +330,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 await github().forgetToken(config.repo, WRITE)
             }
 
-            throw await dispatchError(response, config)
+            throw await dispatchError(response, config, ctx.clock.now())
         },
 
         async status(ref: ExternalRef, state): Promise<StatusReport> {
@@ -335,7 +343,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                throw await ConnectorError.fromResponse(response, `Reading GitHub run ${ref.id}`)
+                throw await ConnectorError.fromResponse(response, `Reading GitHub run ${ref.id}`, {
+                    now: ctx.clock.now()
+                })
             }
 
             return mapWorkflowRun((await response.json()) as WorkflowRunJson)
@@ -352,7 +362,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                throw await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`)
+                throw await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`, {
+                    now: ctx.clock.now()
+                })
             }
         },
 
@@ -373,7 +385,13 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                throw await ConnectorError.fromResponse(response, `Looking for the run of ${config.workflow}`)
+                throw await ConnectorError.fromResponse(
+                    response,
+                    `Looking for the run of ${config.workflow}`,
+                    {
+                        now: ctx.clock.now()
+                    }
+                )
             }
 
             const { workflow_runs = [] } = (await response.json()) as {

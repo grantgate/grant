@@ -4,7 +4,7 @@ import { openSqlite, type Store } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
-import { CALLBACK_BODY_LIMIT } from './runs.ts'
+import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH } from './runs.ts'
 
 const RUN = '0193d1f2-7a00-7000-8000-0000000000c1'
 const clock = { now: () => new Date('2026-12-07T08:00:00Z') }
@@ -124,10 +124,30 @@ describe('run callback routes', () => {
         expect(await store.listRunEvents(RUN)).toEqual([])
     })
 
+    it('accepts the largest body the schema allows', async () => {
+        // Thai is 3 bytes a character in UTF-8; the note alone is about 12 KB.
+        const note = 'ก'.repeat(MAX_NOTE_LENGTH)
+        const links = Array.from({ length: MAX_LINKS }, (_, i) => ({
+            label: `ลิงก์ ${i}`,
+            url: `https://ci.example.com/${'x'.repeat(MAX_LINK_URL - 30)}`
+        }))
+        const response = await post('finish', JSON.stringify({ status: 'succeeded', note, links }))
+
+        expect(response.status).toBe(200)
+    })
+
+    it('accepts the bearer scheme in any case', async () => {
+        const response = await post('events', JSON.stringify({ note: 'x' }), {
+            authorization: `bearer ${token}`
+        })
+
+        expect(response.status).toBe(200)
+    })
+
     it('refuses a body over the limit', async () => {
         const response = await post(
             'finish',
-            JSON.stringify({ status: 'succeeded', note: 'x'.repeat(CALLBACK_BODY_LIMIT) })
+            JSON.stringify({ status: 'succeeded', note: 'x'.repeat(CALLBACK_BODY_LIMIT + 1) })
         )
 
         expect(response.status).toBe(413)

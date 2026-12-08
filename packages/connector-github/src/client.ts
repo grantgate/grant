@@ -128,6 +128,7 @@ export class GitHubClient {
             // The key or client id changed: forget the JWT so the next call signs a new one.
             await this.#ctx.kv.delete(this.#key('jwt'))
             return ConnectorError.fromResponse(response, operation, {
+                now: this.#ctx.clock.now(),
                 message: 'GitHub refused the App credentials.',
                 hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
             })
@@ -135,12 +136,13 @@ export class GitHubClient {
 
         if (response.status === 404) {
             return ConnectorError.fromResponse(response, operation, {
+                now: this.#ctx.clock.now(),
                 message: `The GitHub App is not installed on ${repo}.`,
                 hint: 'Add the repository to the App installation.'
             })
         }
 
-        return ConnectorError.fromResponse(response, operation)
+        return ConnectorError.fromResponse(response, operation, { now: this.#ctx.clock.now() })
     }
 
     async installationId(repo: string): Promise<number> {
@@ -193,6 +195,7 @@ export class GitHubClient {
 
         if (response.status === 403 || response.status === 422) {
             throw await ConnectorError.fromResponse(response, operation, {
+                now: this.#ctx.clock.now(),
                 message: `The GitHub App may not use ${scope} on ${repo}.`,
                 hint: 'Grant the App these permissions and add the repository to its installation.'
             })

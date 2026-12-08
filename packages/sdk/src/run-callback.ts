@@ -126,7 +126,18 @@ async function post(context: GrantContext, path: 'finish' | 'events', body: unkn
         throw new GrantApiError(response.status, code, `${detail}${errors}`)
     }
 
-    return parsed.run as { id: string; number: number; status: string }
+    const run = parsed.run as { id?: unknown; number?: unknown; status?: unknown } | undefined
+
+    if (typeof run?.number !== 'number' || typeof run.status !== 'string') {
+        // A proxy or a sign-in page answered instead of Grant.
+        throw new GrantApiError(
+            response.status,
+            'unexpected_response',
+            `${context.callbackUrl} answered HTTP ${response.status} but not as Grant does. Check that GRANT_CONTEXT's callbackUrl reaches Grant directly.`
+        )
+    }
+
+    return run as { id: string; number: number; status: string }
 }
 
 export function reportRunFinish(

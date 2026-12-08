@@ -160,6 +160,97 @@ describe('finishRunByCallback', () => {
     })
 })
 
+describe('finishRunByCallback after Grant gave up', () => {
+    it('takes the real result of a dispatch it could not correlate, as a late update', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'dispatch_failed',
+            dispatchUncertain: true,
+            result: { error: { code: 'correlation_timeout', message: 'not found' } },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { status: 'succeeded', dispatchUncertain: false, result: { conclusion: 'succeeded' } }
+        })
+        expect(runs.runs.get('r2')?.result).toEqual({ conclusion: 'succeeded' })
+        expect(runs.events.at(-1)).toMatchObject({ type: 'late_update', fromStatus: 'dispatch_failed' })
+    })
+
+    it('refuses a run the provider refused outright', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'dispatch_failed',
+            result: { error: { code: 'not_found', message: 'no workflow' } },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            status: 409
+        })
+    })
+
+    it('replaces the result of a timeout instead of merging into it', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'timed_out',
+            result: {
+                error: { code: 'timeout', message: 'too slow' },
+                note: 'old',
+                links: [{ label: 'a', url: 'u' }]
+            },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded', note: 'done late' })
+        expect(runs.runs.get('r2')?.result).toEqual({ conclusion: 'succeeded', note: 'done late' })
+    })
+})
+
+describe('finishRunByCallback from queued', () => {
+    it('clears the uncertain flag and fills started_at', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'queued',
+            dispatchUncertain: true,
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        await finish({ runId: 'r2', token: 'tok-2', status: 'failed' })
+        expect(runs.runs.get('r2')).toMatchObject({
+            status: 'failed',
+            dispatchUncertain: false,
+            startedAt: clock.now()
+        })
+    })
+
+    it('names the status the run really left when it moved after the token check', async () => {
+        const startedAt = new Date('2026-12-07T07:59:00Z')
+
+        runs.add({
+            id: 'r2',
+            status: 'queued',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+        runs.beforeTransition = () => {
+            // The dispatch response lands between the token check and the update.
+            runs.beforeTransition = undefined
+            runs.setStatus('r2', 'running')
+            Object.assign(runs.runs.get('r2') ?? {}, { startedAt })
+        }
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({ ok: true })
+        expect(runs.events.at(-1)).toMatchObject({ fromStatus: 'running', toStatus: 'succeeded' })
+        expect(runs.runs.get('r2')?.startedAt).toEqual(startedAt)
+    })
+})
+
 describe('appendRunEventByCallback', () => {
     it('adds notes while the run is active and for 15 minutes after it finished', async () => {
         expect(await event({ runId: 'r1', token: 'tok-1', note: 'Building' })).toMatchObject({

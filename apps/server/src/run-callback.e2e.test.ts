@@ -55,7 +55,9 @@ async function setup(options: { returnRunDetails?: boolean } = {}) {
                         // What the snippet's run-name evaluates to on GitHub.
                         runName: (inputs) =>
                             `deploy.yml · grant:${(JSON.parse(inputs.grant_context ?? '{}') as { runId: string }).runId}`
-                    }
+                    },
+                    // A workflow whose author left out the run-name marker.
+                    'plain.yml': {}
                 }
             }
         }
@@ -96,7 +98,7 @@ async function queuedRun(): Promise<string> {
 }
 
 /** What the composition root builds from the published action and the run. */
-function targetFor(runId: string): DispatchTarget {
+function targetFor(runId: string, workflow = 'deploy.yml'): DispatchTarget {
     const request = (token: string): DispatchRequest => ({
         run: {
             id: runId,
@@ -107,7 +109,7 @@ function targetFor(runId: string): DispatchTarget {
         },
         release: { tag: 'v1.4.2' },
         action: { id: 'deploy', label: 'Deploy' },
-        config: { repo: 'acme/app', workflow: 'deploy.yml', ref: 'main' },
+        config: { repo: 'acme/app', workflow, ref: 'main' },
         mapping: { kind: 'inputs', values: { release_tag: 'v1.4.2' } },
         grantContext: {
             v: 1,
@@ -262,6 +264,51 @@ describe('workflow_dispatch with a callback, end to end', () => {
             kind: 'dispatch_failed'
         })
         expect((await store.getRunDetail(lost))?.result?.error?.code).toBe('correlation_timeout')
+    })
+
+    it('retries with a new installation token after GitHub refuses the cached one', async () => {
+        const first = await queuedRun()
+
+        await dispatchRun(ports(), { runId: first, target: targetFor(first), attempt: 1 })
+        await workflowReports(0, ['finish', '--status', 'success'])
+
+        const second = await queuedRun()
+
+        fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
+        expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 1 })).toEqual({
+            kind: 'retry',
+            afterMs: 1000
+        })
+        expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 2 })).toEqual({
+            kind: 'running'
+        })
+        expect(fake.counts.token).toBe(2)
+        expect(fake.runs).toHaveLength(2)
+    })
+
+    it('takes the real result of a run Grant gave up looking for', async () => {
+        await setup({ returnRunDetails: false })
+        const runId = await queuedRun()
+
+        await dispatchRun(ports(), { runId, target: targetFor(runId, 'plain.yml'), attempt: 1 })
+        ctx.clock.advance(CORRELATION_WINDOW_MS)
+        expect(
+            await reconcileUncertainDispatch(ports(), { runId, target: targetFor(runId, 'plain.yml') })
+        ).toEqual({
+            kind: 'dispatch_failed'
+        })
+
+        // The workflow did start, and reports in the end.
+        expect(await workflowReports(0, ['finish', '--status', 'success'])).toMatchObject({ code: 0 })
+        expect(await store.getRunDetail(runId)).toMatchObject({
+            status: 'succeeded',
+            dispatchUncertain: false,
+            result: { conclusion: 'succeeded' }
+        })
+        expect((await store.listRunEvents(runId)).at(-1)).toMatchObject({
+            type: 'late_update',
+            fromStatus: 'dispatch_failed'
+        })
     })
 
     it('stops accepting the token when it expires', async () => {

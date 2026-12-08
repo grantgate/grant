@@ -285,6 +285,62 @@ describe('reconcileUncertainDispatch', () => {
         expect(missing.dispatch).not.toHaveBeenCalled()
     })
 
+    it('records why correlation failed and reports that cause, not a missing marker', async () => {
+        const forbidden = target(
+            async () => ({}),
+            async () => {
+                throw failure('permission_denied', 'yes', { hint: 'Give the App Actions: read.' })
+            }
+        )
+
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, { runId: 'r1', target: forbidden })
+        expect(runs.events.at(-1)).toMatchObject({
+            type: 'error',
+            payload: {
+                during: 'correlation',
+                code: 'permission_denied',
+                message: 'permission_denied happened'
+            }
+        })
+        expect(run()?.executorState).toMatchObject({ correlationError: { code: 'permission_denied' } })
+
+        // The last pass finds nothing without an error: the stored cause is still the explanation.
+        clock.advance(CORRELATION_WINDOW_MS)
+        expect(
+            await reconcileUncertainDispatch(ports, {
+                runId: 'r1',
+                target: target(
+                    async () => ({}),
+                    async () => undefined
+                )
+            })
+        ).toEqual({ kind: 'dispatch_failed' })
+        expect(run()?.result?.error).toEqual({
+            code: 'correlation_timeout',
+            message: 'Grant could not look for the run the provider started: permission_denied happened',
+            hint: 'Give the App Actions: read.'
+        })
+    })
+
+    it('reports the error of the last lookup when it fails as the window closes', async () => {
+        clock.advance(CORRELATION_WINDOW_MS)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => {
+                    throw new TypeError('socket hang up')
+                }
+            )
+        })
+
+        expect(run()?.result?.error).toMatchObject({
+            code: 'correlation_timeout',
+            message: 'Grant could not look for the run the provider started: socket hang up'
+        })
+    })
+
     it('leaves alone a run that already finished by callback', async () => {
         runs.setStatus('r1', 'succeeded')
 

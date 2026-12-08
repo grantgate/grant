@@ -39,6 +39,16 @@ describe('ConnectorError.fromResponse', () => {
         expect(error.options.providerMessage).toHaveLength(500)
     })
 
+    it('measures an HTTP-date Retry-After against the clock it is given', async () => {
+        const error = await ConnectorError.fromResponse(
+            response(429, {}, { 'retry-after': 'Mon, 07 Dec 2026 08:00:30 GMT' }),
+            'Dispatch',
+            { now: new Date('2026-12-07T08:00:00Z') }
+        )
+
+        expect(error.options.retryAfterMs).toBe(30_000)
+    })
+
     it('parses Retry-After as seconds or an HTTP date', () => {
         const now = new Date('2026-12-07T08:00:00Z')
 

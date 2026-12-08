@@ -16,16 +16,25 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { problem } from './problem.ts'
 
-/** Notes and links only: a callback body has no business being large. */
-export const CALLBACK_BODY_LIMIT = 16 * 1024
+export const MAX_NOTE_LENGTH = 4000
+export const MAX_LINKS = 10
+export const MAX_LINK_LABEL = 100
+export const MAX_LINK_URL = 2000
+
+/**
+ * Notes and links only, so the limit is derived from the schema: every character of the largest valid
+ * body at its longest JSON form (6 bytes, a \uXXXX escape), plus room for keys and punctuation. A body
+ * the schema accepts is never refused for its size.
+ */
+export const CALLBACK_BODY_LIMIT = 6 * (MAX_NOTE_LENGTH + MAX_LINKS * (MAX_LINK_LABEL + MAX_LINK_URL)) + 1024
 
 const link = z.strictObject({
-    label: z.string().trim().min(1).max(100),
-    url: z.url({ protocol: /^https?$/ }).max(2000)
+    label: z.string().trim().min(1).max(MAX_LINK_LABEL),
+    url: z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL)
 })
 const details = {
-    note: z.string().max(4000).optional(),
-    links: z.array(link).max(20).optional()
+    note: z.string().max(MAX_NOTE_LENGTH).optional(),
+    links: z.array(link).max(MAX_LINKS).optional()
 }
 const finishBody = z.strictObject({ status: z.enum(CALLBACK_STATUSES), ...details })
 const eventBody = z
@@ -34,7 +43,8 @@ const eventBody = z
         message: 'Send a note, links or both.'
     })
 
-const BEARER = /^Bearer (\S+)$/
+// The scheme name is case-insensitive (RFC 9110 §11.1).
+const BEARER = /^Bearer +(\S+)$/i
 
 const unauthenticated = (c: Context, detail: string) =>
     problem(

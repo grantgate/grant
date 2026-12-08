@@ -82,4 +82,14 @@ describe('reportRunFinish', () => {
             )
         ).rejects.toMatchObject({ status: 502, code: 'http_error', message: 'Grant answered HTTP 502.' })
     })
+
+    it('says so when something other than Grant answers 200', async () => {
+        await expect(
+            reportRunFinish(context, { status: 'failed' }, async () => new Response('<html>Sign in</html>'))
+        ).rejects.toMatchObject({
+            status: 200,
+            code: 'unexpected_response',
+            message: expect.stringContaining('not as Grant does')
+        })
+    })
 })

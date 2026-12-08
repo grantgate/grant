@@ -131,8 +131,14 @@ export async function runCli(
         return 0
     } catch (error) {
         if (error instanceof GrantApiError && error.status === 409) {
-            // The result is already known (the provider's webhook may have won): not this step's failure.
-            io.err(`Grant kept the earlier result: ${error.message}`)
+            if (command === 'run finish') {
+                // The result is already known (the provider's webhook may have won): not this step's failure.
+                io.err(`Grant kept the earlier result: ${error.message}`)
+                return 0
+            }
+
+            // A late note should not fail a deploy that worked, but it must not look delivered either.
+            io.err(`Warning: Grant did not add the event: ${error.message}`)
             return 0
         }
 

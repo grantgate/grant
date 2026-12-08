@@ -3,7 +3,6 @@
 // only credential: it is checked against the stored hash in constant time, and it works for this one run
 // only, until it expires.
 
-import type { RunStatus } from '@grantgate/config-model'
 import type { Clock, RunDetail, RunLink, RunRepository, RunTokens } from './ports.ts'
 
 /** Statuses a workflow may report with `finish`. */
@@ -78,56 +77,86 @@ const conflict = (run: RunDetail, detail: string): CallbackError => ({
     detail: `Run #${run.number} is ${run.status}. ${detail}`
 })
 
-/** Which statuses `finish` may leave, for a result reported as `to`. */
-function finishableFrom(run: RunDetail, to: CallbackStatus): readonly RunStatus[] | undefined {
+/** A dispatch Grant gave up looking for may still have started a run, which can report its result. */
+const lostDispatch = (run: RunDetail) =>
+    run.status === 'dispatch_failed' && run.result?.error?.code === 'correlation_timeout'
+
+/** Whether `finish` may record `to` on a run in its current status, and whether that is a late result. */
+function finishable(run: RunDetail, to: CallbackStatus): { late: boolean } | undefined {
     if (run.status === 'queued' || run.status === 'running') {
         // queued: the workflow can finish before the dispatch response arrives, or while correlating.
-        return ['queued', 'running']
+        return { late: false }
     }
 
     // A real result that arrives after the timeout replaces it (D-10.6); cancelling a timed-out run does not.
-    return run.status === 'timed_out' && to !== 'cancelled' ? ['timed_out'] : undefined
+    if (run.status === 'timed_out' && to !== 'cancelled') {
+        return { late: true }
+    }
+
+    return lostDispatch(run) ? { late: true } : undefined
 }
+
+/** Attempts before giving up on a run whose status keeps changing under us. */
+const FINISH_ATTEMPTS = 3
 
 export async function finishRunByCallback(
     ports: CallbackPorts,
-    run: AuthenticatedRun,
+    authenticatedRun: AuthenticatedRun,
     input: FinishInput
 ): Promise<CallbackResult> {
-    const from = finishableFrom(run, input.status)
-
-    if (!from) {
-        return conflict(run, 'Its result was already recorded, so this one was ignored.')
-    }
-
-    const now = ports.clock.now()
     const details = {
         ...(input.note !== undefined && { note: input.note }),
         ...(input.links !== undefined && { links: input.links })
     }
-    const won = await ports.runs.transition({
-        id: run.id,
-        from,
-        to: input.status,
-        now,
-        patch: {
-            finishedAt: now,
-            nextReconcileAt: null,
-            result: { ...run.result, conclusion: input.status, ...details }
-        },
-        events: [
-            {
-                type: run.status === 'timed_out' ? 'late_update' : 'status_changed',
-                fromStatus: run.status,
-                toStatus: input.status,
-                actor: 'run_token',
-                payload: { source: 'callback', ...details }
-            }
-        ]
-    })
-    const current = (await ports.runs.getRunDetail(run.id)) as RunDetail
+    let run: RunDetail = authenticatedRun
 
-    return won ? { ok: true, run: current } : conflict(current, 'Another result was recorded first.')
+    for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
+        const allowed = finishable(run, input.status)
+
+        if (!allowed) {
+            return conflict(
+                run,
+                attempt === 0
+                    ? 'Its result was already recorded, so this one was ignored.'
+                    : 'Another result was recorded first.'
+            )
+        }
+
+        const now = ports.clock.now()
+        // Only from the status just read, so the event names the real previous status and started_at is
+        // filled only when it is still empty.
+        const won = await ports.runs.transition({
+            id: run.id,
+            from: [run.status],
+            to: input.status,
+            now,
+            patch: {
+                finishedAt: now,
+                nextReconcileAt: null,
+                dispatchUncertain: false,
+                ...(run.startedAt === null && { startedAt: now }),
+                // A new result: nothing of a timeout or failed dispatch it replaces is kept.
+                result: { conclusion: input.status, ...details }
+            },
+            events: [
+                {
+                    type: allowed.late ? 'late_update' : 'status_changed',
+                    fromStatus: run.status,
+                    toStatus: input.status,
+                    actor: 'run_token',
+                    payload: { source: 'callback', ...details }
+                }
+            ]
+        })
+
+        if (won) {
+            return { ok: true, run: (await ports.runs.getRunDetail(run.id)) as RunDetail }
+        }
+
+        run = (await ports.runs.getRunDetail(run.id)) as RunDetail
+    }
+
+    return conflict(run, 'Its status kept changing; report the result again.')
 }
 
 export async function appendRunEventByCallback(

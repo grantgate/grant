@@ -238,6 +238,12 @@ async function markUncertain(
     return won ? { kind: 'uncertain' } : { kind: 'skipped', status: 'changed' }
 }
 
+interface CorrelationError {
+    code: string
+    message: string
+    hint?: string
+}
+
 export type ReconcileOutcome =
     | { kind: 'running' | 'dispatch_failed' }
     | { kind: 'pending'; nextAt: Date }
@@ -257,11 +263,20 @@ export async function reconcileUncertainDispatch(
     const now = ports.clock.now()
     const dispatchedAt = new Date(String(run.executorState?.dispatchedAt ?? run.updatedAt.toISOString()))
     let found: ExternalRunRef | undefined
+    let lookupError: CorrelationError | undefined
 
     try {
         found = await input.target.correlate?.(dispatchedAt)
-    } catch {
-        // The provider is down: keep looking until the window closes.
+    } catch (error) {
+        // Keep looking until the window closes, but remember why the lookup failed: it is the likelier
+        // explanation when nothing turns up (a missing permission, a repository left the installation).
+        lookupError = isFailure(error)
+            ? {
+                  code: error.code,
+                  message: error.message,
+                  ...(error.options.hint !== undefined && { hint: error.options.hint })
+              }
+            : { code: 'error', message: error instanceof Error ? error.message : String(error) }
     }
 
     if (found) {
@@ -274,15 +289,25 @@ export async function reconcileUncertainDispatch(
         return outcome.kind === 'running' ? { kind: 'running' } : { kind: 'skipped', status: 'changed' }
     }
 
+    const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
+
     if (now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS) {
         const outcome = await finish(ports, run, 'dispatch_failed', {
             finishedAt: now,
             result: {
-                error: {
-                    code: 'correlation_timeout',
-                    message: 'Grant could not find the run the provider started within 2 minutes.',
-                    hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
-                }
+                error: lastError
+                    ? {
+                          code: 'correlation_timeout',
+                          message: `Grant could not look for the run the provider started: ${lastError.message}`,
+                          hint:
+                              lastError.hint ??
+                              'Fix the connection, then check the provider for a run before running the action again.'
+                      }
+                    : {
+                          code: 'correlation_timeout',
+                          message: 'Grant could not find the run the provider started within 2 minutes.',
+                          hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                      }
             }
         })
 
@@ -298,7 +323,13 @@ export async function reconcileUncertainDispatch(
         from: ['queued'],
         to: 'queued',
         now,
-        patch: { nextReconcileAt: nextAt }
+        patch: {
+            nextReconcileAt: nextAt,
+            ...(lookupError && { executorState: { ...run.executorState, correlationError: lookupError } })
+        },
+        events: lookupError
+            ? [{ type: 'error', actor, payload: { during: 'correlation', ...lookupError } }]
+            : []
     })
 
     return { kind: 'pending', nextAt }

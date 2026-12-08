@@ -52,11 +52,12 @@ export class ConnectorError extends Error {
     static async fromResponse(
         response: Response,
         operation: string,
-        override: { message?: string; hint?: string } = {}
+        override: { message?: string; hint?: string; now?: Date } = {}
     ): Promise<ConnectorError> {
         const providerMessage = await readProviderMessage(response)
         const { status } = response
-        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
+        // Pass ctx.clock.now(): an HTTP-date Retry-After is measured against it.
+        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), override.now)
         const code = codeForStatus(status, retryAfterMs !== undefined || /rate limit/i.test(providerMessage))
         const retryable = code === 'rate_limited' || code === 'unavailable' || code === 'unknown'
         const message =

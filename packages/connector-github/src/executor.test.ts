@@ -221,12 +221,6 @@ describe('dispatch errors', () => {
             { status: 403, body: { message: 'Resource not accessible by integration' } },
             'permission_denied',
             /Actions: Read and write/
-        ],
-        [
-            'bad credentials',
-            { status: 401, body: { message: 'Bad credentials' } },
-            'auth_failed',
-            /private key/
         ]
     ])('explains %s', async (_, failure, code, hint) => {
         fake.failNext('dispatch', failure)
@@ -243,6 +237,27 @@ describe('dispatch errors', () => {
         await executor.dispatch(request())
 
         expect(fake.counts.token).toBe(2)
+    })
+
+    it('treats a refused installation token as never sent, so a retry with a new token is safe', async () => {
+        fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'auth_failed',
+            options: { sentToProvider: 'no', retryable: true, providerStatus: 401 }
+        })
+        expect(fake.runs).toEqual([])
+    })
+
+    it('measures an HTTP-date Retry-After against the connector clock', async () => {
+        fake.failNext('dispatch', {
+            status: 429,
+            headers: { 'retry-after': 'Mon, 07 Dec 2026 08:00:45 GMT' }
+        })
+
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            options: { retryAfterMs: 45_000 }
+        })
     })
 
     it('reports rate limits with their wait', async () => {
