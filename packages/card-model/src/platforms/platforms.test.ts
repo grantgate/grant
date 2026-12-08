@@ -226,6 +226,45 @@ describe('buttons', () => {
     })
 })
 
+describe('inline code on Slack', () => {
+    it('keeps the link, bold and italic around code', () => {
+        const card = doc('release.ready', 'typical')
+        const blocks: RenderedBlock[] = [
+            { type: 'text', text: [{ text: 'v1', code: true, href: 'https://a.example/x' }] },
+            { type: 'text', text: [{ text: 'v2', code: true, bold: true }] }
+        ]
+        const sections = renderSlack({ ...card, blocks }, { mode: 'app' }).message.blocks as Array<{
+            text: { text: string }
+        }>
+
+        expect(sections.map((section) => section.text.text)).toEqual(['<https://a.example/x|`v1`>', '*`v2`*'])
+    })
+})
+
+describe('Slack webhook links', () => {
+    it('stay within Slack’s context limits and keep a way into Grant', () => {
+        const card = doc('release.ready', 'typical')
+        const many = Array.from({ length: 30 }, (_, i) => ({
+            label: `Link ${i}`,
+            style: 'default' as const,
+            recommended: false,
+            payload: null,
+            url: `https://example.com/${'a'.repeat(400)}/${i}`
+        }))
+        const huge = { ...many[0], url: `https://example.com/${'b'.repeat(3100)}` } as RenderedButton
+        const blocks: RenderedBlock[] = [{ type: 'actions', buttons: [huge, ...many] }]
+        const context = renderSlack({ ...card, blocks }, { mode: 'webhook', signedLink }).message
+            .blocks[0] as { elements: Array<{ text: string }> }
+
+        expect(context.elements).toHaveLength(SLACK_LIMITS.contextElements)
+        expect(context.elements.every((element) => element.text.length <= SLACK_LIMITS.contextText)).toBe(
+            true
+        )
+        expect(context.elements.some((element) => element.text.includes('bbbb'))).toBe(false)
+        expect(context.elements.at(-1)?.text).toBe(`<${card.grantUrl}|More actions>`)
+    })
+})
+
 describe('Google Chat message', () => {
     it('puts the summary in fallbackText, not in a text line above the card', () => {
         const { message } = renderGoogleChat(doc('release.ready', 'typical'), chatApp)
@@ -429,7 +468,11 @@ describe('platform limits (property tests)', () => {
                     }
 
                     if (item.type === 'context') {
-                        expect(item.elements[0].text.length).toBeLessThanOrEqual(SLACK_LIMITS.contextText)
+                        expect(item.elements.length).toBeLessThanOrEqual(SLACK_LIMITS.contextElements)
+
+                        for (const element of item.elements) {
+                            expect(element.text.length).toBeLessThanOrEqual(SLACK_LIMITS.contextText)
+                        }
                     }
 
                     if (item.type === 'actions') {

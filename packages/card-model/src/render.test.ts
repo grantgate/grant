@@ -350,6 +350,68 @@ describe('long URLs', () => {
     })
 })
 
+describe('URLs with values', () => {
+    const withTag = (tag: string, slug = 'acme-web') => ({
+        ...typical('release.ready'),
+        context: { ...typical('release.ready').context, project: { slug }, release: { tag } }
+    })
+
+    it('encodes values after the host the builder wrote', () => {
+        const doc = renderCard(
+            card([
+                { type: 'links', items: [{ label: 'Tag', url: 'https://example.com/t?q={{ release.tag }}' }] }
+            ]),
+            withTag('v1&admin=1')
+        )
+
+        expect(find(doc.blocks, 'links')?.items[0]?.url).toBe('https://example.com/t?q=v1%26admin%3D1')
+    })
+
+    it('leaves out a URL whose host comes from a value', () => {
+        const doc = renderCard(
+            card([
+                {
+                    type: 'links',
+                    items: [
+                        { label: 'x', url: 'https://{{ project.slug }}.example.com/t?q={{ release.tag }}' }
+                    ]
+                }
+            ]),
+            withTag('v1', 'evil.test/phish?')
+        )
+
+        expect(find(doc.blocks, 'links')).toBeUndefined()
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0].url' })
+        ])
+    })
+})
+
+describe('collapsible titles', () => {
+    it('falls back to "Details" when the title renders empty', () => {
+        const blocks = blocksOf(
+            card([
+                { type: 'collapsible', title: '{{ release.missing }}', blocks: [{ type: 'text', text: 'x' }] }
+            ])
+        )
+
+        expect(find(blocks, 'collapsible')?.title).toBe('Details')
+    })
+})
+
+describe('approval times', () => {
+    it('shows a time without a zone offset as written, not in the host’s zone', () => {
+        const input = {
+            ...typical('run.awaiting_approval'),
+            timezone: 'UTC',
+            lists: { approvals: [{ name: 'Bob', decision: 'approved', at: '2026-03-08 06:59' }] }
+        }
+        const list = find(blocksOf(card([{ type: 'list', source: 'approvals' }]), input), 'list')
+
+        expect(list?.items[0]?.map((inline) => inline.text).join('')).toBe('Bob approved · 2026-03-08 06:59')
+    })
+})
+
 describe('links from core', () => {
     it('leaves out a release or build URL that is not https', () => {
         const input = typical('release.ready')
@@ -394,6 +456,8 @@ describe('values that cannot render', () => {
         expect(doc.warnings).toEqual([
             expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0].value' })
         ])
+        // The cause from the template engine, so the builder knows what to fix.
+        expect(doc.warnings[0]?.message).toMatch(/: .+ \(TPL-\d+\)$/)
     })
 
     it('shortens long text by grapheme with a warning', () => {

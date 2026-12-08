@@ -4,6 +4,7 @@
 // plain text are neutralised so a value cannot turn into bold or strike-through. Every text that has a
 // Slack limit is fitted by grapheme or by whole list items, never cut through its markup.
 
+import type { ChannelMode } from '@grantgate/config-model'
 import { fitToBudget } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
 import { graphemeLength, plainText, truncate, truncateRich } from '../text.ts'
@@ -28,11 +29,12 @@ export const SLACK_LIMITS = {
     headerText: 150,
     buttonText: 75,
     buttonValue: 2000,
-    actionsElements: 25
+    actionsElements: 25,
+    contextElements: 10
 } as const
 
 export interface SlackOptions {
-    mode: 'app' | 'webhook'
+    mode: ChannelMode
     /** Webhook mode: the signed link that opens the confirm page for a button (08 §10.2). */
     signedLink?: (payload: ButtonPayload) => string
 }
@@ -60,11 +62,7 @@ const link = (url: string, label: string) => `<${url.replace(/\|/g, '%7C')}|${es
 export function mrkdwn(rich: RichText): string {
     return rich
         .map((inline) => {
-            if (inline.code) {
-                return code(inline.text)
-            }
-
-            let text = escapeSlack(inline.text)
+            let text = inline.code ? code(inline.text) : escapeSlack(inline.text)
 
             if (inline.bold) {
                 text = `*${text}*`
@@ -231,6 +229,26 @@ const context = (text: string): Json => ({
     elements: [{ type: 'mrkdwn', text: text.length > SLACK_LIMITS.contextText ? '…' : text }]
 })
 
+/**
+ * Webhook mode's links, one context element each so no single text passes Slack's limit: a link too long
+ * for an element is left out, and past 10 elements the last one opens Grant (`label`) instead.
+ */
+function linkContext(items: Array<{ url: string; label: string }>, doc: CardDocument, label: string): Json {
+    const elements = items
+        .map((item) => link(item.url, fitString(item.label, SLACK_LIMITS.buttonText)))
+        .filter((text) => text.length <= SLACK_LIMITS.contextText)
+
+    if (elements.length > SLACK_LIMITS.contextElements) {
+        elements.splice(SLACK_LIMITS.contextElements - 1, Infinity, link(doc.grantUrl, label))
+    }
+
+    if (elements.length === 0) {
+        elements.push(link(doc.grantUrl, label))
+    }
+
+    return { type: 'context', elements: elements.map((text) => ({ type: 'mrkdwn', text })) }
+}
+
 export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformRender<SlackMessage> {
     const warnings: CardIssue[] = []
     const fit = fitToBudget(doc, blockCount, SLACK_LIMITS.blocks, 'Slack')
@@ -310,17 +328,15 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
                     }
 
                     blocks.push(
-                        context(
-                            block.buttons
-                                .map((item) =>
-                                    link(
-                                        item.payload
-                                            ? (options.signedLink?.(item.payload) ?? doc.grantUrl)
-                                            : (item.url ?? doc.grantUrl),
-                                        item.label
-                                    )
-                                )
-                                .join(' · ')
+                        linkContext(
+                            block.buttons.map((item) => ({
+                                url: item.payload
+                                    ? (options.signedLink?.(item.payload) ?? doc.grantUrl)
+                                    : (item.url ?? doc.grantUrl),
+                                label: item.label
+                            })),
+                            doc,
+                            strings(doc.locale).moreActions
                         )
                     )
                     break
@@ -338,7 +354,7 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
             }
             case 'links':
                 if (options.mode === 'webhook') {
-                    blocks.push(context(block.items.map((item) => link(item.url, item.label)).join(' · ')))
+                    blocks.push(linkContext(block.items, doc, strings(doc.locale).openInGrant))
                 } else {
                     actionsBlocks++
                     blocks.push({

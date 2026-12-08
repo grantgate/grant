@@ -54,11 +54,12 @@ function steps(doc: CardDocument): Array<(blocks: Blocks) => Blocks> {
             ),
         (blocks) =>
             mapChildren(blocks, (child) =>
+                // At most 5 widgets, "More" included, so a block of 6 facts shrinks too.
                 child.type === 'facts' && child.items.length > FACTS_WHEN_SHORT
                     ? {
                           ...child,
                           items: [
-                              ...child.items.slice(0, FACTS_WHEN_SHORT),
+                              ...child.items.slice(0, FACTS_WHEN_SHORT - 1),
                               { label: more, value: more, mono: false, href: doc.grantUrl }
                           ]
                       }
@@ -77,11 +78,14 @@ function steps(doc: CardDocument): Array<(blocks: Blocks) => Blocks> {
                 }
             }
 
-            return out.map((block) =>
-                block.type === 'links'
-                    ? { ...block, items: block.items.filter((link) => link.kind === 'open_in_grant') }
-                    : block
-            )
+            // A links block left with no link goes too: Slack and Chat refuse an empty button row.
+            return out
+                .map((block) =>
+                    block.type === 'links'
+                        ? { ...block, items: block.items.filter((link) => link.kind === 'open_in_grant') }
+                        : block
+                )
+                .filter((block) => block.type !== 'links' || block.items.length > 0)
         }
     ]
 }

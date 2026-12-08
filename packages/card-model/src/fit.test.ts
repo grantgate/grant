@@ -98,6 +98,27 @@ describe('fitToBudget', () => {
         })
     })
 
+    it('shortens a block of 6 facts too, "More" included', () => {
+        const six: RenderedBlock = {
+            ...facts,
+            items: (facts as Extract<RenderedBlock, { type: 'facts' }>).items.slice(0, 6)
+        }
+        const fitted = fitToBudget(doc([header, six, actions]), cost, 8, 'Test')
+        const shortFacts = fitted.blocks[1] as Extract<RenderedBlock, { type: 'facts' }>
+
+        expect(fitted.blocks.map((block) => block.type)).toEqual(['header', 'facts', 'actions'])
+        expect(shortFacts.items.map((fact) => fact.label)).toEqual(['L0', 'L1', 'L2', 'L3', 'More'])
+    })
+
+    it('removes a links block left with no link, never an empty one', () => {
+        const custom: RenderedBlock = {
+            type: 'links',
+            items: [{ label: 'Dashboard', url: 'https://grafana.example.com/d/1' }]
+        }
+
+        expect(fitToBudget(doc([header, actions, custom]), cost, 1, 'Test').blocks).toEqual([header, actions])
+    })
+
     it('never removes the header, status, buttons or the link back to Grant', () => {
         const status: RenderedBlock = { type: 'status', status: 'running', label: 'Running' }
         const fitted = fitToBudget(

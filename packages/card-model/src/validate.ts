@@ -4,6 +4,7 @@
 
 import { checkTemplate, parseTemplate } from '@grantgate/expression'
 import { CARD_LIMITS } from './render.ts'
+import { WRITTEN_ORIGIN } from './text.ts'
 import {
     BLOCK_KINDS,
     type BlockTemplate,
@@ -90,6 +91,43 @@ class Checker {
             ast?.parts.some((part) => part.kind === 'interpolation' && part.path[0] === 'item')
         ) {
             this.add('TPL-110', '`item` is available only in a list `item` template', path)
+        }
+    }
+
+    /**
+     * A link or image URL template: https, with the scheme and host written by the builder, or the whole
+     * URL one value (D-08.23). Values after a written host are percent-encoded when the card renders.
+     */
+    url(value: unknown, path: string, image: boolean) {
+        if (typeof value !== 'string') {
+            return
+        }
+
+        const { ast } = parseTemplate(value)
+        const parts = ast?.parts ?? []
+        const [first] = parts
+
+        if (!ast || parts.length === 0 || (parts.length === 1 && first?.kind === 'interpolation')) {
+            return
+        }
+
+        if (first?.kind === 'text' && parts.length === 1) {
+            if (!/^https:\/\//i.test(first.value.trim())) {
+                this.add(
+                    image ? 'CARD-104' : 'CARD-108',
+                    `${image ? 'Image' : 'Link'} URL must use https`,
+                    path
+                )
+            }
+            return
+        }
+
+        if (first?.kind !== 'text' || !WRITTEN_ORIGIN.test(first.value.trimStart())) {
+            this.add(
+                'CARD-108',
+                'Write the scheme and host of a URL in the template (`https://host/…`), or make the whole URL a single value',
+                path
+            )
         }
     }
 
@@ -271,12 +309,7 @@ class Checker {
                 this.template(raw.url, `${path}.url`, { required: true })
                 this.template(raw.alt, `${path}.alt`, { required: true })
 
-                const url = typeof raw.url === 'string' ? raw.url.trim() : ''
-
-                // A URL that starts with a value is checked when it renders; written text must be https.
-                if (url !== '' && !url.startsWith('{{') && !/^https:\/\//i.test(url)) {
-                    this.add('CARD-104', 'Image URL must use https', `${path}.url`)
-                }
+                this.url(raw.url, `${path}.url`, true)
 
                 if (typeof raw.alt !== 'string' || raw.alt.trim() === '') {
                     this.add('CARD-105', 'Image needs alt text', `${path}.alt`)
@@ -303,6 +336,22 @@ class Checker {
                     if (!isObject(item) || !OPS.includes(item.op as ButtonOp)) {
                         this.add('CARD-101', `A button needs \`op\`: one of ${OPS.join(', ')}`, at)
                         continue
+                    }
+
+                    for (const key of Object.keys(item)) {
+                        if (!['op', 'actionId', 'environmentId'].includes(key)) {
+                            this.add(
+                                'CARD-101',
+                                `Invalid property \`${key}\` on a button; use op, actionId or environmentId`,
+                                `${at}.${key}`
+                            )
+                        }
+                    }
+
+                    for (const key of ['actionId', 'environmentId'] as const) {
+                        if (item[key] !== undefined && typeof item[key] !== 'string') {
+                            this.add('CARD-101', `\`${key}\` must be text`, `${at}.${key}`)
+                        }
                     }
 
                     if (!OPS_BY_EVENT[this.event].includes(item.op as ButtonOp)) {
@@ -357,6 +406,7 @@ class Checker {
                     } else if (isObject(item)) {
                         this.template(item.label, `${at}.label`, { required: true })
                         this.template(item.url, `${at}.url`, { required: true })
+                        this.url(item.url, `${at}.url`, false)
                     } else {
                         this.add(
                             'CARD-101',

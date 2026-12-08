@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { graphemeLength, plainText, richText, sanitizeValue, truncate, truncateRich } from './text.ts'
+import {
+    graphemeLength,
+    plainText,
+    richText,
+    safeUrl,
+    sanitizeValue,
+    truncate,
+    truncateRich
+} from './text.ts'
 
 const lit = (text: string) => ({ text, value: false })
 const val = (text: string) => ({ text, value: true })
@@ -59,6 +67,31 @@ describe('markdown-lite', () => {
 /** Right-to-left override and left-to-right isolate, written as code points so the source stays readable. */
 const RLO = String.fromCharCode(0x202e)
 const LRI = String.fromCharCode(0x2066)
+
+describe('URLs (D-08.23)', () => {
+    it('never lets a value choose the host, and encodes values after a written host', () => {
+        expect(safeUrl([lit('https://'), val('evil.test/phish?'), lit('.example.com/t')])).toBeUndefined()
+        expect(safeUrl([lit('https://a.example'), val('/x')])).toBeUndefined()
+        expect(safeUrl([lit('https://a.example/t?q='), val('v1&admin=1'), lit('&x=1')])).toBe(
+            'https://a.example/t?q=v1%26admin%3D1&x=1'
+        )
+        expect(safeUrl([lit('https://a.example/'), val('../admin')])).toBe('https://a.example/..%2Fadmin')
+    })
+
+    it('takes a whole URL from one value, and only https', () => {
+        expect(safeUrl([val('https://cdn.example.com/a.png')])).toBe('https://cdn.example.com/a.png')
+        expect(safeUrl([val('javascript:alert(1)')])).toBeUndefined()
+        expect(safeUrl([val('https://evil.example/'), lit('x')])).toBeUndefined()
+        expect(safeUrl([lit('http://a.example/')])).toBeUndefined()
+    })
+
+    it('applies the same rule to markdown-lite links', () => {
+        expect(richText([lit('[x](https://a.example/t?q='), val('a&b=1'), lit(')')])).toEqual([
+            { text: 'x', href: 'https://a.example/t?q=a%26b%3D1' }
+        ])
+        expect(richText([lit('[x](https://'), val('evil.test'), lit('/a)')])).toEqual([{ text: 'x' }])
+    })
+})
 
 describe('values and truncation', () => {
     it('removes bidi controls and NUL from values', () => {

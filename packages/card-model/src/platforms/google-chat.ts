@@ -3,6 +3,7 @@
 // take an HTML subset, so every character a value carries is escaped there; formatting comes only from
 // the builder's markdown-lite.
 
+import type { ChannelMode } from '@grantgate/config-model'
 import { fitToBudget } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
 import type {
@@ -19,7 +20,7 @@ import type {
 export const GOOGLE_CHAT_LIMITS = { widgets: 100 } as const
 
 export interface GoogleChatOptions {
-    mode: 'app' | 'webhook'
+    mode: ChannelMode
     /** A Workspace add-on's hook URL, or `grant` for a plain Chat app (08 §8.1). */
     buttonFunction: string
     /** Webhook mode: the signed link that opens the confirm page for a button (08 §10.2). */

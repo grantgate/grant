@@ -73,7 +73,32 @@ describe('validateCardTemplate', () => {
             [{ type: 'text', text: '{{ secrets.TOKEN }}' }],
             'TPL-120 blocks[0].text'
         ],
-        ['item outside a list item', [{ type: 'text', text: '{{ item.value }}' }], 'TPL-110 blocks[0].text']
+        ['item outside a list item', [{ type: 'text', text: '{{ item.value }}' }], 'TPL-110 blocks[0].text'],
+        [
+            'a mistyped button property',
+            [{ type: 'actions', items: [{ op: 'run', actionID: 'deploy' }] }],
+            'CARD-101 blocks[0].items[0].actionID'
+        ],
+        [
+            'a button id that is not text',
+            [{ type: 'actions', items: [{ op: 'run', actionId: 42 }] }],
+            'CARD-101 blocks[0].items[0].actionId'
+        ],
+        [
+            'a link whose host comes from a value',
+            [{ type: 'links', items: [{ label: 'x', url: 'https://{{ project.slug }}.example.com/' }] }],
+            'CARD-108 blocks[0].items[0].url'
+        ],
+        [
+            'an http link',
+            [{ type: 'links', items: [{ label: 'x', url: 'http://example.com/' }] }],
+            'CARD-108 blocks[0].items[0].url'
+        ],
+        [
+            'an image URL that starts with a value',
+            [{ type: 'image', url: '{{ release.fields.host }}/a.png', alt: 'x' }],
+            'CARD-108 blocks[0].url'
+        ]
     ])('reports %s', (_, blocks, expected) => {
         expect(check(blocks)).toContain(expected)
     })
@@ -97,9 +122,19 @@ describe('validateCardTemplate', () => {
         ])
     })
 
-    it('leaves an image URL that starts with a value to the render-time check', () => {
+    it('accepts a URL that is one value, or has its host written and values after it', () => {
         expect(check([{ type: 'image', url: '{{ release.fields.screenshot }}', alt: 'Screenshot' }])).toEqual(
             []
         )
+        expect(
+            check([
+                {
+                    type: 'links',
+                    items: [
+                        { label: 'Tag', url: 'https://github.com/acme/web/releases/tag/{{ release.tag }}' }
+                    ]
+                }
+            ])
+        ).toEqual([])
     })
 })

@@ -5,9 +5,18 @@
 // nothing here can make the whole card fail (08 §1.3).
 
 import type { RunStatus } from '@grantgate/config-model'
-import { parseTemplate, render, stringify } from '@grantgate/expression'
+import { parseTemplate, parseTimestamp, render, stringify } from '@grantgate/expression'
 import { strings } from './i18n.ts'
-import { type Piece, plain, plainText, richText, sanitizeValue, truncate, truncateRich } from './text.ts'
+import {
+    type Piece,
+    plain,
+    plainText,
+    richText,
+    safeUrl,
+    sanitizeValue,
+    truncate,
+    truncateRich
+} from './text.ts'
 import type {
     ActionItem,
     BlockTemplate,
@@ -116,10 +125,10 @@ interface State {
     warnings: CardIssue[]
 }
 
-const unrenderable = (state: State, path: string) =>
+const unrenderable = (state: State, path: string, cause?: { code: string; message: string }) =>
     state.warnings.push({
         code: 'CARD-208',
-        message: 'A value could not be rendered and was replaced with "—"',
+        message: `A value could not be rendered and was replaced with "—"${cause ? `: ${cause.message} (${cause.code})` : ''}`,
         path
     })
 
@@ -146,10 +155,10 @@ function validTimezone(timezone: string | undefined, warnings: CardIssue[]): str
  * hanging (D-08.21); a value that cannot be rendered becomes "—" and the rest of the line stays.
  */
 function pieces(source: string, state: State, path: string, extra: Record<string, unknown> = {}): Piece[] {
-    const { ast } = parseTemplate(source)
+    const { ast, issues } = parseTemplate(source)
 
     if (!ast) {
-        unrenderable(state, path)
+        unrenderable(state, path, issues[0])
         return [{ text: '—', value: true }]
     }
 
@@ -181,7 +190,7 @@ function pieces(source: string, state: State, path: string, extra: Record<string
         })
 
         if (error) {
-            unrenderable(state, path)
+            unrenderable(state, path, error)
             line.pieces.push({ text: '—', value: true })
             continue
         }
@@ -249,23 +258,32 @@ function rich(
     return cut.text
 }
 
-/** A URL as rendered, never shortened: one longer than the limit is left out with a warning. */
-function url(source: string, state: State, path: string): string {
-    const value = pieces(source, state, path)
-        .map((piece) => piece.text)
-        .join('')
-        .trim()
+/**
+ * A link or image URL (D-08.23): `''` when it renders empty, undefined with a warning when it is left out.
+ * A value can never choose the host (see `safeUrl`), and a URL is never shortened, since a cut URL
+ * points somewhere else.
+ */
+function url(source: string, state: State, path: string): string | undefined {
+    const parts = pieces(source, state, path)
 
-    if (value.length > URL_LIMIT) {
-        state.warnings.push({
-            code: 'CARD-208',
-            message: `A URL longer than ${URL_LIMIT} characters was left out`,
-            path
-        })
+    if (parts.every((piece) => piece.text.trim() === '')) {
         return ''
     }
 
-    return value
+    const safe = safeUrl(parts)
+    const problem =
+        safe === undefined
+            ? 'A URL must use https and either have its scheme and host written in the template or be a single value; it was left out'
+            : safe.length > URL_LIMIT
+              ? `A URL longer than ${URL_LIMIT} characters was left out`
+              : undefined
+
+    if (problem) {
+        state.warnings.push({ code: 'CARD-208', message: problem, path })
+        return undefined
+    }
+
+    return safe
 }
 
 const firstLine = (message: string) => message.split(/\r?\n/, 1)[0] ?? ''
@@ -329,9 +347,9 @@ function sourceItems(
                 entries: lists.approvals ?? [],
                 format: (entry) => {
                     const approval = entry as Approval
-                    const at = Number.isNaN(Date.parse(approval.at))
-                        ? sanitizeValue(approval.at)
-                        : time.format(new Date(approval.at))
+                    // Only RFC 3339 with Z or an offset: other strings would be read in the host's zone.
+                    const date = parseTimestamp(approval.at)
+                    const at = date ? time.format(date) : sanitizeValue(approval.at)
 
                     return plain(
                         `${sanitizeValue(approval.name)} ${sanitizeValue(approval.decision)} · ${at}`
@@ -517,14 +535,14 @@ function linkItems(
         const href = url(item.url, state, `${path}.items[${i}].url`)
         const label = text(item.label, state, `${path}.items[${i}].label`, VALUE_LIMITS.linkLabel)
 
-        if (href === '') {
+        if (href === undefined || href === '') {
             continue
         }
 
-        if (!HTTPS.test(href) || label === '') {
+        if (label === '') {
             state.warnings.push({
                 code: 'CARD-208',
-                message: 'A link without an https URL or a label was left out',
+                message: 'A link whose label renders empty was left out; give it a label',
                 path: `${path}.items[${i}]`
             })
             continue
@@ -634,7 +652,10 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                     .filter((child): child is RenderedChild => child !== undefined)
 
                 if (children.length > 0) {
-                    const title = text(block.title, state, `${path}.title`, VALUE_LIMITS.header)
+                    // A section always has a title to open it by, even when the template's renders empty.
+                    const title =
+                        text(block.title, state, `${path}.title`, VALUE_LIMITS.header) ||
+                        strings(state.locale).details
                     const count = listCount(block.countSource, state)
 
                     blocks.push({
@@ -653,12 +674,12 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                 const src = url(block.url, state, `${path}.url`)
                 const alt = text(block.alt, state, `${path}.alt`, VALUE_LIMITS.header)
 
-                if (HTTPS.test(src) && alt !== '') {
+                if (src && alt !== '') {
                     blocks.push({ type: 'image', url: src, alt })
-                } else if (src !== '') {
+                } else if (src) {
                     state.warnings.push({
                         code: 'CARD-208',
-                        message: 'An image without an https URL or alt text was left out',
+                        message: 'An image whose alt text renders empty was left out; give it alt text',
                         path
                     })
                 }

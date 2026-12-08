@@ -677,14 +677,18 @@ const DATE_FORMATS: Record<string, string> = {
 
 const RFC3339 = /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2}))?$/
 
+/**
+ * A timestamp from an RFC 3339 string with Z or an offset (or a plain date, which is UTC), else
+ * undefined. Strings must carry their offset: `new Date('2026-03-08 06:59')` depends on the host's zone.
+ */
+export function parseTimestamp(value: string): Date | undefined {
+    const date = RFC3339.test(value) ? new Date(value) : undefined
+
+    return date && !Number.isNaN(date.getTime()) ? date : undefined
+}
+
 function formatDate(value: Value, format: string, timeZone: string, range: Issue['range']): string {
-    // Strings must carry their offset: `new Date('2026-03-08 06:59')` depends on the host's time zone.
-    const date =
-        value instanceof Date
-            ? value
-            : typeof value === 'string' && RFC3339.test(value)
-              ? new Date(value)
-              : undefined
+    const date = value instanceof Date ? value : typeof value === 'string' ? parseTimestamp(value) : undefined
 
     if (!date || Number.isNaN(date.getTime())) {
         throw new RenderError(

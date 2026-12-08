@@ -2,7 +2,7 @@
 // Card templates, the platform-neutral card they render to, and buttons (.plan/08 §3). Platform renderers
 // turn a CardDocument into a message; nothing here knows a platform.
 
-import type { CardEvent, CardUpdateMode, RunStatus } from '@grantgate/config-model'
+import type { ActionStyle, CardEvent, CardUpdateMode, RunStatus } from '@grantgate/config-model'
 
 export type { CardEvent }
 export type Template = string
@@ -103,7 +103,7 @@ export interface ButtonPayload {
 
 export interface RenderedButton {
     label: string
-    style: 'primary' | 'default' | 'danger'
+    style: ActionStyle
     recommended: boolean
     /** Null for a link button. */
     payload: ButtonPayload | null

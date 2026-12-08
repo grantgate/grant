@@ -71,7 +71,15 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "<https://grant.example.com/l/signed-run|Deploy · Staging> · <https://grant.example.com/l/signed-request|Deploy · Production> · <https://grant.example.com/l/signed-run|Publish OTA update>"
+            "text": "<https://grant.example.com/l/signed-run|Deploy · Staging>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/l/signed-request|Deploy · Production>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/l/signed-run|Publish OTA update>"
           }
         ]
       },
@@ -80,7 +88,15 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "<https://github.com/acme/web/releases/tag/v1.4.2|Release notes> · <https://github.com/acme/web/actions/runs/1|Build log> · <https://grant.example.com/acme-web/releases/v1.4.2|Open in Grant>"
+            "text": "<https://github.com/acme/web/releases/tag/v1.4.2|Release notes>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://github.com/acme/web/actions/runs/1|Build log>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/acme-web/releases/v1.4.2|Open in Grant>"
           }
         ]
       }

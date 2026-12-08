@@ -45,6 +45,53 @@ interface Char {
     v: boolean
 }
 
+const HTTPS_URL = /^https:\/\/[^\s<>"]+$/i
+
+/** Literal text that holds a whole https origin, closed by `/`, `?` or `#`: the host is the builder's. */
+export const WRITTEN_ORIGIN = /^https:\/\/[^/?#\s{}]+[/?#]/i
+
+/**
+ * A URL from the builder's text and interpolated values, or undefined (D-08.23). Either the whole URL is
+ * one value (a URL field), or the builder writes the scheme and host and every value after them is
+ * percent-encoded, so a value can never move a link to another host, path or query. Only https.
+ */
+export function safeUrl(pieces: readonly Piece[]): string | undefined {
+    const parts = pieces.filter((piece) => piece.text !== '')
+    let url: string
+
+    if (parts.length === 1 && parts[0]?.value) {
+        url = parts[0].text.trim()
+    } else if (parts.every((piece) => !piece.value)) {
+        url = parts
+            .map((piece) => piece.text)
+            .join('')
+            .trim()
+    } else if (!parts[0]?.value && WRITTEN_ORIGIN.test(parts[0]?.text.trimStart() ?? '')) {
+        url = parts
+            .map((piece) => (piece.value ? encodeURIComponent(piece.text) : piece.text))
+            .join('')
+            .trim()
+    } else {
+        return undefined
+    }
+
+    return HTTPS_URL.test(url) ? url : undefined
+}
+
+/** Consecutive characters of the same origin as pieces. */
+const piecesOf = (chars: Char[]): Piece[] =>
+    chars.reduce<Piece[]>((out, char) => {
+        const last = out.at(-1)
+
+        if (last && last.value === char.v) {
+            last.text += char.c
+        } else {
+            out.push({ text: char.c, value: char.v })
+        }
+
+        return out
+    }, [])
+
 const isWordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c)
 
 /** The index of the next literal `marker` at or after `from`, or -1. */
@@ -144,12 +191,12 @@ function parse(chars: Char[], style: Style, out: RichText): void {
             const end = close === -1 ? -1 : findMarker(chars, ')', close + 2)
 
             if (close > i + 1 && end > close + 2) {
-                const href = textOf(chars.slice(close + 2, end)).trim()
+                const href = safeUrl(piecesOf(chars.slice(close + 2, end)))
 
                 flush()
 
-                // Only https links; anything else keeps its label as text and drops the target.
-                if (/^https:\/\/[^\s<>"]+$/i.test(href)) {
+                // Only safe https links; anything else keeps its label as text and drops the target.
+                if (href) {
                     parse(chars.slice(i + 1, close), { ...style, href }, out)
                 } else {
                     parse(chars.slice(i + 1, close), style, out)

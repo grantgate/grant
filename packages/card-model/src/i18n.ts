@@ -13,6 +13,8 @@ interface Catalog {
     moreActions: string
     moreFacts: string
     seeAll: string
+    /** A collapsible's title when its template's title renders empty. */
+    details: string
     openInGrant: string
     releaseNotes: string
     buildLog: string
@@ -51,6 +53,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         moreActions: 'More actions',
         moreFacts: 'More',
         seeAll: 'See all in Grant',
+        details: 'Details',
         openInGrant: 'Open in Grant',
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
@@ -84,6 +87,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         moreActions: 'การทำงานอื่น',
         moreFacts: 'เพิ่มเติม',
         seeAll: 'ดูทั้งหมดใน Grant',
+        details: 'รายละเอียด',
         openInGrant: 'เปิดใน Grant',
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
