@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "5c76f907-b9a0-46d3-97f1-5b6a44b9a788",
+  "id": "2a0265aa-9505-4aa3-8869-f4498f9bae6b",
   "prevIds": [
     "380148ee-e16b-4c9e-92b3-77710e355f6b"
   ],
@@ -117,6 +117,26 @@
         "index",
         "public",
         "release",
+        "release_superseded_by"
+      ],
+      "writes": [
+        "s|idx|public.release_superseded_by",
+        "n|idx|public.release_superseded_by",
+        "e|idx|public.release_superseded_by",
+        "n|rel|public.release_superseded_by"
+      ],
+      "reads": [
+        "n|tbl|public.release",
+        "n|sch|public",
+        "n|col|public.release.superseded_by"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "release",
         "release_org_recent"
       ],
       "writes": [
@@ -151,6 +171,27 @@
         "n|sch|public",
         "n|col|public.release_event.release_id",
         "n|col|public.release_event.id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run",
+        "run_release"
+      ],
+      "writes": [
+        "s|idx|public.run_release",
+        "n|idx|public.run_release",
+        "e|idx|public.run_release",
+        "n|rel|public.run_release"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public",
+        "n|col|public.run.release_id",
+        "n|col|public.run.created_at"
       ]
     },
     {
@@ -840,6 +881,29 @@
       "row": {
         "schema": "public",
         "table": "release",
+        "name": "release_superseded_by",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "superseded_by",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
         "name": "release_org_recent",
         "nameExplicit": true,
         "columns": [
@@ -884,6 +948,36 @@
             "value": "id",
             "isExpression": false,
             "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run",
+        "name": "run_release",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "release_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": false,
             "nullsFirst": false,
             "opclass": null
           }

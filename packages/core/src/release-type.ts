@@ -9,11 +9,15 @@ import { parseVersion, type ReleaseVersion } from './release-version.ts'
 /** Tags longer than this are refused before any pattern runs on them. */
 export const MAX_TAG_LENGTH = 255
 
+/** A UTF-16 surrogate without its other half: not Unicode, and Postgres refuses it in jsonb. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
 /**
- * C0 controls and DEL: never part of a tag, ref or URL, and Postgres refuses NUL in text and jsonb.
- * `lines` lets tab, line feed and carriage return through, for text that may span lines.
+ * Text Grant does not store: a C0 control or DEL (never part of a tag, ref or URL; Postgres refuses NUL
+ * in text and jsonb), or broken Unicode. `lines` lets tab, line feed and carriage return through, for
+ * text that may span lines.
  */
-export function hasControl(text: string, lines = false): boolean {
+export function hasUnsafeChars(text: string, lines = false): boolean {
     for (let index = 0; index < text.length; index += 1) {
         const code = text.charCodeAt(index)
 
@@ -22,11 +26,12 @@ export function hasControl(text: string, lines = false): boolean {
         }
     }
 
-    return false
+    return LONE_SURROGATE.test(text)
 }
 
-/** An https URL without spaces, quotes, angle brackets or control characters. */
-export const isHttpsUrl = (value: string) => /^https:\/\/[^\s<>"]{1,2040}$/.test(value) && !hasControl(value)
+/** An https URL without spaces, quotes, angle brackets, control characters or broken Unicode. */
+export const isHttpsUrl = (value: string) =>
+    /^https:\/\/[^\s<>"]{1,2040}$/.test(value) && !hasUnsafeChars(value)
 
 /** Where a tag came from, as far as the release type's detection sources can tell (03 §7.2). */
 export interface TagSource {
@@ -99,8 +104,12 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
         return { ok: false, reason: 'invalid_tag', message: `is longer than ${MAX_TAG_LENGTH} characters` }
     }
 
-    if (tag.trim() === '' || hasControl(tag)) {
-        return { ok: false, reason: 'invalid_tag', message: 'is empty or has control characters' }
+    if (tag.trim() === '' || hasUnsafeChars(tag)) {
+        return {
+            ok: false,
+            reason: 'invalid_tag',
+            message: 'is empty, or has control characters or broken Unicode'
+        }
     }
 
     const named = typeId === undefined ? releaseTypes : releaseTypes.filter((type) => type.id === typeId)
@@ -116,25 +125,35 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
     }
 
     const broken: Array<{ type: string; message: string }> = []
-    const matched = candidates.flatMap((type) => {
+    const matched: Array<{ type: ReleaseType; version: ReleaseVersion; branchAllowed: boolean }> = []
+
+    for (const type of candidates) {
         try {
             const version = versionOf(tag, type)
 
-            return version ? [{ type, version }] : []
+            if (version) {
+                const { branches } = type.matching
+                const branchAllowed =
+                    !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
+
+                matched.push({ type, version, branchAllowed })
+            }
         } catch (error) {
             broken.push({ type: type.id, message: error instanceof Error ? error.message : String(error) })
-            return []
         }
-    })
-    const matches = matched.filter(
-        ({ type }) =>
-            !branch ||
-            type.matching.branches.length === 0 ||
-            type.matching.branches.some((glob) => globMatches(branch, glob))
-    )
+    }
+
+    // A type that cannot be read might have been the one: refuse rather than hand the tag to another.
+    if (broken.length > 0) {
+        return { ok: false, reason: 'invalid_pattern', types: broken }
+    }
+
+    const matches = matched.filter((match) => match.branchAllowed)
 
     if (matches.length === 1) {
-        return { ok: true, ...(matches[0] as { type: ReleaseType; version: ReleaseVersion }) }
+        const { type, version } = matches[0] as (typeof matches)[number]
+
+        return { ok: true, type, version }
     }
 
     if (matches.length > 1) {
@@ -148,10 +167,6 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
             branch,
             types: matched.map(({ type }) => ({ type: type.id, branches: type.matching.branches }))
         }
-    }
-
-    if (broken.length > 0) {
-        return { ok: false, reason: 'invalid_pattern', types: broken }
     }
 
     return {
@@ -176,22 +191,24 @@ export interface ResolvedFields {
     issues: FieldIssue[]
     /** Defaults that could not render: the field is left empty, the announce goes on. */
     warnings: FieldIssue[]
+    /** Fields whose value the payload gave, rather than the stored value or a default. */
+    given: string[]
 }
 
 const MAX_TEXT = 2000
 const MAX_JSON = 16 * 1024
-/** Postgres jsonb refuses U+0000 in any string or key. */
-const hasNul = (value: unknown): boolean =>
+/** Postgres jsonb refuses U+0000 and broken Unicode in any string or key. */
+const unsafeJson = (value: unknown): boolean =>
     typeof value === 'string'
-        ? value.includes('\u0000')
+        ? value.includes('\u0000') || LONE_SURROGATE.test(value)
         : Array.isArray(value)
-          ? value.some(hasNul)
+          ? value.some(unsafeJson)
           : value !== null &&
             typeof value === 'object' &&
-            Object.entries(value).some(([key, item]) => key.includes('\u0000') || hasNul(item))
-/** `registry/name:tag` or a digest, with an optional registry port. */
+            Object.entries(value).some(([key, item]) => unsafeJson(key) || unsafeJson(item))
+/** `registry/name` with an optional registry port, then a tag, a digest, or a tag pinned by its digest. */
 const IMAGE_REF =
-    /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::\d{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$/
+    /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::\d{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?=[:@])(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/
 
 /** `fields.key` or another dot path into the announce payload (03 §7.5: a path, not CEL). */
 function pick(payload: Record<string, unknown>, path: string): unknown {
@@ -222,8 +239,8 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 return { message: `must be at most ${MAX_TEXT} characters` }
             }
 
-            return hasControl(String(value), true)
-                ? { message: 'must not contain control characters' }
+            return hasUnsafeChars(String(value), true)
+                ? { message: 'must not contain control characters or broken Unicode' }
                 : { value: String(value) }
         case 'url':
             return typeof value === 'string' && isHttpsUrl(value)
@@ -243,7 +260,7 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
         case 'image_ref':
             return typeof value === 'string' && value.length <= 512 && IMAGE_REF.test(value)
                 ? { value }
-                : { message: 'must be an image reference such as registry/name:tag or name@sha256:…' }
+                : { message: 'must be an image reference such as registry/name:tag, name@sha256:… or both' }
         case 'json': {
             const text = JSON.stringify(value)
 
@@ -253,7 +270,9 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
 
             const json = JSON.parse(text) as FieldValue
 
-            return hasNul(json) ? { message: 'must not contain the character U+0000' } : { value: json }
+            return unsafeJson(json)
+                ? { message: 'must not contain the character U+0000 or broken Unicode' }
+                : { value: json }
         }
         case 'datetime':
             return typeof value === 'string' && parseTimestamp(value)
@@ -262,21 +281,31 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
     }
 }
 
+const empty = (value: unknown) => value === undefined || value === null || value === ''
+
 /**
  * The release's custom fields from the announce payload: each from its `from` path (default
- * `fields.<key>`), else its default template rendered with the `release` namespace (before enrich).
+ * `fields.<key>`), else the value already stored for the same build (`stored`), else its default template
+ * rendered with the `release` namespace (before enrich). A field an announce leaves out keeps its value.
  */
 export function resolveFields(
     defs: readonly FieldDef[],
     payload: Record<string, unknown>,
-    release: Record<string, unknown>
+    release: Record<string, unknown>,
+    stored: Readonly<Record<string, FieldValue>> = {}
 ): ResolvedFields {
-    const out: ResolvedFields = { fields: {}, missing: [], issues: [], warnings: [] }
+    const out: ResolvedFields = { fields: {}, missing: [], issues: [], warnings: [], given: [] }
 
     for (const def of defs) {
         let value = pick(payload, def.from ?? `fields.${def.key}`)
 
-        if ((value === undefined || value === null || value === '') && def.default !== null) {
+        if (!empty(value)) {
+            out.given.push(def.key)
+        } else if (Object.hasOwn(stored, def.key)) {
+            value = stored[def.key]
+        }
+
+        if (empty(value) && def.default !== null) {
             const rendered = render(
                 def.default,
                 { release },
@@ -293,7 +322,7 @@ export function resolveFields(
             }
         }
 
-        if (value === undefined || value === null || value === '') {
+        if (empty(value)) {
             if (def.required) {
                 out.missing.push(def.key)
             }

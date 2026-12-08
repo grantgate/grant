@@ -297,6 +297,141 @@ describe('a re-announce of the same build (10 §14)', () => {
     })
 })
 
+describe('what a same-build announce leaves out', () => {
+    const two = releaseType('mobile', {
+        pattern: 'mobile-v*',
+        fields: [
+            { ...artifact, required: false },
+            { ...artifact, key: 'size', label: 'Size', type: 'number', required: false },
+            { ...artifact, key: 'sha', label: 'SHA', required: false, default: '{{ release.commit.sha }}' },
+            { ...artifact, key: 'link', label: 'Link', required: false, default: '{{ release.url }}' }
+        ]
+    })
+
+    it('keeps the stored fields, so a webhook without fields changes nothing', async () => {
+        const s = setup()
+
+        await s.announce({ releaseTypes: [two], url: 'https://ci.example.com/1' })
+        expect(
+            await s.announce({ releaseTypes: [two], payload: {}, source: { kind: 'api' }, url: null })
+        ).toMatchObject({
+            outcome: 'unchanged',
+            release: {
+                revision: 1,
+                fields: { artifact: 'app.aab', sha: '9f2c1ab4e', link: 'https://ci.example.com/1' }
+            }
+        })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('does not turn a full SHA into a new build through a default that uses it', async () => {
+        const s = setup()
+
+        await s.announce({ releaseTypes: [two], commitSha: '9f2c1ab' })
+        expect(
+            await s.announce({ releaseTypes: [two], commitSha: '9f2c1ab4e0000000000000000000000000000000' })
+        ).toMatchObject({ outcome: 'updated', release: { revision: 1, fields: { sha: '9f2c1ab' } } })
+    })
+
+    it('keeps stored fields the type no longer lists', async () => {
+        const s = setup()
+
+        await s.announce()
+        s.stored().fields = { ...s.stored().fields, legacy: 'kept' }
+        expect(await s.announce()).toMatchObject({
+            outcome: 'unchanged',
+            release: { fields: { legacy: 'kept' } }
+        })
+    })
+
+    it('fills a field added to the type since from its default, in place, with the stored link and SHA', async () => {
+        const s = setup()
+        const full = '9f2c1ab4e0000000000000000000000000000000'
+
+        await s.announce({ commitSha: full, url: 'https://ci.example.com/1' })
+        expect(await s.announce({ releaseTypes: [two], commitSha: '9f2c1ab', url: null })).toMatchObject({
+            outcome: 'updated',
+            release: {
+                revision: 1,
+                commitSha: full,
+                fields: { artifact: 'app.aab', sha: full, link: 'https://ci.example.com/1' }
+            }
+        })
+        expect(s.write(1)).toMatchObject({
+            events: [{ type: 'fields_updated', payload: { changed: ['fields'] } }],
+            supersede: false
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe(false)
+    })
+
+    it('fills a building release field by field', async () => {
+        const s = setup()
+        const both = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'size', label: 'Size', type: 'number' }],
+            lifecycle: { readyOn: 'fields_complete' }
+        })
+
+        await s.announce({ releaseTypes: [both], payload: { fields: { artifact: 'app.aab' } } })
+        expect(await s.announce({ releaseTypes: [both], payload: { fields: { size: 42 } } })).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'ready', revision: 1, fields: { artifact: 'app.aab', size: 42 } }
+        })
+    })
+
+    it('does not take a new build’s fields from the old one', async () => {
+        const s = setup()
+
+        await s.announce({ releaseTypes: [two] })
+        expect(await s.announce({ releaseTypes: [two], commitSha: 'abcdef1234', payload: {} })).toMatchObject(
+            { outcome: 'reannounced', release: { fields: { sha: 'abcdef1234' } } }
+        )
+        expect((s.stored().fields as Record<string, unknown>).artifact).toBeUndefined()
+    })
+})
+
+describe('status an announce asks for', () => {
+    it('records a building release before its required fields exist, then needs them to be ready', async () => {
+        const s = setup()
+
+        expect(await s.announce({ status: 'building', payload: {} })).toMatchObject({
+            outcome: 'created',
+            release: { status: 'building' }
+        })
+        expect(await s.announce({ payload: {} })).toMatchObject({
+            ok: false,
+            error: { code: 'release.missing_fields' }
+        })
+        expect(await s.announce()).toMatchObject({ outcome: 'status_changed', release: { status: 'ready' } })
+    })
+
+    it('ignores a late building for a build that is already ready', async () => {
+        const s = setup()
+
+        await s.announce()
+        expect(await s.announce({ status: 'building' })).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'ready' }
+        })
+        // A new commit that is building is another build: the release goes back to building.
+        expect(await s.announce({ status: 'building', commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { status: 'building', revision: 2 }
+        })
+        expect(s.write(1)).toMatchObject({ restore: true, supersede: false })
+    })
+
+    it('supersedes when the release becomes ready or is rebuilt, not when a link is added', async () => {
+        const s = setup()
+
+        await s.announce()
+        await s.announce({ url: 'https://ci.example.com/7' })
+        expect(s.write(1)).toMatchObject({ supersede: false, events: [{ type: 'fields_updated' }] })
+        await s.announce({ commitSha: 'abcdef1234' })
+        expect(s.write(2)).toMatchObject({ supersede: true })
+    })
+})
+
 describe('a superseded release announced again', () => {
     async function superseded() {
         const s = setup()
@@ -322,6 +457,23 @@ describe('a superseded release announced again', () => {
         })
         expect(s.write(1)).toMatchObject({ supersede: false, restore: false })
         expect(s.jobs(1)).toEqual(['release.enrich'])
+    })
+
+    it('stays superseded through a rebuild or retry that starts as building', async () => {
+        const s = await superseded()
+
+        expect(await s.announce({ status: 'building' })).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'superseded' }
+        })
+        expect(await s.announce({ status: 'building', commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { status: 'superseded', supersededBy: 'newer' }
+        })
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'superseded' }
+        })
     })
 
     it('is no longer superseded by anything once it fails', async () => {

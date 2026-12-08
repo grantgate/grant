@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3d736b66-dd9f-468a-a987-729e89fef67f",
+  "id": "48678f66-f8ed-499f-bea4-b3438af133e6",
   "prevIds": [
     "e233c2fe-7e16-4dff-bd4b-02cb9748902a"
   ],
@@ -2654,6 +2654,20 @@
     },
     {
       "table": "release",
+      "name": "release_superseded_by",
+      "columns": [
+        {
+          "value": "superseded_by",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "release",
       "name": "release_org_recent",
       "columns": [
         {
@@ -2749,6 +2763,24 @@
       ],
       "isUnique": false,
       "where": "env_key IS NOT NULL AND status IN ('created', 'awaiting_approval', 'blocked', 'queued', 'running')",
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "run",
+      "name": "run_release",
+      "columns": [
+        {
+          "value": "release_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
       "origin": "manual",
       "entityType": "indexes"
     },

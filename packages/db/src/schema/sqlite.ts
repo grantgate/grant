@@ -78,6 +78,7 @@ export const run = sqliteTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
+        index('run_release').on(t.releaseId, t.createdAt),
         index('run_project_recent').on(t.projectId, t.createdAt),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
     ]
@@ -315,6 +316,7 @@ export const release = sqliteTable(
         uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
         index('release_recent').on(t.projectId, t.createdAt),
         index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort),
+        index('release_superseded_by').on(t.supersededBy),
         index('release_org_recent').on(t.orgId, t.createdAt)
     ]
 )

@@ -246,15 +246,17 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         })
     })
 
-    scenario('hands an undeployed release to the newer ready one instead of restoring it', async () => {
+    scenario('hands an undeployed release to a newer one that became ready after it', async () => {
         const old = release('web-v1.0.0')
         const deployed = release('web-v1.1.0')
         const current = release('web-v2.0.0')
-        const newest = release('web-v3.0.0')
 
         await create(old)
         await create(deployed)
         await create(current, true)
+        clock.advance(1000)
+        const newest = release('web-v3.0.0')
+
         await create(newest)
         await runOf(deployed.id, 'succeeded')
         await fail(current.id)
@@ -270,6 +272,53 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         // Deployed since it was superseded: never superseded again (03 §7.7), so it comes back.
         expect(await store.getRelease(deployed.id)).toMatchObject({ status: 'ready', supersededBy: null })
         expect(await statusOf(newest.id)).toBe('ready')
+    })
+
+    scenario('restores a late hotfix whose newer line was ready before it', async () => {
+        const newer = release('web-v2.0.0')
+
+        await create(newer)
+        clock.advance(1000)
+        const hotfix = release('web-v1.0.0')
+
+        await create(hotfix, true)
+        clock.advance(1000)
+        const next = release('web-v1.0.1')
+
+        await create(next, true)
+        expect(await statusOf(hotfix.id)).toBe('superseded')
+
+        await fail(next.id)
+        expect(await store.getRelease(hotfix.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect(await statusOf(newer.id)).toBe('ready')
+    })
+
+    scenario('supersedes an equal version announced earlier, such as another build of 1.4.2', async () => {
+        const first = release('web-v1.4.2+100')
+
+        await create(first)
+        clock.advance(1000)
+        const second = release('web-v1.4.2+101')
+
+        expect(second.versionSort).toBe(first.versionSort)
+        await create(second, true)
+        expect(await store.getRelease(first.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: second.id
+        })
+
+        // The earlier build announced again does not take the place of the later one.
+        clock.advance(1000)
+        await store.updateRelease(
+            {
+                id: first.id,
+                expected: { revision: 1, status: 'superseded' },
+                set: { status: 'ready', supersededBy: null },
+                now: clock.now()
+            },
+            { events: [], jobs: [], supersede: true }
+        )
+        expect(await statusOf(second.id)).toBe('ready')
     })
 
     scenario('a losing update, or one that stays ready, restores nothing', async () => {

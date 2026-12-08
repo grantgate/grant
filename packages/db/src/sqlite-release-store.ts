@@ -83,13 +83,15 @@ function eventsIf(releaseId: string, events: readonly NewReleaseEvent[], now: Da
 
 /**
  * Older ready releases of the same project and type that no run deployed (03 §7.7): older by version, so
- * a late hotfix on an older line leaves the newer releases alone. Only when the written release is ready.
+ * a late hotfix on an older line leaves the newer releases alone, and on an equal version (build metadata,
+ * a calver day without MICRO) by when they were announced. Only when the written release is ready.
  */
 const supersededBy = (releaseId: string, token: string) => sql`
     SELECT prev.id FROM release AS prev, release AS cur
     WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status = 'ready'
       AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
-      AND prev.status = 'ready' AND prev.id <> cur.id AND prev.version_sort < cur.version_sort
+      AND prev.status = 'ready' AND prev.id <> cur.id
+      AND (prev.version_sort, prev.created_at, prev.id) < (cur.version_sort, cur.created_at, cur.id)
       AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')`
 
 function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
@@ -133,13 +135,17 @@ function expireRunsIf(
     ]
 }
 
-/** The lowest ready release of `prev`'s type above it: what supersedes it now, if anything. */
+/**
+ * The lowest ready release of `prev`'s type above it that became ready after `prev` did, so it would have
+ * superseded `prev` on its own: what supersedes `prev` now, if anything.
+ */
 const newerReady = (prev: string) =>
     sql.raw(`(
     SELECT n.id FROM release AS n
     WHERE n.project_id = ${prev}.project_id AND n.release_type_id = ${prev}.release_type_id
-      AND n.status = 'ready' AND n.version_sort > ${prev}.version_sort
-    ORDER BY n.version_sort LIMIT 1)`)
+      AND n.status = 'ready' AND n.ready_at > ${prev}.ready_at
+      AND (n.version_sort, n.created_at, n.id) > (${prev}.version_sort, ${prev}.created_at, ${prev}.id)
+    ORDER BY n.version_sort, n.created_at, n.id LIMIT 1)`)
 
 const undeployed = (prev: string) =>
     sql.raw(`NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${prev}.id AND run.status = 'succeeded')`)

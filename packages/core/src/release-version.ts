@@ -102,6 +102,17 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
         values.set(token.role, token.name === 'YY' ? 2000 + value : value)
     }
 
+    const [year, month, day] = [values.get('year'), values.get('month'), values.get('day')]
+
+    // The day must exist in its month: 2026.02.31 is no date. Without a year, February may have 29.
+    if (
+        day !== undefined &&
+        month !== undefined &&
+        day > new Date(Date.UTC(year ?? 2000, month, 0)).getUTCDate()
+    ) {
+        return undefined
+    }
+
     return {
         scheme: 'calver',
         raw: match[0] as string,

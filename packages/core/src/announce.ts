@@ -17,7 +17,8 @@ import type {
 } from './ports.ts'
 import {
     type FieldIssue,
-    hasControl,
+    type FieldValue,
+    hasUnsafeChars,
     isHttpsUrl,
     matchReleaseType,
     resolveFields,
@@ -90,6 +91,7 @@ const COMMIT = /^[0-9a-f]{7,64}$/
 const MAX_REF = 255
 
 const fail = (error: AnnounceError): AnnounceResult => ({ ok: false, error })
+const refuse = (error: AnnounceError) => ({ ok: false as const, error })
 
 /** The card for a status, if the status has one (`building` and `superseded`: none, 10 §13). */
 const cardEvent = (status: ReleaseStatus) =>
@@ -238,11 +240,11 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         })
     }
 
-    if (ref && (ref.length > MAX_REF || hasControl(ref))) {
+    if (ref && (ref.length > MAX_REF || hasUnsafeChars(ref))) {
         return fail({
             code: 'release.invalid_ref',
             status: 422,
-            message: `The ref must be at most ${MAX_REF} characters, without control characters.`,
+            message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`,
             hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
         })
     }
@@ -259,49 +261,94 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     }
 
     const { type, version } = match
-    const resolved = resolveFields(type.fields, input.payload, {
-        tag: input.tag,
-        type: type.id,
-        version,
-        ...(commitSha && { commit: { sha: commitSha } }),
-        ...(ref && { ref }),
-        ...(url && { url })
-    })
+    const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
-    if (resolved.issues.length > 0) {
-        return fail({
-            code: 'release.invalid_fields',
-            status: 422,
-            message: resolved.issues.map((issue) => issue.message).join('; '),
-            hint: 'Fix the field values and announce again.',
-            details: { issues: resolved.issues }
-        })
-    }
+    /**
+     * The fields and status this announce gives the release. For the same build, a field, link or ref the
+     * announce leaves out keeps what is stored, and defaults render from the stored values merged with
+     * the new ones, so an announce that adds nothing changes nothing.
+     */
+    function resolve(existing: ReleaseRecord | undefined):
+        | { ok: false; error: AnnounceError }
+        | {
+              ok: true
+              fields: Record<string, FieldValue>
+              given: string[]
+              status: ReleaseStatus
+              warnings: FieldIssue[]
+          } {
+        const same = existing && sameCommit(existing.commitSha, commitSha) ? existing : undefined
+        const commit = same ? mergedCommit(same.commitSha, commitSha) : commitSha
+        const storedRef = ref ?? same?.ref ?? null
+        const storedUrl = url ?? same?.url ?? null
+        const resolved = resolveFields(
+            type.fields,
+            input.payload,
+            {
+                tag: input.tag,
+                type: type.id,
+                version,
+                ...(commit && { commit: { sha: commit } }),
+                ...(storedRef && { ref: storedRef }),
+                ...(storedUrl && { url: storedUrl })
+            },
+            same?.fields
+        )
 
-    let status: ReleaseStatus = input.status ?? 'ready'
-
-    // A failed build is failed whatever its fields. Otherwise a missing required field either waits
-    // (`readyOn: fields_complete`, building until a re-announce fills it) or refuses the announce.
-    if (status !== 'failed' && resolved.missing.length > 0) {
-        if (type.lifecycle.readyOn !== 'fields_complete') {
-            return fail({
-                code: 'release.missing_fields',
+        if (resolved.issues.length > 0) {
+            return refuse({
+                code: 'release.invalid_fields',
                 status: 422,
-                message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
-                hint: `Send them, for example --field ${resolved.missing[0]}=…, or set the release type to become ready when its fields are complete.`,
-                details: { missing: resolved.missing }
+                message: resolved.issues.map((issue) => issue.message).join('; '),
+                hint: 'Fix the field values and announce again.',
+                details: { issues: resolved.issues }
             })
         }
 
-        status = 'building'
-    }
+        let status: ReleaseStatus = input.status ?? 'ready'
 
-    const { fields, warnings } = resolved
-    const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
+        // Only a ready release needs its required fields: one that is not ready yet either waits as
+        // building (`readyOn: fields_complete`, until a re-announce fills them) or is refused.
+        if (status === 'ready' && resolved.missing.length > 0) {
+            if (type.lifecycle.readyOn !== 'fields_complete') {
+                return refuse({
+                    code: 'release.missing_fields',
+                    status: 422,
+                    message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
+                    hint: `Send them, for example --field ${resolved.missing[0]}=…, announce it as building first, or set the release type to become ready when its fields are complete.`,
+                    details: { missing: resolved.missing }
+                })
+            }
+
+            status = 'building'
+        }
+
+        // Stored fields the type no longer lists stay with the build they came with.
+        const fields = same ? { ...same.fields, ...resolved.fields } : resolved.fields
+
+        return { ok: true, fields, given: resolved.given, status, warnings: resolved.warnings }
+    }
 
     for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
         const now = ports.clock.now()
         const existing = await ports.releases.findRelease(input.projectId, type.id, input.tag)
+
+        if (existing?.status === 'withdrawn') {
+            return fail({
+                code: 'release.withdrawn',
+                status: 409,
+                message: `${input.tag} was withdrawn and cannot be announced again.`,
+                hint: 'Tag a new version instead.'
+            })
+        }
+
+        const resolved = resolve(existing)
+
+        if (!resolved.ok) {
+            return fail(resolved.error)
+        }
+
+        const { fields, given, status, warnings } = resolved
 
         if (!existing) {
             const id = ports.ids.next()
@@ -350,23 +397,24 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             continue
         }
 
-        if (existing.status === 'withdrawn') {
-            return fail({
-                code: 'release.withdrawn',
-                status: 409,
-                message: `${input.tag} was withdrawn and cannot be announced again.`,
-                hint: 'Tag a new version instead.'
-            })
-        }
-
         const sameFields = canonicalJson(existing.fields) === canonicalJson(fields)
-        // Another commit is another build; other fields are one too, unless the release is still building
-        // and the announce is filling them in.
+        // Another commit is another build; a value the payload changes is one too, unless the release is
+        // still building and the announce is filling it in. A default filled in for the first time (a field
+        // added to the type since) is not: it updates the release in place.
+        const changedByPayload = given.some(
+            (key) => canonicalJson(existing.fields[key] ?? null) !== canonicalJson(fields[key] ?? null)
+        )
         const rebuilt =
-            !sameCommit(existing.commitSha, commitSha) || (!sameFields && existing.status !== 'building')
-        // Announced ready again, a superseded release stays superseded: a newer release took its place.
+            !sameCommit(existing.commitSha, commitSha) || (changedByPayload && existing.status !== 'building')
+        // A superseded release stays superseded unless its build fails: a newer release took its place,
+        // and rebuilding or re-announcing the old one does not give it back. A late `building` for a build
+        // that is already ready is a delivery out of order, not a step back.
         const next: ReleaseStatus =
-            existing.status === 'superseded' && status === 'ready' ? 'superseded' : status
+            existing.status === 'superseded' && status !== 'failed'
+                ? 'superseded'
+                : !rebuilt && existing.status === 'ready' && status === 'building'
+                  ? 'ready'
+                  : status
         const commit = mergedCommit(existing.commitSha, commitSha)
 
         if (rebuilt && type.lifecycle.reannounce === 'reject') {
@@ -456,7 +504,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     ? [enrichJob(ports, existing, revision, now)]
                     : [])
             ],
-            supersede: supersedes(next),
+            // Supersede when the release becomes ready or is rebuilt, not when a link or SHA is added to it:
+            // a late hotfix on an older line stays ready as it did when it was announced.
+            supersede: supersedes(next) && (statusChanged || rebuilt),
             restore: leftReady
         }
         const result = await ports.releases.updateRelease(

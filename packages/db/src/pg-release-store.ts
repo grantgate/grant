@@ -54,7 +54,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
     }
 
     if (write.supersede) {
-        // Older ready releases of the same project and type that no run deployed (03 §7.7).
+        // Older ready releases of the same project and type that no run deployed (03 §7.7), by version and
+        // then by when they were announced.
         await tx.execute(sql`
             WITH superseded AS (
                 UPDATE release AS prev
@@ -62,7 +63,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                 FROM release AS cur
                 WHERE cur.id = ${releaseId}::uuid AND cur.status = 'ready'
                   AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
-                  AND prev.status = 'ready' AND prev.id <> cur.id AND prev.version_sort < cur.version_sort
+                  AND prev.status = 'ready' AND prev.id <> cur.id
+                  AND (prev.version_sort, prev.created_at, prev.id) < (cur.version_sort, cur.created_at, cur.id)
                   AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')
                 RETURNING prev.id, prev.org_id
             )
@@ -74,14 +76,15 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
 
     if (write.restore) {
         // What it superseded is ready again, unless it was never deployed and a newer ready release of its
-        // type is there, which supersedes it instead (03 §7.7).
+        // type became ready after it did, which would have superseded it on its own (03 §7.7).
         await tx.execute(sql`
             WITH prev AS (
                 SELECT p.id,
                        (SELECT n.id FROM release AS n
                         WHERE n.project_id = p.project_id AND n.release_type_id = p.release_type_id
-                          AND n.status = 'ready' AND n.version_sort > p.version_sort
-                        ORDER BY n.version_sort LIMIT 1) AS newer,
+                          AND n.status = 'ready' AND n.ready_at > p.ready_at
+                          AND (n.version_sort, n.created_at, n.id) > (p.version_sort, p.created_at, p.id)
+                        ORDER BY n.version_sort, n.created_at, n.id LIMIT 1) AS newer,
                        NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = p.id AND run.status = 'succeeded')
                            AS undeployed
                 FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id

@@ -47,5 +47,7 @@ CREATE TABLE `release_event` (
 CREATE UNIQUE INDEX `release_project_type_tag` ON `release` (`project_id`,`release_type_id`,`tag`);--> statement-breakpoint
 CREATE INDEX `release_recent` ON `release` (`project_id`,`created_at`);--> statement-breakpoint
 CREATE INDEX `release_by_version` ON `release` (`project_id`,`release_type_id`,`status`,`version_sort`);--> statement-breakpoint
+CREATE INDEX `release_superseded_by` ON `release` (`superseded_by`);--> statement-breakpoint
 CREATE INDEX `release_org_recent` ON `release` (`org_id`,`created_at`);--> statement-breakpoint
-CREATE INDEX `release_event_release` ON `release_event` (`release_id`,`id`);
+CREATE INDEX `release_event_release` ON `release_event` (`release_id`,`id`);--> statement-breakpoint
+CREATE INDEX `run_release` ON `run` (`release_id`,`created_at`);

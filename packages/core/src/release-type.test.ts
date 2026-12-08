@@ -149,6 +149,7 @@ describe('matchReleaseType', () => {
         ['longer than 255 characters', `v1.0.0${'x'.repeat(250)}`, /longer than 255/],
         ['with NUL', 'v1.0.0\u0000', /control/],
         ['with a newline', 'v1.0.0\nx', /control/],
+        ['with a lone surrogate', 'v1.0.0\ud800', /broken Unicode/],
         ['blank', ' ', /empty/]
     ])('refuses a tag %s before any pattern runs', (_, tag, message) => {
         expect(match([releaseType('any', { pattern: '*' })], tag)).toEqual({
@@ -181,8 +182,18 @@ describe('matchReleaseType', () => {
             reason: 'invalid_pattern',
             types: [{ type: 'calver', message: expect.stringMatching(/calverFormat/) }]
         })
-        // A working type still takes its tags.
-        expect(match([brokenTag, web], 'web-v1.0.0')).toMatchObject({ ok: true, type: { id: 'web' } })
+        // The broken type might have been the one: the tag is not handed to another type that matches.
+        expect(match([brokenTag, web], 'web-v1.0.0')).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'tags' }]
+        })
+        // A branch glob that cannot be read is reported the same way, not thrown.
+        expect(
+            match([releaseType('web', { branches: ['release/['] })], 'web-v1.0.0', { branch: 'main' })
+        ).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'web' }]
+        })
     })
 })
 
@@ -241,12 +252,26 @@ describe('resolveFields', () => {
         ['number', { type: 'number' }, '42', 'many'],
         ['enum', { type: 'enum', options: ['internal', 'public'] }, 'public', 'secret'],
         ['image_ref', { type: 'image_ref' }, 'ghcr.io/acme/web:1.4.2', 'not an image'],
+        [
+            'image_ref pinned',
+            { type: 'image_ref' },
+            `ghcr.io/acme/web:1.4.2@sha256:${'a'.repeat(64)}`,
+            'ghcr.io/acme/web'
+        ],
+        [
+            'image_ref by digest',
+            { type: 'image_ref' },
+            `localhost:5000/web@sha256:${'b'.repeat(64)}`,
+            'web:1.0@sha256:short'
+        ],
         ['datetime', { type: 'datetime' }, '2026-12-08T10:00:00Z', '2026-12-08 10:00'],
         ['json', { type: 'json' }, { a: [1, 2] }, { big: 'x'.repeat(17 * 1024) }],
         ['text', { type: 'text' }, 'ok', { not: 'text' }],
         ['text without NUL', { type: 'text' }, 'two\nlines', 'a\u0000b'],
         ['json without NUL', { type: 'json' }, { a: 'x\\u0000' }, { a: ['x\u0000'] }],
         ['json keys without NUL', { type: 'json' }, { a: 1 }, { 'a\u0000': 1 }],
+        ['text without broken Unicode', { type: 'text' }, 'ok \ud83d\ude80', 'app\ud800'],
+        ['json without broken Unicode', { type: 'json' }, { a: '\ud83d\ude80' }, { a: ['\udc00x'] }],
         [
             'url without control characters',
             { type: 'url' },
@@ -262,6 +287,26 @@ describe('resolveFields', () => {
         expect(wrong.issues).toEqual([
             expect.objectContaining({ field: 'artifact', message: expect.stringMatching(/^Artifact /) })
         ])
+    })
+
+    it('keeps a stored value the payload leaves out, before rendering a default', () => {
+        const defs = [
+            field({ default: '{{ release.tag }}' }),
+            field({ key: 'size', label: 'Size', type: 'number' })
+        ]
+
+        expect(
+            resolveFields(defs, { fields: { size: 2 } }, { tag: 'v2' }, { artifact: 'app.aab', size: 1 })
+                .fields
+        ).toEqual({
+            artifact: 'app.aab',
+            size: 2
+        })
+        expect(resolveFields(defs, {}, { tag: 'v2' }, {})).toMatchObject({
+            fields: { artifact: 'v2' },
+            given: []
+        })
+        expect(resolveFields(defs, { fields: { size: 2 } }, {}, { artifact: 'a' }).given).toEqual(['size'])
     })
 
     it('stores numbers as numbers', () => {
