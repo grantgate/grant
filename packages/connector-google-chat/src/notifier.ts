@@ -17,7 +17,7 @@ import {
     type RenderedMessage
 } from '@grantgate/connector-sdk'
 import { CHAT_API, ChatClient, MESSAGE, SPACE } from './client.ts'
-import { detectRegistration, type GoogleChatConfig } from './config.ts'
+import type { GoogleChatConfig } from './config.ts'
 
 const invalid = (message: string, hint: string) =>
     new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
@@ -55,9 +55,14 @@ export function googleChatNotifier(
         const { message, warnings } = renderGoogleChat(card, {
             mode: options.mode,
             // Add-ons send a press to the URL in `function`; a plain Chat app has one endpoint (20.5).
-            // Webhook mode has no presses: its buttons are links.
+            // Webhook mode has no presses (its buttons are links), and a card without buttons needs no
+            // inbound settings, so a connection that only posts works without them.
             buttonFunction:
-                options.mode === 'webhook' ? '' : config().registration === 'addon' ? ctx.hookUrl : 'grant',
+                options.mode === 'webhook' || buttonsOf(card).length === 0
+                    ? ''
+                    : config().registration === 'addon'
+                      ? ctx.hookUrl
+                      : 'grant',
             ...(options.signedLink && { signedLink: options.signedLink })
         })
 
@@ -215,7 +220,11 @@ export function googleChatNotifier(
                                   privateMessageViewer: { name: context.actor.externalId }
                               })
                           )
-                        : respond({})
+                        : (ctx.log.warn(
+                              'Dropped a private reply: the Chat event had no user id to show it to',
+                              { channel: context.channel, op: 'ephemeral' }
+                          ),
+                          respond({}))
                 case 'message':
                     return respond(message({ text: chatPlainText(reply.text) }))
                 case 'ack':
@@ -236,17 +245,9 @@ export function googleChatNotifier(
             // The inbound settings matter for presses and replies, which only app mode has.
             if (app) {
                 try {
-                    const { registration, signer } = config()
-                    const detected = detectRegistration(signer)
-
-                    if (detected && detected !== registration) {
-                        checks.push({
-                            id: 'registration',
-                            status: 'warn',
-                            message: `The signer belongs to a ${detected === 'addon' ? 'Workspace add-on' : 'plain Chat app'}, but the connection says ${registration}; buttons will not reach Grant. Clear the registration setting to detect it.`
-                        })
-                    }
+                    config()
                 } catch (error) {
+                    // A missing or contradicting signer: presses and mentions cannot be checked.
                     checks.push(fail('registration', error))
                 }
             }

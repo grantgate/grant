@@ -152,6 +152,28 @@ describe('verify', () => {
     })
 })
 
+describe('verify on a connection that is not set up', () => {
+    it('answers missing_secret, as a promise, and logs the fix', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const ctx = createTestContext({
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: {} }
+        })
+        const inbound = googleChat.create(ctx).inbound as NonNullable<
+            ReturnType<typeof googleChat.create>['inbound']
+        >
+        const pending = inbound.verify(chat.request({}, 'token'))
+
+        expect(pending).toBeInstanceOf(Promise)
+        expect(await pending).toEqual({ ok: false, reason: 'missing_secret' })
+        expect(ctx.logs).toEqual([
+            expect.objectContaining({
+                fields: expect.objectContaining({ hint: expect.stringContaining('Service Account Email') })
+            })
+        ])
+    })
+})
+
 describe('verify when Google’s keys cannot be loaded', () => {
     it('answers unavailable, not a bad signature, so Chat may retry', async () => {
         const s = await setup()
@@ -336,15 +358,16 @@ describe('parse', () => {
         ).rejects.toMatchObject({ code: 'invalid_request' })
     })
 
-    it('reads a plain Chat app press from its parameter list, with the email Chat sent', async () => {
+    it('reads a plain Chat app press from its parameter list, never trusting the body’s email', async () => {
         const s = await plainApp()
         const [event] = await parse(s, s.chat.chatAppEvent('CARD_CLICKED', { parameters: BUTTON }))
 
         expect(event).toMatchObject({
             type: 'interaction.button',
             button: { op: 'run', rev: 7 },
-            context: { actor: { email: 'alice@example.com', emailVerified: true } }
+            context: { actor: { externalId: 'users/1001', emailVerified: false } }
         })
+        expect(JSON.stringify(event)).not.toContain('alice@example.com')
         expect(
             actorOf(
                 await parse(

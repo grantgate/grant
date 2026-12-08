@@ -208,7 +208,12 @@ function explain(
 ): { message?: string; hint?: string } {
     const { what, operation } = options
 
-    if (operation === 'google_chat.webhook' && status >= 400 && status < 500 && status !== 429) {
+    // A webhook whose URL no longer works; a card Chat finds invalid (400) or a quota is not that.
+    if (
+        operation === 'google_chat.webhook' &&
+        [401, 403, 404].includes(status) &&
+        google.status !== 'RESOURCE_EXHAUSTED'
+    ) {
         // A webhook needs no app membership: its URL is its credential.
         return {
             message: `Google Chat refused the incoming webhook for ${what}: it may have been deleted or its token revoked.`,

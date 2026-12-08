@@ -45,7 +45,17 @@ describe('parseConfig', () => {
             { signer: ADDON, userTokenAudiences: 'client-id' },
             'on its own'
         ],
-        ['an empty audience', { signer: ADDON, audiences: [''] }, 'on its own']
+        ['an empty audience', { signer: ADDON, audiences: [''] }, 'on its own'],
+        [
+            'an add-on registration with the Chat system account as signer',
+            { registration: 'addon', signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] },
+            'Clear the registration'
+        ],
+        [
+            'a Chat app registration with another signer',
+            { registration: 'chat_app', signer: 'someone@example.com', audiences: ['1'] },
+            'Chat API configuration'
+        ]
     ])('refuses %s with the fix', (_, config, hint) => {
         expect(() => parseConfig(config, HOOK)).toThrow(
             expect.objectContaining({

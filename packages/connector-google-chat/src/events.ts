@@ -141,17 +141,15 @@ async function addonActor(
 }
 
 /**
- * A plain Chat app has no user token: the email is the one Chat puts in the event, trusted because Chat
- * signed the request (D-11.23).
+ * A plain Chat app has no user token, and Chat signs the request, not the body: a captured token could
+ * carry any `user.email`, so the body's email is never treated as verified. People link their account
+ * instead (20.7, D-11.23).
  */
 function chatAppActor(user: Json): ChatActor {
-    const email = text(user.email) || undefined
-
     return {
         provider: 'google_chat',
         externalId: text(user.name) ?? '',
-        emailVerified: email !== undefined,
-        ...(email && { email: email.toLowerCase() }),
+        emailVerified: false,
         ...(text(user.displayName) && { displayName: text(user.displayName) })
     }
 }

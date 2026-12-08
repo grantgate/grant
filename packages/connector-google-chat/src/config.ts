@@ -59,7 +59,19 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
         )
     }
 
-    const registration = (given as Registration | undefined) ?? detectRegistration(signer)
+    const detected = detectRegistration(signer)
+
+    // A registration that contradicts its signer would check one kind of token against the other's
+    // rules (an add-on accepting chat@system's tokens, which any project's app can get), so the signer
+    // always decides, and a setting that says otherwise is refused (D-11.26).
+    if (given !== undefined && detected !== undefined && given !== detected) {
+        throw invalid(
+            `${signer} signs ${detected === 'addon' ? 'Workspace add-on' : 'Chat app'} requests, but the registration says ${given}.`,
+            'Clear the registration to detect it from the signer, or use the signer from the Chat API configuration page.'
+        )
+    }
+
+    const registration = detected
 
     if (!registration) {
         throw invalid(

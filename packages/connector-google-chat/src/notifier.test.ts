@@ -377,6 +377,27 @@ describe('webhook mode', () => {
         await expect(notifier.update(ref, message)).rejects.toMatchObject({ code: 'invalid_request' })
     })
 
+    it('explains a card a webhook refuses as the card, not as the webhook', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const ctx = createTestContext({
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: {} },
+            secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
+        })
+        const notifier = googleChat.create(ctx).notifier as Required<Notifier>
+
+        chat.failNext('create', {
+            status: 400,
+            body: { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Invalid JSON payload' } }
+        })
+        await expect(
+            notifier.post(
+                { mode: 'webhook', address: 'WEBHOOK_RELEASES' },
+                notifier.render(readyCard(), { mode: 'webhook' })
+            )
+        ).rejects.toMatchObject({ message: expect.stringContaining('as invalid') })
+    })
+
     it('explains a refused webhook as the webhook, not as the app', async () => {
         const chat = await fakeGoogleChat({ hookUrl: HOOK })
         const ctx = createTestContext({
@@ -418,6 +439,22 @@ describe('webhook mode', () => {
         })
         expect(error.message).not.toContain('evil.example')
         expect(ctx.http.recorder.requests).toEqual([])
+    })
+})
+
+describe('a connection that only posts', () => {
+    it('renders and posts cards without buttons in app mode with no inbound settings', async () => {
+        const { chat, notifier } = await setup({ config: { signer: undefined } })
+        const noButtons = readyCard({ buttons: {} })
+
+        await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(noButtons, { mode: 'app' })
+        )
+
+        expect(chat.messages).toHaveLength(1)
+        // A card with buttons needs to know where presses go, and says what is missing.
+        expect(() => notifier.render(readyCard(), { mode: 'app' })).toThrow(/no signer/)
     })
 })
 
@@ -516,13 +553,18 @@ describe('reply', () => {
     })
 
     it('only acknowledges when the event had no user id: text for one person never goes to the space', async () => {
-        const { notifier } = await setup()
+        const { ctx, notifier } = await setup()
         const body = notifier.reply(
             { kind: 'ephemeral', text: 'You cannot deploy.' },
             { ...context, actor: { ...actor, externalId: '' } }
         ).body
 
         expect(body).toEqual({})
+        // Not silently: the log says why the person saw nothing.
+        expect(ctx.logs).toEqual([
+            expect.objectContaining({ level: 'warn', message: expect.stringContaining('no user id') })
+        ])
+        expect(JSON.stringify(ctx.logs)).not.toContain('You cannot deploy.')
     })
 
     it('answers a plain Chat app without the envelope', async () => {
@@ -584,13 +626,16 @@ describe('health', () => {
         })
     })
 
-    it('warns when the registration setting does not match the signer', async () => {
+    it('fails when the registration setting contradicts the signer', async () => {
         const { notifier } = await setup({
             config: { registration: 'chat_app', audiences: ['123456789012'] }
         })
         const checks = await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }])
 
-        expect(checks.find((check) => check.id === 'registration')).toMatchObject({ status: 'warn' })
+        expect(checks.find((check) => check.id === 'registration')).toMatchObject({
+            status: 'fail',
+            message: expect.stringContaining('the registration says chat_app')
+        })
     })
 
     it('fails with the fix when the key is missing its email', async () => {
