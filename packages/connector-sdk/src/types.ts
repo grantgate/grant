@@ -51,12 +51,16 @@ export interface ConnectionInfo {
 }
 
 export interface SafeRequestInit extends RequestInit {
-    /** Default 10 000, at most 30 000. */
+    /** The whole request, redirects and body included. Default 15 000, at most 30 000 (13 §7.1). */
     timeoutMs?: number
     /** Default 1 MiB. */
     maxResponseBytes?: number
     /** Label for metrics and logs, such as `dispatch`. */
     operation?: string
+    /** At most 3 (the default); each hop is checked again. */
+    followRedirects?: number
+    /** Headers that carry credentials besides Authorization and Cookie, dropped when a redirect leaves the origin. */
+    credentialHeaders?: readonly string[]
 }
 
 /**

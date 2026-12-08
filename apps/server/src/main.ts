@@ -2,6 +2,7 @@
 // Node composition root (09 §3). Serves the API and the built dashboard from one process.
 
 import { existsSync, readFileSync } from 'node:fs'
+import { describeAllowlist } from '@grantgate/connector-sdk'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
@@ -21,6 +22,13 @@ try {
 const log = pino({ level: config.GRANT_LOG_LEVEL })
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     version: string
+}
+
+const privateAccess = describeAllowlist(config.GRANT_EGRESS_ALLOW_PRIVATE)
+
+if (privateAccess.length > 0) {
+    // Operators should see what Grant may reach inside their network (13 §7.3).
+    log.warn({ allowPrivate: privateAccess }, 'egress to these private destinations is allowed')
 }
 
 const app = createApp({ version, baseUrl: config.GRANT_BASE_URL })

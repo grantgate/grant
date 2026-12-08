@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Environment configuration. The full GRANT_* reference lives in the docs (09 §16).
 
+import { parseEgressAllowPrivate } from '@grantgate/connector-sdk'
 import { z } from 'zod'
 
 const base64Key = z
@@ -18,7 +19,22 @@ const schema = z.object({
         .transform((value) => value.split(',').map((key) => key.trim()))
         .pipe(z.array(base64Key).min(1)),
     GRANT_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
-    GRANT_UPDATE_CHECK: z.stringbool().default(true)
+    GRANT_UPDATE_CHECK: z.stringbool().default(true),
+    // Private destinations Grant may call, as exact CIDRs and hostnames; wildcards stop the start (D-13.3).
+    GRANT_EGRESS_ALLOW_PRIVATE: z
+        .string()
+        .optional()
+        .transform((value, context) => {
+            try {
+                return parseEgressAllowPrivate(value)
+            } catch (error) {
+                context.addIssue({
+                    code: 'custom',
+                    message: (error as Error).message.replace(/^GRANT_EGRESS_ALLOW_PRIVATE: /, '')
+                })
+                return z.NEVER
+            }
+        })
 })
 
 export type Config = z.infer<typeof schema>

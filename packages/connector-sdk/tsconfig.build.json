@@ -3,7 +3,9 @@
     "compilerOptions": {
         "noEmit": false,
         "outDir": "dist",
-        "rootDir": "src"
+        "rootDir": "src",
+        "types": ["node"]
     },
-    "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
+    "include": ["src"],
+    "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/*.fixtures.ts"]
 }
