@@ -23,13 +23,15 @@ export const MAX_LINK_URL = 2000
 
 /**
  * Notes and links only, so the limit is derived from the schema: every character of the largest valid
- * body at its longest JSON form (6 bytes, a \uXXXX escape), plus room for keys and punctuation. A body
- * the schema accepts is never refused for its size.
+ * body at its longest JSON form (6 bytes, a \uXXXX escape), plus room for keys and punctuation. Lengths
+ * are checked before trimming, so a body the schema accepts, sent as compact JSON (as the SDK and CLI
+ * do), is never refused for its size; padding between JSON tokens is the only thing that can push it over.
  */
 export const CALLBACK_BODY_LIMIT = 6 * (MAX_NOTE_LENGTH + MAX_LINKS * (MAX_LINK_LABEL + MAX_LINK_URL)) + 1024
 
 const link = z.strictObject({
-    label: z.string().trim().min(1).max(MAX_LINK_LABEL),
+    // max before trim: the limit is on what was sent, which is what the body limit is sized for.
+    label: z.string().max(MAX_LINK_LABEL).trim().min(1),
     url: z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL)
 })
 const details = {
@@ -60,9 +62,28 @@ function answer(c: Context, result: CallbackResult) {
         return c.json({ run: { id, number, status } })
     }
 
-    return result.status === 401
-        ? unauthenticated(c, result.detail)
-        : problem(c, { status: 409, code: result.code, title: 'Run already finished', detail: result.detail })
+    switch (result.status) {
+        case 401:
+            return unauthenticated(c, result.detail)
+        case 503:
+            return problem(
+                c,
+                {
+                    status: 503,
+                    code: result.code,
+                    title: 'Run is changing, try again',
+                    detail: result.detail
+                },
+                { 'retry-after': '1' }
+            )
+        default:
+            return problem(c, {
+                status: 409,
+                code: result.code,
+                title: 'Run already finished',
+                detail: result.detail
+            })
+    }
 }
 
 async function readBody<T>(c: Context, schema: z.ZodType<T>) {
@@ -119,9 +140,9 @@ export function runCallbackRoutes(ports: CallbackPorts): Hono<{ Variables: { run
             onError: (c) =>
                 problem(c, {
                     status: 413,
-                    code: 'validation.failed',
+                    code: 'request.too_large',
                     title: 'Body too large',
-                    detail: `A callback body may be at most ${CALLBACK_BODY_LIMIT / 1024} KB.`
+                    detail: `A callback body may be at most ${Math.floor(CALLBACK_BODY_LIMIT / 1024)} KB.`
                 })
         })
     )

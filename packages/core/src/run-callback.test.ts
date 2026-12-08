@@ -251,6 +251,33 @@ describe('finishRunByCallback from queued', () => {
     })
 })
 
+describe('finishRunByCallback while the run keeps changing', () => {
+    it('asks for the result again instead of claiming one was recorded', async () => {
+        runs.beforeTransition = (transition) => {
+            // Another writer moves the run every time, just before this update.
+            runs.setStatus('r1', transition.from[0] === 'running' ? 'queued' : 'running')
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({
+            ok: false,
+            status: 503,
+            code: 'run.busy',
+            detail: expect.stringContaining('Nothing was recorded')
+        })
+        expect(runs.events).toEqual([])
+    })
+
+    it('answers 401, not a crash, when the run disappears in between', async () => {
+        runs.beforeTransition = () => {
+            runs.runs.delete('r1')
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+    })
+})
+
 describe('appendRunEventByCallback', () => {
     it('adds notes while the run is active and for 15 minutes after it finished', async () => {
         expect(await event({ runId: 'r1', token: 'tok-1', note: 'Building' })).toMatchObject({

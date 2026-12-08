@@ -27,6 +27,8 @@ export interface FakeGitHubOptions {
     repos?: Record<string, FakeRepo>
     /** false behaves like a GitHub Enterprise Server without run details: dispatch answers 204. */
     returnRunDetails?: boolean
+    /** An older server that refuses `return_run_details` as an unknown key (422). */
+    rejectsRunDetailsKey?: boolean
     now?: () => Date
 }
 
@@ -56,7 +58,7 @@ export interface FakeGitHub extends FakeServer {
     /** The same key as PKCS#1, the format GitHub downloads. */
     privateKeyPkcs1Pem: string
     runs: FakeRun[]
-    counts: { jwt: number; installation: number; token: number; dispatch: number }
+    counts: { jwt: number; installation: number; token: number; dispatch: number; runsPages: number }
     /** The next request to `route` fails this way; `afterAccept` lets the dispatch happen first. */
     failNext(route: FakeRoute, failure: FakeFailure): void
     updateRun(id: number, change: Partial<Pick<FakeRun, 'status' | 'conclusion'>>): FakeRun
@@ -137,7 +139,7 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
     >()
     const failures = new Map<FakeRoute, FakeFailure>()
     const runs: FakeRun[] = []
-    const counts = { jwt: 0, installation: 0, token: 0, dispatch: 0 }
+    const counts = { jwt: 0, installation: 0, token: 0, dispatch: 0, runsPages: 0 }
     let nextRunId = 9001
     let nextToken = 1
 
@@ -237,6 +239,16 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             ref?: unknown
             inputs?: Record<string, unknown>
             return_run_details?: unknown
+        }
+
+        if (options.rejectsRunDetailsKey && 'return_run_details' in body) {
+            return json(
+                {
+                    message: 'Invalid request.\n\n"return_run_details" is not a permitted key.',
+                    status: '422'
+                },
+                422
+            )
         }
 
         if (typeof body.ref !== 'string' || body.ref === '') {
@@ -424,19 +436,23 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             const created = searchParams.get('created')
             const since = created?.startsWith('>=') ? Date.parse(created.slice(2)) : Number.NEGATIVE_INFINITY
             const event = searchParams.get('event')
-            const perPage = Number(searchParams.get('per_page') ?? 30)
-            const found = runs
+            const branch = searchParams.get('branch')
+            const perPage = Math.min(100, Number(searchParams.get('per_page') ?? 30))
+            const page = Number(searchParams.get('page') ?? 1)
+            const matching = runs
                 .filter(
                     (run) =>
                         run.repo === repo &&
                         run.workflow === workflow &&
                         (!event || run.event === event) &&
+                        (!branch || run.ref === branch) &&
                         run.createdAt.getTime() >= since
                 )
                 .reverse()
-                .slice(0, perPage)
+            const found = matching.slice((page - 1) * perPage, page * perPage)
 
-            return json({ total_count: found.length, workflow_runs: found.map(runJson) })
+            counts.runsPages++
+            return json({ total_count: matching.length, workflow_runs: found.map(runJson) })
         }
 
         if (runMatch) {

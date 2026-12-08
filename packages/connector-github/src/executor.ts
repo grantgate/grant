@@ -19,6 +19,13 @@ import { GRANT_CONTEXT_INPUT, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
 
+/** Up to 500 runs of the same workflow in the correlation window. */
+const CORRELATION_PAGES = 5
+const CORRELATION_PAGE_SIZE = 100
+
+/** GitHub's rule for workflow_dispatch input names. */
+const INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/
+
 const WRITE: Permissions = { actions: 'write' }
 const READ: Permissions = { actions: 'read' }
 
@@ -78,6 +85,15 @@ export function validateWorkflowDispatch(input: ExecutorValidationInput): Valida
     const { config, issues } = readConfig(input.config)
     const keys = input.mappingKeys
     const count = keys.length + (config.includeGrantContext ? 1 : 0)
+
+    for (const key of keys.filter((name) => !INPUT_NAME.test(name))) {
+        issues.push({
+            code: 'executor.github.invalid_input_name',
+            severity: 'error',
+            message: `"${key}" cannot be a GitHub workflow input. Use letters, digits, - and _, starting with a letter or _.`,
+            path: 'mapping'
+        })
+    }
 
     if (keys.includes(GRANT_CONTEXT_INPUT)) {
         issues.push({
@@ -154,6 +170,12 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
     }
 
     const inputs = request.mapping.kind === 'inputs' ? { ...request.mapping.values } : {}
+
+    const invalid = Object.keys(inputs).find((name) => !INPUT_NAME.test(name))
+
+    if (invalid !== undefined) {
+        throw notSent(`"${invalid}" cannot be a GitHub workflow input. Rename it in the action.`)
+    }
 
     if (GRANT_CONTEXT_INPUT in inputs) {
         throw notSent(`"${GRANT_CONTEXT_INPUT}" is set by Grant. Rename this input in the action.`)
@@ -295,15 +317,24 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const config = requireConfig(request.config)
             const inputs = buildInputs(request, config)
             const token = await beforeDispatch(() => github().installationToken(config.repo, WRITE))
-            const response = await github().request(
-                `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/dispatches`,
-                {
-                    method: 'POST',
-                    operation: 'dispatch',
-                    token,
-                    body: { ref: config.ref, inputs, return_run_details: true }
-                }
-            )
+            const send = (runDetails: boolean) =>
+                github().request(
+                    `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/dispatches`,
+                    {
+                        method: 'POST',
+                        operation: 'dispatch',
+                        token,
+                        body: { ref: config.ref, inputs, ...(runDetails && { return_run_details: true }) }
+                    }
+                )
+            let response = await send(await github().acceptsRunDetails())
+
+            if (response.status === 422 && /return_run_details/.test(await response.clone().text())) {
+                // A server that predates run details refused the key, so it started nothing: send the
+                // dispatch again without it, and find the run by correlation (D-11.18).
+                await github().rememberNoRunDetails()
+                response = await send(false)
+            }
             const state = { repo: config.repo, workflow: config.workflow }
 
             if (response.status === 200) {
@@ -372,42 +403,54 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const config = requireConfig(request.config)
             // A minute of slack for clock drift between Grant and GitHub.
             const created = githubTime(new Date(since.getTime() - 60_000))
-            const query = new URLSearchParams({
-                event: 'workflow_dispatch',
-                created: `>=${created}`,
-                per_page: '30'
-            })
-            const response = await withToken(config.repo, READ, (token) =>
-                github().request(
-                    `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?${query}`,
-                    { operation: 'correlate', token }
-                )
-            )
-
-            if (!response.ok) {
-                throw await ConnectorError.fromResponse(
-                    response,
-                    `Looking for the run of ${config.workflow}`,
-                    {
-                        now: ctx.clock.now()
-                    }
-                )
-            }
-
-            const { workflow_runs = [] } = (await response.json()) as {
-                workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
-            }
             const id = request.run.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
             const marker = new RegExp(`(^|[^0-9a-z-])grant:${id}(?![0-9a-z-])`, 'i')
-            const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
 
-            return run
-                ? {
-                      id: String(run.id),
-                      ...(run.html_url && { url: run.html_url }),
-                      data: { repo: config.repo }
-                  }
-                : undefined
+            // A busy workflow can start more runs in the window than one page holds.
+            for (let page = 1; page <= CORRELATION_PAGES; page++) {
+                const query = new URLSearchParams({
+                    event: 'workflow_dispatch',
+                    created: `>=${created}`,
+                    branch: config.ref.replace(/^refs\/heads\//, ''),
+                    per_page: String(CORRELATION_PAGE_SIZE),
+                    page: String(page)
+                })
+                const response = await withToken(config.repo, READ, (token) =>
+                    github().request(
+                        `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?${query}`,
+                        { operation: 'correlate', token }
+                    )
+                )
+
+                if (!response.ok) {
+                    throw await ConnectorError.fromResponse(
+                        response,
+                        `Looking for the run of ${config.workflow}`,
+                        {
+                            now: ctx.clock.now()
+                        }
+                    )
+                }
+
+                const { workflow_runs = [] } = (await response.json()) as {
+                    workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
+                }
+                const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
+
+                if (run) {
+                    return {
+                        id: String(run.id),
+                        ...(run.html_url && { url: run.html_url }),
+                        data: { repo: config.repo }
+                    }
+                }
+
+                if (workflow_runs.length < CORRELATION_PAGE_SIZE) {
+                    return undefined
+                }
+            }
+
+            return undefined
         },
 
         snippet,

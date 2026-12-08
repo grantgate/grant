@@ -19,6 +19,17 @@ describe('validateWorkflowDispatch', () => {
             'error:executor.github.workflow_required',
             'error:executor.github.ref_required'
         ])
+        expect(
+            codes({
+                config,
+                mappingKeys: ['release version', 'a:b', '9lives', 'ok_name-1'],
+                resultMode: 'manual'
+            })
+        ).toEqual([
+            'error:executor.github.invalid_input_name',
+            'error:executor.github.invalid_input_name',
+            'error:executor.github.invalid_input_name'
+        ])
         expect(codes({ config, mappingKeys: ['grant_context'], resultMode: 'provider_status' })).toEqual([
             'error:executor.github.reserved_input'
         ])

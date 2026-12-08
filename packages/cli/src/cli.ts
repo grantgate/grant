@@ -17,7 +17,15 @@ export interface CliIo {
     out(line: string): void
     err(line: string): void
     fetch?: FetchLike
+    /** For tests; defaults to a real timer. */
+    sleep?: (ms: number) => Promise<void>
 }
+
+/** Attempts at `finish` while Grant answers that the run is changing (503 `run.busy`). */
+export const FINISH_ATTEMPTS = 4
+
+const isBusy = (error: unknown) =>
+    error instanceof GrantApiError && error.status === 503 && error.code === 'run.busy'
 
 const usage = (version: string) => `grant ${version}
 
@@ -114,7 +122,22 @@ export async function runCli(
                 return 2
             }
 
-            const run = await reportRunFinish(context, { status, ...details }, io.fetch)
+            const sleep =
+                io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+            let run: Awaited<ReturnType<typeof reportRunFinish>> | undefined
+
+            // Nothing is recorded on a busy answer, so sending the same result again is safe.
+            for (let attempt = 1; !run; attempt++) {
+                try {
+                    run = await reportRunFinish(context, { status, ...details }, io.fetch)
+                } catch (error) {
+                    if (!isBusy(error) || attempt >= FINISH_ATTEMPTS) {
+                        throw error
+                    }
+
+                    await sleep(1000 * attempt)
+                }
+            }
 
             io.out(`Grant recorded run #${run.number} as ${run.status}.`)
             return 0
@@ -130,7 +153,11 @@ export async function runCli(
         io.out(`Grant added the event to run #${run.number}.`)
         return 0
     } catch (error) {
-        if (error instanceof GrantApiError && error.status === 409) {
+        if (
+            error instanceof GrantApiError &&
+            error.status === 409 &&
+            error.code === 'run.invalid_transition'
+        ) {
             if (command === 'run finish') {
                 // The result is already known (the provider's webhook may have won): not this step's failure.
                 io.err(`Grant kept the earlier result: ${error.message}`)

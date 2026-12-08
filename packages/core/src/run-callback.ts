@@ -24,6 +24,8 @@ export interface CallbackPorts {
 export type CallbackError =
     | { ok: false; status: 401; code: 'auth.unauthenticated'; detail: string }
     | { ok: false; status: 409; code: 'run.invalid_transition'; detail: string }
+    /** The run kept changing while the result was being written: nothing was recorded, send it again. */
+    | { ok: false; status: 503; code: 'run.busy'; detail: string }
 
 export type CallbackResult = { ok: true; run: RunDetail } | CallbackError
 
@@ -150,13 +152,27 @@ export async function finishRunByCallback(
         })
 
         if (won) {
-            return { ok: true, run: (await ports.runs.getRunDetail(run.id)) as RunDetail }
+            const current = await ports.runs.getRunDetail(run.id)
+
+            return current ? { ok: true, run: current } : unauthenticated
         }
 
-        run = (await ports.runs.getRunDetail(run.id)) as RunDetail
+        const current = await ports.runs.getRunDetail(run.id)
+
+        if (!current) {
+            // Deleted in between: the token belongs to nothing any more.
+            return unauthenticated
+        }
+
+        run = current
     }
 
-    return conflict(run, 'Its status kept changing; report the result again.')
+    return {
+        ok: false,
+        status: 503,
+        code: 'run.busy',
+        detail: `Run #${run.number} kept changing while Grant recorded the result. Nothing was recorded; send it again.`
+    }
 }
 
 export async function appendRunEventByCallback(

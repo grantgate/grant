@@ -20,13 +20,20 @@ let executor: Executor
 const runName = (inputs: Record<string, string>) =>
     `Deploy · grant:${(JSON.parse(inputs.grant_context ?? '{}') as { runId?: string }).runId}`
 
-async function setup(options: { returnRunDetails?: boolean; privateKey?: 'pkcs1' | 'pkcs8' } = {}) {
+async function setup(
+    options: {
+        returnRunDetails?: boolean
+        rejectsRunDetailsKey?: boolean
+        privateKey?: 'pkcs1' | 'pkcs8'
+    } = {}
+) {
     const now = new Date('2026-12-07T08:00:00Z')
 
     ctx = createTestContext({ now })
     fake = await fakeGitHub({
         now: () => ctx.clock.now(),
         ...(options.returnRunDetails !== undefined && { returnRunDetails: options.returnRunDetails }),
+        ...(options.rejectsRunDetailsKey && { rejectsRunDetailsKey: true }),
         repos: {
             'acme/app': {
                 installationId: 41,
@@ -165,6 +172,26 @@ describe('dispatch', () => {
         })
     })
 
+    it('falls back to correlation on a server that refuses return_run_details, and remembers it', async () => {
+        await setup({ rejectsRunDetailsKey: true })
+
+        expect(await executor.dispatch(request())).toEqual({
+            needsCorrelation: true,
+            state: { repo: 'acme/app', workflow: 'deploy.yml' }
+        })
+        expect(fake.runs).toHaveLength(1)
+
+        await executor.dispatch(request())
+        const dispatches = requests().filter((sent) => sent.operation === 'dispatch')
+
+        expect(dispatches.map((sent) => 'return_run_details' in JSON.parse(sent.body))).toEqual([
+            true,
+            false,
+            false
+        ])
+        expect(fake.runs).toHaveLength(2)
+    })
+
     it('leaves grant_context out when the action turns it off', async () => {
         await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
 
@@ -178,6 +205,11 @@ describe('dispatch', () => {
             'too many inputs',
             request({}, Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}`, 'v']))),
             /at most 25 inputs/
+        ],
+        [
+            'an input name GitHub refuses',
+            request({}, { 'release version': 'v1' }),
+            /cannot be a GitHub workflow input/
         ],
         ['oversized inputs', request({}, { big: 'x'.repeat(61 * 1024) }), /60 KB/],
         [
@@ -399,6 +431,32 @@ describe('status, cancel and correlate', () => {
         expect(new URL(requests().at(-1)?.url ?? '').searchParams.get('created')).toBe(
             '>=2026-12-07T07:59:00Z'
         )
+    })
+
+    it('pages through a busy workflow, on the dispatched branch only', async () => {
+        await setup({ returnRunDetails: false })
+        const since = ctx.clock.now()
+
+        await executor.dispatch(request())
+        const ours = fake.runs[0]
+
+        // 150 newer runs of the same workflow push ours onto the second page.
+        for (let i = 0; i < 150; i++) {
+            fake.runs.push({
+                ...(ours as NonNullable<typeof ours>),
+                id: 20_000 + i,
+                displayTitle: `Deploy · grant:other-${i}`
+            })
+        }
+
+        expect(await executor.correlate?.(request(), since)).toMatchObject({ id: String(ours?.id) })
+        expect(fake.counts.runsPages).toBe(2)
+
+        const query = new URL(requests().at(-1)?.url ?? '').searchParams
+
+        expect(Object.fromEntries(query)).toMatchObject({ branch: 'main', per_page: '100', page: '2' })
+        // A run on another branch is not ours, whatever its title says.
+        expect(await executor.correlate?.(request({ ref: 'release' }), since)).toBeUndefined()
     })
 
     it('does not correlate a workflow without the run-name marker', async () => {

@@ -213,6 +213,15 @@ export class GitHubClient {
         return token
     }
 
+    /** Whether this GitHub accepts `return_run_details`; an older server refuses the key (422). */
+    async acceptsRunDetails(): Promise<boolean> {
+        return (await this.#ctx.kv.get<boolean>(this.#key('no-run-details'))) !== true
+    }
+
+    async rememberNoRunDetails(): Promise<void> {
+        await this.#ctx.kv.set(this.#key('no-run-details'), true, 24 * 3600)
+    }
+
     /** After a 401 on an installation token: it was revoked, so the next call asks for a new one. */
     async forgetToken(repo: string, permissions: Permissions): Promise<void> {
         await this.#ctx.kv.delete(this.#key('token', repo, scopeOf(permissions)))

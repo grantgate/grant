@@ -209,10 +209,40 @@ async function finish(
     })
 
     if (!won) {
-        return { kind: 'skipped', status: (await ports.runs.getRunDetail(run.id))?.status ?? 'missing' }
+        const current = await ports.runs.getRunDetail(run.id)
+
+        // The workflow can report its result before the dispatch response arrives (D-09.21). The run's
+        // status stays as reported, but where it ran is still worth keeping, for links, status and cancel.
+        if (current && patch?.externalRef && !current.externalRef) {
+            await attachExternalRef(ports, current, patch.externalRef, patch.executorState ?? undefined)
+        }
+
+        return { kind: 'skipped', status: current?.status ?? 'missing' }
     }
 
     return { kind: to }
+}
+
+/** Stores the provider's run on a run whose status already moved on, without touching that status. */
+async function attachExternalRef(
+    ports: DispatchPorts,
+    run: RunDetail,
+    externalRef: ExternalRunRef,
+    executorState: Record<string, unknown> | undefined
+): Promise<void> {
+    await ports.runs.transition({
+        id: run.id,
+        from: [run.status],
+        to: run.status,
+        now: ports.clock.now(),
+        patch: {
+            externalRef,
+            ...(executorState && { executorState: { ...run.executorState, ...executorState } })
+        },
+        events: [
+            { type: 'dispatch_result', actor, payload: { externalRef: externalRef.id, afterResult: true } }
+        ]
+    })
 }
 
 async function markUncertain(

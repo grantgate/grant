@@ -12,13 +12,22 @@ const GRANT_CONTEXT = JSON.stringify({
     token: TOKEN
 })
 
+const slept: number[] = []
+
 async function cli(args: string[], fetch?: FetchLike, env: Record<string, string> = { GRANT_CONTEXT }) {
     const out: string[] = []
     const err: string[] = []
     const code = await runCli(
         args,
         env,
-        { out: (line) => out.push(line), err: (line) => err.push(line), ...(fetch && { fetch }) },
+        {
+            out: (line) => out.push(line),
+            err: (line) => err.push(line),
+            sleep: async (ms) => {
+                slept.push(ms)
+            },
+            ...(fetch && { fetch })
+        },
         '1.2.3'
     )
 
@@ -103,6 +112,42 @@ describe('grant run finish', () => {
                 answering(409, { code: 'run.invalid_transition', detail: 'Run #4 is succeeded.' })
             )
         ).toMatchObject({ code: 0, err: 'Grant kept the earlier result: Run #4 is succeeded.' })
+    })
+
+    it('sends the result again while Grant says the run is changing', async () => {
+        const answers = [503, 503, 200]
+        const seen: unknown[] = []
+
+        slept.length = 0
+        const result = await cli(['run', 'finish', '--status', 'success'], async (_, init) => {
+            seen.push(JSON.parse(String(init.body)))
+            const status = answers.shift() ?? 200
+
+            return status === 503
+                ? Response.json({ code: 'run.busy', detail: 'Run #4 kept changing.' }, { status })
+                : Response.json({ run: { id: 'r1', number: 4, status: 'succeeded' } })
+        })
+
+        expect(result).toMatchObject({ code: 0, out: 'Grant recorded run #4 as succeeded.' })
+        expect(seen).toHaveLength(3)
+        expect(slept).toEqual([1000, 2000])
+    })
+
+    it('fails the step when the run stays busy, so the result is not lost silently', async () => {
+        const result = await cli(['run', 'finish', '--status', 'success'], async () =>
+            Response.json({ code: 'run.busy', detail: 'Run #4 kept changing.' }, { status: 503 })
+        )
+
+        expect(result).toMatchObject({ code: 1, err: 'Run #4 kept changing.' })
+    })
+
+    it('fails the step on any other 409', async () => {
+        expect(
+            await cli(
+                ['run', 'finish', '--status', 'success'],
+                answering(409, { code: 'conflict', detail: 'Odd.' })
+            )
+        ).toMatchObject({ code: 1, err: 'Odd.' })
     })
 
     it('reports a network failure and never prints the token', async () => {

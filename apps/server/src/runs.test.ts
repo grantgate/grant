@@ -117,6 +117,19 @@ describe('run callback routes', () => {
         expect((await store.getRunDetail(RUN))?.status).toBe('running')
     })
 
+    it('limits a link label by what was sent, before trimming', async () => {
+        const padded = `${' '.repeat(100)}Logs`
+        const response = await post(
+            'finish',
+            JSON.stringify({ status: 'succeeded', links: [{ label: padded, url: 'https://ci/1' }] })
+        )
+
+        expect(response.status).toBe(422)
+        expect(await response.json()).toMatchObject({
+            errors: [expect.objectContaining({ pointer: '/links/0/label' })]
+        })
+    })
+
     it('refuses an event with nothing in it', async () => {
         const response = await post('events', '{}')
 
@@ -151,6 +164,10 @@ describe('run callback routes', () => {
         )
 
         expect(response.status).toBe(413)
+        expect(await response.json()).toMatchObject({
+            code: 'request.too_large',
+            detail: `A callback body may be at most ${Math.floor(CALLBACK_BODY_LIMIT / 1024)} KB.`
+        })
         expect((await store.getRunDetail(RUN))?.status).toBe('running')
     })
 
@@ -159,6 +176,23 @@ describe('run callback routes', () => {
 
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({ run: { id: RUN, number: 1, status: 'succeeded' } })
+    })
+
+    it('asks for the result again when the run keeps changing', async () => {
+        const busy = createApp({
+            version: 'test',
+            baseUrl: 'https://grant.example.com',
+            runs: { runs: { ...store, transition: async () => false }, tokens: createRunTokens(), clock }
+        })
+        const response = await busy.request(`/api/v1/runs/${RUN}/finish`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ status: 'succeeded' })
+        })
+
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('1')
+        expect(await response.json()).toMatchObject({ code: 'run.busy' })
     })
 
     it('is not mounted without run ports', async () => {

@@ -197,14 +197,34 @@ describe('dispatchRun', () => {
         const raced = target(async () => {
             // The workflow finished and called back before the dispatch response.
             runs.setStatus('r1', 'succeeded')
-            return { externalRef: { id: '1' } }
+            return { externalRef: { id: '1', url: 'https://ci/1' }, state: { repo: 'acme/app' } }
         })
 
         expect(await dispatchRun(ports, { runId: 'r1', target: raced, attempt: 1 })).toEqual({
             kind: 'skipped',
             status: 'succeeded'
         })
-        expect(run()?.status).toBe('succeeded')
+        // The status stays as reported, and the provider's run is still recorded.
+        expect(run()).toMatchObject({
+            status: 'succeeded',
+            externalRef: { id: '1', url: 'https://ci/1' },
+            executorState: { repo: 'acme/app' }
+        })
+        expect(runs.events.at(-1)).toMatchObject({
+            type: 'dispatch_result',
+            payload: { externalRef: '1', afterResult: true }
+        })
+    })
+
+    it('does not replace a reference the run already has', async () => {
+        const raced = target(async () => {
+            runs.setStatus('r1', 'cancelled')
+            Object.assign(runs.runs.get('r1') ?? {}, { externalRef: { id: 'first' } })
+            return { externalRef: { id: 'second' } }
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: raced, attempt: 1 })
+        expect(run()?.externalRef).toEqual({ id: 'first' })
     })
 })
 
@@ -339,6 +359,22 @@ describe('reconcileUncertainDispatch', () => {
             code: 'correlation_timeout',
             message: 'Grant could not look for the run the provider started: socket hang up'
         })
+    })
+
+    it('records the run it found even when a callback finished the run during the lookup', async () => {
+        const found = target(
+            async () => ({}),
+            async () => {
+                runs.setStatus('r1', 'failed')
+                return { id: '9001', url: 'https://ci/9001' }
+            }
+        )
+
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: found })).toEqual({
+            kind: 'skipped',
+            status: 'changed'
+        })
+        expect(run()).toMatchObject({ status: 'failed', externalRef: { id: '9001', url: 'https://ci/9001' } })
     })
 
     it('leaves alone a run that already finished by callback', async () => {
