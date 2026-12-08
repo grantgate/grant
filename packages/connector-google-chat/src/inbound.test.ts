@@ -2,8 +2,13 @@
 // Requests from Google Chat (.plan/11 §20.3–§20.4): the token is checked before the body is read
 // (BH-18, PV-29), and the actor's email comes only from what Google verified (PV-14).
 
-import type { ConnectorError, VerifyResult } from '@grantgate/connector-sdk'
-import { CHAT_SYSTEM_SIGNER, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import { ConnectorError, type VerifyResult } from '@grantgate/connector-sdk'
+import {
+    CHAT_SYSTEM_SIGNER,
+    createTestClock,
+    createTestContext,
+    fakeGoogleChat
+} from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { googleChat } from './index.ts'
 
@@ -11,14 +16,14 @@ const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-0000000000
 const BUTTON = { v: '1', op: 'run', releaseId: 'r1', actionId: 'deploy', environmentId: 'staging', rev: '7' }
 
 async function setup(config: Record<string, unknown> = {}) {
-    // The fake reads the context's clock, so tokens and checks agree on the time.
-    let now = () => new Date()
-    const chat = await fakeGoogleChat({ hookUrl: HOOK, now: () => now() })
+    // One clock for the fake and the context, so tokens and checks agree on the time.
+    const clock = createTestClock()
+    const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
     const ctx = createTestContext({
+        clock,
         fakes: chat.servers,
         connection: { kind: 'google_chat', config: { signer: chat.addonSigner, ...config } }
     })
-    now = () => ctx.clock.now()
     const instance = googleChat.create(ctx)
     const inbound = instance.inbound as NonNullable<typeof instance.inbound>
     const addonToken = (claims: Record<string, unknown> = {}) =>
@@ -185,8 +190,10 @@ describe('verify', () => {
 
 describe('verify on a connection that is not set up', () => {
     it('answers missing_secret, as a promise, and logs the fix', async () => {
-        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const ctx = createTestContext({
+            clock,
             fakes: chat.servers,
             connection: { kind: 'google_chat', config: {} }
         })
@@ -228,6 +235,92 @@ describe('verify when Google’s keys cannot be loaded', () => {
         await Promise.all(tokens.map((token) => s.inbound.verify(s.chat.request({}, token))))
 
         expect(s.chat.counts.jwks).toBe(1)
+    })
+})
+
+describe('verify when the key fetch is cut short or odd', () => {
+    /** Google's key server, with its answers replaced by `answer` until it returns undefined. */
+    const intercept = (
+        s: Awaited<ReturnType<typeof setup>>,
+        answer: (original: () => Promise<Response>) => Promise<Response>
+    ) => {
+        const server = s.chat.servers.find((candidate) => candidate.url === 'https://www.googleapis.com/')
+
+        if (server) {
+            const original = server.fetch.bind(server)
+
+            server.fetch = (request) => answer(() => original(request))
+        }
+    }
+    const cancelledFetch = () =>
+        new ConnectorError('cancelled', 'The request was cancelled.', {
+            retryable: false,
+            sentToProvider: 'unknown'
+        })
+
+    it('does not remember a fetch its caller cancelled as Google being down', async () => {
+        const s = await setup()
+        let first = true
+
+        intercept(s, async (original) => {
+            if (first) {
+                first = false
+                throw cancelledFetch()
+            }
+
+            return original()
+        })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+    })
+
+    it('fetches again for a request that joined a fetch another request cancelled', async () => {
+        const s = await setup()
+        let first = true
+
+        intercept(s, async (original) => {
+            if (first) {
+                first = false
+                await new Promise((resolve) => setTimeout(resolve, 5))
+                throw cancelledFetch()
+            }
+
+            return original()
+        })
+
+        const [starter, joiner] = await Promise.all([
+            s.inbound.verify(s.chat.request({}, await s.addonToken())),
+            s.inbound.verify(s.chat.request({}, await s.addonToken({ iat: 1 })))
+        ])
+
+        expect(failed(starter)).toBe('unavailable')
+        expect(failed(joiner)).toBe('ok')
+    })
+
+    it('lets a bug surface instead of reporting Google as unavailable', async () => {
+        const s = await setup()
+
+        intercept(s, async () => {
+            throw new TypeError('a bug, not an outage')
+        })
+
+        await expect(s.inbound.verify(s.chat.request({}, await s.addonToken()))).rejects.toThrow(TypeError)
+    })
+
+    it('keeps only usable keys, so a null in the set does not break every request', async () => {
+        const s = await setup()
+
+        intercept(s, async (original) => {
+            const { keys } = (await (await original()).json()) as { keys: unknown[] }
+
+            return new Response(JSON.stringify({ keys: [null, 'x', { kty: 'RSA' }, ...keys] }), {
+                status: 200
+            })
+        })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
     })
 })
 
@@ -381,6 +474,15 @@ describe('parse', () => {
 
         expect(events).toEqual([expect.objectContaining({ type: 'interaction.button' })])
         expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
+    })
+
+    it('answers kinds it does not handle with no event, before looking at the user', async () => {
+        const addon = await setup()
+        const plain = await plainApp()
+        const removed = { ...addon.chat.addonEvent('added'), chat: { user: {}, removedFromSpacePayload: {} } }
+
+        expect(await parse(addon, removed)).toEqual([])
+        expect(await parse(plain, { ...plain.chat.chatAppEvent('REMOVED_FROM_SPACE'), user: {} })).toEqual([])
     })
 
     it('refuses an event that does not say which user sent it, rather than share an empty id', async () => {

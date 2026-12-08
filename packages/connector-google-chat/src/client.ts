@@ -91,7 +91,7 @@ export class ChatClient {
             const description = (await jsonObject(response))?.error_description
             const detail = typeof description === 'string' ? ` (${description.slice(0, 200)})` : ''
             // Google says so when iat/exp are outside its window: the host's clock, not the key, is wrong.
-            const clock = typeof description === 'string' && /timeframe|iat|exp\b/i.test(description)
+            const clock = typeof description === 'string' && /timeframe|\biat\b|\bexp\b/i.test(description)
 
             throw new ConnectorError(
                 response.status >= 500 ? 'unavailable' : 'auth_failed',
@@ -156,7 +156,7 @@ export class ChatClient {
             response.ok ||
             (response.status === 404 &&
                 options.operation === 'google_chat.find_dm' &&
-                !/\bapp\b/i.test(google?.message ?? ''))
+                !appMissing(google ?? { reasons: [] }))
         ) {
             return response
         }
@@ -185,6 +185,10 @@ export class ChatClient {
         })
     }
 }
+
+/** Google's answer when the project has the Chat API but no Chat app set up. */
+const appMissing = (google: GoogleErrorInfo) =>
+    /chat app not found|app (is )?not (found|configured)/i.test(google.message ?? '')
 
 /** A JSON object from a response, or undefined for anything else (HTML from a proxy, `null`, nothing). */
 export async function jsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
@@ -249,6 +253,14 @@ function explain(
         google.reasons.includes('SERVICE_DISABLED') ||
         /has not been used in project|is disabled/i.test(google.message ?? '')
 
+    // The service account's project has the Chat API but no Chat app: no space or user can be reached.
+    if (appMissing(google)) {
+        return {
+            message: 'The service account’s Cloud project has no Google Chat app configured.',
+            hint: 'In Google Cloud > APIs & Services > Google Chat API > Configuration, set up the app in the same project as the service account.'
+        }
+    }
+
     if (status === 403 && disabled) {
         return {
             message: 'The Google Chat API is not enabled in the service account’s Cloud project.',
@@ -275,20 +287,36 @@ function explain(
                 hint: 'Check that the Google Chat API is enabled in the service account’s Cloud project, or create a new key for the service account.'
             }
         case 403:
-            return operation === 'google_chat.update'
+            // Only when Chat says so: a 403 on update can also mean the app left the space.
+            if (
+                operation === 'google_chat.update' &&
+                /did not create|(created|sent|posted) by|not the (author|creator)/i.test(google.message ?? '')
+            ) {
+                return {
+                    message: `Grant cannot update ${what}: an app can only update messages it posted itself.`,
+                    hint: 'The card was posted another way; Grant posts a new one instead.'
+                }
+            }
+
+            return operation === 'google_chat.find_dm'
                 ? {
-                      message: `Grant cannot update ${what}: an app can only update messages it posted itself.`,
-                      hint: 'The card was posted another way; Grant posts a new one instead.'
+                      message: `Grant cannot look up a direct message with ${what}.`,
+                      hint: 'Check that the user is in the same Google Workspace as the app and may use it (the app’s visibility in the Chat API configuration).'
                   }
                 : {
                       message: `The Grant app cannot reach ${what}: it is not a member of it.`,
                       hint: 'Open the space in Google Chat, choose Apps & integrations, and add the app.'
                   }
         case 404:
-            return {
-                message: `${what} was not found in Google Chat.`,
-                hint: 'Check the space name on the channel, such as spaces/AAAA, and that the message was not deleted.'
-            }
+            return operation === 'google_chat.find_dm'
+                ? {
+                      message: `${what} was not found in Google Chat.`,
+                      hint: 'The user may have left the organization; link the Grant account to the user’s current Chat identity.'
+                  }
+                : {
+                      message: `${what} was not found in Google Chat.`,
+                      hint: 'Check the space name on the channel, such as spaces/AAAA, and that the message was not deleted.'
+                  }
         default:
             return {}
     }

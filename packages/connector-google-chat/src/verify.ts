@@ -8,6 +8,7 @@ import {
     ConnectorError,
     decodeJwt,
     type InboundRequest,
+    type Kv,
     sha256,
     toHex,
     type VerifyResult,
@@ -44,14 +45,36 @@ const unavailable = () =>
         }
     )
 
-/** One fetch per key set at a time: requests that arrive while it runs wait for the same one. */
-const inFlight = new Map<string, Promise<CachedKeys>>()
+/**
+ * One fetch per key set and per kv at a time: requests of the same connection that arrive while it runs
+ * wait for it. A request that joined a fetch its starter cancelled fetches again with its own signal.
+ */
+const inFlight = new WeakMap<Kv, Map<string, Promise<CachedKeys>>>()
+
+/** The caller gave up (its signal): that says nothing about Google, so it is never remembered. */
+const cancelled = (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled'
+
+/** Only RSA signing keys with a `kid`: anything else in the set is left out, never cached to break later. */
+const usableKeys = (keys: unknown[]): CachedKeys['keys'] =>
+    keys.filter(
+        (key): key is JsonWebKey & { kid: string } =>
+            !!key && typeof key === 'object' && typeof (key as { kid?: unknown }).kid === 'string'
+    )
 
 function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
-    const running = inFlight.get(url)
+    let running = inFlight.get(ctx.kv)
 
-    if (running) {
-        return running
+    if (!running) {
+        running = new Map()
+        inFlight.set(ctx.kv, running)
+    }
+
+    const joined = running.get(url)
+
+    if (joined) {
+        return joined.catch((error: unknown) =>
+            cancelled(error) && !ctx.signal.aborted ? fetchKeys(ctx, url) : Promise.reject(error)
+        )
     }
 
     const fetching = (async () => {
@@ -70,17 +93,20 @@ function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
                 throw unavailable()
             }
 
-            const cached = { keys: body.keys as CachedKeys['keys'], fetchedAt: ctx.clock.now().getTime() }
+            const cached = { keys: usableKeys(body.keys), fetchedAt: ctx.clock.now().getTime() }
 
             await ctx.kv.set(`google_chat:jwks:${url}`, cached, JWKS_TTL_SECONDS)
             return cached
         } catch (error) {
-            await ctx.kv.set(`google_chat:jwks-failed:${url}`, true, FAILURE_TTL_SECONDS)
+            if (!cancelled(error)) {
+                await ctx.kv.set(`google_chat:jwks-failed:${url}`, true, FAILURE_TTL_SECONDS)
+            }
+
             throw error
         }
-    })().finally(() => inFlight.delete(url))
+    })().finally(() => running.delete(url))
 
-    inFlight.set(url, fetching)
+    running.set(url, fetching)
     return fetching
 }
 
@@ -191,7 +217,12 @@ export async function verifyChatRequest(
                       claims.email_verified === true
         )
     } catch (error) {
-        // Google's keys could not be loaded: nothing is trusted, and Chat may retry (503, not 401).
+        // Only a failure to load Google's keys is `unavailable`; anything else is a bug and surfaces.
+        if (!(error instanceof ConnectorError)) {
+            throw error
+        }
+
+        // Nothing is trusted, and Chat may retry (503, not 401).
         ctx.log.warn('Could not check a Google Chat request: the signing keys are unavailable', {
             error: (error as Error).message
         })

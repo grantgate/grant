@@ -110,6 +110,11 @@ async function addonActor(
     try {
         verified = await verifyIdToken(ctx, userIdToken)
     } catch (error) {
+        // Only a failure to load Google's keys is passed over; anything else is a bug and surfaces.
+        if (!(error instanceof ConnectorError)) {
+            throw error
+        }
+
         // The email is optional: without Google's keys the press goes on, from an actor with no email.
         ctx.log.warn('Could not check the user ID token in a Google Chat event; the actor has no email', {
             error: (error as Error).message
@@ -238,6 +243,13 @@ export async function parseChatEvent(
         }
 
         const chat = object(body.chat)
+        const handled = ['buttonClickedPayload', 'messagePayload', 'appCommandPayload', 'addedToSpacePayload']
+
+        // Kinds Grant does not handle get no event (20.4), before any user or token is looked at.
+        if (!handled.some((kind) => kind in chat)) {
+            return []
+        }
+
         const user = object(chat.user)
         const actor = await addonActor(
             ctx,
@@ -298,6 +310,10 @@ export async function parseChatEvent(
 
     if ('chat' in body || typeof body.type !== 'string') {
         throw wrongShape('chat_app')
+    }
+
+    if (!['CARD_CLICKED', 'MESSAGE', 'APP_COMMAND', 'ADDED_TO_SPACE'].includes(body.type)) {
+        return []
     }
 
     const actor = chatAppActor(object(body.user))

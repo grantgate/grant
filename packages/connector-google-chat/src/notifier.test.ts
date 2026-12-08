@@ -4,7 +4,7 @@
 
 import { type CardDocument, type CardInput, defaultCards, renderCard } from '@grantgate/card-model'
 import type { ConnectorError, InteractionContext, Notifier } from '@grantgate/connector-sdk'
-import { createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { googleChat } from './index.ts'
 
@@ -43,14 +43,15 @@ const readyCard = (overrides?: Partial<CardInput>): CardDocument =>
     renderCard(defaultCards('en')['release.ready'], input(overrides))
 
 async function setup(options: { config?: Record<string, unknown>; secrets?: Record<string, string> } = {}) {
-    let now = () => new Date()
+    const clock = createTestClock()
     const chat = await fakeGoogleChat({
         hookUrl: HOOK,
         spaces: ['spaces/AAAA'],
         directMessages: { 'users/1001': 'spaces/DM1' },
-        now: () => now()
+        now: clock.now
     })
     const ctx = createTestContext({
+        clock,
         fakes: chat.servers,
         connection: { kind: 'google_chat', config: { signer: chat.addonSigner, ...options.config } },
         // The same object, so a test can change a secret while the connection is in use.
@@ -59,7 +60,6 @@ async function setup(options: { config?: Record<string, unknown>; secrets?: Reco
         })
     })
 
-    now = () => ctx.clock.now()
     return { chat, ctx, notifier: googleChat.create(ctx).notifier as Required<Notifier> }
 }
 
@@ -291,7 +291,14 @@ describe('post and update', () => {
         ).rejects.toMatchObject({ code, options: { hint: expect.stringContaining(hint) } })
     })
 
-    it('explains a 403 on update as a message Grant did not post', async () => {
+    it.each([
+        [
+            'a message Grant did not post',
+            'The app cannot update a message it did not create.',
+            'only update messages it posted'
+        ],
+        ['the app leaving the space', 'The caller is not a member of the space.', 'not a member of it']
+    ])('explains a 403 on update as %s only when Chat says so', async (_, said, explained) => {
         const { chat, notifier } = await setup()
         const ref = await notifier.post(
             { mode: 'app', address: 'spaces/AAAA' },
@@ -300,13 +307,59 @@ describe('post and update', () => {
 
         chat.failNext('patch', {
             status: 403,
-            body: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'denied' } }
+            body: { error: { code: 403, status: 'PERMISSION_DENIED', message: said } }
         })
         await expect(
             notifier.update(ref, notifier.render(readyCard(), { mode: 'app' }))
         ).rejects.toMatchObject({
-            message: expect.stringContaining('only update messages it posted')
+            message: expect.stringContaining(explained)
         })
+    })
+
+    it('explains a project with no Chat app, on posts and on direct messages', async () => {
+        const { chat, notifier } = await setup()
+        const missing = {
+            status: 404,
+            body: { error: { code: 404, status: 'NOT_FOUND', message: 'Google Chat app not found.' } }
+        }
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        chat.failNext('create', missing)
+        await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
+            message: 'The service account’s Cloud project has no Google Chat app configured.',
+            options: { hint: expect.stringContaining('Configuration') }
+        })
+
+        chat.failNext('dm', missing)
+        await expect(notifier.sendDm({ externalId: 'users/1001' }, message)).rejects.toMatchObject({
+            message: 'The service account’s Cloud project has no Google Chat app configured.'
+        })
+
+        chat.failNext('dm', {
+            status: 403,
+            body: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'denied' } }
+        })
+        await expect(notifier.sendDm({ externalId: 'users/1001' }, message)).rejects.toMatchObject({
+            message: 'Grant cannot look up a direct message with users/1001.'
+        })
+    })
+
+    it('does not mistake a word containing "iat" for a clock problem', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('token', {
+            status: 400,
+            body: {
+                error: 'invalid_grant',
+                error_description: 'The key associated with this account was deleted.'
+            }
+        })
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({ options: { hint: expect.stringContaining('new JSON key') } })
     })
 
     it('signs in with a base64 JSON key, and still notices it names another account', async () => {
@@ -411,8 +464,10 @@ describe('post and update', () => {
 
 describe('webhook mode', () => {
     it('posts through the incoming webhook without a token, with buttons as signed links', async () => {
-        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const ctx = createTestContext({
+            clock,
             fakes: chat.servers,
             connection: { kind: 'google_chat', config: { signer: chat.addonSigner } },
             secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
@@ -432,8 +487,10 @@ describe('webhook mode', () => {
     })
 
     it('explains a card a webhook refuses as the card, not as the webhook', async () => {
-        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const ctx = createTestContext({
+            clock,
             fakes: chat.servers,
             connection: { kind: 'google_chat', config: {} },
             secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
@@ -453,8 +510,10 @@ describe('webhook mode', () => {
     })
 
     it('explains a refused webhook as the webhook, not as the app', async () => {
-        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const ctx = createTestContext({
+            clock,
             fakes: chat.servers,
             connection: { kind: 'google_chat', config: {} },
             secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
@@ -514,8 +573,10 @@ describe('a connection that only posts', () => {
 
 describe('a connection that only uses incoming webhooks', () => {
     it('posts and passes its health checks with no signer and no service account', async () => {
-        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const chat = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const ctx = createTestContext({
+            clock,
             fakes: chat.servers,
             connection: { kind: 'google_chat', config: {} },
             secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
@@ -746,7 +807,8 @@ describe('health', () => {
     })
 
     it('fails with the fix when the key is missing its email', async () => {
-        const holder = await fakeGoogleChat({ hookUrl: HOOK })
+        const clock = createTestClock()
+        const holder = await fakeGoogleChat({ hookUrl: HOOK, now: clock.now })
         const { notifier } = await setup({
             secrets: { SERVICE_ACCOUNT_KEY: holder.serviceAccount.privateKeyPem }
         })
@@ -759,7 +821,7 @@ describe('health', () => {
 
 describe('the old bot’s flow, end to end', () => {
     it('posts the ready card, takes the press, and replaces the card with the started one', async () => {
-        const { chat, notifier } = await setup()
+        const { chat, ctx, notifier } = await setup()
         const ref = await notifier.post(
             { mode: 'app', address: 'spaces/AAAA' },
             notifier.render(readyCard(), { mode: 'app' })
@@ -774,7 +836,11 @@ describe('the old bot’s flow, end to end', () => {
             ).map(({ key, value }) => [key, value])
         )
         const instance = googleChat.create(
-            createTestContext({ fakes: chat.servers, connection: { config: { signer: chat.addonSigner } } })
+            createTestContext({
+                clock: ctx.clock,
+                fakes: chat.servers,
+                connection: { config: { signer: chat.addonSigner } }
+            })
         )
         const inbound = instance.inbound as NonNullable<typeof instance.inbound>
         const token = await chat.idToken({ email: chat.addonSigner, email_verified: true, aud: HOOK })

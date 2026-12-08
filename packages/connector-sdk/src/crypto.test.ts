@@ -3,12 +3,15 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
     base64Encode,
     base64UrlDecode,
+    base64UrlEncode,
+    decodeJwt,
     hmacSha256,
     normalizePrivateKey,
     readPrivateKey,
     signJwtRs256,
     timingSafeEqual,
-    toHex
+    toHex,
+    verifyRs256
 } from './crypto.ts'
 import { ConnectorError } from './errors.ts'
 import { type FakeGitHub, fakeGitHub } from './testing/index.ts'
@@ -152,6 +155,82 @@ describe('signJwtRs256', () => {
         })
         // A failed import is not cached: the valid key still works afterwards.
         await expect(signJwtRs256({}, github.privateKeyPem)).resolves.toMatch(/\./)
+    })
+})
+
+describe('decodeJwt', () => {
+    const part = (value: unknown) => base64UrlEncode(JSON.stringify(value))
+
+    it('splits a compact JWS into header, claims and the signed input', () => {
+        const token = `${part({ alg: 'RS256', kid: 'k1' })}.${part({ sub: '1' })}.${base64UrlEncode('sig')}`
+
+        expect(decodeJwt(token)).toEqual({
+            header: { alg: 'RS256', kid: 'k1' },
+            claims: { sub: '1' },
+            signingInput: token.split('.').slice(0, 2).join('.'),
+            signature: new TextEncoder().encode('sig')
+        })
+    })
+
+    it.each([
+        ['two segments', `${part({})}.${part({})}`],
+        ['four segments', `${part({})}.${part({})}.a.b`],
+        ['an empty segment', `${part({})}..${base64UrlEncode('s')}`],
+        ['characters outside base64url', `${part({})}.${part({})}.a+b/`],
+        ['a header that is not JSON', `${base64UrlEncode('nope')}.${part({})}.${base64UrlEncode('s')}`],
+        ['a header that is an array', `${part([1])}.${part({})}.${base64UrlEncode('s')}`],
+        ['claims that are a string', `${part({})}.${part('x')}.${base64UrlEncode('s')}`],
+        ['claims that are null', `${part({})}.${part(null)}.${base64UrlEncode('s')}`]
+    ])('refuses %s', (_, token) => {
+        expect(decodeJwt(token)).toBeUndefined()
+    })
+})
+
+describe('verifyRs256', () => {
+    let keys: CryptoKeyPair
+    let jwk: JsonWebKey
+    let signature: Uint8Array
+
+    beforeAll(async () => {
+        keys = (await crypto.subtle.generateKey(
+            {
+                name: 'RSASSA-PKCS1-v1_5',
+                modulusLength: 2048,
+                publicExponent: new Uint8Array([1, 0, 1]),
+                hash: 'SHA-256'
+            },
+            true,
+            ['sign', 'verify']
+        )) as CryptoKeyPair
+        const { n, e } = await crypto.subtle.exportKey('jwk', keys.publicKey)
+
+        jwk = { kty: 'RSA', n, e }
+        signature = new Uint8Array(
+            await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode('a.b'))
+        )
+    })
+
+    it('accepts the signature of the matching key, with or without use and alg', async () => {
+        expect(await verifyRs256(jwk, 'a.b', signature)).toBe(true)
+        expect(await verifyRs256({ ...jwk, use: 'sig', alg: 'RS256' }, 'a.b', signature)).toBe(true)
+    })
+
+    it('refuses other data and a damaged signature', async () => {
+        const damaged = signature.slice()
+
+        damaged[0] = (damaged[0] ?? 0) ^ 1
+        expect(await verifyRs256(jwk, 'a.c', signature)).toBe(false)
+        expect(await verifyRs256(jwk, 'a.b', damaged)).toBe(false)
+    })
+
+    it.each([
+        ['an EC key', { kty: 'EC' }],
+        ['an encryption key', { use: 'enc' }],
+        ['another algorithm', { alg: 'RS512' }],
+        ['a key without its modulus', { n: undefined }],
+        ['a key without its exponent', { e: undefined }]
+    ])('refuses %s', async (_, change) => {
+        expect(await verifyRs256({ ...jwk, ...change } as JsonWebKey, 'a.b', signature)).toBe(false)
     })
 })
 

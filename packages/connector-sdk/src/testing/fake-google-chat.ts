@@ -22,7 +22,8 @@ export interface FakeGoogleChatOptions {
     spaces?: readonly string[]
     /** `users/123` → the direct-message space the app shares with that user. */
     directMessages?: Record<string, string>
-    now?: () => Date
+    /** The test's clock (`createTestClock`), shared with the context, so tokens and checks agree. */
+    now: () => Date
 }
 
 export interface FakeChatMessage {
@@ -206,7 +207,7 @@ const keysOnce = () => {
 
 export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<FakeGoogleChat> {
     const { google, chatSystem, rogue, account } = await keysOnce()
-    const now = options.now ?? (() => new Date())
+    const { now } = options
     const projectNumber = options.projectNumber ?? '123456789012'
     const spaces = new Set(options.spaces ?? ['spaces/AAAA'])
     const directMessages = options.directMessages ?? {}
