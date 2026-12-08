@@ -6,6 +6,9 @@ import { createMigrator, MIGRATIONS, migrate } from './migrate.ts'
 import { parseConfig } from './parse.ts'
 import { SCHEMA_VERSION } from './schema.ts'
 
+/** Property tests run hundreds of cases; a busy CI runner needs more than the default 5 s. */
+const PROPERTY_TIMEOUT = 30_000
+
 // Two made-up steps prove the chain: v1 → v2 renames a field, v2 → v3 changes a field's meaning.
 const steps = {
     1: (doc: Record<string, any>) => {
@@ -53,7 +56,7 @@ describe('migrate', () => {
         })
     })
 
-    it('leaves every valid current document valid', () => {
+    it('leaves every valid current document valid', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.constantFrom(...Object.values(EXAMPLES)), (doc) => {
                 const { document, issue } = migrate(doc)

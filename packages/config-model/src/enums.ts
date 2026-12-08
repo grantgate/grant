@@ -26,6 +26,34 @@ export const LOCK_HOLDING_STATUSES = [
     'running'
 ] as const satisfies readonly RunStatus[]
 
+/** Terminal statuses; `timed_out` still accepts a late result (D-10.6). */
+export const TERMINAL_RUN_STATUSES = [
+    'rejected',
+    'expired',
+    'cancelled',
+    'dispatch_failed',
+    'succeeded',
+    'failed',
+    'timed_out'
+] as const satisfies readonly RunStatus[]
+
+/** What a run_event records (.plan/10 §9.2). */
+export const RUN_EVENT_TYPES = [
+    'status_changed',
+    'dispatch_attempt',
+    'dispatch_result',
+    'provider_update',
+    'callback_event',
+    'approval',
+    'checklist_item',
+    'note',
+    'link',
+    'card_updated',
+    'late_update',
+    'error'
+] as const
+export type RunEventType = (typeof RUN_EVENT_TYPES)[number]
+
 export const RELEASE_STATUSES = ['building', 'ready', 'failed', 'superseded', 'withdrawn'] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
 

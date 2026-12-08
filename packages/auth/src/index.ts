@@ -39,3 +39,11 @@ export {
     SESSION,
     sessionCookieName
 } from './better-auth.ts'
+export {
+    createRunToken,
+    createRunTokens,
+    hashRunToken,
+    isWellFormedRunToken,
+    RUN_TOKEN_PREFIX,
+    verifyRunToken
+} from './run-token.ts'

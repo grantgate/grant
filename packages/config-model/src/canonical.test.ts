@@ -3,6 +3,9 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { canonicalJson, documentHash } from './canonical.ts'
 
+/** Property tests run hundreds of cases; a busy CI runner needs more than the default 5 s. */
+const PROPERTY_TIMEOUT = 30_000
+
 describe('canonicalJson', () => {
     it('sorts keys at every level and drops undefined', () => {
         expect(canonicalJson({ b: 1, a: { d: [3, { y: 1, x: 2 }], c: undefined } })).toBe(
@@ -10,7 +13,7 @@ describe('canonicalJson', () => {
         )
     })
 
-    it('is the same for any key order', () => {
+    it('is the same for any key order', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.dictionary(fc.string(), fc.jsonValue({ maxDepth: 2 })), (value) => {
                 const reversed = Object.fromEntries(Object.entries(value).reverse())

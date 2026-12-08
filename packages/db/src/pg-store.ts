@@ -2,11 +2,12 @@
 // RunStore on Postgres. Atomic groups are transactions; winners are decided by RETURNING; job claims use
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import type { RunPatch } from '@grantgate/core'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { job, run } from './schema/pg.ts'
+import { job, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
@@ -15,6 +16,9 @@ import {
     MAX_CREATE_ATTEMPTS,
     type NewJob,
     type NewRun,
+    type NewRunEvent,
+    type RunDetail,
+    type RunEventRow,
     type RunRow,
     type RunStore,
     type Transition
@@ -42,6 +46,35 @@ async function insertJob(tx: Tx, item: NewJob): Promise<number> {
                 ${item.priority ?? 0}, ${item.runAt}::timestamptz, ${item.maxAttempts ?? 5}, ${item.dedupeKey ?? null},
                 ${item.runAt}::timestamptz, ${item.runAt}::timestamptz)
         ${item.onDuplicate === 'skip' ? dedupeSkip : sql``}`)
+
+    return result.rowCount ?? 0
+}
+
+/** The run columns a patch sets; undefined fields are left alone. */
+function patchColumns(patch: RunPatch = {}): Partial<typeof run.$inferInsert> {
+    return Object.fromEntries(
+        Object.entries({
+            externalRef: patch.externalRef,
+            executorState: patch.executorState,
+            dispatchUncertain: patch.dispatchUncertain,
+            callbackTokenHash: patch.callbackTokenHash,
+            callbackTokenExpiresAt: patch.callbackTokenExpiresAt,
+            result: patch.result,
+            startedAt: patch.startedAt,
+            finishedAt: patch.finishedAt,
+            timeoutAt: patch.timeoutAt,
+            nextReconcileAt: patch.nextReconcileAt
+        }).filter(([, value]) => value !== undefined)
+    )
+}
+
+/** Inserts the event with the run's org, or nothing when the run does not exist. */
+async function insertEvent(tx: Tx, runId: string, event: NewRunEvent, now: Date): Promise<number> {
+    const result = await tx.execute<Record<string, unknown>>(sql`
+        INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+        SELECT org_id, id, ${event.type}, ${event.fromStatus ?? null}, ${event.toStatus ?? null},
+               ${JSON.stringify(event.payload ?? {})}::jsonb, ${event.actor}, ${now}::timestamptz
+        FROM run WHERE id = ${runId}::uuid`)
 
     return result.rowCount ?? 0
 }
@@ -138,7 +171,10 @@ export function createPgStore(db: PgDb): RunStore {
             throw new Error(`Run ${input.id} could not be created after ${MAX_CREATE_ATTEMPTS} attempts`)
         },
 
-        async transition({ id, from, to, now }: Transition, jobs: readonly NewJob[] = []) {
+        async transition(
+            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
+            jobs: readonly NewJob[] = []
+        ) {
             if (!isUuid(id)) {
                 return false
             }
@@ -146,13 +182,28 @@ export function createPgStore(db: PgDb): RunStore {
             return db.transaction(async (tx) => {
                 const updated = await tx
                     .update(run)
-                    .set({ status: to, updatedAt: now, version: sql`${run.version} + 1` })
-                    .where(and(eq(run.id, id), inArray(run.status, [...from])))
+                    .set({
+                        ...patchColumns(patch),
+                        status: to,
+                        updatedAt: now,
+                        version: sql`${run.version} + 1`
+                    })
+                    .where(
+                        and(
+                            eq(run.id, id),
+                            inArray(run.status, [...from]),
+                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+                        )
+                    )
                     .returning({ id: run.id })
 
                 // Losing the race (0 rows) means no side effects at all.
                 if (updated.length === 0) {
                     return false
+                }
+
+                for (const event of events) {
+                    await insertEvent(tx, id, event, now)
                 }
 
                 for (const item of jobs) {
@@ -201,6 +252,60 @@ export function createPgStore(db: PgDb): RunStore {
         },
 
         getRun,
+
+        async getRunDetail(id: string): Promise<RunDetail | undefined> {
+            if (!isUuid(id)) {
+                return undefined
+            }
+
+            const [row] = await db.select().from(run).where(eq(run.id, id)).limit(1)
+
+            return (
+                row && {
+                    id: row.id,
+                    orgId: row.orgId,
+                    number: row.number,
+                    status: row.status as RunDetail['status'],
+                    actorId: row.actorId,
+                    version: row.version,
+                    externalRef: row.externalRef as RunDetail['externalRef'],
+                    executorState: row.executorState as RunDetail['executorState'],
+                    dispatchUncertain: row.dispatchUncertain,
+                    callbackTokenHash: row.callbackTokenHash,
+                    callbackTokenExpiresAt: row.callbackTokenExpiresAt,
+                    result: row.result as RunDetail['result'],
+                    startedAt: row.startedAt,
+                    finishedAt: row.finishedAt,
+                    timeoutAt: row.timeoutAt,
+                    nextReconcileAt: row.nextReconcileAt,
+                    updatedAt: row.updatedAt
+                }
+            )
+        },
+
+        async appendRunEvent(runId: string, event: NewRunEvent, now: Date) {
+            return isUuid(runId) && (await db.transaction((tx) => insertEvent(tx, runId, event, now))) === 1
+        },
+
+        async listRunEvents(runId: string): Promise<RunEventRow[]> {
+            if (!isUuid(runId)) {
+                return []
+            }
+
+            const rows = await db
+                .select()
+                .from(runEvent)
+                .where(eq(runEvent.runId, runId))
+                .orderBy(asc(runEvent.id))
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as RunEventRow['type'],
+                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+                toStatus: row.toStatus as RunEventRow['toStatus'],
+                payload: row.payload as Record<string, unknown>
+            }))
+        },
 
         async listJobs(): Promise<JobRow[]> {
             return db.select().from(job)

@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: Apache-2.0
+// Dispatch safety (.plan/09 §8.4, 10 §12.1). Dispatching is not idempotent at the provider, so a dispatch
+// is retried only when the request certainly never left; when Grant cannot tell, the run is marked
+// uncertain and the reconciler looks for it by correlation instead of dispatching again.
+
+import type { Clock, ExternalRunRef, RunDetail, RunRepository, RunResult, RunTokens } from './ports.ts'
+
+/** Retries after an error that never reached the provider (09 §8.4). */
+export const MAX_DISPATCH_RETRIES = 3
+/** How long the reconciler looks for the run of an uncertain dispatch. */
+export const CORRELATION_WINDOW_MS = 2 * 60_000
+export const CORRELATION_INTERVAL_MS = 15_000
+export const RECONCILE_FIRST_MS = 30_000
+/**
+ * How long the reconciler leaves a dispatch in flight alone before looking for its run, in case the
+ * worker died after sending. Longer than SafeFetch's 30 s ceiling.
+ */
+export const IN_FLIGHT_GRACE_MS = 60_000
+/** The run token outlives the run timeout by this much (12 §9). */
+export const TOKEN_GRACE_MS = 60 * 60_000
+export const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000
+const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000
+
+/** What the connector reported; the composition root adapts its executor to this. */
+export interface DispatchAccepted {
+    externalRef?: ExternalRunRef
+    state?: Record<string, unknown>
+    completed?: 'succeeded'
+    needsCorrelation?: boolean
+}
+
+/** The shape of a ConnectorError (11 §11), read structurally so core does not import connectors. */
+interface DispatchFailure {
+    code: string
+    message: string
+    options: {
+        retryable: boolean
+        sentToProvider: 'no' | 'yes' | 'unknown'
+        retryAfterMs?: number
+        providerStatus?: number
+        hint?: string
+    }
+}
+
+/** The run's executor, bound to its request by the composition root. */
+export interface DispatchTarget {
+    /** `token` goes into grant_context; it is never logged. */
+    dispatch(token: string): Promise<DispatchAccepted>
+    correlate?(since: Date): Promise<ExternalRunRef | undefined>
+}
+
+export interface DispatchPorts {
+    runs: RunRepository
+    tokens: RunTokens
+    clock: Clock
+}
+
+export type DispatchOutcome =
+    | { kind: 'running' | 'succeeded' | 'dispatch_failed' | 'uncertain' }
+    | { kind: 'retry'; afterMs: number }
+    /** The run left `queued` (cancelled, or another worker got it), or the reconciler owns it. */
+    | { kind: 'skipped'; status: string }
+
+export interface DispatchInput {
+    runId: string
+    target: DispatchTarget
+    /** 1 for the first attempt. */
+    attempt: number
+    timeoutMs?: number
+    fireAndForget?: boolean
+}
+
+const isFailure = (error: unknown): error is DispatchFailure =>
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as DispatchFailure).code === 'string' &&
+    typeof (error as DispatchFailure).options?.sentToProvider === 'string'
+
+const failureResult = (failure: DispatchFailure): RunResult => ({
+    error: {
+        code: failure.code,
+        message: failure.message,
+        ...(failure.options.hint !== undefined && { hint: failure.options.hint }),
+        ...(failure.options.providerStatus !== undefined && {
+            providerStatus: failure.options.providerStatus
+        })
+    }
+})
+
+const actor = 'system'
+
+export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): Promise<DispatchOutcome> {
+    const run = await ports.runs.getRunDetail(input.runId)
+
+    if (run?.status !== 'queued' || run.dispatchUncertain) {
+        return {
+            kind: 'skipped',
+            status: run ? (run.dispatchUncertain ? 'uncertain' : run.status) : 'missing'
+        }
+    }
+
+    // The token is stored before the request leaves: the workflow may report back before the dispatch
+    // response arrives (12 §9).
+    const now = ports.clock.now()
+    const timeoutMs = input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS
+    const { token, hash } = await ports.tokens.issue()
+    const dispatchedAt = now.toISOString()
+    // Claims the dispatch: only the caller that still sees the version it read wins, and the run is marked
+    // as possibly dispatched before the request leaves. A second worker (a job delivered twice, or retried
+    // after its lease expired) then skips it, and if this worker dies mid-request the reconciler looks for
+    // the run instead of anyone dispatching again.
+    const prepared = await ports.runs.transition({
+        id: run.id,
+        from: ['queued'],
+        to: 'queued',
+        now,
+        expectedVersion: run.version,
+        patch: {
+            dispatchUncertain: true,
+            executorState: { ...run.executorState, dispatchedAt },
+            nextReconcileAt: new Date(now.getTime() + IN_FLIGHT_GRACE_MS),
+            callbackTokenHash: hash,
+            callbackTokenExpiresAt: new Date(now.getTime() + timeoutMs + TOKEN_GRACE_MS),
+            timeoutAt: new Date(now.getTime() + timeoutMs)
+        },
+        events: [{ type: 'dispatch_attempt', actor, payload: { attempt: input.attempt } }]
+    })
+
+    if (!prepared) {
+        const current = await ports.runs.getRunDetail(run.id)
+
+        return {
+            kind: 'skipped',
+            status: current?.dispatchUncertain ? 'uncertain' : (current?.status ?? 'missing')
+        }
+    }
+
+    let accepted: DispatchAccepted
+
+    try {
+        accepted = await input.target.dispatch(token)
+    } catch (error) {
+        return handleFailure(ports, run, input, error, dispatchedAt)
+    }
+
+    const at = ports.clock.now()
+    const state = accepted.state ?? null
+
+    if (accepted.needsCorrelation || !accepted.externalRef) {
+        if (accepted.completed === 'succeeded' || input.fireAndForget) {
+            return finish(ports, run, 'succeeded', { executorState: state, startedAt: at, finishedAt: at })
+        }
+
+        return markUncertain(ports, run, { ...accepted.state, dispatchedAt }, 'accepted')
+    }
+
+    if (accepted.completed === 'succeeded' || input.fireAndForget) {
+        return finish(ports, run, 'succeeded', {
+            externalRef: accepted.externalRef,
+            executorState: state,
+            startedAt: at,
+            finishedAt: at
+        })
+    }
+
+    return finish(ports, run, 'running', {
+        externalRef: accepted.externalRef,
+        executorState: state,
+        startedAt: at,
+        nextReconcileAt: new Date(at.getTime() + RECONCILE_FIRST_MS)
+    })
+}
+
+async function handleFailure(
+    ports: DispatchPorts,
+    run: RunDetail,
+    input: DispatchInput,
+    error: unknown,
+    dispatchedAt: string
+): Promise<DispatchOutcome> {
+    const at = ports.clock.now()
+
+    // Anything Grant cannot classify may have reached the provider.
+    if (!isFailure(error) || error.options.sentToProvider === 'unknown') {
+        return markUncertain(ports, run, { dispatchedAt }, isFailure(error) ? error.code : 'error')
+    }
+
+    const retryAfterMs =
+        error.code === 'rate_limited'
+            ? (error.options.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS)
+            : error.options.sentToProvider === 'no' && error.options.retryable
+              ? 1000 * 2 ** (input.attempt - 1)
+              : undefined
+
+    if (retryAfterMs !== undefined && input.attempt <= MAX_DISPATCH_RETRIES) {
+        // Certainly not dispatched: release the claim so the retried job may send it.
+        const released = await ports.runs.transition({
+            id: run.id,
+            from: ['queued'],
+            to: 'queued',
+            now: at,
+            patch: { dispatchUncertain: false, nextReconcileAt: null },
+            events: [{ type: 'dispatch_result', actor, payload: { retry: true, code: error.code } }]
+        })
+
+        return released ? { kind: 'retry', afterMs: retryAfterMs } : { kind: 'skipped', status: 'changed' }
+    }
+
+    return finish(ports, run, 'dispatch_failed', { finishedAt: at, result: failureResult(error) })
+}
+
+async function finish(
+    ports: DispatchPorts,
+    run: RunDetail,
+    to: 'running' | 'succeeded' | 'dispatch_failed',
+    patch: Parameters<RunRepository['transition']>[0]['patch']
+): Promise<DispatchOutcome> {
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: ['queued'],
+        to,
+        now: ports.clock.now(),
+        patch: { ...patch, dispatchUncertain: false },
+        events: [
+            {
+                type: 'status_changed',
+                fromStatus: 'queued',
+                toStatus: to,
+                actor,
+                payload: patch?.result?.error ? { error: patch.result.error } : {}
+            }
+        ]
+    })
+
+    if (!won) {
+        const current = await ports.runs.getRunDetail(run.id)
+
+        // The workflow can report its result before the dispatch response arrives (D-09.21). The run's
+        // status stays as reported, but where it ran is still worth keeping, for links, status and cancel.
+        if (current && patch?.externalRef && !current.externalRef) {
+            await attachExternalRef(ports, current, patch.externalRef, patch.executorState ?? undefined)
+        }
+
+        return { kind: 'skipped', status: current?.status ?? 'missing' }
+    }
+
+    return { kind: to }
+}
+
+/** Stores the provider's run on a run whose status already moved on, without touching that status. */
+async function attachExternalRef(
+    ports: DispatchPorts,
+    run: RunDetail,
+    externalRef: ExternalRunRef,
+    executorState: Record<string, unknown> | undefined
+): Promise<void> {
+    await ports.runs.transition({
+        id: run.id,
+        from: [run.status],
+        to: run.status,
+        now: ports.clock.now(),
+        patch: {
+            externalRef,
+            ...(executorState && { executorState: { ...run.executorState, ...executorState } })
+        },
+        events: [
+            { type: 'dispatch_result', actor, payload: { externalRef: externalRef.id, afterResult: true } }
+        ]
+    })
+}
+
+async function markUncertain(
+    ports: DispatchPorts,
+    run: RunDetail,
+    executorState: Record<string, unknown>,
+    reason: string
+): Promise<DispatchOutcome> {
+    const now = ports.clock.now()
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: ['queued'],
+        to: 'queued',
+        now,
+        patch: {
+            dispatchUncertain: true,
+            executorState,
+            nextReconcileAt: new Date(now.getTime() + CORRELATION_INTERVAL_MS)
+        },
+        events: [{ type: 'dispatch_result', actor, payload: { uncertain: true, reason } }]
+    })
+
+    return won ? { kind: 'uncertain' } : { kind: 'skipped', status: 'changed' }
+}
+
+interface CorrelationError {
+    code: string
+    message: string
+    hint?: string
+}
+
+export type ReconcileOutcome =
+    | { kind: 'running' | 'dispatch_failed' }
+    | { kind: 'pending'; nextAt: Date }
+    | { kind: 'skipped'; status: string }
+
+/** One reconciler pass over an uncertain dispatch: find its run, or give up after the window. */
+export async function reconcileUncertainDispatch(
+    ports: DispatchPorts,
+    input: { runId: string; target: DispatchTarget }
+): Promise<ReconcileOutcome> {
+    const run = await ports.runs.getRunDetail(input.runId)
+
+    if (run?.status !== 'queued' || !run.dispatchUncertain) {
+        return { kind: 'skipped', status: run?.status ?? 'missing' }
+    }
+
+    const now = ports.clock.now()
+    const dispatchedAt = new Date(String(run.executorState?.dispatchedAt ?? run.updatedAt.toISOString()))
+    let found: ExternalRunRef | undefined
+    let lookupError: CorrelationError | undefined
+
+    try {
+        found = await input.target.correlate?.(dispatchedAt)
+    } catch (error) {
+        // Keep looking until the window closes, but remember why the lookup failed: it is the likelier
+        // explanation when nothing turns up (a missing permission, a repository left the installation).
+        lookupError = isFailure(error)
+            ? {
+                  code: error.code,
+                  message: error.message,
+                  ...(error.options.hint !== undefined && { hint: error.options.hint })
+              }
+            : { code: 'error', message: error instanceof Error ? error.message : String(error) }
+    }
+
+    if (found) {
+        const { correlationError: _resolved, ...state } = run.executorState ?? {}
+        const outcome = await finish(ports, run, 'running', {
+            externalRef: found,
+            // The lookup errors on the way are history now (they stay in run_event).
+            executorState: state,
+            startedAt: now,
+            nextReconcileAt: new Date(now.getTime() + RECONCILE_FIRST_MS)
+        })
+
+        return outcome.kind === 'running' ? { kind: 'running' } : { kind: 'skipped', status: 'changed' }
+    }
+
+    const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
+
+    if (now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS) {
+        const outcome = await finish(ports, run, 'dispatch_failed', {
+            finishedAt: now,
+            result: {
+                error: lastError
+                    ? {
+                          code: 'correlation_timeout',
+                          message: `Grant could not look for the run the provider started: ${lastError.message}`,
+                          hint:
+                              lastError.hint ??
+                              'Fix the connection, then check the provider for a run before running the action again.'
+                      }
+                    : {
+                          code: 'correlation_timeout',
+                          message: 'Grant could not find the run the provider started within 2 minutes.',
+                          hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                      }
+            }
+        })
+
+        return outcome.kind === 'dispatch_failed'
+            ? { kind: 'dispatch_failed' }
+            : { kind: 'skipped', status: 'changed' }
+    }
+
+    const nextAt = new Date(now.getTime() + CORRELATION_INTERVAL_MS)
+
+    await ports.runs.transition({
+        id: run.id,
+        from: ['queued'],
+        to: 'queued',
+        now,
+        patch: {
+            nextReconcileAt: nextAt,
+            ...(lookupError && { executorState: { ...run.executorState, correlationError: lookupError } })
+        },
+        events: lookupError
+            ? [{ type: 'error', actor, payload: { during: 'correlation', ...lookupError } }]
+            : []
+    })
+
+    return { kind: 'pending', nextAt }
+}

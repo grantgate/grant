@@ -1,0 +1,503 @@
+// SPDX-License-Identifier: Apache-2.0
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+    CORRELATION_WINDOW_MS,
+    DEFAULT_RUN_TIMEOUT_MS,
+    type DispatchTarget,
+    dispatchRun,
+    reconcileUncertainDispatch,
+    TOKEN_GRACE_MS
+} from './dispatch.ts'
+import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns } from './runs.fixtures.ts'
+
+const failure = (
+    code: string,
+    sentToProvider: 'no' | 'yes' | 'unknown',
+    extra: Record<string, unknown> = {}
+) =>
+    Object.assign(new Error(`${code} happened`), {
+        code,
+        options: { retryable: code !== 'not_found', sentToProvider, ...extra }
+    })
+
+let clock: ReturnType<typeof fixedClock>
+let runs: MemoryRuns
+let tokens: ReturnType<typeof fakeTokens>
+let ports: Parameters<typeof dispatchRun>[0]
+
+beforeEach(() => {
+    clock = fixedClock()
+    runs = memoryRuns(clock)
+    tokens = fakeTokens()
+    ports = { runs, tokens, clock }
+    runs.add({ id: 'r1', status: 'queued' })
+})
+
+const target = (
+    dispatch: DispatchTarget['dispatch'],
+    correlate?: DispatchTarget['correlate']
+): DispatchTarget => ({
+    dispatch: vi.fn(dispatch),
+    ...(correlate && { correlate: vi.fn(correlate) })
+})
+const run = () => runs.runs.get('r1')
+
+describe('dispatchRun', () => {
+    it('stores the token hash before dispatching, then moves the run to running', async () => {
+        const start = clock.now().getTime()
+        const accepted = target(async (token) => {
+            // The workflow may call back before the dispatch response arrives.
+            expect(await tokens.verify(token, run()?.callbackTokenHash ?? '')).toBe(true)
+            clock.advance(800)
+            return { externalRef: { id: '9001', url: 'https://ci/9001' }, state: { repo: 'acme/app' } }
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: accepted, attempt: 1 })).toEqual({
+            kind: 'running'
+        })
+        expect(run()).toMatchObject({
+            status: 'running',
+            externalRef: { id: '9001', url: 'https://ci/9001' },
+            executorState: { repo: 'acme/app' },
+            startedAt: new Date(start + 800),
+            nextReconcileAt: new Date(start + 800 + 30_000),
+            timeoutAt: new Date(start + DEFAULT_RUN_TIMEOUT_MS),
+            callbackTokenExpiresAt: new Date(start + DEFAULT_RUN_TIMEOUT_MS + TOKEN_GRACE_MS),
+            dispatchUncertain: false
+        })
+        expect(runs.events.map((e) => [e.type, e.toStatus])).toEqual([
+            ['dispatch_attempt', undefined],
+            ['status_changed', 'running']
+        ])
+        expect(JSON.stringify(runs.events)).not.toContain(tokens.issued[0])
+    })
+
+    it('dispatches once when the same job runs twice at the same time', async () => {
+        let release: () => void = () => undefined
+        const slow = target(async () => {
+            await new Promise<void>((resolve) => {
+                release = resolve
+            })
+            return { externalRef: { id: '9001' } }
+        })
+
+        const first = dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1 })
+        const second = await dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1 })
+
+        expect(second).toEqual({ kind: 'skipped', status: 'uncertain' })
+        release()
+        expect(await first).toEqual({ kind: 'running' })
+        expect(slow.dispatch).toHaveBeenCalledTimes(1)
+        // The token the workflow received is still the one Grant checks.
+        expect(await tokens.verify(tokens.issued[0] ?? '', run()?.callbackTokenHash ?? '')).toBe(true)
+    })
+
+    it('loses the claim to a writer that changed the run after it was read', async () => {
+        runs.beforeTransition = () => {
+            runs.beforeTransition = undefined
+            Object.assign(runs.runs.get('r1') ?? {}, { version: 99 })
+        }
+        const never = target(async () => ({ externalRef: { id: '1' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: never, attempt: 1 })).toMatchObject({
+            kind: 'skipped'
+        })
+        expect(never.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('leaves a dispatch whose worker died to the reconciler, never to a second dispatch', async () => {
+        let sent: () => void = () => undefined
+        const requestLeft = new Promise<void>((resolve) => {
+            sent = resolve
+        })
+        const hung = target(() => {
+            sent()
+            return new Promise(() => undefined)
+        })
+
+        void dispatchRun(ports, { runId: 'r1', target: hung, attempt: 1 })
+        await requestLeft
+
+        expect(run()).toMatchObject({
+            status: 'queued',
+            dispatchUncertain: true,
+            executorState: { dispatchedAt: '2026-12-07T08:00:00.000Z' },
+            nextReconcileAt: new Date(clock.now().getTime() + 60_000)
+        })
+
+        // The job's lease expires and another worker picks it up.
+        clock.advance(61_000)
+        const retried = target(async () => ({ externalRef: { id: 'second' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: retried, attempt: 2 })).toEqual({
+            kind: 'skipped',
+            status: 'uncertain'
+        })
+        expect(retried.dispatch).not.toHaveBeenCalled()
+
+        const found = target(
+            async () => ({}),
+            async () => ({ id: '9001' })
+        )
+
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: found })).toEqual({
+            kind: 'running'
+        })
+    })
+
+    it('releases the claim when the request certainly never left', async () => {
+        await dispatchRun(ports, {
+            runId: 'r1',
+            target: target(async () => {
+                throw failure('unavailable', 'no')
+            }),
+            attempt: 1
+        })
+
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, nextReconcileAt: null })
+    })
+
+    it('finishes fire-and-forget and synchronous executors at once', async () => {
+        await dispatchRun(ports, {
+            runId: 'r1',
+            target: target(async () => ({ externalRef: { id: '1' } })),
+            attempt: 1,
+            fireAndForget: true
+        })
+        expect(run()?.status).toBe('succeeded')
+
+        runs.add({ id: 'r2', status: 'queued' })
+        await dispatchRun(ports, {
+            runId: 'r2',
+            target: target(async () => ({ completed: 'succeeded' })),
+            attempt: 1
+        })
+        expect(runs.runs.get('r2')?.status).toBe('succeeded')
+    })
+
+    it('retries an error that never left, with backoff, then gives up', async () => {
+        const failing = target(async () => {
+            throw failure('unavailable', 'no')
+        })
+        const outcomes = []
+
+        for (let attempt = 1; attempt <= 4; attempt++) {
+            outcomes.push(await dispatchRun(ports, { runId: 'r1', target: failing, attempt }))
+        }
+
+        expect(outcomes).toEqual([
+            { kind: 'retry', afterMs: 1000 },
+            { kind: 'retry', afterMs: 2000 },
+            { kind: 'retry', afterMs: 4000 },
+            { kind: 'dispatch_failed' }
+        ])
+        expect(run()).toMatchObject({
+            status: 'dispatch_failed',
+            finishedAt: clock.now(),
+            result: { error: { code: 'unavailable', message: 'unavailable happened' } }
+        })
+    })
+
+    it('waits as long as the provider asks after a rate limit', async () => {
+        const limited = target(async () => {
+            throw failure('rate_limited', 'yes', { retryAfterMs: 20_000 })
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 1 })).toEqual({
+            kind: 'retry',
+            afterMs: 20_000
+        })
+        expect(run()?.status).toBe('queued')
+    })
+
+    it('fails at once when the provider refused, and keeps its explanation', async () => {
+        const refused = target(async () => {
+            throw failure('not_found', 'yes', { hint: 'Check the workflow file.', providerStatus: 404 })
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: refused, attempt: 1 })).toEqual({
+            kind: 'dispatch_failed'
+        })
+        expect(run()?.result).toEqual({
+            error: {
+                code: 'not_found',
+                message: 'not_found happened',
+                hint: 'Check the workflow file.',
+                providerStatus: 404
+            }
+        })
+    })
+
+    it.each([
+        ['a 5xx or timeout', failure('timeout', 'unknown')],
+        ['an unclassified error', new TypeError('socket hang up')]
+    ])('never dispatches again after %s, and hands the run to the reconciler', async (_, error) => {
+        const uncertain = target(async () => {
+            throw error
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: uncertain, attempt: 1 })).toEqual({
+            kind: 'uncertain'
+        })
+        expect(run()).toMatchObject({
+            status: 'queued',
+            dispatchUncertain: true,
+            executorState: { dispatchedAt: '2026-12-07T08:00:00.000Z' },
+            nextReconcileAt: new Date(clock.now().getTime() + 15_000)
+        })
+
+        // A retried job must not dispatch a second time.
+        expect(await dispatchRun(ports, { runId: 'r1', target: uncertain, attempt: 2 })).toEqual({
+            kind: 'skipped',
+            status: 'uncertain'
+        })
+        expect(uncertain.dispatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('correlates when the provider accepted without saying which run it started', async () => {
+        const accepted = target(async () => ({ needsCorrelation: true, state: { repo: 'acme/app' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: accepted, attempt: 1 })).toEqual({
+            kind: 'uncertain'
+        })
+        expect(run()?.executorState).toEqual({ repo: 'acme/app', dispatchedAt: '2026-12-07T08:00:00.000Z' })
+    })
+
+    it('does not dispatch a run that left queued', async () => {
+        runs.setStatus('r1', 'cancelled')
+        const never = target(async () => ({ externalRef: { id: '1' } }))
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: never, attempt: 1 })).toEqual({
+            kind: 'skipped',
+            status: 'cancelled'
+        })
+        expect(never.dispatch).not.toHaveBeenCalled()
+        expect(await dispatchRun(ports, { runId: 'nope', target: never, attempt: 1 })).toEqual({
+            kind: 'skipped',
+            status: 'missing'
+        })
+    })
+
+    it('keeps a result that arrived while the dispatch was in flight', async () => {
+        const raced = target(async () => {
+            // The workflow finished and called back before the dispatch response.
+            runs.setStatus('r1', 'succeeded')
+            return { externalRef: { id: '1', url: 'https://ci/1' }, state: { repo: 'acme/app' } }
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: raced, attempt: 1 })).toEqual({
+            kind: 'skipped',
+            status: 'succeeded'
+        })
+        // The status stays as reported, and the provider's run is still recorded.
+        expect(run()).toMatchObject({
+            status: 'succeeded',
+            externalRef: { id: '1', url: 'https://ci/1' },
+            executorState: { repo: 'acme/app' }
+        })
+        expect(runs.events.at(-1)).toMatchObject({
+            type: 'dispatch_result',
+            payload: { externalRef: '1', afterResult: true }
+        })
+    })
+
+    it('does not replace a reference the run already has', async () => {
+        const raced = target(async () => {
+            runs.setStatus('r1', 'cancelled')
+            Object.assign(runs.runs.get('r1') ?? {}, { externalRef: { id: 'first' } })
+            return { externalRef: { id: 'second' } }
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: raced, attempt: 1 })
+        expect(run()?.externalRef).toEqual({ id: 'first' })
+    })
+})
+
+describe('reconcileUncertainDispatch', () => {
+    beforeEach(async () => {
+        await dispatchRun(ports, {
+            runId: 'r1',
+            target: target(async () => {
+                throw failure('timeout', 'unknown')
+            }),
+            attempt: 1
+        })
+    })
+
+    it('moves the run to running when correlation finds it', async () => {
+        const since: Date[] = []
+        const found = target(
+            async () => ({}),
+            async (from) => {
+                since.push(from)
+                return { id: '9001', url: 'https://ci/9001' }
+            }
+        )
+
+        clock.advance(15_000)
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: found })).toEqual({
+            kind: 'running'
+        })
+        expect(since).toEqual([new Date('2026-12-07T08:00:00Z')])
+        expect(run()).toMatchObject({
+            status: 'running',
+            dispatchUncertain: false,
+            externalRef: { id: '9001', url: 'https://ci/9001' }
+        })
+        expect(found.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('keeps looking inside the window, even while the provider is down', async () => {
+        const missing = target(
+            async () => ({}),
+            async () => undefined
+        )
+        const down = target(
+            async () => ({}),
+            async () => {
+                throw failure('unavailable', 'no')
+            }
+        )
+
+        clock.advance(15_000)
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: missing })).toMatchObject({
+            kind: 'pending'
+        })
+        clock.advance(15_000)
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: down })).toMatchObject({
+            kind: 'pending'
+        })
+        expect(run()).toMatchObject({
+            status: 'queued',
+            nextReconcileAt: new Date(clock.now().getTime() + 15_000)
+        })
+    })
+
+    it('fails the run when nothing turns up within two minutes', async () => {
+        const missing = target(
+            async () => ({}),
+            async () => undefined
+        )
+
+        clock.advance(CORRELATION_WINDOW_MS)
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: missing })).toEqual({
+            kind: 'dispatch_failed'
+        })
+        expect(run()?.result?.error).toMatchObject({
+            code: 'correlation_timeout',
+            hint: expect.stringContaining('run-name')
+        })
+        expect(missing.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('records why correlation failed and reports that cause, not a missing marker', async () => {
+        const forbidden = target(
+            async () => ({}),
+            async () => {
+                throw failure('permission_denied', 'yes', { hint: 'Give the App Actions: read.' })
+            }
+        )
+
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, { runId: 'r1', target: forbidden })
+        expect(runs.events.at(-1)).toMatchObject({
+            type: 'error',
+            payload: {
+                during: 'correlation',
+                code: 'permission_denied',
+                message: 'permission_denied happened'
+            }
+        })
+        expect(run()?.executorState).toMatchObject({ correlationError: { code: 'permission_denied' } })
+
+        // Found on the next pass: the old error no longer describes the run.
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => ({ id: '9001' })
+            )
+        })
+        expect(run()?.status).toBe('running')
+        expect(run()?.executorState).toEqual({ dispatchedAt: '2026-12-07T08:00:00.000Z' })
+    })
+
+    it('reports the stored lookup error when the window closes on a quiet pass', async () => {
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => {
+                    throw failure('permission_denied', 'yes', { hint: 'Give the App Actions: read.' })
+                }
+            )
+        })
+
+        // The last pass finds nothing without an error: the stored cause is still the explanation.
+        clock.advance(CORRELATION_WINDOW_MS)
+        expect(
+            await reconcileUncertainDispatch(ports, {
+                runId: 'r1',
+                target: target(
+                    async () => ({}),
+                    async () => undefined
+                )
+            })
+        ).toEqual({ kind: 'dispatch_failed' })
+        expect(run()?.result?.error).toEqual({
+            code: 'correlation_timeout',
+            message: 'Grant could not look for the run the provider started: permission_denied happened',
+            hint: 'Give the App Actions: read.'
+        })
+    })
+
+    it('reports the error of the last lookup when it fails as the window closes', async () => {
+        clock.advance(CORRELATION_WINDOW_MS)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => {
+                    throw new TypeError('socket hang up')
+                }
+            )
+        })
+
+        expect(run()?.result?.error).toMatchObject({
+            code: 'correlation_timeout',
+            message: 'Grant could not look for the run the provider started: socket hang up'
+        })
+    })
+
+    it('records the run it found even when a callback finished the run during the lookup', async () => {
+        const found = target(
+            async () => ({}),
+            async () => {
+                runs.setStatus('r1', 'failed')
+                return { id: '9001', url: 'https://ci/9001' }
+            }
+        )
+
+        expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: found })).toEqual({
+            kind: 'skipped',
+            status: 'changed'
+        })
+        expect(run()).toMatchObject({ status: 'failed', externalRef: { id: '9001', url: 'https://ci/9001' } })
+    })
+
+    it('leaves alone a run that already finished by callback', async () => {
+        runs.setStatus('r1', 'succeeded')
+
+        expect(
+            await reconcileUncertainDispatch(ports, {
+                runId: 'r1',
+                target: target(
+                    async () => ({}),
+                    async () => ({ id: '1' })
+                )
+            })
+        ).toEqual({ kind: 'skipped', status: 'succeeded' })
+    })
+})

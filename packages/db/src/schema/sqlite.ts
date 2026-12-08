@@ -12,7 +12,9 @@ import {
     jobStatusCheck,
     lockHoldingPredicate,
     openRevisionPredicate,
+    reconcilePredicate,
     revisionStatusCheck,
+    runEventTypeCheck,
     runSourceCheck,
     runStatusCheck
 } from './shared.ts'
@@ -37,6 +39,17 @@ export const run = sqliteTable(
         actorId: text('actor_id').notNull(),
         source: text('source').notNull(),
         idempotencyKey: text('idempotency_key'),
+        // Dispatch and result (.plan/10 §9.1). The token hash is lowercase hex SHA-256.
+        externalRef: text('external_ref'),
+        executorState: text('executor_state'),
+        dispatchUncertain: integer('dispatch_uncertain', { mode: 'boolean' }).notNull().default(false),
+        callbackTokenHash: text('callback_token_hash'),
+        callbackTokenExpiresAt: text('callback_token_expires_at'),
+        result: text('result'),
+        startedAt: text('started_at'),
+        finishedAt: text('finished_at'),
+        timeoutAt: text('timeout_at'),
+        nextReconcileAt: text('next_reconcile_at'),
         createdAt: text('created_at').notNull(),
         updatedAt: text('updated_at').notNull(),
         version: integer('version').notNull().default(1)
@@ -45,11 +58,38 @@ export const run = sqliteTable(
         check('run_status_check', runStatusCheck),
         check('run_source_check', runSourceCheck),
         check('run_env_exclusive_bool', sql`env_exclusive IN (0, 1)`),
+        check('run_dispatch_uncertain_bool', sql`dispatch_uncertain IN (0, 1)`),
+        check('run_external_ref_json', sql`external_ref IS NULL OR json_valid(external_ref)`),
+        check('run_executor_state_json', sql`executor_state IS NULL OR json_valid(executor_state)`),
+        check('run_result_json', sql`result IS NULL OR json_valid(result)`),
         uniqueIndex('run_project_number').on(t.projectId, t.number),
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
-        index('run_project_recent').on(t.projectId, t.createdAt)
+        index('run_project_recent').on(t.projectId, t.createdAt),
+        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
+    ]
+)
+
+export const runEvent = sqliteTable(
+    'run_event',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        orgId: text('org_id').notNull(),
+        runId: text('run_id')
+            .notNull()
+            .references(() => run.id, { onDelete: 'cascade' }),
+        type: text('type').notNull(),
+        fromStatus: text('from_status'),
+        toStatus: text('to_status'),
+        payload: text('payload').notNull().default('{}'),
+        actor: text('actor').notNull(),
+        createdAt: text('created_at').notNull()
+    },
+    (t) => [
+        check('run_event_type_check', runEventTypeCheck),
+        check('run_event_payload_json', sql`json_valid(payload)`),
+        index('run_event_run').on(t.runId, t.id)
     ]
 )
 

@@ -3,10 +3,11 @@
 // two is how a group of statements is made atomic: a transaction on better-sqlite3, batch() on D1.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import type { RunPatch } from '@grantgate/core'
+import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { lockHoldingList } from './schema/shared.ts'
-import { job, run } from './schema/sqlite.ts'
+import { job, run, runEvent } from './schema/sqlite.ts'
 import {
     type CreateRunResult,
     type JobRow,
@@ -14,6 +15,9 @@ import {
     MAX_CREATE_ATTEMPTS,
     type NewJob,
     type NewRun,
+    type NewRunEvent,
+    type RunDetail,
+    type RunEventRow,
     type RunRow,
     type RunStore,
     type Transition
@@ -37,6 +41,48 @@ export interface SqliteDriver {
 
 const iso = (date: Date) => date.toISOString()
 const bool = (value: boolean) => (value ? 1 : 0)
+const isoOrNull = (date: Date | null) => (date ? iso(date) : null)
+const jsonOrNull = (value: unknown) => (value === null ? null : JSON.stringify(value))
+const parse = <T>(text: string | null): T | null => (text === null ? null : (JSON.parse(text) as T))
+const date = (text: string | null) => (text === null ? null : new Date(text))
+
+/** The run columns a patch sets; undefined fields are left alone. */
+function patchColumns(patch: RunPatch = {}): Partial<typeof run.$inferInsert> {
+    const columns: Partial<typeof run.$inferInsert> = {}
+    const set = <K extends keyof typeof columns>(key: K, value: (typeof columns)[K] | undefined) => {
+        if (value !== undefined) {
+            columns[key] = value
+        }
+    }
+
+    set('externalRef', patch.externalRef === undefined ? undefined : jsonOrNull(patch.externalRef))
+    set('executorState', patch.executorState === undefined ? undefined : jsonOrNull(patch.executorState))
+    set('dispatchUncertain', patch.dispatchUncertain)
+    set('callbackTokenHash', patch.callbackTokenHash)
+    set('result', patch.result === undefined ? undefined : jsonOrNull(patch.result))
+
+    for (const key of [
+        'callbackTokenExpiresAt',
+        'startedAt',
+        'finishedAt',
+        'timeoutAt',
+        'nextReconcileAt'
+    ] as const) {
+        set(key, patch[key] === undefined ? undefined : isoOrNull(patch[key]))
+    }
+
+    return columns
+}
+
+/** INSERT INTO run_event SELECT … FROM run, so the event exists only when `condition` holds for the run. */
+function eventIf(runId: string, event: NewRunEvent, now: Date, condition: SQL): Statement {
+    return (db) =>
+        db.run(sql`
+            INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+            SELECT org_id, id, ${event.type}, ${event.fromStatus ?? null}, ${event.toStatus ?? null},
+                   ${JSON.stringify(event.payload ?? {})}, ${event.actor}, ${iso(now)}
+            FROM run WHERE id = ${runId} AND ${condition}`)
+}
 
 const runColumns = {
     id: run.id,
@@ -145,25 +191,85 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
             throw new Error(`Run ${input.id} could not be created after ${MAX_CREATE_ATTEMPTS} attempts`)
         },
 
-        async transition({ id, from, to, now }: Transition, jobs: readonly NewJob[] = []) {
+        async transition(
+            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
+            jobs: readonly NewJob[] = []
+        ) {
             const token = crypto.randomUUID()
             const update: Statement = (db) =>
                 db
                     .update(run)
                     .set({
+                        ...patchColumns(patch),
                         status: to,
                         updatedAt: iso(now),
                         version: sql`${run.version} + 1`,
                         opToken: token
                     })
-                    .where(and(eq(run.id, id), inArray(run.status, [...from])))
+                    .where(
+                        and(
+                            eq(run.id, id),
+                            inArray(run.status, [...from]),
+                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+                        )
+                    )
 
             const changes = await driver.atomic([
                 update,
+                ...events.map((event) => eventIf(id, event, now, sql`op_token = ${token}`)),
                 ...jobs.map((item) => jobIf(item, ownedBy(id, token)))
             ])
 
             return changes[0] === 1
+        },
+
+        async getRunDetail(id: string): Promise<RunDetail | undefined> {
+            const [row] = await db.select().from(run).where(eq(run.id, id)).limit(1)
+
+            return (
+                row && {
+                    id: row.id,
+                    orgId: row.orgId,
+                    number: row.number,
+                    status: row.status as RunDetail['status'],
+                    actorId: row.actorId,
+                    version: row.version,
+                    externalRef: parse(row.externalRef),
+                    executorState: parse(row.executorState),
+                    dispatchUncertain: row.dispatchUncertain,
+                    callbackTokenHash: row.callbackTokenHash,
+                    callbackTokenExpiresAt: date(row.callbackTokenExpiresAt),
+                    result: parse(row.result),
+                    startedAt: date(row.startedAt),
+                    finishedAt: date(row.finishedAt),
+                    timeoutAt: date(row.timeoutAt),
+                    nextReconcileAt: date(row.nextReconcileAt),
+                    updatedAt: new Date(row.updatedAt)
+                }
+            )
+        },
+
+        async appendRunEvent(runId: string, event: NewRunEvent, now: Date) {
+            const [changes] = await driver.atomic([eventIf(runId, event, now, sql`1 = 1`)])
+
+            return changes === 1
+        },
+
+        async listRunEvents(runId: string): Promise<RunEventRow[]> {
+            const rows = await db
+                .select()
+                .from(runEvent)
+                .where(eq(runEvent.runId, runId))
+                .orderBy(asc(runEvent.id))
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as RunEventRow['type'],
+                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+                toStatus: row.toStatus as RunEventRow['toStatus'],
+                payload: JSON.parse(row.payload) as Record<string, unknown>,
+                createdAt: new Date(row.createdAt)
+            }))
         },
 
         async enqueue(item: NewJob) {

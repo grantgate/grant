@@ -24,8 +24,8 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
-        "@grantgate/connector-sdk": "workspace:*",
-        "@grantgate/card-model": "workspace:*"
+        "@grantgate/card-model": "workspace:*",
+        "@grantgate/connector-sdk": "workspace:*"
     },
     "publishConfig": {
         "access": "public",

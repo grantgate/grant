@@ -309,9 +309,224 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
 
     it('treats run ids that are not UUIDs as not found', async () => {
         expect(await store.getRun('abc')).toBeUndefined()
+        expect(await store.getRunDetail('abc')).toBeUndefined()
         expect(await store.transition({ id: 'abc', from: ['queued'], to: 'running', now: clock.now() })).toBe(
             false
         )
+        expect(await store.appendRunEvent('abc', { type: 'note', actor: 'system' }, clock.now())).toBe(false)
+        expect(await store.listRunEvents('abc')).toEqual([])
+    })
+
+    scenario('stores the dispatch and result columns a transition sets, and its run events', async () => {
+        const created = press({ scope: 'none' })
+        const at = (seconds: number) => new Date(clock.now().getTime() + seconds * 1000)
+        const hash = 'ab'.repeat(32)
+
+        await store.createRun(created)
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            id: created.id,
+            orgId: org,
+            status: 'queued',
+            externalRef: null,
+            executorState: null,
+            dispatchUncertain: false,
+            callbackTokenHash: null,
+            result: null,
+            startedAt: null
+        })
+
+        expect(
+            await store.transition({
+                id: created.id,
+                from: ['queued'],
+                to: 'running',
+                now: at(1),
+                patch: {
+                    externalRef: {
+                        id: '9001',
+                        url: 'https://ci/9001',
+                        data: { repo: 'acme/app', attempt: 1 }
+                    },
+                    executorState: { repo: 'acme/app', nested: { ok: true } },
+                    dispatchUncertain: true,
+                    callbackTokenHash: hash,
+                    callbackTokenExpiresAt: at(7200),
+                    startedAt: at(1),
+                    timeoutAt: at(3600),
+                    nextReconcileAt: at(31)
+                },
+                events: [
+                    { type: 'dispatch_result', actor: 'system', payload: { ok: true } },
+                    { type: 'status_changed', fromStatus: 'queued', toStatus: 'running', actor: 'system' }
+                ]
+            })
+        ).toBe(true)
+
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            status: 'running',
+            version: 2,
+            externalRef: { id: '9001', url: 'https://ci/9001', data: { repo: 'acme/app', attempt: 1 } },
+            executorState: { repo: 'acme/app', nested: { ok: true } },
+            dispatchUncertain: true,
+            callbackTokenHash: hash,
+            callbackTokenExpiresAt: at(7200),
+            startedAt: at(1),
+            timeoutAt: at(3600),
+            nextReconcileAt: at(31),
+            finishedAt: null,
+            updatedAt: at(1)
+        })
+
+        // Undefined leaves a column alone; null clears it.
+        await store.transition({
+            id: created.id,
+            from: ['running'],
+            to: 'succeeded',
+            now: at(2),
+            patch: {
+                dispatchUncertain: false,
+                nextReconcileAt: null,
+                finishedAt: at(2),
+                result: { conclusion: 'succeeded', links: [{ label: 'Logs', url: 'https://ci/9001' }] }
+            }
+        })
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            status: 'succeeded',
+            dispatchUncertain: false,
+            nextReconcileAt: null,
+            startedAt: at(1),
+            callbackTokenHash: hash,
+            result: { conclusion: 'succeeded', links: [{ label: 'Logs', url: 'https://ci/9001' }] }
+        })
+
+        expect(
+            (await store.listRunEvents(created.id)).map(
+                ({ type, fromStatus, toStatus, payload, actor, createdAt }) => ({
+                    type,
+                    fromStatus,
+                    toStatus,
+                    payload,
+                    actor,
+                    createdAt
+                })
+            )
+        ).toEqual([
+            {
+                type: 'dispatch_result',
+                fromStatus: null,
+                toStatus: null,
+                payload: { ok: true },
+                actor: 'system',
+                createdAt: at(1)
+            },
+            {
+                type: 'status_changed',
+                fromStatus: 'queued',
+                toStatus: 'running',
+                payload: {},
+                actor: 'system',
+                createdAt: at(1)
+            }
+        ])
+    })
+
+    scenario('writes neither patch nor events for a transition that lost', async () => {
+        const created = press({ scope: 'none' })
+
+        await store.createRun(created)
+        expect(
+            await store.transition({
+                id: created.id,
+                from: ['running'],
+                to: 'succeeded',
+                now: clock.now(),
+                patch: { finishedAt: clock.now(), callbackTokenHash: 'cd'.repeat(32) },
+                events: [{ type: 'status_changed', actor: 'run_token' }]
+            })
+        ).toBe(false)
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            status: 'queued',
+            finishedAt: null,
+            callbackTokenHash: null,
+            version: 1
+        })
+        expect(await store.listRunEvents(created.id)).toEqual([])
+    })
+
+    scenario('lets only the caller that read the current version claim the run', async () => {
+        const created = press({ scope: 'none' })
+
+        await store.createRun(created)
+        const read = (await store.getRunDetail(created.id))?.version as number
+        const claim = () =>
+            store.transition({
+                id: created.id,
+                from: ['queued'],
+                to: 'queued',
+                now: clock.now(),
+                expectedVersion: read,
+                patch: { dispatchUncertain: true },
+                events: [{ type: 'dispatch_attempt', actor: 'system' }]
+            })
+        const results = await Promise.all([claim(), claim(), claim()])
+
+        expect(results.filter(Boolean)).toHaveLength(1)
+        expect(await store.getRunDetail(created.id)).toMatchObject({
+            version: read + 1,
+            dispatchUncertain: true
+        })
+        expect(await store.listRunEvents(created.id)).toHaveLength(1)
+        // A stale version loses even when the status still matches.
+        expect(await claim()).toBe(false)
+    })
+
+    scenario('records one result when several finishes race', async () => {
+        const created = press({ scope: 'none' })
+
+        await store.createRun(created)
+        await store.transition({ id: created.id, from: ['queued'], to: 'running', now: clock.now() })
+
+        const outcomes = ['succeeded', 'failed', 'cancelled', 'succeeded', 'failed'] as const
+        const results = await Promise.all(
+            outcomes.map((to) =>
+                store.transition({
+                    id: created.id,
+                    from: ['queued', 'running'],
+                    to,
+                    now: clock.now(),
+                    patch: { result: { conclusion: to } },
+                    events: [
+                        { type: 'status_changed', fromStatus: 'running', toStatus: to, actor: 'run_token' }
+                    ]
+                })
+            )
+        )
+        const detail = await store.getRunDetail(created.id)
+        const events = await store.listRunEvents(created.id)
+
+        expect(results.filter(Boolean)).toHaveLength(1)
+        expect(events).toHaveLength(1)
+        expect(events[0]?.toStatus).toBe(detail?.status)
+        expect(detail?.result).toEqual({ conclusion: detail?.status })
+    })
+
+    scenario('appends run events to an existing run only', async () => {
+        const created = press({ scope: 'none' })
+
+        await store.createRun(created)
+        expect(
+            await store.appendRunEvent(
+                created.id,
+                { type: 'callback_event', actor: 'run_token', payload: { note: 'Building' } },
+                clock.now()
+            )
+        ).toBe(true)
+        expect(await store.appendRunEvent(ids.next(), { type: 'note', actor: 'system' }, clock.now())).toBe(
+            false
+        )
+        expect((await store.listRunEvents(created.id)).map((event) => event.payload)).toEqual([
+            { note: 'Building' }
+        ])
     })
 })
 

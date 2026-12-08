@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: Apache-2.0
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+    appendRunEventByCallback,
+    authenticateRunToken,
+    EVENTS_GRACE_MS,
+    type EventInput,
+    type FinishInput,
+    finishRunByCallback
+} from './run-callback.ts'
+import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns } from './runs.fixtures.ts'
+
+let clock: ReturnType<typeof fixedClock>
+let runs: MemoryRuns
+let ports: Parameters<typeof finishRunByCallback>[0]
+
+const expiresAt = () => new Date(clock.now().getTime() + 3 * 3600_000)
+
+beforeEach(() => {
+    clock = fixedClock()
+    runs = memoryRuns(clock)
+    ports = { runs, tokens: fakeTokens(), clock }
+    runs.add({
+        id: 'r1',
+        status: 'running',
+        callbackTokenHash: 'hash(tok-1)',
+        callbackTokenExpiresAt: expiresAt()
+    })
+})
+
+const unauthenticated = { ok: false, status: 401, code: 'auth.unauthenticated' }
+
+/** What the API does: the token first, then the request. */
+async function finish(input: { runId: string; token: string } & FinishInput) {
+    const { runId, token, ...rest } = input
+    const auth = await authenticateRunToken(ports, runId, token)
+
+    return auth.ok ? finishRunByCallback(ports, auth.run, rest) : auth
+}
+
+async function event(input: { runId: string; token: string } & EventInput) {
+    const { runId, token, ...rest } = input
+    const auth = await authenticateRunToken(ports, runId, token)
+
+    return auth.ok ? appendRunEventByCallback(ports, auth.run, rest) : auth
+}
+
+describe('finishRunByCallback', () => {
+    it('records the result reported with the run token', async () => {
+        const result = await finish({
+            runId: 'r1',
+            token: 'tok-1',
+            status: 'succeeded',
+            note: 'Deployed v1.4.2',
+            links: [{ label: 'Logs', url: 'https://ci/1' }]
+        })
+
+        expect(result).toMatchObject({ ok: true, run: { status: 'succeeded', finishedAt: clock.now() } })
+        expect(runs.runs.get('r1')?.result).toEqual({
+            conclusion: 'succeeded',
+            note: 'Deployed v1.4.2',
+            links: [{ label: 'Logs', url: 'https://ci/1' }]
+        })
+        expect(runs.events).toEqual([
+            expect.objectContaining({
+                type: 'status_changed',
+                fromStatus: 'running',
+                toStatus: 'succeeded',
+                actor: 'run_token'
+            })
+        ])
+        expect(JSON.stringify(runs.events)).not.toContain('tok-1')
+    })
+
+    it('accepts a result while the dispatch is still being correlated', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'queued',
+            dispatchUncertain: true,
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'failed' })).toMatchObject({
+            ok: true,
+            run: { status: 'failed' }
+        })
+    })
+
+    it('gives one answer for a wrong token, another run, a missing run and an expired token', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'running',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+        runs.add({ id: 'r3', status: 'running' })
+
+        const attempts = [
+            { runId: 'r1', token: 'tok-9' },
+            { runId: 'r1', token: 'tok-2' },
+            { runId: 'missing', token: 'tok-1' },
+            { runId: 'r3', token: 'tok-1' }
+        ]
+
+        for (const attempt of attempts) {
+            expect(await finish({ ...attempt, status: 'succeeded' })).toEqual(
+                expect.objectContaining(unauthenticated)
+            )
+        }
+
+        clock.advance(3 * 3600_000)
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+        expect(runs.runs.get('r1')?.status).toBe('running')
+    })
+
+    it('refuses a second result, and a result after another one won the race', async () => {
+        await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'failed' })).toMatchObject({
+            ok: false,
+            status: 409,
+            code: 'run.invalid_transition',
+            detail: expect.stringContaining('is succeeded')
+        })
+
+        runs.add({
+            id: 'r2',
+            status: 'running',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+        runs.beforeTransition = () => {
+            runs.setStatus('r2', 'cancelled')
+        }
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            status: 409,
+            detail: expect.stringContaining('Another result was recorded first')
+        })
+    })
+
+    it('lets a real result replace a timeout, but not a cancel', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'timed_out',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'cancelled' })).toMatchObject({
+            status: 409
+        })
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { status: 'succeeded' }
+        })
+        expect(runs.events.at(-1)).toMatchObject({ type: 'late_update', fromStatus: 'timed_out' })
+    })
+})
+
+describe('finishRunByCallback after Grant gave up', () => {
+    it('takes the real result of a dispatch it could not correlate, as a late update', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'dispatch_failed',
+            dispatchUncertain: true,
+            result: { error: { code: 'correlation_timeout', message: 'not found' } },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { status: 'succeeded', dispatchUncertain: false, result: { conclusion: 'succeeded' } }
+        })
+        expect(runs.runs.get('r2')?.result).toEqual({ conclusion: 'succeeded' })
+        expect(runs.events.at(-1)).toMatchObject({ type: 'late_update', fromStatus: 'dispatch_failed' })
+    })
+
+    it('refuses a run the provider refused outright', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'dispatch_failed',
+            result: { error: { code: 'not_found', message: 'no workflow' } },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({
+            status: 409
+        })
+    })
+
+    it('replaces the result of a timeout instead of merging into it', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'timed_out',
+            result: {
+                error: { code: 'timeout', message: 'too slow' },
+                note: 'old',
+                links: [{ label: 'a', url: 'u' }]
+            },
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded', note: 'done late' })
+        expect(runs.runs.get('r2')?.result).toEqual({ conclusion: 'succeeded', note: 'done late' })
+    })
+})
+
+describe('finishRunByCallback from queued', () => {
+    it('clears the uncertain flag and fills started_at', async () => {
+        runs.add({
+            id: 'r2',
+            status: 'queued',
+            dispatchUncertain: true,
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+
+        await finish({ runId: 'r2', token: 'tok-2', status: 'failed' })
+        expect(runs.runs.get('r2')).toMatchObject({
+            status: 'failed',
+            dispatchUncertain: false,
+            startedAt: clock.now()
+        })
+    })
+
+    it('names the status the run really left when it moved after the token check', async () => {
+        const startedAt = new Date('2026-12-07T07:59:00Z')
+
+        runs.add({
+            id: 'r2',
+            status: 'queued',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: expiresAt()
+        })
+        runs.beforeTransition = () => {
+            // The dispatch response lands between the token check and the update.
+            runs.beforeTransition = undefined
+            runs.setStatus('r2', 'running')
+            Object.assign(runs.runs.get('r2') ?? {}, { startedAt })
+        }
+
+        expect(await finish({ runId: 'r2', token: 'tok-2', status: 'succeeded' })).toMatchObject({ ok: true })
+        expect(runs.events.at(-1)).toMatchObject({ fromStatus: 'running', toStatus: 'succeeded' })
+        expect(runs.runs.get('r2')?.startedAt).toEqual(startedAt)
+    })
+})
+
+describe('finishRunByCallback while the run keeps changing', () => {
+    it('asks for the result again instead of claiming one was recorded', async () => {
+        runs.beforeTransition = (transition) => {
+            // Another writer moves the run every time, just before this update.
+            runs.setStatus('r1', transition.from[0] === 'running' ? 'queued' : 'running')
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({
+            ok: false,
+            status: 503,
+            code: 'run.busy',
+            detail: expect.stringContaining('Nothing was recorded')
+        })
+        expect(runs.events).toEqual([])
+    })
+
+    it('answers 401, not a crash, when the run disappears in between', async () => {
+        runs.beforeTransition = () => {
+            runs.runs.delete('r1')
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+    })
+})
+
+describe('callbacks on a run deleted mid-request', () => {
+    it('still reports a recorded result as recorded', async () => {
+        const read = runs.getRunDetail
+        let reads = 0
+
+        // The token check reads the run; after the update wins, the re-read finds nothing.
+        runs.getRunDetail = async (id) => (++reads > 1 ? undefined : read(id))
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { id: 'r1', status: 'succeeded' }
+        })
+    })
+
+    it('does not claim an event was added when nothing was saved', async () => {
+        runs.appendRunEvent = async () => false
+
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'x' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+    })
+})
+
+describe('appendRunEventByCallback', () => {
+    it('adds notes while the run is active and for 15 minutes after it finished', async () => {
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'Building' })).toMatchObject({
+            ok: true
+        })
+        await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })
+
+        clock.advance(EVENTS_GRACE_MS)
+        expect(
+            await event({
+                runId: 'r1',
+                token: 'tok-1',
+                links: [{ label: 'Log', url: 'u' }]
+            })
+        ).toMatchObject({ ok: true })
+
+        clock.advance(1)
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'late' })).toMatchObject({
+            status: 409,
+            detail: expect.stringContaining('more than 15 minutes ago')
+        })
+        expect(runs.events.filter((e) => e.type === 'callback_event').map((e) => e.payload)).toEqual([
+            { note: 'Building' },
+            { links: [{ label: 'Log', url: 'u' }] }
+        ])
+    })
+
+    it('refuses a wrong token', async () => {
+        expect(await event({ runId: 'r1', token: 'nope', note: 'x' })).toEqual(
+            expect.objectContaining(unauthenticated)
+        )
+        expect(runs.events).toEqual([])
+    })
+})

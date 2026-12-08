@@ -45,10 +45,13 @@
                             "level": "error",
                             "options": {
                                 "deniedGlobals": {
-                                    "fetch": "Connectors must use ctx.http (SafeFetch), never the global fetch (09 \u00a75.2)."
+                                    "fetch": "Connectors must use ctx.http (SafeFetch), never the global fetch (09 §5.2)."
                                 }
                             }
                         }
+                    },
+                    "suspicious": {
+                        "noTemplateCurlyInString": "off"
                     }
                 }
             }
