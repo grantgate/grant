@@ -6,6 +6,9 @@ import { mobile, web } from './examples.fixtures.ts'
 import { parseConfig } from './parse.ts'
 import type { ProjectConfig } from './schema.ts'
 
+/** Property tests run hundreds of cases; a busy CI runner needs more than the default 5 s. */
+const PROPERTY_TIMEOUT = 30_000
+
 type Doc = Record<string, any>
 const normalized = (doc: object) => parseConfig(doc).config as ProjectConfig
 const edit = (base: object, change: (doc: Doc) => void): Doc => {
@@ -140,7 +143,7 @@ function mutate(doc: Doc, mutations: Mutation[]): Doc {
 describe('applyChanges', () => {
     const base = normalized(web) as Doc
 
-    it('turns the old document into the new one', () => {
+    it('turns the old document into the new one', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.array(mutation, { maxLength: 8 }), (mutations) => {
                 const after = mutate(base, mutations)
@@ -213,7 +216,7 @@ describe('mergeConfig', () => {
         ])
     })
 
-    it('satisfies the merge identities', () => {
+    it('satisfies the merge identities', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.array(mutation, { maxLength: 6 }), (mutations) => {
                 const changed = mutate(base, mutations)

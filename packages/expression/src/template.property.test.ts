@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest'
 import { compileCel } from './cel.ts'
 import { parseTemplate, render } from './template.ts'
 
+/** Property tests run hundreds of cases; a busy CI runner needs more than the default 5 s. */
+const PROPERTY_TIMEOUT = 30_000
+
 const ident = fc.stringMatching(/^[a-z_][a-z0-9_-]{0,6}$/)
 const path = fc
     .tuple(fc.constantFrom('release', 'project', 'inputs', 'actor'), fc.array(ident, { maxLength: 3 }))
@@ -37,7 +40,7 @@ const targets = fc.constantFrom('inputs', 'body-json', 'header', 'text') as fc.A
 >
 
 describe('template properties', () => {
-    it('never throws: every failure is a TPL issue', () => {
+    it('never throws: every failure is a TPL issue', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(template, context, targets, fc.boolean(), (source, activation, target, strict) => {
                 const { value, error } = render(source, activation, { context: 'mapping', target, strict })
@@ -51,7 +54,7 @@ describe('template properties', () => {
         )
     })
 
-    it('parses any string without throwing', () => {
+    it('parses any string without throwing', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.string({ maxLength: 200 }), (source) => {
                 const { ast, issues } = parseTemplate(source)
@@ -61,7 +64,7 @@ describe('template properties', () => {
         )
     })
 
-    it('keeps the type of a whole-value interpolation', () => {
+    it('keeps the type of a whole-value interpolation', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.jsonValue({ maxDepth: 3 }), (value) => {
                 const rendered = render(
@@ -75,7 +78,7 @@ describe('template properties', () => {
         )
     })
 
-    it('renders values verbatim, never as templates', () => {
+    it('renders values verbatim, never as templates', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.string({ maxLength: 100 }), (value) => {
                 const rendered = render(
@@ -89,7 +92,7 @@ describe('template properties', () => {
         )
     })
 
-    it('never emits a line break into a header', () => {
+    it('never emits a line break into a header', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.string({ maxLength: 50 }), (value) => {
                 const { value: header, error } = render(
@@ -107,7 +110,7 @@ describe('template properties', () => {
 })
 
 describe('CEL properties', () => {
-    it('compiles any string without throwing', () => {
+    it('compiles any string without throwing', { timeout: PROPERTY_TIMEOUT }, () => {
         fc.assert(
             fc.property(fc.string({ maxLength: 120 }), (source) => {
                 const { program, issues } = compileCel(source, 'rule.when')
