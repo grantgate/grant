@@ -8,7 +8,8 @@ export {
     type AnnouncePorts,
     type AnnounceResult,
     announceRelease,
-    MAX_ANNOUNCE_ATTEMPTS
+    MAX_ANNOUNCE_ATTEMPTS,
+    RELEASE_CARD_JOB
 } from './announce.ts'
 export {
     CORRELATION_INTERVAL_MS,

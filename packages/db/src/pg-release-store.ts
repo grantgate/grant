@@ -3,22 +3,23 @@
 // on the release's project and type, so two ready releases of one type cannot both miss each other when
 // deciding what they supersede; the row write's RETURNING decides whether any side effect runs.
 
-import type {
-    CreateReleaseResult,
-    FieldValue,
-    NewRelease,
-    OrgScope,
-    ReleaseChanges,
-    ReleaseRecord,
-    ReleaseUpdate,
-    ReleaseVersion,
-    ReleaseWrite
+import {
+    type CreateReleaseResult,
+    type FieldValue,
+    type NewRelease,
+    type OrgScope,
+    RELEASE_CARD_JOB,
+    type ReleaseChanges,
+    type ReleaseRecord,
+    type ReleaseUpdate,
+    type ReleaseVersion,
+    type ReleaseWrite
 } from '@grantgate/core'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { insertJob, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
-import { unstartedRunList } from './schema/shared.ts'
+import { releaseOlder, unstartedRunList } from './schema/shared.ts'
 import type { ReleaseEventRow, ReleaseStore } from './store.ts'
 
 type Row = typeof release.$inferSelect
@@ -45,6 +46,13 @@ const lockType = (tx: Tx, projectId: string, releaseTypeId: string) =>
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release:${projectId}:${releaseTypeId}`}, 0))`
     )
 
+/** A card job for each release in `from` (id, org_id): the releases a write superseded or restored. */
+const cards = (from: SQL, now: Date) => sql`
+    INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
+    SELECT gen_random_uuid(), org_id, ${RELEASE_CARD_JOB}, jsonb_build_object('releaseId', id), 'pending', 0,
+           ${now}::timestamptz, 5, NULL, ${now}::timestamptz, ${now}::timestamptz
+    FROM ${from}`
+
 async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: Date) {
     for (const event of write.events) {
         await tx.execute(sql`
@@ -66,14 +74,16 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                 WHERE cur.id = ${releaseId}::uuid AND cur.status = 'ready'
                   AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
                   AND prev.status = 'ready' AND prev.id <> cur.id
-                  AND (prev.version_sort, prev.created_at, prev.id) < (cur.version_sort, cur.created_at, cur.id)
+                  AND ${releaseOlder('prev', 'cur')}
                   AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')
                 RETURNING prev.id, prev.org_id
+            ), events AS (
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'superseded', ${JSON.stringify({ supersededBy: releaseId })}::jsonb, 'system',
+                       ${now}::timestamptz
+                FROM superseded
             )
-            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
-            SELECT org_id, id, 'superseded', ${JSON.stringify({ supersededBy: releaseId })}::jsonb, 'system',
-                   ${now}::timestamptz
-            FROM superseded`)
+            ${cards(sql`superseded`, now)}`)
     }
 
     if (write.restore) {
@@ -81,11 +91,11 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
         // type became ready after it did, which would have superseded it on its own (03 §7.7).
         await tx.execute(sql`
             WITH prev AS (
-                SELECT p.id,
+                SELECT p.id, p.ready_at,
                        (SELECT n.id FROM release AS n
                         WHERE n.project_id = p.project_id AND n.release_type_id = p.release_type_id
                           AND n.status = 'ready' AND n.ready_at > p.ready_at
-                          AND (n.version_sort, n.created_at, n.id) > (p.version_sort, p.created_at, p.id)
+                          AND ${releaseOlder('p', 'n')}
                         ORDER BY n.version_sort, n.created_at, n.id LIMIT 1) AS newer,
                        NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = p.id AND run.status = 'succeeded')
                            AS undeployed
@@ -93,20 +103,23 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                 WHERE cur.id = ${releaseId}::uuid AND cur.status <> 'ready' AND p.status = 'superseded'
             ), moved AS (
                 UPDATE release
-                SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded' ELSE 'ready' END,
+                SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded'
+                                  WHEN prev.ready_at IS NULL THEN 'building' ELSE 'ready' END,
                     superseded_by = CASE WHEN prev.undeployed THEN prev.newer END,
                     updated_at = ${now}::timestamptz,
                     row_version = release.row_version + 1
                 FROM prev WHERE release.id = prev.id
                 RETURNING release.id, release.org_id, release.status, release.superseded_by
+            ), events AS (
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id,
+                       CASE WHEN status = 'superseded' THEN 'superseded' ELSE 'restored' END,
+                       CASE WHEN status = 'superseded' THEN jsonb_build_object('supersededBy', superseded_by)
+                            ELSE jsonb_build_object('wasSupersededBy', ${releaseId}::text) END,
+                       'system', ${now}::timestamptz
+                FROM moved
             )
-            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
-            SELECT org_id, id,
-                   CASE WHEN status = 'ready' THEN 'restored' ELSE 'superseded' END,
-                   CASE WHEN status = 'ready' THEN jsonb_build_object('wasSupersededBy', ${releaseId}::text)
-                        ELSE jsonb_build_object('supersededBy', superseded_by) END,
-                   'system', ${now}::timestamptz
-            FROM moved`)
+            ${cards(sql`(SELECT id, org_id FROM moved WHERE status <> 'superseded') AS restored`, now)}`)
     }
 
     for (const item of write.jobs) {

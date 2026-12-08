@@ -3,7 +3,7 @@
 // Pure: no I/O. Calver formats and user patterns go through RE2 (D-07.1); semver is a fixed pattern.
 
 import { CALVER_ROLES, type CalverRole, parseCalverFormat, type ReleaseType } from '@grantgate/config-model'
-import { re2Groups, re2LastMatch } from '@grantgate/expression'
+import { re2GroupNames, re2Groups, re2MatchAll } from '@grantgate/expression'
 
 export type VersionSpec = ReleaseType['version']
 
@@ -31,7 +31,9 @@ const int = (text: string | undefined) => {
     return Number(text)
 }
 
-const parts = (text: string | undefined) => (text ? text.split('.').filter(Boolean) : [])
+/** Dot-separated identifiers; an empty one (`rc..1`, `rc.`) makes the whole version unreadable. */
+const parts = (text: string | undefined) => (text === undefined || text === '' ? [] : text.split('.'))
+const hasEmpty = (identifiers: readonly string[]) => identifiers.some((identifier) => identifier === '')
 
 /** The last substring that looks like semver: a prefix such as `mobile-v` does not matter. */
 function semver(tag: string): ReleaseVersion | undefined {
@@ -47,6 +49,8 @@ function semver(tag: string): ReleaseVersion | undefined {
     // version_sort writes a numeric identifier's length in two digits.
     if (
         numbers.some((value) => value === undefined) ||
+        hasEmpty(parts(prerelease)) ||
+        hasEmpty(parts(build)) ||
         parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier))
     ) {
         return undefined
@@ -78,12 +82,18 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
             'token' in part ? `(${part.token.digits})` : part.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         )
         .join('')
-    // RE2: linear in the tag's length whatever the format (D-07.1).
-    const match = re2LastMatch(tag, pattern)
+    // RE2, so no format can make the search explode (D-07.1). The last match that is not part of a longer
+    // number: `2026.12.081` and `12026.12.08` carry no YYYY.0M.0D date.
+    const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
+    const found = re2MatchAll(tag, pattern)
+        .filter((candidate) => !digit(candidate.start - 1) && !digit(candidate.end))
+        .at(-1)
 
-    if (!match) {
+    if (!found) {
         return undefined
     }
+
+    const match = found.groups
 
     const values = new Map<CalverRole, number>()
 
@@ -126,6 +136,13 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
 }
 
 function regex(tag: string, pattern: string): ReleaseVersion | undefined {
+    const names = re2GroupNames(pattern)
+
+    if (!names.includes('major') && !names.includes('value')) {
+        // Publish checks the text of the pattern; RE2 is the one that knows which groups it really has.
+        throw new Error('version pattern has no named group major or value, such as (?P<major>\\d+)')
+    }
+
     const groups = re2Groups(tag, pattern)
 
     if (!groups || (groups.major === undefined && groups.value === undefined)) {
@@ -147,7 +164,7 @@ function regex(tag: string, pattern: string): ReleaseVersion | undefined {
     }
 
     version.prerelease = parts(groups.prerelease)
-    return version
+    return hasEmpty(version.prerelease) ? undefined : version
 }
 
 /** The version in `tag`, or undefined when the tag does not carry one of this scheme. */

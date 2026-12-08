@@ -6,6 +6,7 @@ import {
     announceRelease,
     type NewRelease,
     parseVersion,
+    RELEASE_CARD_JOB,
     type ReleaseRecord,
     type ReleaseVersion,
     versionSortKey
@@ -412,6 +413,67 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 { events: [], jobs: [] }
             )
         ).toMatchObject({ status: 'failed', supersededBy: null })
+    })
+
+    const cardsOf = async (releaseId: string) =>
+        (await jobsOf(releaseId)).filter((job) => job.type === RELEASE_CARD_JOB)
+
+    scenario('queues a card for each release it supersedes or restores, and none for the rest', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+        const bystander = release('mobile-v1.0.0', { releaseTypeId: 'mobile' })
+
+        await store.createRelease(old, { events: [], jobs: [] })
+        await store.createRelease(bystander, { events: [], jobs: [] })
+        await store.createRelease(current, { events: [], jobs: [], supersede: true })
+        expect(await cardsOf(old.id)).toEqual([expect.objectContaining({ payload: { releaseId: old.id } })])
+
+        await fail(current.id)
+        expect(await cardsOf(old.id)).toHaveLength(2)
+        expect(await cardsOf(bystander.id)).toEqual([])
+        // The written release's own card is the caller's job, not the store's.
+        expect(await cardsOf(current.id)).toEqual([])
+    })
+
+    scenario('restores a superseded release whose rebuild is still running as building', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        // Rebuilt while superseded, and not finished: no ready build to give back.
+        await store.updateRelease(
+            scope,
+            {
+                id: old.id,
+                expected: await readNow(old.id),
+                set: { revision: 2, commitSha: 'abcdef1234', readyAt: null },
+                now: clock.now()
+            },
+            { events: [], jobs: [] }
+        )
+        await fail(current.id)
+        expect(await store.getRelease(scope, old.id)).toMatchObject({
+            status: 'building',
+            supersededBy: null
+        })
+    })
+
+    scenario('orders releases of two version schemes by when they were announced', async () => {
+        const semver = release('web-v9.9.9')
+
+        await create(semver)
+        clock.advance(1000)
+        const calver = release('web-2027.01.01', {
+            version: { scheme: 'calver', raw: '2027.01.01', prerelease: [], build: [], parts: [2027, 1, 1] },
+            versionSort: 'c:0000002027.0000000001.0000000001'
+        })
+
+        await create(calver, true)
+        expect(await store.getRelease(scope, semver.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: calver.id
+        })
     })
 
     scenario('keeps each organization to its own releases (10 §17)', async () => {

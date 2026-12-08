@@ -120,13 +120,16 @@ const sameCommit = (a: string | null, b: string | null) => !a || !b || a.startsW
 const mergedCommit = (stored: string | null, given: string | null) =>
     !given ? stored : stored && sameCommit(stored, given) && stored.length > given.length ? stored : given
 
+/** The job that renders a release's card; stores also queue it for releases a write supersedes or restores. */
+export const RELEASE_CARD_JOB = 'notify.card'
+
 function cardJob(ports: AnnouncePorts, release: { id: string; orgId: string }, now: Date): NewJob {
     // No dedupe: one job per write that changed the release, each rendering the release as it is when it
     // runs, so a change made while an earlier card job is running still reaches the card.
     return {
         id: ports.ids.next(),
         orgId: release.orgId,
-        type: 'notify.card',
+        type: RELEASE_CARD_JOB,
         payload: { releaseId: release.id },
         runAt: now
     }
@@ -218,9 +221,12 @@ function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }
                 ...base,
                 code: 'release.invalid_pattern',
                 message: match.types
-                    .map((type) => `Release type ${type.type} cannot be used: ${type.message}`)
+                    .map(
+                        (type) =>
+                            `The ${type.part} of release type ${type.type} cannot be used: ${type.message}`
+                    )
                     .join('; '),
-                hint: "Fix the release type's tag pattern or version format in the project settings and publish.",
+                hint: `Fix the ${[...new Set(match.types.map((type) => type.part))].join(' and ')} in the release type settings and publish.`,
                 details: { types: match.types }
             }
     }
@@ -319,9 +325,14 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         let status: ReleaseStatus =
             input.status ?? (input.source.conclusion === 'failure' ? 'failed' : 'ready')
 
-        // Only a ready release needs its required fields: one that is not ready yet either waits as
-        // building (`readyOn: fields_complete`, until a re-announce fills them) or is refused.
-        if (status === 'ready' && resolved.missing.length > 0) {
+        // Only a release about to become ready needs its required fields: one that is not ready yet either
+        // waits as building (`readyOn: fields_complete`, until a re-announce fills them) or is refused. The
+        // same build already ready (or superseded) is not becoming anything: a field the type has required
+        // since does not stop a link or SHA from reaching it (D-03.23).
+        const alreadyPast = same?.status === 'ready' || same?.status === 'superseded'
+        const warnings = [...resolved.warnings]
+
+        if (status === 'ready' && resolved.missing.length > 0 && !alreadyPast) {
             if (type.lifecycle.readyOn !== 'fields_complete') {
                 return refuse({
                     code: 'release.missing_fields',
@@ -333,12 +344,18 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             }
 
             status = 'building'
+            warnings.push(
+                ...resolved.missing.map((field) => ({
+                    field,
+                    message: `${field} is required before the release can be ready: it stays building until an announce sends it`
+                }))
+            )
         }
 
         // Stored fields the type no longer lists stay with the build they came with.
         const fields = same ? { ...same.fields, ...resolved.fields } : resolved.fields
 
-        return { ok: true, fields, given: resolved.given, status, warnings: resolved.warnings }
+        return { ok: true, fields, given: resolved.given, status, warnings }
     }
 
     for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
@@ -467,7 +484,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 configRevisionId: input.configRevisionId,
                 announcedBy: input.actor,
                 enrichedAt: null,
-                readyAt: next === 'ready' ? now : next === 'superseded' ? existing.readyAt : null,
+                // A superseded release rebuilt keeps its place behind the newer one; ready_at says whether
+                // the new build is finished, so a restore can tell a ready build from one still running.
+                readyAt: next === 'ready' || (next === 'superseded' && status === 'ready') ? now : null,
                 ...(existing.status === 'superseded' && next !== 'superseded' && { supersededBy: null })
             }
             events = [

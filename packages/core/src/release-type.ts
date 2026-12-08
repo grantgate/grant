@@ -75,7 +75,11 @@ export type TypeMatch =
     /** The tag matches a type's pattern, but carries no version of the type's scheme. */
     | { ok: false; reason: 'version_unreadable'; types: Array<{ type: string; scheme: string }> }
     /** Nothing matched, and a type's tag pattern or version format could not be used. */
-    | { ok: false; reason: 'invalid_pattern'; types: Array<{ type: string; message: string }> }
+    | {
+          ok: false
+          reason: 'invalid_pattern'
+          types: Array<{ type: string; part: TypePart; message: string }>
+      }
 
 const takesSource = (type: ReleaseType, source: TagSource) =>
     type.detection.sources.some(
@@ -85,6 +89,21 @@ const takesSource = (type: ReleaseType, source: TagSource) =>
             (detection.workflow === undefined || detection.workflow === source.workflow) &&
             (source.conclusion === undefined || detection.conclusion.includes(source.conclusion))
     )
+
+/** The part of a release type that could not be used, for the error that sends the user to it. */
+export type TypePart = 'tag pattern' | 'version format' | 'branches'
+
+/** Runs one step on a part of the type, turning its error into a report of that part. */
+function attempt<T>(
+    part: TypePart,
+    step: () => T
+): { ok: true; value: T } | { ok: false; part: TypePart; message: string } {
+    try {
+        return { ok: true, value: step() }
+    } catch (error) {
+        return { ok: false, part, message: error instanceof Error ? error.message : String(error) }
+    }
+}
 
 /** The type's tag pattern takes the whole tag. */
 function patternMatches(tag: string, type: ReleaseType): boolean {
@@ -125,30 +144,46 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
         return { ok: false, reason: 'source_not_accepted', types: named.map((type) => type.id) }
     }
 
-    const broken: Array<{ type: string; message: string }> = []
+    const broken: Array<{ type: string; part: TypePart; message: string }> = []
     const matched: Array<{ type: ReleaseType; version: ReleaseVersion; branchAllowed: boolean }> = []
     const unreadable: Array<{ type: string; scheme: string }> = []
 
     for (const type of candidates) {
-        try {
-            if (!patternMatches(tag, type)) {
-                continue
-            }
+        const pattern = attempt('tag pattern', () => patternMatches(tag, type))
 
-            const version = parseVersion(tag, type.version)
-
-            if (!version) {
-                unreadable.push({ type: type.id, scheme: type.version.scheme })
-            } else {
-                const { branches } = type.matching
-                const branchAllowed =
-                    !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
-
-                matched.push({ type, version, branchAllowed })
-            }
-        } catch (error) {
-            broken.push({ type: type.id, message: error instanceof Error ? error.message : String(error) })
+        if (!pattern.ok) {
+            broken.push({ type: type.id, part: pattern.part, message: pattern.message })
+            continue
         }
+
+        if (!pattern.value) {
+            continue
+        }
+
+        const version = attempt('version format', () => parseVersion(tag, type.version))
+
+        if (!version.ok) {
+            broken.push({ type: type.id, part: version.part, message: version.message })
+            continue
+        }
+
+        if (!version.value) {
+            unreadable.push({ type: type.id, scheme: type.version.scheme })
+            continue
+        }
+
+        const { branches } = type.matching
+        const allowed = attempt(
+            'branches',
+            () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
+        )
+
+        if (!allowed.ok) {
+            broken.push({ type: type.id, part: allowed.part, message: allowed.message })
+            continue
+        }
+
+        matched.push({ type, version: version.value, branchAllowed: allowed.value })
     }
 
     // A type that cannot be read might have been the one: refuse rather than hand the tag to another.

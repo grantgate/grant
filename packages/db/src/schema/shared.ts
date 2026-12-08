@@ -57,3 +57,15 @@ export const releaseEventTypeCheck = sql`type IN (${list(RELEASE_EVENT_TYPES)})`
 
 /** Runs of a release that have not started; a change or failure of the release expires them (10 §14). */
 export const unstartedRunList = list(UNSTARTED_RUN_STATUSES)
+
+/**
+ * Release `a` is older than release `b` of the same type (03 D-03.18): by version_sort within one version
+ * scheme, then by when it was announced; across schemes (the type changed its scheme) by when it was
+ * announced alone, since `s:` and `c:` keys do not compare. `a` and `b` are table aliases, never input.
+ */
+export const releaseOlderText = (a: string, b: string) =>
+    `(CASE WHEN substr(${a}.version_sort, 1, 2) = substr(${b}.version_sort, 1, 2)
+        THEN (${a}.version_sort, ${a}.created_at, ${a}.id) < (${b}.version_sort, ${b}.created_at, ${b}.id)
+        ELSE (${a}.created_at, ${a}.id) < (${b}.created_at, ${b}.id) END)`
+
+export const releaseOlder = (a: string, b: string) => sql.raw(releaseOlderText(a, b))

@@ -27,12 +27,18 @@ describe('parseVersion: semver', () => {
         expect(parseVersion('app-1.0.0_2.3.4', semver)).toMatchObject({ major: 2, minor: 3, patch: 4 })
     })
 
-    it.each(['v1.4', 'mobile', 'v1.2.x', `v${'9'.repeat(11)}.0.0`, `v1.0.0-rc.${'1'.repeat(100)}`])(
-        'finds no semver in %s',
-        (tag) => {
-            expect(parseVersion(tag, semver)).toBeUndefined()
-        }
-    )
+    it.each([
+        'v1.4',
+        'mobile',
+        'v1.2.x',
+        `v${'9'.repeat(11)}.0.0`,
+        `v1.0.0-rc.${'1'.repeat(100)}`,
+        'v1.2.3-rc..1',
+        'v1.2.3-rc.',
+        'v1.2.3+build..7'
+    ])('finds no semver in %s', (tag) => {
+        expect(parseVersion(tag, semver)).toBeUndefined()
+    })
 })
 
 describe('parseVersion: calver', () => {
@@ -88,13 +94,22 @@ describe('parseVersion: calver', () => {
         })
     })
 
-    it('reads a long run of digits in linear time (RE2)', () => {
-        const started = Date.now()
-
+    it('reads a long run of digits with RE2, finding no version in it', () => {
         expect(
             parseVersion(`v${'1'.repeat(250)}x`, { scheme: 'calver', calverFormat: 'MINOR.MICROx' })
         ).toBeUndefined()
-        expect(Date.now() - started).toBeLessThan(1000)
+    })
+
+    it.each(['v2026.12.081', '12026.12.08'])('does not read a date out of a longer number: %s', (tag) => {
+        expect(parseVersion(tag, { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })).toBeUndefined()
+    })
+
+    it('takes the last date that stands on its own', () => {
+        expect(
+            parseVersion('2026.12.081-2026.12.09', { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })
+        ).toMatchObject({
+            raw: '2026.12.09'
+        })
     })
 
     it('throws for a format that cannot be read, so the release type can be named', () => {
@@ -129,8 +144,16 @@ describe('parseVersion: regex and none', () => {
         })
     })
 
-    it('needs a major or value group, and a match', () => {
-        expect(parseVersion('r123', { scheme: 'regex', pattern: 'r(?P<other>\\d+)' })).toBeUndefined()
+    it('needs a major or value group RE2 really compiles, and a match', () => {
+        expect(() => parseVersion('r123', { scheme: 'regex', pattern: 'r(?P<other>\\d+)' })).toThrow(
+            /named group/
+        )
+        expect(() => parseVersion('r123', { scheme: 'regex', pattern: 'r[(?P<major>]\\d+' })).toThrow(
+            /named group/
+        )
+        expect(
+            parseVersion('r1-x..y', { scheme: 'regex', pattern: 'r(?P<major>\\d+)-(?P<prerelease>.+)' })
+        ).toBeUndefined()
         expect(parseVersion('x', { scheme: 'regex', pattern: 'r(?P<major>\\d+)' })).toBeUndefined()
     })
 

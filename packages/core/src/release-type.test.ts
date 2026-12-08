@@ -190,11 +190,13 @@ describe('matchReleaseType', () => {
         })
         expect(match([brokenVersion], 'r1')).toMatchObject({
             reason: 'invalid_pattern',
-            types: [{ type: 'versions' }]
+            types: [{ type: 'versions', part: 'version format' }]
         })
         expect(match([brokenCalver], 'c1.2')).toMatchObject({
             reason: 'invalid_pattern',
-            types: [{ type: 'calver', message: expect.stringMatching(/calverFormat/) }]
+            types: [
+                { type: 'calver', part: 'version format', message: expect.stringMatching(/calverFormat/) }
+            ]
         })
         // The broken type might have been the one: the tag is not handed to another type that matches.
         expect(match([brokenTag, web], 'web-v1.0.0')).toMatchObject({
@@ -204,10 +206,7 @@ describe('matchReleaseType', () => {
         // A branch glob that cannot be read is reported the same way, not thrown.
         expect(
             match([releaseType('web', { branches: ['release/['] })], 'web-v1.0.0', { branch: 'main' })
-        ).toMatchObject({
-            reason: 'invalid_pattern',
-            types: [{ type: 'web' }]
-        })
+        ).toMatchObject({ reason: 'invalid_pattern', types: [{ type: 'web', part: 'branches' }] })
     })
 })
 

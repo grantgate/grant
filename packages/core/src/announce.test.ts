@@ -128,6 +128,37 @@ describe('a first announce', () => {
         expect(s.jobs(0)).toEqual(['release.enrich'])
     })
 
+    it('says which required fields keep a release building', async () => {
+        expect(
+            await setup().announce({ payload: {}, releaseTypes: [lifecycle({ readyOn: 'fields_complete' })] })
+        ).toMatchObject({
+            release: { status: 'building' },
+            warnings: [{ field: 'artifact', message: expect.stringContaining('stays building') }]
+        })
+    })
+
+    it('adds a link to a ready release even when the type has required a new field since', async () => {
+        const s = setup()
+
+        await s.announce()
+        const stricter = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'size', label: 'Size' }]
+        })
+
+        expect(await s.announce({ releaseTypes: [stricter], url: 'https://ci.example.com/1' })).toMatchObject(
+            {
+                outcome: 'updated',
+                release: { status: 'ready', url: 'https://ci.example.com/1' }
+            }
+        )
+        // A new build still needs it.
+        expect(await s.announce({ releaseTypes: [stricter], commitSha: 'abcdef1234' })).toMatchObject({
+            ok: false,
+            error: { code: 'release.missing_fields', details: { missing: ['size'] } }
+        })
+    })
+
     it('refuses missing required fields when the type is ready on announce, naming them', async () => {
         expect(await setup().announce({ payload: {} })).toEqual({
             ok: false,
@@ -153,12 +184,17 @@ describe('a first announce', () => {
         [
             { releaseTypes: [releaseType('mobile', { syntax: 'regex', pattern: 'mobile-(' })] },
             'release.invalid_pattern',
-            /Release type mobile cannot be used/
+            /tag pattern of release type mobile cannot be used.*Fix the tag pattern in the release type settings/
         ],
         [
             { ref: 'refs/heads/feature/x', releaseTypes: [releaseType('mobile', { branches: ['main'] })] },
             'release.branch_not_allowed',
             /built from feature\/x.*Build it from main/
+        ],
+        [
+            { ref: 'refs/heads/main', releaseTypes: [releaseType('mobile', { branches: ['[main'] })] },
+            'release.invalid_pattern',
+            /branches of release type mobile cannot be used.*Fix the branches in the release type settings/
         ]
     ] as const)('refuses %o with %s and what to fix', async (overrides, code, text) => {
         const s = setup()
@@ -580,9 +616,10 @@ describe('a superseded release announced again', () => {
             outcome: 'unchanged',
             release: { status: 'superseded' }
         })
+        // Its new build is not finished: no ready_at, so a restore cannot make it ready.
         expect(await s.announce({ status: 'building', commitSha: 'abcdef1234' })).toMatchObject({
             outcome: 'reannounced',
-            release: { status: 'superseded', supersededBy: 'newer' }
+            release: { status: 'superseded', supersededBy: 'newer', readyAt: null }
         })
         expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
             outcome: 'unchanged',

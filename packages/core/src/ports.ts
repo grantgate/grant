@@ -188,13 +188,14 @@ export interface ReleaseWrite {
     jobs: readonly NewJob[]
     /**
      * The written release is `ready`: older `ready` releases of its type that no run ever deployed
-     * become `superseded` by it (03 §7.7, `lifecycle.supersede`), each with a `superseded` event.
+     * become `superseded` by it (03 §7.7, `lifecycle.supersede`), each with a `superseded` event and a
+     * card job (`RELEASE_CARD_JOB`).
      */
     supersede?: boolean
     /**
      * The written release left `ready` (failed, or back to building): the releases it superseded are
-     * ready again, each with a `restored` event, unless a newer ready release of their type now
-     * supersedes them instead.
+     * ready again (building, if their own rebuild has not finished), each with a `restored` event and a
+     * card job, unless a newer ready release of their type now supersedes them instead.
      */
     restore?: boolean
 }

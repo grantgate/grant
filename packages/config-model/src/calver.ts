@@ -26,6 +26,9 @@ const TOKENS: readonly CalverToken[] = [
     { name: 'DD', role: 'day', digits: '\\d{1,2}', fixed: false }
 ]
 
+/** The fixed-width token that can stand in for a varying one; MINOR and MICRO have none. */
+const FIXED_WIDTH: Readonly<Record<string, string>> = { MM: '0M', DD: '0D' }
+
 export type CalverPart = { token: CalverToken } | { literal: string }
 
 export type CalverFormat = { ok: true; parts: CalverPart[] } | { ok: false; message: string }
@@ -75,7 +78,11 @@ export function parseCalverFormat(format: string): CalverFormat {
         ) {
             return {
                 ok: false,
-                message: `needs a separator such as "." next to ${part.token.name}, or a fixed-width token (0M, 0D)`
+                message: `needs a separator such as "." next to ${part.token.name}${
+                    FIXED_WIDTH[part.token.name]
+                        ? `, or ${FIXED_WIDTH[part.token.name]} for a two-digit one`
+                        : ''
+                }`
             }
         }
     }

@@ -4,20 +4,21 @@
 // write that loses its race (another announce created the tag, or changed the revision) writes nothing.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type {
-    CreateReleaseResult,
-    FieldValue,
-    NewRelease,
-    NewReleaseEvent,
-    OrgScope,
-    ReleaseChanges,
-    ReleaseRecord,
-    ReleaseUpdate,
-    ReleaseVersion,
-    ReleaseWrite
+import {
+    type CreateReleaseResult,
+    type FieldValue,
+    type NewRelease,
+    type NewReleaseEvent,
+    type OrgScope,
+    RELEASE_CARD_JOB,
+    type ReleaseChanges,
+    type ReleaseRecord,
+    type ReleaseUpdate,
+    type ReleaseVersion,
+    type ReleaseWrite
 } from '@grantgate/core'
 import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
-import { unstartedRunList } from './schema/shared.ts'
+import { releaseOlder, releaseOlderText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
 import type { ReleaseEventRow, ReleaseStore } from './store.ts'
@@ -96,7 +97,7 @@ const supersededBy = (releaseId: string, token: string) => sql`
     WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status = 'ready'
       AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
       AND prev.status = 'ready' AND prev.id <> cur.id
-      AND (prev.version_sort, prev.created_at, prev.id) < (cur.version_sort, cur.created_at, cur.id)
+      AND ${releaseOlder('prev', 'cur')}
       AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')`
 
 function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
@@ -112,7 +113,7 @@ function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
         (db) =>
             db.run(sql`
                 UPDATE release SET status = 'superseded', superseded_by = ${releaseId}, updated_at = ${at},
-                                   row_version = row_version + 1
+                                   row_version = row_version + 1, op_token = ${token}
                 WHERE id IN (${supersededBy(releaseId, token)})`)
     ]
 }
@@ -151,7 +152,7 @@ const newerReady = (prev: string) =>
     SELECT n.id FROM release AS n
     WHERE n.project_id = ${prev}.project_id AND n.release_type_id = ${prev}.release_type_id
       AND n.status = 'ready' AND n.ready_at > ${prev}.ready_at
-      AND (n.version_sort, n.created_at, n.id) > (${prev}.version_sort, ${prev}.created_at, ${prev}.id)
+      AND ${releaseOlderText(prev, 'n')}
     ORDER BY n.version_sort, n.created_at, n.id LIMIT 1)`)
 
 const undeployed = (prev: string) =>
@@ -187,10 +188,30 @@ function restoreIf(releaseId: string, now: Date, token: string): Statement[] {
                 WHERE id IN (${supersededByIt(true)})`),
         (db) =>
             db.run(sql`
-                UPDATE release SET status = 'ready', superseded_by = NULL, updated_at = ${at},
-                                   row_version = row_version + 1
+                UPDATE release SET status = CASE WHEN ready_at IS NULL THEN 'building' ELSE 'ready' END,
+                                   superseded_by = NULL, updated_at = ${at}, row_version = row_version + 1,
+                                   op_token = ${token}
                 WHERE id IN (${supersededByIt(false)})`)
     ]
+}
+
+/** A random version-4 UUID in SQL: the card jobs below are one per row of a set the write decides. */
+const sqlUuid =
+    sql.raw(`lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
+    || '-' || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))`)
+
+/**
+ * A card job for each other release this write superseded or restored: they carry its token now, and their
+ * cards must stop or start offering actions.
+ */
+function cardsIf(releaseId: string, now: Date, token: string): Statement {
+    const at = iso(now)
+
+    return (db) =>
+        db.run(sql`
+            INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
+            SELECT ${sqlUuid}, org_id, ${RELEASE_CARD_JOB}, json_object('releaseId', id), 'pending', 0, ${at}, 5, NULL, ${at}, ${at}
+            FROM release WHERE op_token = ${token} AND id <> ${releaseId}`)
 }
 
 function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
@@ -198,6 +219,7 @@ function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: s
         ...eventsIf(releaseId, write.events, now, token),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
         ...(write.restore ? restoreIf(releaseId, now, token) : []),
+        ...(write.supersede || write.restore ? [cardsIf(releaseId, now, token)] : []),
         ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
     ]
 }

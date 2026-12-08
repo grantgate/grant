@@ -54,20 +54,37 @@ export function re2Groups(value: string, pattern: string): Record<string, string
     )
 }
 
+export interface Re2Match {
+    /** Index 0 is the whole match; a group that took no part is ''. */
+    groups: string[]
+    start: number
+    end: number
+}
+
 /**
- * The groups of the last match of `pattern` in `value` (index 0 is the whole match, an unmatched group is
- * ''), or undefined when nothing matches. Linear in the value's length, whatever the pattern.
+ * Every match of `pattern` in `value`, left to right and not overlapping. RE2 never backtracks, so no
+ * pattern can make one search explode; each match costs at most one pass over the rest of the value.
  */
-export function re2LastMatch(value: string, pattern: string): string[] | undefined {
+export function re2MatchAll(value: string, pattern: string): Re2Match[] {
     const matcher = re2(pattern).matcher(value)
-    let last: string[] | undefined
+    const matches: Re2Match[] = []
 
     while (matcher.find()) {
-        last = Array.from({ length: matcher.groupCount() + 1 }, (_, index) => matcher.group(index) ?? '')
+        matches.push({
+            groups: Array.from(
+                { length: matcher.groupCount() + 1 },
+                (_, index) => matcher.group(index) ?? ''
+            ),
+            start: matcher.start(),
+            end: matcher.end()
+        })
     }
 
-    return last
+    return matches
 }
+
+/** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */
+export const re2GroupNames = (pattern: string) => Object.keys(re2(pattern).namedGroups())
 
 /** CEL `matches` is a search, not a full match. */
 export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()

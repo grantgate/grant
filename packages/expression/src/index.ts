@@ -13,9 +13,11 @@ export {
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
 export {
     globMatches,
+    type Re2Match,
     re2FullMatch,
+    re2GroupNames,
     re2Groups,
-    re2LastMatch,
+    re2MatchAll,
     re2Matches,
     semverCompare,
     semverSatisfies

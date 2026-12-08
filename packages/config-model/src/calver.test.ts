@@ -16,11 +16,18 @@ describe('parseCalverFormat', () => {
         expect(parseCalverFormat('YYYY0M0D.MICRO').ok).toBe(true)
     })
 
+    it('suggests a fixed-width token only where one exists', () => {
+        expect(parseCalverFormat('MINORMICRO')).toEqual({
+            ok: false,
+            message: 'needs a separator such as "." next to MINOR'
+        })
+    })
+
     it.each([
         ['no token', 'release', /no token/],
         ['a role twice', 'YYYY.YY', /year twice/],
         ['MINOR and MICRO with nothing between', 'MINORMICRO', /separator/],
-        ['a varying-width month next to a number', 'YYYYMMDD', /separator.*MM/],
+        ['a varying-width month next to a number', 'YYYYMMDD', /separator.*MM, or 0M for a two-digit one/],
         ['a varying-width token next to a digit', 'MICRO1', /separator/],
         ['four of one token', 'MINORMINORMINORMINORx', /minor twice/]
     ])('refuses %s', (_, format, message) => {
