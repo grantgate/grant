@@ -62,6 +62,7 @@ export interface FakeGoogleChat {
     serviceAccount: { clientEmail: string; privateKeyPem: string; json: string }
     messages: FakeChatMessage[]
     counts: { token: number; jwks: number; create: number; patch: number }
+    /** The next request to `route` fails this way; each call queues one more failure. */
     failNext(route: FakeChatRoute, failure: FakeChatFailure): void
     /** An incoming webhook URL for `space`, as the space's "Apps & integrations" page gives it. */
     webhookUrl(space: string): string
@@ -214,7 +215,7 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
         'PRIVATE KEY',
         new Uint8Array(await crypto.subtle.exportKey('pkcs8', account.pair.privateKey))
     )
-    const failures = new Map<FakeChatRoute, FakeChatFailure>()
+    const failures = new Map<FakeChatRoute, FakeChatFailure[]>()
     const accessTokens = new Map<string, number>()
     const webhooks = new Map<string, { key: string; token: string }>()
     const messages: FakeChatMessage[] = []
@@ -222,13 +223,11 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
     let nextToken = 1
 
     const failure = (route: FakeChatRoute): Response | undefined => {
-        const next = failures.get(route)
+        const next = failures.get(route)?.shift()
 
         if (!next) {
             return undefined
         }
-
-        failures.delete(route)
 
         if ('network' in next) {
             throw new FakeNetworkFailure(next.network)
@@ -525,7 +524,7 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
         messages,
         counts,
         failNext: (route, next) => {
-            failures.set(route, next)
+            failures.set(route, [...(failures.get(route) ?? []), next])
         },
         webhookUrl(space) {
             const credentials = { key: `AIza-${space.split('/')[1]}`, token: `tok-${webhooks.size + 1}` }

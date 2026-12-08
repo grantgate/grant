@@ -248,7 +248,15 @@ export interface InboundRequest {
 }
 
 export type VerifyResult =
-    | { ok: true; deliveryId: string }
+    | {
+          ok: true
+          deliveryId: string
+          /**
+           * A hash of the bearer credential, for platforms that authenticate with a token instead of signing
+           * the body: core may refuse a second use of it once the platform is known to mint one per request.
+           */
+          credentialId?: string
+      }
     | {
           ok: false
           reason:
@@ -311,6 +319,12 @@ export interface InteractionContext {
     channel?: string
     /** The message that carried the pressed button. */
     messageRef?: MessageRef
+    /**
+     * Whether the platform signed this request's body (Slack's HMAC, Discord's Ed25519), so what was
+     * pressed is what the actor pressed. A bearer token alone (Google Chat) proves the sender, not the
+     * body: core then needs a single-use credential or a confirm step in Grant (D-11.27).
+     */
+    requestSigned: boolean
 }
 
 export interface InboundHandler {
@@ -358,9 +372,16 @@ export interface RenderedMessage {
 export type InteractionReply =
     | { kind: 'replace_card'; card: CardDocument }
     /** Only the actor sees it. */
-    | { kind: 'ephemeral'; text: string }
-    | { kind: 'message'; text: string }
+    | { kind: 'ephemeral'; text: string; link?: ReplyLink }
+    | { kind: 'message'; text: string; link?: ReplyLink }
     | { kind: 'ack' }
+
+/** A link after a reply's text, such as the signed confirm link: sent as it is, never escaped as text. */
+export interface ReplyLink {
+    label: string
+    /** https only. */
+    url: string
+}
 
 export interface PlatformResponse {
     status: number

@@ -92,7 +92,7 @@ async function addonActor(
     user: Json,
     userIdToken: string | undefined
 ): Promise<ChatActor> {
-    const externalId = text(user.name) ?? ''
+    const externalId = userId(user)
     const base: ChatActor = {
         provider: 'google_chat',
         externalId,
@@ -155,7 +155,7 @@ async function addonActor(
 function chatAppActor(user: Json): ChatActor {
     return {
         provider: 'google_chat',
-        externalId: text(user.name) ?? '',
+        externalId: userId(user),
         emailVerified: false,
         // No user token exists for a plain Chat app: its presses are confirmed in Grant (D-11.27).
         identityProven: false,
@@ -163,11 +163,35 @@ function chatAppActor(user: Json): ChatActor {
     }
 }
 
+/**
+ * The user's `users/…` name. An event without one has no one to link or act for, so it is refused
+ * rather than given an empty id that every such event would share.
+ */
+function userId(user: Json): string {
+    const name = text(user.name)
+
+    if (!name || !/^users\/[^/\s]+$/.test(name)) {
+        throw new ConnectorError(
+            'invalid_request',
+            'The Google Chat event does not say which user sent it.',
+            {
+                retryable: false,
+                sentToProvider: 'no',
+                hint: 'Chat sends the user with every interaction; if this repeats, check for a proxy that changes request bodies.'
+            }
+        )
+    }
+
+    return name
+}
+
 function context(actor: ChatActor, space: unknown, message: unknown): InteractionContext {
     const channel = text(object(space).name)
     const name = text(object(message).name)
 
-    return { actor, ...(channel && { channel }), ...(name && { messageRef: { name } }) }
+    // Chat signs a bearer token, not the body: what was pressed is only as sure as the token is fresh,
+    // so core confirms in Grant or refuses a reused credential (D-11.27).
+    return { actor, requestSigned: false, ...(channel && { channel }), ...(name && { messageRef: { name } }) }
 }
 
 /** A direct message needs no mention: it is its own trigger. */
@@ -184,7 +208,7 @@ const wrongShape = (registration: Registration) =>
         {
             retryable: false,
             sentToProvider: 'no',
-            hint: 'Check the registration on the Google Chat connection; clear it to detect it from the signer.'
+            hint: 'The signer on the connection belongs to the other kind of app: use the Service Account Email from this app’s Chat API configuration page.'
         }
     )
 

@@ -88,9 +88,10 @@ export class ChatClient {
         })
 
         if (!response.ok) {
-            const body = (await response.json().catch(() => ({}))) as { error_description?: unknown }
-            const detail =
-                typeof body.error_description === 'string' ? ` (${body.error_description.slice(0, 200)})` : ''
+            const description = (await jsonObject(response))?.error_description
+            const detail = typeof description === 'string' ? ` (${description.slice(0, 200)})` : ''
+            // Google says so when iat/exp are outside its window: the host's clock, not the key, is wrong.
+            const clock = typeof description === 'string' && /timeframe|iat|exp\b/i.test(description)
 
             throw new ConnectorError(
                 response.status >= 500 ? 'unavailable' : 'auth_failed',
@@ -99,12 +100,14 @@ export class ChatClient {
                     retryable: response.status >= 500,
                     sentToProvider: 'yes',
                     providerStatus: response.status,
-                    hint: 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
+                    hint: clock
+                        ? 'Check the clock of the server Grant runs on (NTP): Google refuses sign-ins from a clock more than a minute off.'
+                        : 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
                 }
             )
         }
 
-        const { access_token: token } = (await response.json()) as { access_token?: unknown }
+        const token = (await jsonObject(response))?.access_token
 
         if (typeof token !== 'string') {
             throw new ConnectorError('unknown', 'Google answered the sign-in without an access token.', {
@@ -124,32 +127,45 @@ export class ChatClient {
         url: string,
         options: { body?: unknown; operation: string; what: string; auth?: boolean }
     ): Promise<Response> {
-        const signedIn = (options.auth ?? true) ? await this.#token() : undefined
-        const response = await this.#ctx.http(url, {
-            method,
-            headers: {
-                ...(signedIn && { authorization: `Bearer ${signedIn.token}` }),
-                ...(options.body !== undefined && { 'content-type': 'application/json; charset=utf-8' })
-            },
-            ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
-            operation: options.operation,
-            signal: this.#ctx.signal
-        })
+        const send = (token: string | undefined) =>
+            this.#ctx.http(url, {
+                method,
+                headers: {
+                    ...(token && { authorization: `Bearer ${token}` }),
+                    ...(options.body !== undefined && { 'content-type': 'application/json; charset=utf-8' })
+                },
+                ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
+                operation: options.operation,
+                signal: this.#ctx.signal
+            })
+        const auth = options.auth ?? true
+        let signedIn = auth ? await this.#token() : undefined
+        let response = await send(signedIn?.token)
 
-        if (response.ok || (response.status === 404 && options.operation === 'google_chat.find_dm')) {
+        if (response.status === 401 && signedIn) {
+            // A cached token Google no longer accepts (a rotated key): sign in again and try once more.
+            await this.#ctx.kv.delete(signedIn.cacheKey)
+            signedIn = await this.#token(true)
+            response = await send(signedIn.token)
+        }
+
+        const google = response.ok ? undefined : await googleError(response)
+
+        // No direct message with that user yet is an answer, not an error; a missing Chat app is an error.
+        if (
+            response.ok ||
+            (response.status === 404 &&
+                options.operation === 'google_chat.find_dm' &&
+                !/\bapp\b/i.test(google?.message ?? ''))
+        ) {
             return response
         }
 
-        if (response.status === 401 && signedIn) {
-            // A revoked or rotated key: the next call signs in again instead of reusing the token.
-            await this.#ctx.kv.delete(signedIn.cacheKey)
-        }
-
-        const google = await googleError(response)
-        const explained = explain(response.status, google, options)
+        const info = google ?? { reasons: [] }
+        const explained = explain(response.status, info, options)
 
         // A 403 Google marks as quota is a rate limit: Grant waits and retries, it is not a permission.
-        if (response.status === 403 && google.status === 'RESOURCE_EXHAUSTED') {
+        if (response.status === 403 && info.status === 'RESOURCE_EXHAUSTED') {
             throw new ConnectorError(
                 'rate_limited',
                 explained.message ?? 'Google Chat is limiting requests.',
@@ -157,7 +173,7 @@ export class ChatClient {
                     retryable: true,
                     sentToProvider: 'yes',
                     providerStatus: 403,
-                    ...(google.message && { providerMessage: google.message }),
+                    ...(info.message && { providerMessage: info.message }),
                     ...(explained.hint && { hint: explained.hint })
                 }
             )
@@ -170,6 +186,15 @@ export class ChatClient {
     }
 }
 
+/** A JSON object from a response, or undefined for anything else (HTML from a proxy, `null`, nothing). */
+export async function jsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
+    const body = (await response.json().catch(() => undefined)) as unknown
+
+    return body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : undefined
+}
+
 interface GoogleErrorInfo {
     /** `PERMISSION_DENIED`, `NOT_FOUND`, `RESOURCE_EXHAUSTED`, … */
     status?: string
@@ -180,11 +205,10 @@ interface GoogleErrorInfo {
 
 /** Google's `{ error: { status, message, details } }`, read from a copy so the response stays readable. */
 async function googleError(response: Response): Promise<GoogleErrorInfo> {
-    const body = (await response
-        .clone()
-        .json()
-        .catch(() => ({}))) as { error?: { status?: unknown; message?: unknown; details?: unknown } }
-    const error = body.error && typeof body.error === 'object' ? body.error : {}
+    const body = (await jsonObject(response.clone())) as
+        | { error?: { status?: unknown; message?: unknown; details?: unknown } }
+        | undefined
+    const error = body?.error && typeof body.error === 'object' ? body.error : {}
     const details = Array.isArray(error.details) ? error.details : []
 
     return {
@@ -247,8 +271,8 @@ function explain(
             }
         case 401:
             return {
-                message: 'Google Chat did not accept Grant’s access token.',
-                hint: 'Grant signs in again on the next try; if it keeps failing, create a new key for the service account.'
+                message: 'Google Chat did not accept Grant’s access token, even after signing in again.',
+                hint: 'Check that the Google Chat API is enabled in the service account’s Cloud project, or create a new key for the service account.'
             }
         case 403:
             return operation === 'google_chat.update'

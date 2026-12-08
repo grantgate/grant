@@ -64,6 +64,12 @@ describe('parseConfig', () => {
         )
     })
 
+    it('treats a cleared registration as absent, as the hints say', () => {
+        for (const registration of ['', '  ', null]) {
+            expect(parseConfig({ signer: ADDON, registration }, HOOK).registration).toBe('addon')
+        }
+    })
+
     it('knows only the two signers Chat uses', () => {
         expect(detectRegistration(ADDON)).toBe('addon')
         expect(detectRegistration(CHAT_SYSTEM_SIGNER)).toBe('chat_app')

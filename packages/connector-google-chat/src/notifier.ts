@@ -14,9 +14,10 @@ import {
     type Notifier,
     type NotifierRenderOptions,
     type PlatformResponse,
-    type RenderedMessage
+    type RenderedMessage,
+    type ReplyLink
 } from '@grantgate/connector-sdk'
-import { CHAT_API, ChatClient, MESSAGE, SPACE } from './client.ts'
+import { CHAT_API, ChatClient, jsonObject, MESSAGE, SPACE } from './client.ts'
 import type { GoogleChatConfig } from './config.ts'
 
 const invalid = (message: string, hint: string) =>
@@ -51,6 +52,23 @@ export function googleChatNotifier(
 ): Notifier {
     const client = new ChatClient(ctx, clientEmail)
 
+    /**
+     * Reply text with its formatting and mentions neutralised, and the link after it as Chat's
+     * `<url|label>`, byte for byte: a signed link's token must arrive as it was made (D-11.27).
+     */
+    const replyText = (text: string, link: ReplyLink | undefined) => {
+        if (!link) {
+            return chatPlainText(text)
+        }
+
+        if (!/^https:\/\/[^\s<>|]+$/.test(link.url)) {
+            ctx.log.warn('Left out a reply link that is not a plain https URL', { op: 'reply' })
+            return chatPlainText(text)
+        }
+
+        return `${chatPlainText(text)}\n<${link.url}|${chatPlainText(link.label.replace(/[<>|]/g, ''))}>`
+    }
+
     const render = (card: CardDocument, options: NotifierRenderOptions): RenderedMessage => {
         const { message, warnings } = renderGoogleChat(card, {
             mode: options.mode,
@@ -71,7 +89,8 @@ export function googleChatNotifier(
 
     /** `{ name }` of the message Chat created. */
     async function created(response: Response): Promise<MessageRef> {
-        const { name } = (await response.json()) as { name?: unknown }
+        // A body that is not JSON (a proxy's page) is the same case: posted, but nowhere to update it.
+        const name = (await jsonObject(response))?.name
 
         if (typeof name !== 'string' || !MESSAGE.test(name)) {
             throw new ConnectorError(
@@ -177,15 +196,18 @@ export function googleChatNotifier(
                 { operation: 'google_chat.find_dm', what: user.externalId }
             )
 
-            if (response.status === 404) {
+            const name = response.status === 404 ? undefined : (await jsonObject(response))?.name
+
+            if (typeof name !== 'string' || !SPACE.test(name)) {
+                // Not an error: the user has never messaged the app. Logged, so a missing DM can be traced.
+                ctx.log.info('No direct message with this Google Chat user; the message was not sent', {
+                    user: user.externalId,
+                    status: response.status
+                })
                 return undefined
             }
 
-            const { name } = (await response.json()) as { name?: unknown }
-
-            return typeof name === 'string' && SPACE.test(name)
-                ? post({ mode: 'app', address: name }, message)
-                : undefined
+            return post({ mode: 'app', address: name }, message)
         },
 
         reply(reply: InteractionReply, context: InteractionContext): PlatformResponse {
@@ -223,12 +245,12 @@ export function googleChatNotifier(
 
                     return respond(
                         message({
-                            text: chatPlainText(reply.text),
+                            text: replyText(reply.text, reply.link),
                             privateMessageViewer: { name: context.actor.externalId }
                         })
                     )
                 case 'message':
-                    return respond(message({ text: chatPlainText(reply.text) }))
+                    return respond(message({ text: replyText(reply.text, reply.link) }))
                 case 'ack':
                     return respond({})
             }
@@ -283,7 +305,7 @@ export function googleChatNotifier(
                             : {
                                   id: `webhook:${target.address}`,
                                   status: 'fail',
-                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL.`
+                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
                               }
                     )
                     continue

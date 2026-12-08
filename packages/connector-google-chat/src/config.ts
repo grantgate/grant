@@ -36,7 +36,11 @@ export function detectRegistration(signer: string): Registration | undefined {
 
 export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig {
     const raw = (config ?? {}) as Record<string, unknown>
-    const given = raw.registration
+    // A cleared field (`''`, `null`) is absent, as the hints say: the signer decides.
+    const given =
+        raw.registration === null || (typeof raw.registration === 'string' && raw.registration.trim() === '')
+            ? undefined
+            : raw.registration
 
     if (given !== undefined && given !== 'addon' && given !== 'chat_app') {
         throw invalid(

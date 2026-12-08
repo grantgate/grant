@@ -30,24 +30,58 @@ interface CachedKeys {
 /** The signer is one of two fixed shapes (config.ts), so it goes into the path as written. */
 const jwksUrl = (signer: string) => `https://www.googleapis.com/service_accounts/v1/jwk/${signer}`
 
-async function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
-    const response = await ctx.http(url, { operation: 'google_chat.jwks', signal: ctx.signal })
+/** After a failed fetch, requests answer `unavailable` for this long without asking Google again. */
+const FAILURE_TTL_SECONDS = 30
 
-    if (!response.ok) {
-        throw await ConnectorError.fromResponse(response, 'Loading Google’s signing keys', {
-            message:
-                'Grant could not load Google’s signing keys, so it cannot check requests from Google Chat yet.',
-            hint: 'It retries on the next request; check that Grant can reach www.googleapis.com.',
-            now: ctx.clock.now()
-        })
+const unavailable = () =>
+    new ConnectorError(
+        'unavailable',
+        'Grant could not load Google’s signing keys, so it cannot check requests from Google Chat yet.',
+        {
+            retryable: true,
+            sentToProvider: 'no',
+            hint: 'It tries again shortly; check that Grant can reach www.googleapis.com.'
+        }
+    )
+
+/** One fetch per key set at a time: requests that arrive while it runs wait for the same one. */
+const inFlight = new Map<string, Promise<CachedKeys>>()
+
+function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
+    const running = inFlight.get(url)
+
+    if (running) {
+        return running
     }
 
-    const body = (await response.json()) as { keys?: unknown }
-    const keys = Array.isArray(body.keys) ? (body.keys as CachedKeys['keys']) : []
-    const cached = { keys, fetchedAt: ctx.clock.now().getTime() }
+    const fetching = (async () => {
+        // A recent failure is remembered, so a stream of requests cannot make Grant call Google each time.
+        if (await ctx.kv.get<boolean>(`google_chat:jwks-failed:${url}`)) {
+            throw unavailable()
+        }
 
-    await ctx.kv.set(`google_chat:jwks:${url}`, cached, JWKS_TTL_SECONDS)
-    return cached
+        try {
+            const response = await ctx.http(url, { operation: 'google_chat.jwks', signal: ctx.signal })
+            const body = response.ok
+                ? ((await response.json().catch(() => undefined)) as { keys?: unknown } | undefined)
+                : undefined
+
+            if (!body || !Array.isArray(body.keys)) {
+                throw unavailable()
+            }
+
+            const cached = { keys: body.keys as CachedKeys['keys'], fetchedAt: ctx.clock.now().getTime() }
+
+            await ctx.kv.set(`google_chat:jwks:${url}`, cached, JWKS_TTL_SECONDS)
+            return cached
+        } catch (error) {
+            await ctx.kv.set(`google_chat:jwks-failed:${url}`, true, FAILURE_TTL_SECONDS)
+            throw error
+        }
+    })().finally(() => inFlight.delete(url))
+
+    inFlight.set(url, fetching)
+    return fetching
 }
 
 /** The key with `kid` from the set at `url`, refetching once if it is newer than the cached set. */
@@ -185,6 +219,32 @@ export async function verifyChatRequest(
         return { ok: false, reason }
     }
 
-    // Chat sends no delivery id: the body's hash makes a retried delivery the same one.
-    return { ok: true, deliveryId: `sha256:${toHex(await sha256(request.rawBody))}` }
+    return {
+        ok: true,
+        deliveryId: await deliveryIdOf(request.rawBody),
+        credentialId: `sha256:${toHex(await sha256(token))}`
+    }
+}
+
+/**
+ * Chat sends no delivery id, so it is the hash of the event without `authorizationEventObject`: the
+ * tokens in it may be new on a retried delivery, and the same press must still be the same delivery.
+ * Read only after the request's token has been checked.
+ */
+async function deliveryIdOf(rawBody: Uint8Array): Promise<string> {
+    let stable: Uint8Array | string = rawBody
+
+    try {
+        const event = JSON.parse(new TextDecoder().decode(rawBody)) as unknown
+
+        if (event && typeof event === 'object' && !Array.isArray(event)) {
+            const { authorizationEventObject: _tokens, ...rest } = event as Record<string, unknown>
+
+            stable = JSON.stringify(rest)
+        }
+    } catch {
+        // Not JSON: parse refuses it; the raw bytes still name this delivery.
+    }
+
+    return `sha256:${toHex(await sha256(stable))}`
 }

@@ -72,7 +72,8 @@ const actor = {
 const context: InteractionContext = {
     actor,
     channel: 'spaces/AAAA',
-    messageRef: { name: 'spaces/AAAA/messages/m1' }
+    messageRef: { name: 'spaces/AAAA/messages/m1' },
+    requestSigned: false
 }
 
 describe('render', () => {
@@ -196,20 +197,26 @@ describe('post and update', () => {
         expect(chat.counts.token).toBe(2)
     })
 
-    it('keeps Chat’s own explanation of a 401', async () => {
+    it('signs in again and retries once when Chat refuses a cached token', async () => {
         const { chat, notifier } = await setup()
         const message = notifier.render(readyCard(), { mode: 'app' })
+        const refused = { status: 401, body: { error: { code: 401, message: 'Invalid credentials' } } }
 
         await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
-        chat.failNext('create', {
-            status: 401,
-            body: { error: { code: 401, message: 'Invalid credentials' } }
-        })
+        chat.failNext('create', refused)
 
+        expect(await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).toEqual({
+            name: 'spaces/AAAA/messages/m2'
+        })
+        expect(chat.counts.token).toBe(2)
+
+        // Refused again with a fresh token: that is Chat's answer, with its fix.
+        chat.failNext('create', refused)
+        chat.failNext('create', refused)
         await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
             code: 'auth_failed',
-            message: 'Google Chat did not accept Grant’s access token.',
-            options: { hint: expect.stringContaining('signs in again') }
+            message: 'Google Chat did not accept Grant’s access token, even after signing in again.',
+            options: { hint: expect.stringContaining('Chat API is enabled') }
         })
     })
 
@@ -326,6 +333,48 @@ describe('post and update', () => {
             message: expect.stringContaining('old-sa@acme.iam.gserviceaccount.com'),
             options: { hint: expect.stringContaining('Clear the client email') }
         })
+    })
+
+    it.each([
+        ['an HTML page', '<html>proxy</html>'],
+        ['null', 'null']
+    ])('treats a posted message whose answer is %s as posted, with nowhere to update it', async (_, text) => {
+        const { chat, notifier } = await setup()
+
+        // A proxy answers in place of Chat: the post went through, the body is not Chat's.
+        const server = chat.servers.find((candidate) => candidate.url.startsWith('https://chat'))
+        const original = server?.fetch
+
+        if (server && original) {
+            server.fetch = async (request) =>
+                request.method === 'POST' ? new Response(text, { status: 200 }) : original(request)
+        }
+
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({ code: 'unknown', options: { sentToProvider: 'yes', retryable: false } })
+    })
+
+    it('tells to check the server clock when Google refuses the sign-in’s time', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('token', {
+            status: 400,
+            body: {
+                error: 'invalid_grant',
+                error_description:
+                    'Invalid JWT: Token must be a short-lived token (60 minutes) and in a reasonable timeframe.'
+            }
+        })
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({ options: { hint: expect.stringContaining('NTP') } })
     })
 
     it('refuses a target that is not a space name before calling Chat', async () => {
@@ -511,6 +560,27 @@ describe('direct messages', () => {
         expect(chat.messages).toHaveLength(1)
     })
 
+    it('logs a user with no direct message, and fails when the Chat app itself is missing', async () => {
+        const { chat, ctx, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        expect(await notifier.sendDm({ externalId: 'users/2002' }, message)).toBeUndefined()
+        expect(ctx.logs).toEqual([
+            expect.objectContaining({
+                level: 'info',
+                fields: expect.objectContaining({ user: 'users/2002' })
+            })
+        ])
+
+        chat.failNext('dm', {
+            status: 404,
+            body: { error: { code: 404, status: 'NOT_FOUND', message: 'Chat app not found.' } }
+        })
+        await expect(notifier.sendDm({ externalId: 'users/1001' }, message)).rejects.toMatchObject({
+            code: 'not_found'
+        })
+    })
+
     it('does not look up a user by email, which app authentication cannot do', async () => {
         const { ctx, notifier } = await setup()
 
@@ -584,6 +654,37 @@ describe('reply', () => {
         expect(notifier.reply({ kind: 'message', text: 'Ready.' }, context).body).toEqual({ text: 'Ready.' })
     })
 
+    it('sends a reply’s link byte for byte, so a signed token survives, and neutralises only the text', async () => {
+        const { notifier } = await setup()
+        const url = 'https://grant.example.com/l/eyJh_bG*ci~O`iJ_IUzI1NiJ9'
+        const body = notifier.reply(
+            { kind: 'ephemeral', text: 'Confirm *this* in Grant', link: { label: 'Open <Grant>|now', url } },
+            context
+        ).body as {
+            hostAppDataAction: { chatDataAction: { createMessageAction: { message: { text: string } } } }
+        }
+        const text = body.hostAppDataAction.chatDataAction.createMessageAction.message.text
+
+        expect(text).toContain(`<${url}|`)
+        expect(text).not.toContain('*this*')
+        // The label cannot end the link early: it ends at the one `>` Grant writes.
+        expect(text.endsWith('>')).toBe(true)
+        expect(text.split(`<${url}|`)[1]?.slice(0, -1)).not.toMatch(/[<>|]/)
+    })
+
+    it('leaves out a reply link that is not a plain https URL', async () => {
+        const { ctx, notifier } = await setup()
+        const body = JSON.stringify(
+            notifier.reply(
+                { kind: 'message', text: 'Hi', link: { label: 'x', url: 'javascript:alert(1)' } },
+                context
+            ).body
+        )
+
+        expect(body).not.toContain('javascript')
+        expect(ctx.logs).toEqual([expect.objectContaining({ level: 'warn' })])
+    })
+
     it('keeps mentions and formatting in reply text from working', async () => {
         const { notifier } = await setup()
         const body = JSON.stringify(
@@ -611,6 +712,7 @@ describe('health', () => {
             ['webhook:WEBHOOK_RELEASES', 'fail']
         ])
         expect(checks[2]?.message).toContain('Apps & integrations')
+        expect(checks[3]?.message).toContain('Webhooks')
     })
 
     it('signs in afresh, so a key revoked under a cached token shows as failing', async () => {

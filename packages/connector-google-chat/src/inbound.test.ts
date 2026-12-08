@@ -43,7 +43,11 @@ describe('verify', () => {
         )
         const result = await s.inbound.verify(request)
 
-        expect(result).toEqual({ ok: true, deliveryId: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) })
+        expect(result).toEqual({
+            ok: true,
+            deliveryId: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+            credentialId: expect.stringMatching(/^sha256:[0-9a-f]{64}$/)
+        })
     })
 
     const refusals: Array<[string, () => Promise<string | undefined>, string]> = [
@@ -125,12 +129,39 @@ describe('verify', () => {
         expect(failed(await s.inbound.verify(request))).toBe('ok')
     })
 
-    it('gives a retried delivery the same id', async () => {
-        const body = s.chat.addonEvent('button', { parameters: BUTTON })
-        const first = await s.inbound.verify(s.chat.request(body, await s.addonToken()))
-        const again = await s.inbound.verify(s.chat.request(body, await s.addonToken({ iat: 1 })))
+    it('gives a retried delivery the same id, even with new tokens in the body', async () => {
+        const deliveryOf = async (body: unknown, token: string) => {
+            const result = await s.inbound.verify(s.chat.request(body, token))
 
-        expect(first).toEqual(again)
+            return result.ok ? result.deliveryId : result.reason
+        }
+        const press = (userIdToken: string) =>
+            s.chat.addonEvent('button', { parameters: BUTTON, userIdToken })
+        const first = await deliveryOf(
+            press(await s.chat.idToken({ sub: '1001', n: 1 })),
+            await s.addonToken()
+        )
+        const again = await deliveryOf(
+            press(await s.chat.idToken({ sub: '1001', n: 2 })),
+            await s.addonToken({ iat: 1 })
+        )
+        const other = await deliveryOf(
+            s.chat.addonEvent('button', { parameters: { ...BUTTON, op: 'request' } }),
+            await s.addonToken()
+        )
+
+        expect(first).toBe(again)
+        expect(other).not.toBe(first)
+    })
+
+    it('names the bearer credential, so core can refuse a second use of it', async () => {
+        const token = await s.addonToken()
+        const first = await s.inbound.verify(s.chat.request({}, token))
+        const second = await s.inbound.verify(s.chat.request({}, await s.addonToken({ iat: 2 })))
+
+        expect(first.ok && first.credentialId).toMatch(/^sha256:/)
+        expect(first.ok && second.ok && first.credentialId !== second.credentialId).toBe(true)
+        expect(JSON.stringify(first)).not.toContain(token)
     })
 
     it('caches Google’s keys, and refetches for a new kid at most every 5 minutes', async () => {
@@ -181,7 +212,22 @@ describe('verify when Google’s keys cannot be loaded', () => {
         s.chat.failNext('jwks', { status: 503 })
 
         expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        // The failure is remembered briefly: requests do not make Grant call Google each time.
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        expect(s.chat.counts.jwks).toBe(1)
+
+        s.ctx.clock.advance(30_000)
         expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+        expect(s.chat.counts.jwks).toBe(2)
+    })
+
+    it('shares one fetch of the keys between requests that arrive together', async () => {
+        const s = await setup()
+        const tokens = await Promise.all([s.addonToken(), s.addonToken(), s.addonToken()])
+
+        await Promise.all(tokens.map((token) => s.inbound.verify(s.chat.request({}, token))))
+
+        expect(s.chat.counts.jwks).toBe(1)
     })
 })
 
@@ -268,7 +314,9 @@ describe('parse', () => {
                     identityProven: true
                 },
                 channel: 'spaces/AAAA',
-                messageRef: { name: 'spaces/AAAA/messages/m1' }
+                messageRef: { name: 'spaces/AAAA/messages/m1' },
+                // A bearer token does not sign the body (D-11.27).
+                requestSigned: false
             }
         })
     })
@@ -335,6 +383,19 @@ describe('parse', () => {
         expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
     })
 
+    it('refuses an event that does not say which user sent it, rather than share an empty id', async () => {
+        const addon = await setup()
+        const plain = await plainApp()
+
+        for (const [s, body] of [
+            [addon, addon.chat.addonEvent('button', { parameters: BUTTON, user: { name: '' } })],
+            [addon, addon.chat.addonEvent('added', { user: { name: 'spaces/AAAA' } })],
+            [plain, plain.chat.chatAppEvent('CARD_CLICKED', { parameters: BUTTON, user: { name: '' } })]
+        ] as const) {
+            await expect(parse(s, body)).rejects.toMatchObject({ code: 'invalid_request' })
+        }
+    })
+
     it('refuses a body in the other registration’s shape, so it cannot pick how the actor is trusted', async () => {
         const addon = await setup({ userTokenAudiences: [ADDON_CLIENT] })
         const plain = await plainApp()
@@ -343,7 +404,10 @@ describe('parse', () => {
             user: { name: 'users/1', email: 'admin@example.com' }
         })
 
-        await expect(parse(addon, forged)).rejects.toMatchObject({ code: 'invalid_request' })
+        await expect(parse(addon, forged)).rejects.toMatchObject({
+            code: 'invalid_request',
+            options: { hint: expect.stringContaining('Service Account Email') }
+        })
         await expect(
             parse(plain, plain.chat.addonEvent('button', { parameters: BUTTON }))
         ).rejects.toMatchObject({
