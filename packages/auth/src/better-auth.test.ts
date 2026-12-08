@@ -509,12 +509,31 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         for (const [path, body] of [
             ['organization/set-active', { organizationId: 'acme' }],
             ['organization/add-team-member', { teamId: 'x', userId: 'y' }],
-            ['passkey/delete-passkey', { id: 'x' }]
+            ['passkey/delete-passkey', { id: 'x' }],
+            [
+                'organization/remove-member',
+                { organizationId: '0193f2c4-0000-7000-8000-000000000001', memberIdOrEmail: 'bob' }
+            ],
+            [
+                'organization/update-member-role',
+                { memberId: 'bob', role: 'admin', data: { organizationId: 'nested' } }
+            ]
         ] as const) {
             const response = await b.fetch(`${APP}/api/auth/${path}`, json(body))
             expect(response.status).toBe(400)
             expect(((await response.json()) as { code: string }).code).toBe('INVALID_ID')
         }
+
+        const listed = await b.fetch(
+            `${APP}/api/auth/organization/list-members?filterField=userId&filterValue=bob`
+        )
+        expect(listed.status).toBe(400)
+        // An email is not an id: it goes through to Better Auth's own lookup.
+        const byEmail = await b.fetch(
+            `${APP}/api/auth/organization/remove-member`,
+            json({ organizationId: '0193f2c4-0000-7000-8000-000000000001', memberIdOrEmail: 'bob@acme.test' })
+        )
+        expect(((await byEmail.json()) as { code?: string }).code).not.toBe('INVALID_ID')
     })
 
     it('keeps no provider tokens', async () => {
@@ -591,5 +610,100 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
 
         expect(isFresh(session, new Date(started + 4 * 60_000))).toBe(true)
         expect(isFresh(session, new Date(started + 6 * 60_000))).toBe(false)
+    })
+
+    it('keeps the new session cookie when a sign-in arrives with a session past 30 days', async () => {
+        const authenticator = createAuthenticator()
+        const b = browser()
+        await signIn(b, person())
+        const old = await sessionOf(b)
+        const options = (await (
+            await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+        ).json()) as RegisterOptions
+        await b.fetch(
+            `${APP}/api/auth/passkey/verify-registration`,
+            json({ response: await authenticator.register(options, APP) })
+        )
+
+        const late = createAuth({
+            database: store.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            rateLimit: false,
+            clock: { now: () => new Date((old?.session.createdAt.getTime() ?? 0) + 31 * 86_400_000) }
+        })
+        const f = new Browser({ [APP]: (request) => late.handler(request, CLIENT) }, APP)
+        const challenge = (await (
+            await f.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)
+        ).json()) as Parameters<SoftwareAuthenticator['authenticate']>[0]
+        // The sign-in request still carries the old session cookie, as a browser would.
+        const cookies = [...(f.cookies.get(APP) ?? []), ...(b.cookies.get(APP) ?? [])].map(
+            ([name, { value }]) => `${name}=${value}`
+        )
+        const response = await late.handler(
+            new Request(`${APP}/api/auth/passkey/verify-authentication`, {
+                method: 'POST',
+                headers: { cookie: cookies.join('; '), origin: APP, 'content-type': 'application/json' },
+                body: JSON.stringify({ response: await authenticator.authenticate(challenge, APP) })
+            }),
+            CLIENT
+        )
+
+        expect(response.status).toBe(200)
+        const sessionCookies = response.headers
+            .getSetCookie()
+            .filter((cookie) => cookie.startsWith('__Host-grant_session='))
+        expect(sessionCookies).toHaveLength(1)
+        expect(sessionCookies[0]).not.toMatch(/^__Host-grant_session=;/)
+    })
+
+    it('limits passkey sign-in like every other sign-in', async () => {
+        const limited = createAuth({
+            database: store.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            log: () => {}
+        })
+        const address = name === 'sqlite' ? '203.0.113.50' : '192.0.2.50'
+        const statuses = []
+        for (let attempt = 0; attempt < 4; attempt++) {
+            statuses.push(
+                (
+                    await limited.handler(
+                        new Request(`${APP}/api/auth/passkey/generate-authenticate-options`),
+                        address
+                    )
+                ).status
+            )
+        }
+        expect(statuses).toEqual([200, 200, 200, 429])
+    })
+
+    it('refuses the request and logs it rather than skipping the session-age check when the database fails', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const dir = mkdtempSync(join(tmpdir(), 'grant-auth-down-'))
+        const down = openSqlite(join(dir, 'grant.db'))
+        const errors: string[] = []
+        const broken = createAuth({
+            database: down.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            rateLimit: false,
+            log: (level, message) => {
+                if (level === 'error') errors.push(message)
+            }
+        })
+        await down.close()
+
+        // A correctly signed cookie, so the lookup reaches the (closed) database.
+        const outcome = await broken
+            .handler(new Request(`${APP}/api/auth/get-session`, { headers: cookieHeader(b) }), CLIENT)
+            .then((response) => response.status)
+            .catch(() => 'threw')
+
+        expect(outcome).not.toBe(200)
+        expect(errors.some((message) => message.includes('Could not check the session age'))).toBe(true)
+        rmSync(dir, { recursive: true, force: true })
     })
 })

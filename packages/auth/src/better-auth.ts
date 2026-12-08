@@ -42,8 +42,8 @@ export interface AuthConfig {
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
     /**
-     * Requests per client per window on /api/auth/* (default 100 per 60 seconds; sign-in stays at Better
-     * Auth's 3 per 10 seconds). `false` turns it off, for tests only.
+     * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in, with a provider
+     * or a passkey, stays at 3 per 10 seconds. `false` turns it off, for tests only.
      */
     rateLimit?: false | { windowSeconds: number; max: number }
     ids?: IdGenerator
@@ -70,6 +70,53 @@ export const ORGANIZATION_LIMITS = { membersPerOrganization: 10_000, pendingInvi
 
 /** Set inside `handler` from the address the server resolved; any copy a client sends is removed. */
 export const CLIENT_IP_HEADER = 'x-grant-client-ip'
+
+const invalidId = (key: string) =>
+    new APIError('BAD_REQUEST', {
+        code: 'INVALID_ID',
+        message: `\`${key}\` is not a valid id. Reload the page and try again.`
+    })
+
+/**
+ * Ids are UUIDs: refuse anything else up front, so every dialect answers the same 400 instead of Postgres
+ * failing on its uuid columns. Covers keys named `id` or `…Id` (also under `data`), `memberIdOrEmail` when
+ * it is not an email, and `filterValue` when `filterField` names an id.
+ */
+function refuseNonUuidIds(input: unknown, depth = 0): void {
+    if (depth > 8 || input === null || typeof input !== 'object' || Array.isArray(input)) {
+        return
+    }
+
+    const record = input as Record<string, unknown>
+
+    for (const [key, value] of Object.entries(record)) {
+        const isId =
+            key === 'id' ||
+            /Id$/.test(key) ||
+            (key === 'memberIdOrEmail' && typeof value === 'string' && !value.includes('@')) ||
+            (key === 'filterValue' &&
+                typeof record.filterField === 'string' &&
+                /^(id|.+Id)$/.test(record.filterField))
+
+        if (isId) {
+            for (const item of [value].flat()) {
+                if (typeof item === 'string' && !UUID.test(item)) {
+                    throw invalidId(key)
+                }
+            }
+        } else if (key === 'data') {
+            // Organization routes nest the fields they change under `data`. Other objects (such as a passkey
+            // response, whose `id` is a credential id) are not Grant ids.
+            refuseNonUuidIds(value, depth + 1)
+        }
+    }
+}
+
+/** Passkey sign-in gets the same 3 per 10 seconds Better Auth applies to `/sign-in/*`. */
+const PASSKEY_SIGN_IN_LIMITS = {
+    '/passkey/generate-authenticate-options': { window: 10, max: 3 },
+    '/passkey/verify-authentication': { window: 10, max: 3 }
+}
 
 const NO_PROVIDER_TOKENS = { accessToken: null, refreshToken: null, idToken: null }
 
@@ -170,7 +217,8 @@ export function createAuth(config: AuthConfig): Auth {
                 : {
                       enabled: true,
                       window: config.rateLimit?.windowSeconds ?? 60,
-                      max: config.rateLimit?.max ?? 100
+                      max: config.rateLimit?.max ?? 100,
+                      customRules: PASSKEY_SIGN_IN_LIMITS
                   },
         user: { modelName: 'auth_user' },
         account: {
@@ -210,25 +258,9 @@ export function createAuth(config: AuthConfig): Auth {
             // Ids are UUIDs. Refuse anything else up front, so every dialect answers the same 400 instead of
             // Postgres failing on its uuid columns.
             before: createAuthMiddleware(async (ctx) => {
-                if (!/^\/(organization|passkey)\//.test(ctx.path)) {
-                    return
-                }
-
-                for (const source of [ctx.body, ctx.query]) {
-                    for (const [key, value] of Object.entries((source ?? {}) as Record<string, unknown>)) {
-                        if (key !== 'id' && !/Id$/.test(key)) {
-                            continue
-                        }
-
-                        for (const item of [value].flat()) {
-                            if (typeof item === 'string' && !UUID.test(item)) {
-                                throw new APIError('BAD_REQUEST', {
-                                    code: 'INVALID_ID',
-                                    message: `\`${key}\` is not a valid id. Reload the page and try again.`
-                                })
-                            }
-                        }
-                    }
+                if (/^\/(organization|passkey)\//.test(ctx.path)) {
+                    refuseNonUuidIds(ctx.body)
+                    refuseNonUuidIds(ctx.query)
                 }
             })
         },
@@ -334,9 +366,23 @@ export function createAuth(config: AuthConfig): Auth {
             // request runs, so every route sees no session, and the browser is told to drop the cookie.
             let ended = false
             if (headers.has('cookie')) {
-                const found = (await auth.api
-                    .getSession({ headers, query: { disableRefresh: true } })
-                    .catch(() => null)) as FoundSession | null
+                let found: FoundSession | null
+                try {
+                    found = (await auth.api.getSession({
+                        headers,
+                        query: { disableRefresh: true }
+                    })) as FoundSession | null
+                } catch (error) {
+                    if (!(error instanceof APIError && error.status === 'UNAUTHORIZED')) {
+                        // Without this check a session past 30 days would get through; refuse rather than guess.
+                        log(
+                            'error',
+                            `Could not check the session age, so the request was refused: ${String(error)}`
+                        )
+                        throw error
+                    }
+                    found = null
+                }
                 if (found && tooOld(found)) {
                     await end(found)
                     ended = true
@@ -346,6 +392,11 @@ export function createAuth(config: AuthConfig): Auth {
             const response = await auth.handler(new Request(request, { headers }))
 
             if (!ended) {
+                return response
+            }
+
+            // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it.
+            if (response.headers.getSetCookie().some((cookie) => cookie.startsWith(`${cookieName}=`))) {
                 return response
             }
 
