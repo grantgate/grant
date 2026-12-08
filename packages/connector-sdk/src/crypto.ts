@@ -137,7 +137,16 @@ function unreadable(name: string, reason: string): ConnectorError {
  * its value.
  */
 export function normalizePrivateKey(raw: string, name: string): string {
+    return readPrivateKey(raw, name).pem
+}
+
+/**
+ * The same, plus the `client_email` of a service-account JSON key wherever it was found (base64 of the
+ * JSON too), so a connector reads the key's account through the same decoding as the key itself.
+ */
+export function readPrivateKey(raw: string, name: string): { pem: string; clientEmail?: string } {
     let text = raw.trim()
+    let clientEmail: string | undefined
 
     for (let depth = 0; depth < 3; depth++) {
         if (text.startsWith('{')) {
@@ -149,7 +158,14 @@ export function normalizePrivateKey(raw: string, name: string): string {
                 throw unreadable(name, 'looks like JSON but is not valid JSON.')
             }
 
-            const key = (parsed as { private_key?: unknown }).private_key
+            const { private_key: key, client_email: email } = parsed as {
+                private_key?: unknown
+                client_email?: unknown
+            }
+
+            if (typeof email === 'string' && email !== '') {
+                clientEmail = email
+            }
 
             if (typeof key !== 'string') {
                 throw unreadable(name, 'is JSON without a "private_key" field.')
@@ -200,7 +216,10 @@ export function normalizePrivateKey(raw: string, name: string): string {
         throw unreadable(name, 'has a damaged PEM body.')
     }
 
-    return toPem('PRIVATE KEY', label === 'RSA PRIVATE KEY' ? wrapPkcs1(data) : data)
+    return {
+        pem: toPem('PRIVATE KEY', label === 'RSA PRIVATE KEY' ? wrapPkcs1(data) : data),
+        ...(clientEmail && { clientEmail })
+    }
 }
 
 // ── JWT ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -259,8 +278,83 @@ export async function signJwtRs256(
     return `${input}.${base64UrlEncode(new Uint8Array(signature))}`
 }
 
+export interface DecodedJwt {
+    header: Record<string, unknown>
+    claims: Record<string, unknown>
+    /** `header.payload`, the bytes the signature covers. */
+    signingInput: string
+    signature: Uint8Array
+}
+
+/** A compact JWS split and decoded, without checking anything; undefined when it is not one. */
+export function decodeJwt(token: string): DecodedJwt | undefined {
+    const parts = token.split('.')
+
+    if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
+        return undefined
+    }
+
+    try {
+        const [header, claims, signature] = parts as [string, string, string]
+        const parse = (part: string) => JSON.parse(new TextDecoder().decode(base64UrlDecode(part))) as unknown
+        const h = parse(header)
+        const c = parse(claims)
+
+        if (
+            !h ||
+            typeof h !== 'object' ||
+            Array.isArray(h) ||
+            !c ||
+            typeof c !== 'object' ||
+            Array.isArray(c)
+        ) {
+            return undefined
+        }
+
+        return {
+            header: h as Record<string, unknown>,
+            claims: c as Record<string, unknown>,
+            signingInput: `${header}.${claims}`,
+            signature: base64UrlDecode(signature)
+        }
+    } catch {
+        return undefined
+    }
+}
+
+/** Checks an RS256 signature with a public JWK; false for any key that is not an RSA signing key. */
+export async function verifyRs256(jwk: JsonWebKey, data: string, signature: Uint8Array): Promise<boolean> {
+    if (
+        jwk.kty !== 'RSA' ||
+        (jwk.use !== undefined && jwk.use !== 'sig') ||
+        (jwk.alg ?? 'RS256') !== 'RS256'
+    ) {
+        return false
+    }
+
+    try {
+        const key = await crypto.subtle.importKey(
+            'jwk',
+            { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
+            { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+            false,
+            ['verify']
+        )
+
+        return await crypto.subtle.verify(
+            'RSASSA-PKCS1-v1_5',
+            key,
+            signature as Uint8Array<ArrayBuffer>,
+            encoder.encode(data)
+        )
+    } catch {
+        return false
+    }
+}
+
 export const connectorCrypto: ConnectorCrypto = {
     normalizePrivateKey,
+    readPrivateKey,
     signJwtRs256,
     hmacSha256,
     timingSafeEqual

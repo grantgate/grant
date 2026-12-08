@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: Apache-2.0
+// Google Chat as a notifier (.plan/11 §20.5–§20.10): renders with card-model, posts and updates through
+// the Chat API or an incoming webhook, and answers interactions in the envelope each registration needs.
+
+import { type ButtonPayload, type CardDocument, chatPlainText, renderGoogleChat } from '@grantgate/card-model'
+import {
+    type ChannelTarget,
+    type ConnectorContext,
+    ConnectorError,
+    type HealthCheck,
+    type InteractionContext,
+    type InteractionReply,
+    type MessageRef,
+    type Notifier,
+    type NotifierRenderOptions,
+    type PlatformResponse,
+    type RenderedMessage,
+    type ReplyLink
+} from '@grantgate/connector-sdk'
+import { CHAT_API, ChatClient, jsonObject, MESSAGE, SPACE } from './client.ts'
+import type { GoogleChatConfig } from './config.ts'
+
+const invalid = (message: string, hint: string) =>
+    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
+
+/** An incoming webhook URL for one space; anything else would send the space's credentials elsewhere. */
+const WEBHOOK =
+    /^https:\/\/chat\.googleapis\.com\/v1\/(spaces\/[A-Za-z0-9_-]+)\/messages\?(?=.*\bkey=)(?=.*\btoken=)[^#\s]*$/
+
+/** Payloads of the card's interactive buttons, in the order they are shown. */
+const buttonsOf = (card: CardDocument): ButtonPayload[] =>
+    card.blocks.flatMap((block) =>
+        block.type === 'actions'
+            ? block.buttons.flatMap((button) => (button.payload ? [button.payload] : []))
+            : []
+    )
+
+const respond = (body: unknown): PlatformResponse => ({
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body
+})
+
+/**
+ * `config` is read only where the inbound settings matter: buttons in app mode and replies. A connection
+ * that only posts through incoming webhooks needs no signer (D-11.25).
+ */
+export function googleChatNotifier(
+    ctx: ConnectorContext,
+    config: () => GoogleChatConfig,
+    clientEmail: string | undefined
+): Notifier {
+    const client = new ChatClient(ctx, clientEmail)
+
+    /**
+     * Reply text with its formatting and mentions neutralised, and the link after it as Chat's
+     * `<url|label>`, byte for byte: a signed link's token must arrive as it was made (D-11.27).
+     */
+    const replyText = (text: string, link: ReplyLink | undefined) => {
+        if (!link) {
+            return chatPlainText(text)
+        }
+
+        if (!/^https:\/\/[^\s<>|]+$/.test(link.url)) {
+            ctx.log.warn('Left out a reply link that is not a plain https URL', { op: 'reply' })
+            return chatPlainText(text)
+        }
+
+        return `${chatPlainText(text)}\n<${link.url}|${chatPlainText(link.label.replace(/[<>|]/g, ''))}>`
+    }
+
+    const render = (card: CardDocument, options: NotifierRenderOptions): RenderedMessage => {
+        const { message, warnings } = renderGoogleChat(card, {
+            mode: options.mode,
+            // Add-ons send a press to the URL in `function`; a plain Chat app has one endpoint (20.5).
+            // Webhook mode has no presses (its buttons are links), and a card without buttons needs no
+            // inbound settings, so a connection that only posts works without them.
+            buttonFunction:
+                options.mode === 'webhook' || buttonsOf(card).length === 0
+                    ? ''
+                    : config().registration === 'addon'
+                      ? ctx.hookUrl
+                      : 'grant',
+            ...(options.signedLink && { signedLink: options.signedLink })
+        })
+
+        return { body: message, warnings, buttons: buttonsOf(card) }
+    }
+
+    /** `{ name }` of the message Chat created. */
+    async function created(response: Response): Promise<MessageRef> {
+        // A body that is not JSON (a proxy's page) is the same case: posted, but nowhere to update it.
+        const name = (await jsonObject(response))?.name
+
+        if (typeof name !== 'string' || !MESSAGE.test(name)) {
+            throw new ConnectorError(
+                'unknown',
+                'Google Chat accepted the message but did not say where it is.',
+                {
+                    retryable: false,
+                    sentToProvider: 'yes',
+                    hint: 'The card was posted but cannot be updated in place; check for a proxy between Grant and chat.googleapis.com that changes responses.'
+                }
+            )
+        }
+
+        return { name }
+    }
+
+    async function post(
+        target: ChannelTarget,
+        message: RenderedMessage,
+        options: { threadKey?: string } = {}
+    ): Promise<MessageRef> {
+        const body = {
+            ...(message.body as Record<string, unknown>),
+            ...(options.threadKey && { thread: { threadKey: options.threadKey } })
+        }
+        const reply = options.threadKey ? 'messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD' : ''
+
+        if (target.mode === 'webhook') {
+            const url = (await ctx.secrets.get(target.address)).trim()
+            const match = WEBHOOK.exec(url)
+
+            if (!match) {
+                throw invalid(
+                    `The secret ${target.address} is not a Google Chat incoming webhook URL.`,
+                    'Copy the webhook URL from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.'
+                )
+            }
+
+            const response = await client.call('POST', reply ? `${url}&${reply}` : url, {
+                body,
+                operation: 'google_chat.webhook',
+                what: match[1] as string,
+                auth: false
+            })
+            // Webhook messages cannot be updated (20.9): the ref says so, so core falls back (CARD-300).
+            return { ...(await created(response)), via: 'webhook' }
+        }
+
+        if (!SPACE.test(target.address)) {
+            throw invalid(
+                `${target.address} is not a Google Chat space name.`,
+                'Use the space name from its URL, such as spaces/AAAA.'
+            )
+        }
+
+        const response = await client.call(
+            'POST',
+            `${CHAT_API}/${target.address}/messages${reply ? `?${reply}` : ''}`,
+            { body, operation: 'google_chat.post', what: target.address }
+        )
+
+        return created(response)
+    }
+
+    return {
+        render,
+        post,
+
+        async update(ref, message) {
+            const name = ref.name ?? ''
+
+            if (ref.via === 'webhook') {
+                throw invalid(
+                    'A message sent through an incoming webhook cannot be updated.',
+                    'Use the Grant app on this channel to update cards in place, or post outcomes as new messages.'
+                )
+            }
+
+            if (!MESSAGE.test(name)) {
+                throw invalid(
+                    `${name || 'The message reference'} is not a Google Chat message name.`,
+                    'Post the card again.'
+                )
+            }
+
+            // `fallbackText` cannot be updated, only `cardsV2` (and `text`, which Grant leaves empty).
+            await client.call('PATCH', `${CHAT_API}/${name}?updateMask=cardsV2`, {
+                body: { cardsV2: (message.body as { cardsV2?: unknown }).cardsV2 },
+                operation: 'google_chat.update',
+                what: name
+            })
+        },
+
+        async sendDm(user, message) {
+            // App authentication finds a direct message by the user's id only, not by email.
+            if (!/^users\/\d+$/.test(user.externalId)) {
+                ctx.log.info(
+                    'Did not send a Google Chat direct message: the user is not known by a numeric id',
+                    {
+                        user: user.externalId,
+                        hint: 'App authentication finds a direct message by users/{id} only; link the account from a press in Chat.'
+                    }
+                )
+                return undefined
+            }
+
+            const response = await client.call(
+                'GET',
+                `${CHAT_API}/spaces:findDirectMessage?name=${encodeURIComponent(user.externalId)}`,
+                { operation: 'google_chat.find_dm', what: user.externalId }
+            )
+
+            const name = response.status === 404 ? undefined : (await jsonObject(response))?.name
+
+            if (typeof name !== 'string' || !SPACE.test(name)) {
+                // Not an error: the user has never messaged the app. Logged, so a missing DM can be traced.
+                ctx.log.info('No direct message with this Google Chat user; the message was not sent', {
+                    user: user.externalId,
+                    status: response.status
+                })
+                return undefined
+            }
+
+            return post({ mode: 'app', address: name }, message)
+        },
+
+        reply(reply: InteractionReply, context: InteractionContext): PlatformResponse {
+            const addon = config().registration === 'addon'
+            const message = (body: Record<string, unknown>) =>
+                addon
+                    ? { hostAppDataAction: { chatDataAction: { createMessageAction: { message: body } } } }
+                    : body
+
+            switch (reply.kind) {
+                case 'replace_card': {
+                    const { cardsV2 } = render(reply.card, { mode: 'app' }).body as { cardsV2: unknown }
+
+                    return respond(
+                        addon
+                            ? {
+                                  hostAppDataAction: {
+                                      chatDataAction: { updateMessageAction: { message: { cardsV2 } } }
+                                  }
+                              }
+                            : { actionResponse: { type: 'UPDATE_MESSAGE' }, cardsV2 }
+                    )
+                }
+                case 'ephemeral':
+                    // Only the person who pressed sees it (BH-05): "you cannot deploy this" and the like.
+                    // Without the user's id Chat refuses a private message, and text meant for one person
+                    // must not go to the whole space: the press is acknowledged and nothing is shown.
+                    if (!/^users\/[^/]+$/.test(context.actor.externalId)) {
+                        ctx.log.warn('Dropped a private reply: the Chat event had no user id to show it to', {
+                            channel: context.channel,
+                            op: 'ephemeral'
+                        })
+                        return respond({})
+                    }
+
+                    return respond(
+                        message({
+                            text: replyText(reply.text, reply.link),
+                            privateMessageViewer: { name: context.actor.externalId }
+                        })
+                    )
+                case 'message':
+                    return respond(message({ text: replyText(reply.text, reply.link) }))
+                case 'ack':
+                    return respond({})
+            }
+        },
+
+        async health(targets): Promise<HealthCheck[]> {
+            const checks: HealthCheck[] = []
+            const fail = (id: string, error: unknown): HealthCheck => ({
+                id,
+                status: 'fail',
+                message: `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+            })
+            const app = targets.some((target) => target.mode === 'app')
+            let signedIn = false
+
+            // The inbound settings matter for presses and replies, which only app mode has.
+            if (app) {
+                try {
+                    config()
+                } catch (error) {
+                    // A missing or contradicting signer: cards without buttons still post, but presses,
+                    // mentions and replies cannot be checked. A warning, since posting alone works.
+                    checks.push({
+                        id: 'registration',
+                        status: 'warn',
+                        message:
+                            `Buttons and replies will not work: ${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                    })
+                }
+            }
+
+            // Webhook-only connections need no service account; one that has a key still gets it checked.
+            if (app || (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) !== undefined) {
+                try {
+                    await client.accessToken({ fresh: true })
+                    signedIn = true
+                    checks.push({
+                        id: 'service_account',
+                        status: 'ok',
+                        message: 'The service account can sign in.'
+                    })
+                } catch (error) {
+                    checks.push(fail('service_account', error))
+                }
+            }
+
+            for (const target of targets) {
+                if (target.mode === 'webhook') {
+                    const url = await ctx.secrets.getOptional(target.address)
+
+                    checks.push(
+                        url && WEBHOOK.test(url.trim())
+                            ? {
+                                  id: `webhook:${target.address}`,
+                                  status: 'ok',
+                                  message: 'The webhook URL is set.'
+                              }
+                            : {
+                                  id: `webhook:${target.address}`,
+                                  status: 'fail',
+                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
+                              }
+                    )
+                    continue
+                }
+
+                if (!SPACE.test(target.address)) {
+                    checks.push({
+                        id: `space:${target.address}`,
+                        status: 'fail',
+                        message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
+                    })
+                    continue
+                }
+
+                if (!signedIn) {
+                    checks.push({
+                        id: `space:${target.address}`,
+                        status: 'fail',
+                        message: `Membership of ${target.address} cannot be checked until the service account signs in.`
+                    })
+                    continue
+                }
+
+                try {
+                    await client.call('GET', `${CHAT_API}/${target.address}`, {
+                        operation: 'google_chat.space',
+                        what: target.address
+                    })
+                    checks.push({
+                        id: `space:${target.address}`,
+                        status: 'ok',
+                        message: `The app is in ${target.address}.`
+                    })
+                } catch (error) {
+                    checks.push({
+                        id: `space:${target.address}`,
+                        status: 'fail',
+                        message:
+                            `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                    })
+                }
+            }
+
+            return checks
+        }
+    }
+}

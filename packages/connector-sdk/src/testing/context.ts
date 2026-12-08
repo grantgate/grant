@@ -56,6 +56,8 @@ export interface TestContextOptions {
     connection?: Partial<ConnectionInfo>
     secrets?: Record<string, string>
     now?: Date
+    /** Share one clock with fakes that check times, such as `fakeGoogleChat({ now: clock.now })`. */
+    clock?: TestClock
     fakes?: readonly FakeServer[]
     baseUrl?: string
 }
@@ -154,7 +156,7 @@ function createRecorderFetch(fakes: readonly FakeServer[]): TestContext['http'] 
 }
 
 export function createTestContext(options: TestContextOptions = {}): TestContext {
-    const clock = createTestClock(options.now)
+    const clock = options.clock ?? createTestClock(options.now)
     const logs: LogLine[] = []
     const secrets = options.secrets ?? {}
     const baseUrl = options.baseUrl ?? 'https://grant.example.com'

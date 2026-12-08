@@ -24,6 +24,30 @@ describe('ConnectorError.fromResponse', () => {
         expect(error.message).toMatch(/^Dispatch failed: the provider answered HTTP \d+/)
     })
 
+    it('reads the message inside a Google error envelope', async () => {
+        const error = await ConnectorError.fromResponse(
+            response(403, {
+                error: {
+                    code: 403,
+                    message: 'This Chat app is not a member of this space.',
+                    status: 'PERMISSION_DENIED'
+                }
+            }),
+            'Post'
+        )
+
+        expect(error.options.providerMessage).toBe('This Chat app is not a member of this space.')
+    })
+
+    it('takes the first message that is text, so an object does not hide Google’s', async () => {
+        const error = await ConnectorError.fromResponse(
+            response(404, { message: { detail: 1 }, error: { message: 'Chat app not found' } }),
+            'Post'
+        )
+
+        expect(error.options.providerMessage).toBe('Chat app not found')
+    })
+
     it('reads Retry-After, trims the provider message and takes overrides', async () => {
         const error = await ConnectorError.fromResponse(
             response(403, { message: 'x'.repeat(900) }, { 'retry-after': '30' }),

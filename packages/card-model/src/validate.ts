@@ -8,6 +8,7 @@ import { WRITTEN_ORIGIN } from './text.ts'
 import {
     BLOCK_KINDS,
     type BlockTemplate,
+    BUTTON_OPS,
     type ButtonOp,
     type CardEvent,
     type CardIssue,
@@ -45,7 +46,7 @@ const PROPS: Record<BlockTemplate['type'], { required: string[]; optional: strin
 
 const LIST_SOURCES = ['changes', 'authors', 'pullRequests', 'approvals', 'custom']
 const LINK_KINDS = ['release_notes', 'build_log', 'run_log', 'open_in_grant']
-const OPS: readonly ButtonOp[] = ['run', 'request', 'approve', 'reject', 'cancel']
+const OPS: readonly ButtonOp[] = BUTTON_OPS
 const CHILD_TYPES = new Set(['text', 'list', 'facts'])
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

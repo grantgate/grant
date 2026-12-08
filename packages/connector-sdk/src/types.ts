@@ -2,7 +2,8 @@
 // The connector contract (.plan/11 §5–§9). Connectors see Grant only through these types: they never
 // import core, db or auth, and every HTTP call goes through `ctx.http`.
 
-import type { ExecutorKind, ResultMode } from '@grantgate/config-model'
+import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
+import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode } from '@grantgate/config-model'
 
 export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_source'
 
@@ -38,6 +39,7 @@ export interface ConnectorManifest {
     capabilities: readonly Capability[]
     sdkVersion: typeof SDK_VERSION
     executors?: readonly ExecutorManifest[]
+    notifier?: NotifierManifest
 }
 
 // ── Context ───────────────────────────────────────────────────────────────────────────────────────────
@@ -97,6 +99,8 @@ export interface Clock {
 export interface ConnectorCrypto {
     /** PEM (PKCS#1 or PKCS#8), escaped newlines, service-account JSON or base64 of those → PKCS#8 PEM. */
     normalizePrivateKey(raw: string, name: string): string
+    /** The same, with the `client_email` of a service-account JSON key (also when base64-wrapped). */
+    readPrivateKey(raw: string, name: string): { pem: string; clientEmail?: string }
     signJwtRs256(
         claims: Record<string, unknown>,
         pkcs8Pem: string,
@@ -244,7 +248,15 @@ export interface InboundRequest {
 }
 
 export type VerifyResult =
-    | { ok: true; deliveryId: string }
+    | {
+          ok: true
+          deliveryId: string
+          /**
+           * A hash of the bearer credential, for platforms that authenticate with a token instead of signing
+           * the body: core may refuse a second use of it once the platform is known to mint one per request.
+           */
+          credentialId?: string
+      }
     | {
           ok: false
           reason:
@@ -256,16 +268,148 @@ export type VerifyResult =
               | 'unknown_key'
               /** The connection has no secret to check with: the fix is on Grant's side, not the sender's. */
               | 'missing_secret'
+              /**
+               * The check could not run, such as the provider's signing keys being unreachable: answer 503 so
+               * the sender may retry, not 401. Nothing about the request is trusted.
+               */
+              | 'unavailable'
       }
 
 export type NormalizedEvent =
     | { type: 'run.status'; deliveryId: string; externalRef: ExternalRef; report: StatusReport }
     | { type: 'ping'; deliveryId: string }
+    | { type: 'interaction.button'; deliveryId: string; button: ButtonPayload; context: InteractionContext }
+    | {
+          type: 'interaction.message'
+          deliveryId: string
+          /**
+           * `added`: the app joined a space; `mention`, `direct` (a direct message, which needs no mention)
+           * and `command` (a slash command): someone asked it something (20.8).
+           */
+          trigger: 'added' | 'mention' | 'direct' | 'command'
+          text: string
+          context: InteractionContext
+      }
+
+/** Who pressed or wrote, as the chat platform reports it (11 §9, D-19). */
+export interface ChatActor {
+    /** The notifier kinds people press buttons in. */
+    provider: Extract<NotifierKind, 'google_chat' | 'slack' | 'teams' | 'discord'>
+    /** `users/123`, `U012AB`, … */
+    externalId: string
+    /** Only when the platform verified it: the one thing identity linking may trust (D-19). */
+    email?: string
+    emailVerified: boolean
+    /**
+     * Whether a token the platform signed for this user proves who pressed, beyond the request itself.
+     * Without it the actor's ids come from a body nothing ties to the request's token, so core runs no
+     * action straight from the press: it sends a signed link to confirm in Grant (D-11.27).
+     */
+    identityProven: boolean
+    /** Never used for authorization. */
+    displayName?: string
+}
+
+/** Where a platform keeps a message, stored as `card_message.platform_ref`: `{ name: 'spaces/A/messages/B' }`. */
+export type MessageRef = Readonly<Record<string, string>>
+
+export interface InteractionContext {
+    actor: ChatActor
+    /** The space or channel the interaction came from. */
+    channel?: string
+    /** The message that carried the pressed button. */
+    messageRef?: MessageRef
+    /**
+     * Whether the platform signed this request's body (Slack's HMAC, Discord's Ed25519), so what was
+     * pressed is what the actor pressed. A bearer token alone (Google Chat) proves the sender, not the
+     * body: core then needs a single-use credential or a confirm step in Grant (D-11.27).
+     */
+    requestSigned: boolean
+}
 
 export interface InboundHandler {
     /** Must not parse the body: it runs before anything trusts it. */
     verify(request: InboundRequest): Promise<VerifyResult>
     parse(request: InboundRequest, verified: Extract<VerifyResult, { ok: true }>): Promise<NormalizedEvent[]>
+}
+
+// ── Notifier ──────────────────────────────────────────────────────────────────────────────────────────
+
+export interface NotifierManifest {
+    platform: NotifierKind
+    modes: readonly ChannelMode[]
+    supportsUpdate: boolean
+    supportsThread: boolean
+    supportsDm: boolean
+    supportsEphemeral: boolean
+    /** `intent`: `g1:{intentId}` backed by `button_intent` (D-11.7). */
+    buttonEncoding: 'payload' | 'intent'
+}
+
+/**
+ * A channel's address on the platform. `app`: the space or channel name; `webhook`: the name of the
+ * connection secret that holds the incoming-webhook URL, which is itself a credential (20.9).
+ */
+export interface ChannelTarget {
+    mode: ChannelMode
+    address: string
+}
+
+export interface NotifierRenderOptions {
+    mode: ChannelMode
+    /** Webhook mode: the signed link that opens Grant's confirm page for a button (08 §10.2). */
+    signedLink?: (payload: ButtonPayload) => string
+}
+
+export interface RenderedMessage {
+    /** The platform's JSON, ready to send. */
+    body: unknown
+    warnings: CardIssue[]
+    /** Canonical payloads in render order: core stores one `button_intent` row each for `intent` encoding. */
+    buttons: ButtonPayload[]
+}
+
+export type InteractionReply =
+    | { kind: 'replace_card'; card: CardDocument }
+    /** Only the actor sees it. */
+    | { kind: 'ephemeral'; text: string; link?: ReplyLink }
+    | { kind: 'message'; text: string; link?: ReplyLink }
+    | { kind: 'ack' }
+
+/** A link after a reply's text, such as the signed confirm link: sent as it is, never escaped as text. */
+export interface ReplyLink {
+    label: string
+    /** https only. */
+    url: string
+}
+
+export interface PlatformResponse {
+    status: number
+    headers: Record<string, string>
+    body: unknown
+}
+
+export interface HealthCheck {
+    id: string
+    status: 'ok' | 'warn' | 'fail'
+    /** What is wrong and how to fix it, for the connection page. */
+    message: string
+}
+
+export interface Notifier {
+    /** Pure: the card as the platform's message, plus limit warnings. */
+    render(card: CardDocument, options: NotifierRenderOptions): RenderedMessage
+    post(
+        target: ChannelTarget,
+        message: RenderedMessage,
+        options?: { threadKey?: string }
+    ): Promise<MessageRef>
+    update?(ref: MessageRef, message: RenderedMessage): Promise<void>
+    /** Undefined when the platform has no direct conversation with that user yet. */
+    sendDm?(user: { externalId: string }, message: RenderedMessage): Promise<MessageRef | undefined>
+    /** Pure: the synchronous HTTP answer to an interaction. */
+    reply(reply: InteractionReply, context: InteractionContext): PlatformResponse
+    health?(targets: readonly ChannelTarget[]): Promise<HealthCheck[]>
 }
 
 // ── Module ────────────────────────────────────────────────────────────────────────────────────────────
@@ -274,6 +418,7 @@ export interface ConnectorInstance {
     /** Keyed by executor kind. */
     executors?: Partial<Record<ExecutorKind, Executor>>
     inbound?: InboundHandler
+    notifier?: Notifier
 }
 
 export interface ConnectorModule {
