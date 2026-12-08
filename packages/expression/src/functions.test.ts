@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { globMatches, re2Matches, semver, semverCompare, semverSatisfies, timeOfDay } from './functions.ts'
+import {
+    globMatches,
+    re2FullMatch,
+    re2Groups,
+    re2Matches,
+    semver,
+    semverCompare,
+    semverSatisfies,
+    timeOfDay
+} from './functions.ts'
 
 describe('semver', () => {
     it('parses SemVer 2.0 with an optional v prefix', () => {
@@ -94,6 +103,26 @@ describe('glob', () => {
 
     it('rejects an unclosed class', () => {
         expect(() => globMatches('a', '[a')).toThrowError(expect.objectContaining({ code: 'EXP-403' }))
+    })
+})
+
+describe('re2FullMatch and re2Groups', () => {
+    it('matches the whole value only', () => {
+        expect(re2FullMatch('mobile-v1.4.2', 'mobile-v[0-9.]+')).toBe(true)
+        expect(re2FullMatch('xmobile-v1.4.2', 'mobile-v[0-9.]+')).toBe(false)
+        expect(re2FullMatch('mobile-v1.4.2-rc', 'mobile-v[0-9.]+')).toBe(false)
+    })
+
+    it('returns the named groups of the first match', () => {
+        expect(
+            re2Groups('build-2026-12-08', '(?P<major>\\d{4})-(?P<minor>\\d{2})-(?P<patch>\\d{2})')
+        ).toEqual({
+            major: '2026',
+            minor: '12',
+            patch: '08'
+        })
+        expect(re2Groups('v7', 'v(?P<major>\\d+)(?:-(?P<prerelease>\\w+))?')).toEqual({ major: '7' })
+        expect(re2Groups('nope', '(?P<major>\\d+)')).toBeUndefined()
     })
 })
 

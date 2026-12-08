@@ -57,6 +57,18 @@ export type RunEventType = (typeof RUN_EVENT_TYPES)[number]
 export const RELEASE_STATUSES = ['building', 'ready', 'failed', 'superseded', 'withdrawn'] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
 
+/** What a release_event records (.plan/10 §8.2). */
+export const RELEASE_EVENT_TYPES = [
+    'announced',
+    'reannounced',
+    'enriched',
+    'failed',
+    'superseded',
+    'withdrawn',
+    'fields_updated'
+] as const
+export type ReleaseEventType = (typeof RELEASE_EVENT_TYPES)[number]
+
 export const LOCK_SCOPES = ['release', 'release_environment', 'environment', 'none'] as const
 export type LockScope = (typeof LOCK_SCOPES)[number]
 

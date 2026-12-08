@@ -33,6 +33,27 @@ export function re2(pattern: string): RE2JS {
     return compiled
 }
 
+/** The whole of `value` matches `pattern`, as if it were anchored at both ends. */
+export const re2FullMatch = (value: string, pattern: string) => re2(pattern).matcher(value).matches()
+
+/** The named groups of the first match of `pattern` in `value`, or undefined when nothing matches. */
+export function re2Groups(value: string, pattern: string): Record<string, string> | undefined {
+    const compiled = re2(pattern)
+    const matcher = compiled.matcher(value)
+
+    if (!matcher.find()) {
+        return undefined
+    }
+
+    return Object.fromEntries(
+        Object.keys(compiled.namedGroups()).flatMap((name) => {
+            const group = matcher.group(name)
+
+            return group === null ? [] : [[name, group]]
+        })
+    )
+}
+
 /** CEL `matches` is a search, not a full match. */
 export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()
 

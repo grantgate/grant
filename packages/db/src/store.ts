@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// Run and job repositories (.plan/10 §9, §11, §12.2). One contract, one implementation per dialect; the
+// Run, release and job repositories (.plan/10 §8, §9, §11, §12.2). One contract, one implementation per dialect; the
 // contract tests run the same scenarios against SQLite, D1 and Postgres.
 
-import type { RunEventType, RunStatus } from '@grantgate/config-model'
-import type { NewRunEvent, RunDetail, RunRepository, RunTransition } from '@grantgate/core'
+import type { ReleaseEventType, RunEventType, RunStatus } from '@grantgate/config-model'
+import type {
+    NewJob,
+    NewRunEvent,
+    ReleaseRecord,
+    ReleaseRepository,
+    RunDetail,
+    RunRepository,
+    RunTransition
+} from '@grantgate/core'
 import type { ConfigStore } from './config-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
@@ -24,23 +32,6 @@ export interface NewRun {
     source: RunSource
     idempotencyKey?: string | null
     now: Date
-}
-
-export interface NewJob {
-    id: string
-    orgId: string | null
-    type: string
-    payload: unknown
-    priority?: number
-    runAt: Date
-    dedupeKey?: string | null
-    maxAttempts?: number
-    /**
-     * What to do when an open job already has this dedupe key. `fail` (the default) aborts the whole
-     * atomic group, so a dispatch can never vanish silently; `skip` is for jobs where one pending copy is
-     * enough, such as refreshing a card.
-     */
-    onDuplicate?: 'fail' | 'skip'
 }
 
 export interface RunRow {
@@ -82,7 +73,7 @@ export interface RunEventRow {
     createdAt: Date
 }
 
-export type { NewRunEvent, RunDetail }
+export type { NewJob, NewRunEvent, RunDetail }
 
 export interface RunStore extends RunRepository {
     /**
@@ -109,6 +100,25 @@ export interface RunStore extends RunRepository {
     close(): Promise<void>
 }
 
+export interface ReleaseEventRow {
+    id: number
+    releaseId: string
+    type: ReleaseEventType
+    payload: Record<string, unknown>
+    actor: string
+    createdAt: Date
+}
+
+/**
+ * Releases and their events (.plan/10 §8). Each write is one atomic group: the release row, then its events,
+ * superseded releases, expired runs and jobs, which are written only when the row write itself won.
+ */
+export interface ReleaseStore extends ReleaseRepository {
+    getRelease(id: string): Promise<ReleaseRecord | undefined>
+    /** Oldest first. */
+    listReleaseEvents(releaseId: string): Promise<ReleaseEventRow[]>
+}
+
 /** createRun retries this often when it loses a run-number race or a lock holder finishes meanwhile. */
 export const MAX_CREATE_ATTEMPTS = 5
 
@@ -125,4 +135,4 @@ export interface AuthDatabase {
 }
 
 /** Every repository of one database, sharing its connection. */
-export type Store = RunStore & ConfigStore & { authDatabase: AuthDatabase }
+export type Store = RunStore & ReleaseStore & ConfigStore & { authDatabase: AuthDatabase }

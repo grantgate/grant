@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SQL fragments shared by the Postgres and SQLite schemas, so both dialects enforce the same rules.
 
-import { LOCK_HOLDING_STATUSES, RUN_EVENT_TYPES, RUN_STATUSES } from '@grantgate/config-model'
+import {
+    LOCK_HOLDING_STATUSES,
+    RELEASE_EVENT_TYPES,
+    RELEASE_SOURCE_KINDS,
+    RELEASE_STATUSES,
+    RUN_EVENT_TYPES,
+    RUN_STATUSES
+} from '@grantgate/config-model'
 import { sql } from 'drizzle-orm'
 
 // Values are compile-time constants from config-model, never user input, so inlining them is safe.
@@ -42,3 +49,11 @@ export const revisionStatusCheck = sql`status IN (${list(REVISION_STATUSES)})`
 export const openRevisionPredicate = sql`status IN ('draft', 'pending_approval')`
 
 export const channelModeCheck = sql`mode IN ('app', 'webhook')`
+
+export const releaseStatusCheck = sql`status IN (${list(RELEASE_STATUSES)})`
+export const releaseSourceCheck = sql`source IN (${list(RELEASE_SOURCE_KINDS)})`
+export const releaseEventTypeCheck = sql`type IN (${list(RELEASE_EVENT_TYPES)})`
+
+/** Runs of a release that have not started; a re-announce expires them (.plan/10 §14). */
+export const UNSTARTED_RUN_STATUSES = ['created', 'awaiting_approval', 'blocked'] as const
+export const unstartedRunList = list(UNSTARTED_RUN_STATUSES)

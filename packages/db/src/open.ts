@@ -10,10 +10,12 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres'
 import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Pool } from 'pg'
 import { createPgConfigStore } from './pg-config-store.ts'
+import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgStore } from './pg-store.ts'
 import { pgAuthSchema } from './schema/pg-auth.ts'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
+import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
@@ -57,6 +59,7 @@ export function openSqlite(path: string): Store {
 
         return {
             ...createSqliteStore(driver),
+            ...createSqliteReleaseStore(driver),
             ...createSqliteConfigStore(driver),
             authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
         }
@@ -87,6 +90,7 @@ export async function openPg(
 
         return {
             ...createPgStore(db),
+            ...createPgReleaseStore(db),
             ...createPgConfigStore(db),
             authDatabase: { db, provider: 'pg', schema: pgAuthSchema }
         }

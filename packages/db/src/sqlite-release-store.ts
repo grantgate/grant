@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+// ReleaseStore on SQLite, shared by better-sqlite3 and D1 (.plan/10 §8, §14). A write is one atomic group:
+// the release row first, tagged with a fresh op_token, then every side effect guarded by that token, so a
+// write that loses its race (another announce created the tag, or changed the revision) writes nothing.
+// Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
+
+import type {
+    CreateReleaseResult,
+    FieldValue,
+    NewRelease,
+    NewReleaseEvent,
+    ReleaseChanges,
+    ReleaseRecord,
+    ReleaseUpdate,
+    ReleaseVersion,
+    ReleaseWrite
+} from '@grantgate/core'
+import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
+import { unstartedRunList } from './schema/shared.ts'
+import { release, releaseEvent } from './schema/sqlite.ts'
+import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
+import type { ReleaseEventRow, ReleaseStore } from './store.ts'
+
+type Row = typeof release.$inferSelect
+
+const toRecord = (row: Row): ReleaseRecord => ({
+    id: row.id,
+    orgId: row.orgId,
+    projectId: row.projectId,
+    releaseTypeId: row.releaseTypeId,
+    tag: row.tag,
+    version: JSON.parse(row.version) as ReleaseVersion,
+    versionSort: row.versionSort,
+    commitSha: row.commitSha,
+    ref: row.ref,
+    url: row.url,
+    status: row.status as ReleaseRecord['status'],
+    source: row.source as ReleaseRecord['source'],
+    fields: JSON.parse(row.fields) as Record<string, FieldValue>,
+    revision: row.revision,
+    configRevisionId: row.configRevisionId,
+    announcedBy: row.announcedBy,
+    supersededBy: row.supersededBy,
+    enrichedAt: row.enrichedAt === null ? null : new Date(row.enrichedAt),
+    readyAt: row.readyAt === null ? null : new Date(row.readyAt),
+    createdAt: new Date(row.createdAt),
+    updatedAt: new Date(row.updatedAt)
+})
+
+/** The release columns a change sets; undefined fields are left alone. */
+function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert> {
+    const columns: Partial<typeof release.$inferInsert> = {
+        status: set.status,
+        commitSha: set.commitSha,
+        ref: set.ref,
+        url: set.url,
+        fields: set.fields === undefined ? undefined : JSON.stringify(set.fields),
+        revision: set.revision,
+        configRevisionId: set.configRevisionId,
+        announcedBy: set.announcedBy,
+        enrichedAt: set.enrichedAt === undefined ? undefined : null,
+        readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt)
+    }
+
+    return Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
+}
+
+/** True only inside the atomic group of the call that wrote this token. */
+const ownedBy = (releaseId: string, token: string) =>
+    sql`EXISTS (SELECT 1 FROM release WHERE id = ${releaseId} AND op_token = ${token})`
+
+function eventsIf(releaseId: string, events: readonly NewReleaseEvent[], now: Date, token: string) {
+    return events.map(
+        (event): Statement =>
+            (db) =>
+                db.run(sql`
+                    INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                    SELECT org_id, id, ${event.type}, ${JSON.stringify(event.payload ?? {})}, ${event.actor}, ${iso(now)}
+                    FROM release WHERE id = ${releaseId} AND op_token = ${token}`)
+    )
+}
+
+/**
+ * Older ready releases of the same project and type that no run deployed (03 §7.7): older by version, so
+ * a late hotfix on an older line leaves the newer releases alone. Only when the written release is ready.
+ */
+const supersededBy = (releaseId: string, token: string) => sql`
+    SELECT prev.id FROM release AS prev, release AS cur
+    WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status = 'ready'
+      AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
+      AND prev.status = 'ready' AND prev.id <> cur.id AND prev.version_sort < cur.version_sort
+      AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')`
+
+function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
+    const at = iso(now)
+
+    return [
+        // Events first: after the update, the releases are no longer ready and the query finds nothing.
+        (db) =>
+            db.run(sql`
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'superseded', ${JSON.stringify({ supersededBy: releaseId })}, 'system', ${at}
+                FROM release WHERE id IN (${supersededBy(releaseId, token)})`),
+        (db) =>
+            db.run(sql`
+                UPDATE release SET status = 'superseded', superseded_by = ${releaseId}, updated_at = ${at}
+                WHERE id IN (${supersededBy(releaseId, token)})`)
+    ]
+}
+
+/** Runs of the release that had not started become expired, each with a status_changed event (10 §14). */
+function expireRunsIf(
+    releaseId: string,
+    revision: number | undefined,
+    now: Date,
+    token: string
+): Statement[] {
+    const at = iso(now)
+    const open: SQL = sql`release_id = ${releaseId} AND status IN (${unstartedRunList}) AND ${ownedBy(releaseId, token)}`
+
+    return [
+        (db) =>
+            db.run(sql`
+                INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+                SELECT org_id, id, 'status_changed', status, 'expired',
+                       ${JSON.stringify({ reason: 'release_changed', releaseRevision: revision })}, 'system', ${at}
+                FROM run WHERE ${open}`),
+        (db) =>
+            db.run(sql`
+                UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at}, version = version + 1
+                WHERE ${open}`)
+    ]
+}
+
+function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
+    return [
+        ...eventsIf(releaseId, write.events, now, token),
+        ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
+        ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
+    ]
+}
+
+export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
+    const { db } = driver
+
+    const getRelease = async (id: string) => {
+        const [row] = await db.select().from(release).where(eq(release.id, id)).limit(1)
+
+        return row && toRecord(row)
+    }
+
+    const findRelease = async (projectId: string, releaseTypeId: string, tag: string) => {
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(
+                and(
+                    eq(release.projectId, projectId),
+                    eq(release.releaseTypeId, releaseTypeId),
+                    eq(release.tag, tag)
+                )
+            )
+            .limit(1)
+
+        return row && toRecord(row)
+    }
+
+    return {
+        getRelease,
+        findRelease,
+
+        async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
+            const token = crypto.randomUUID()
+            const at = iso(input.createdAt)
+            const insert: Statement = (db) =>
+                db
+                    .insert(release)
+                    .values({
+                        id: input.id,
+                        orgId: input.orgId,
+                        projectId: input.projectId,
+                        releaseTypeId: input.releaseTypeId,
+                        tag: input.tag,
+                        version: JSON.stringify(input.version),
+                        versionSort: input.versionSort,
+                        commitSha: input.commitSha,
+                        ref: input.ref,
+                        url: input.url,
+                        status: input.status,
+                        source: input.source,
+                        fields: JSON.stringify(input.fields),
+                        revision: input.revision,
+                        configRevisionId: input.configRevisionId,
+                        announcedBy: input.announcedBy,
+                        opToken: token,
+                        readyAt: isoOrNull(input.readyAt),
+                        createdAt: at,
+                        updatedAt: at
+                    })
+                    .onConflictDoNothing()
+
+            const [inserted] = await driver.atomic([
+                insert,
+                ...sideEffects(input.id, write, input.createdAt, token)
+            ])
+
+            if (inserted === 1) {
+                return { created: true, release: (await getRelease(input.id)) as ReleaseRecord }
+            }
+
+            const existing = await findRelease(input.projectId, input.releaseTypeId, input.tag)
+
+            if (!existing) {
+                throw new Error(
+                    `Release ${input.id} was not created, and no release has its tag ${input.tag}`
+                )
+            }
+
+            return { created: false, existing }
+        },
+
+        async updateRelease({ id, expected, set, expireOpenRuns, now }: ReleaseUpdate, write: ReleaseWrite) {
+            const token = crypto.randomUUID()
+            const update: Statement = (db) =>
+                db
+                    .update(release)
+                    .set({ ...changeColumns(set), opToken: token, updatedAt: iso(now) })
+                    .where(
+                        and(
+                            eq(release.id, id),
+                            eq(release.revision, expected.revision),
+                            eq(release.status, expected.status)
+                        )
+                    )
+
+            const [updated] = await driver.atomic([
+                update,
+                ...(expireOpenRuns ? expireRunsIf(id, set.revision, now, token) : []),
+                ...sideEffects(id, write, now, token)
+            ])
+
+            return updated === 1 ? getRelease(id) : undefined
+        },
+
+        async listReleaseEvents(releaseId: string): Promise<ReleaseEventRow[]> {
+            const rows = await db
+                .select()
+                .from(releaseEvent)
+                .where(eq(releaseEvent.releaseId, releaseId))
+                .orderBy(asc(releaseEvent.id))
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as ReleaseEventRow['type'],
+                payload: JSON.parse(row.payload) as Record<string, unknown>,
+                createdAt: new Date(row.createdAt)
+            }))
+        }
+    }
+}

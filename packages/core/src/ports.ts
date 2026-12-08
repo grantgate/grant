@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Port interfaces. Adapters live in apps/* and packages/db; core never imports them (09 §5.2).
 
-import type { RunEventType, RunStatus } from '@grantgate/config-model'
+import type {
+    ReleaseEventType,
+    ReleaseSourceKind,
+    ReleaseStatus,
+    RunEventType,
+    RunStatus
+} from '@grantgate/config-model'
+import type { FieldValue } from './release-type.ts'
+import type { ReleaseVersion } from './release-version.ts'
 
 export interface Clock {
     now(): Date
@@ -106,4 +114,111 @@ export interface RunTokens {
     issue(): Promise<{ token: string; hash: string }>
     /** Constant-time check of a presented token against a stored hash. */
     verify(token: string, hash: string): Promise<boolean>
+}
+
+// ── Jobs ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A job written in the same atomic group as the change that needs it (.plan/10 §11.1). */
+export interface NewJob {
+    id: string
+    orgId: string | null
+    type: string
+    payload: unknown
+    priority?: number
+    runAt: Date
+    dedupeKey?: string | null
+    maxAttempts?: number
+    /**
+     * What to do when an open job already has this dedupe key. `fail` (the default) aborts the whole
+     * atomic group, so a dispatch can never vanish silently; `skip` is for jobs where one pending copy is
+     * enough, such as refreshing a card.
+     */
+    onDuplicate?: 'fail' | 'skip'
+}
+
+// ── Releases ──────────────────────────────────────────────────────────────────────────────────────────
+
+/** A release row (.plan/10 §8.1). */
+export interface ReleaseRecord {
+    id: string
+    orgId: string
+    projectId: string
+    releaseTypeId: string
+    tag: string
+    version: ReleaseVersion
+    versionSort: string
+    commitSha: string | null
+    ref: string | null
+    url: string | null
+    status: ReleaseStatus
+    source: ReleaseSourceKind
+    fields: Record<string, FieldValue>
+    revision: number
+    configRevisionId: string
+    /** `token:<id>`, `user:<id>` or `connection:<id>`. */
+    announcedBy: string
+    supersededBy: string | null
+    enrichedAt: Date | null
+    readyAt: Date | null
+    createdAt: Date
+    updatedAt: Date
+}
+
+export type NewRelease = Omit<ReleaseRecord, 'supersededBy' | 'enrichedAt' | 'updatedAt'>
+
+export interface NewReleaseEvent {
+    type: ReleaseEventType
+    payload?: Record<string, unknown>
+    actor: string
+}
+
+/** The side effects of a release write; written only when the write itself wins. */
+export interface ReleaseWrite {
+    events: readonly NewReleaseEvent[]
+    jobs: readonly NewJob[]
+    /**
+     * The written release is `ready`: older `ready` releases of its type that no run ever deployed
+     * become `superseded` by it (03 §7.7, `lifecycle.supersede`), each with a `superseded` event.
+     */
+    supersede?: boolean
+}
+
+/** Columns an update sets; undefined leaves a column as it is. */
+export interface ReleaseChanges {
+    status?: ReleaseStatus
+    commitSha?: string | null
+    ref?: string | null
+    url?: string | null
+    fields?: Record<string, FieldValue>
+    revision?: number
+    configRevisionId?: string
+    announcedBy?: string
+    enrichedAt?: null
+    readyAt?: Date | null
+}
+
+export interface ReleaseUpdate {
+    id: string
+    /** The update loses unless the row still has this revision and status (re-announce races). */
+    expected: { revision: number; status: ReleaseStatus }
+    set: ReleaseChanges
+    /**
+     * Runs of this release that have not started (`created`, `awaiting_approval`, `blocked`) become
+     * `expired`: they were for what the release was before (.plan/10 §14).
+     */
+    expireOpenRuns?: boolean
+    now: Date
+}
+
+export type CreateReleaseResult =
+    | { created: true; release: ReleaseRecord }
+    /** Another announce of the same project, type and tag won: decide again against it. */
+    | { created: false; existing: ReleaseRecord }
+
+/** The part of the release store that release ingest uses (packages/db implements it). */
+export interface ReleaseRepository {
+    findRelease(projectId: string, releaseTypeId: string, tag: string): Promise<ReleaseRecord | undefined>
+    createRelease(release: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult>
+    /** The updated release, or undefined when the expected revision and status no longer hold. */
+    updateRelease(update: ReleaseUpdate, write: ReleaseWrite): Promise<ReleaseRecord | undefined>
 }

@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: Apache-2.0
+// ReleaseStore contract (.plan/10 §8, §14): the same scenarios on SQLite, D1 and Postgres.
+
+import type { ReleaseType } from '@grantgate/config-model'
+import {
+    announceRelease,
+    type NewRelease,
+    parseVersion,
+    type ReleaseVersion,
+    versionSortKey
+} from '@grantgate/core'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { NewJob, Store } from './store.ts'
+
+const org = ids.next()
+const configRevision = ids.next()
+
+describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
+    let harness: Harness
+    let store: Store
+    let project: string
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+    })
+
+    afterAll(async () => {
+        await store.close()
+        await harness.dispose()
+    })
+
+    const scenario = (title: string, body: () => Promise<void>) =>
+        it(title, async () => {
+            project = ids.next()
+            await body()
+        })
+
+    const release = (tag: string, overrides: Partial<NewRelease> = {}): NewRelease => {
+        const version = parseVersion(tag, { scheme: 'semver' }) as ReleaseVersion
+
+        return {
+            id: ids.next(),
+            orgId: org,
+            projectId: project,
+            releaseTypeId: 'web',
+            tag,
+            version,
+            versionSort: versionSortKey(version, clock.now()),
+            commitSha: '9f2c1ab4e',
+            ref: 'refs/tags/' + tag,
+            url: null,
+            status: 'ready',
+            source: 'api',
+            fields: { artifact: 'app.aab', size: 42 },
+            revision: 1,
+            configRevisionId: configRevision,
+            announcedBy: 'token:ci',
+            readyAt: clock.now(),
+            createdAt: clock.now(),
+            ...overrides
+        }
+    }
+
+    const cardJob = (releaseId: string): NewJob => ({
+        id: ids.next(),
+        orgId: org,
+        type: 'notify.card',
+        payload: { releaseId },
+        runAt: clock.now(),
+        dedupeKey: `notify.card:release:${releaseId}`,
+        onDuplicate: 'skip'
+    })
+
+    const announced = { type: 'announced', actor: 'token:ci' } as const
+    const create = (input: NewRelease, supersede = false) =>
+        store.createRelease(input, { events: [announced], jobs: [cardJob(input.id)], supersede })
+    const jobsOf = async (releaseId: string) =>
+        (await store.listJobs()).filter(
+            (job) => (job.payload as { releaseId?: string }).releaseId === releaseId
+        )
+    const statusOf = async (id: string) => (await store.getRelease(id))?.status
+
+    /** A run of the release, left in `status`. */
+    async function runOf(
+        releaseId: string,
+        status: 'created' | 'queued' | 'awaiting_approval' | 'succeeded'
+    ) {
+        const id = ids.next()
+
+        await store.createRun({
+            id,
+            orgId: org,
+            projectId: project,
+            actionId: 'deploy',
+            releaseId,
+            environmentId: null,
+            lockKey: null,
+            envKey: null,
+            envExclusive: false,
+            status: status === 'queued' || status === 'succeeded' ? 'queued' : 'created',
+            actorId: 'alice',
+            source: 'web',
+            now: clock.now()
+        })
+
+        if (status === 'awaiting_approval' || status === 'succeeded') {
+            await store.transition({
+                id,
+                from: ['created', 'queued'],
+                to: status,
+                now: clock.now()
+            })
+        }
+
+        return id
+    }
+
+    scenario('stores a release with its event and job, and reads it back as written', async () => {
+        const input = release('web-v1.4.2')
+
+        expect(await create(input)).toEqual({
+            created: true,
+            release: { ...input, supersededBy: null, enrichedAt: null, updatedAt: input.createdAt }
+        })
+        expect(await store.findRelease(project, 'web', 'web-v1.4.2')).toMatchObject({ id: input.id })
+        expect(await store.findRelease(project, 'mobile', 'web-v1.4.2')).toBeUndefined()
+        expect(await store.listReleaseEvents(input.id)).toEqual([
+            expect.objectContaining({ type: 'announced', actor: 'token:ci', payload: {} })
+        ])
+        expect(await jobsOf(input.id)).toHaveLength(1)
+    })
+
+    scenario(
+        'gives a second create of the same tag the first release, writing nothing of its own',
+        async () => {
+            const first = release('web-v1.0.0')
+            const second = release('web-v1.0.0', { commitSha: 'abcdef1234' })
+
+            await create(first)
+            expect(await create(second)).toEqual({
+                created: false,
+                existing: expect.objectContaining({ id: first.id, commitSha: '9f2c1ab4e' })
+            })
+            expect(await store.listReleaseEvents(first.id)).toHaveLength(1)
+            expect(await store.listReleaseEvents(second.id)).toEqual([])
+            expect(await jobsOf(second.id)).toEqual([])
+        }
+    )
+
+    scenario('supersedes older ready releases of its type that were never deployed (03 §7.7)', async () => {
+        const old = release('web-v1.0.0')
+        const deployed = release('web-v1.1.0')
+        const failed = release('web-v1.2.0', { status: 'failed', readyAt: null })
+        const otherType = release('mobile-v1.0.0', { releaseTypeId: 'mobile' })
+        const newer = release('web-v3.0.0')
+        const current = release('web-v2.0.0')
+
+        for (const input of [old, deployed, failed, otherType, newer]) {
+            await create(input)
+        }
+
+        await runOf(deployed.id, 'succeeded')
+        await create(current, true)
+
+        expect(await statusOf(old.id)).toBe('superseded')
+        expect(await store.getRelease(old.id)).toMatchObject({ supersededBy: current.id })
+        expect(await store.listReleaseEvents(old.id)).toEqual([
+            expect.objectContaining({ type: 'announced' }),
+            expect.objectContaining({
+                type: 'superseded',
+                actor: 'system',
+                payload: { supersededBy: current.id }
+            })
+        ])
+        // Deployed, not ready, another type, or a higher version: left alone.
+        expect(await statusOf(deployed.id)).toBe('ready')
+        expect(await statusOf(failed.id)).toBe('failed')
+        expect(await statusOf(otherType.id)).toBe('ready')
+        expect(await statusOf(newer.id)).toBe('ready')
+        expect(await statusOf(current.id)).toBe('ready')
+    })
+
+    scenario('supersedes nothing when the type keeps old releases, or the release is not ready', async () => {
+        const old = release('web-v1.0.0')
+
+        await create(old)
+        await create(release('web-v2.0.0'), false)
+        await create(release('web-v3.0.0', { status: 'building', readyAt: null }), true)
+        expect(await statusOf(old.id)).toBe('ready')
+    })
+
+    scenario('a losing create or update supersedes nothing', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current)
+        await create(release('web-v2.0.0'), true)
+        expect(await statusOf(old.id)).toBe('ready')
+
+        // Nor does a losing update of a ready release.
+        const lost = await store.updateRelease(
+            { id: current.id, expected: { revision: 9, status: 'ready' }, set: {}, now: clock.now() },
+            { events: [], jobs: [], supersede: true }
+        )
+
+        expect(lost).toBeUndefined()
+        expect(await statusOf(old.id)).toBe('ready')
+    })
+
+    scenario('updates only from the expected revision and status, with its side effects', async () => {
+        const input = release('web-v1.0.0')
+
+        await create(input)
+        const write = {
+            events: [{ type: 'reannounced', actor: 'token:ci' } as const],
+            jobs: [cardJob(input.id)]
+        }
+        const stale = await store.updateRelease(
+            {
+                id: input.id,
+                expected: { revision: 1, status: 'building' },
+                set: { revision: 2 },
+                now: clock.now()
+            },
+            write
+        )
+
+        expect(stale).toBeUndefined()
+        expect(await store.listReleaseEvents(input.id)).toHaveLength(1)
+
+        clock.advance(1000)
+        const updated = await store.updateRelease(
+            {
+                id: input.id,
+                expected: { revision: 1, status: 'ready' },
+                set: {
+                    revision: 2,
+                    commitSha: 'abcdef1234',
+                    fields: { artifact: 'app-2.aab' },
+                    enrichedAt: null,
+                    readyAt: clock.now()
+                },
+                now: clock.now()
+            },
+            write
+        )
+
+        expect(updated).toMatchObject({
+            revision: 2,
+            commitSha: 'abcdef1234',
+            fields: { artifact: 'app-2.aab' },
+            tag: 'web-v1.0.0',
+            readyAt: clock.now(),
+            updatedAt: clock.now(),
+            createdAt: input.createdAt
+        })
+        expect((await store.listReleaseEvents(input.id)).map((event) => event.type)).toEqual([
+            'announced',
+            'reannounced'
+        ])
+        // The pending card job is still open, so the second one is skipped rather than failing the write.
+        expect(await jobsOf(input.id)).toHaveLength(1)
+    })
+
+    scenario('expires the runs a re-announce leaves behind, and only those (10 §14)', async () => {
+        const input = release('web-v1.0.0')
+        const other = release('web-v1.1.0')
+
+        await create(input)
+        await create(other)
+        const created = await runOf(input.id, 'created')
+        const waiting = await runOf(input.id, 'awaiting_approval')
+        const queued = await runOf(input.id, 'queued')
+        const elsewhere = await runOf(other.id, 'created')
+        const update = {
+            id: input.id,
+            set: { revision: 2, commitSha: 'abcdef1234' },
+            expireOpenRuns: true,
+            now: clock.now()
+        }
+
+        // A losing update expires nothing.
+        await store.updateRelease(
+            { ...update, expected: { revision: 2, status: 'ready' } },
+            { events: [], jobs: [] }
+        )
+        expect((await store.getRun(created))?.status).toBe('created')
+
+        await store.updateRelease(
+            { ...update, expected: { revision: 1, status: 'ready' } },
+            { events: [], jobs: [] }
+        )
+
+        expect((await store.getRun(created))?.status).toBe('expired')
+        expect((await store.getRun(waiting))?.status).toBe('expired')
+        expect((await store.getRun(queued))?.status).toBe('queued')
+        expect((await store.getRun(elsewhere))?.status).toBe('created')
+        expect(await store.listRunEvents(waiting)).toContainEqual(
+            expect.objectContaining({
+                type: 'status_changed',
+                fromStatus: 'awaiting_approval',
+                toStatus: 'expired',
+                actor: 'system',
+                payload: { reason: 'release_changed', releaseRevision: 2 }
+            })
+        )
+        // An expired run no longer holds its lock or version.
+        expect((await store.getRun(created))?.version).toBe(2)
+    })
+
+    scenario('announces through core end to end: create, unchanged, then a new revision', async () => {
+        const web = {
+            id: 'web',
+            name: 'Web',
+            detection: { sources: [{ kind: 'api', conclusion: ['success'] }] },
+            matching: { tagPattern: { syntax: 'glob', value: 'web-v*' }, branches: [], paths: [] },
+            version: { scheme: 'semver' },
+            fields: [],
+            lifecycle: { supersede: true, readyOn: 'announce', reannounce: 'update' }
+        } as unknown as ReleaseType
+        const announce = (commitSha: string) =>
+            announceRelease(
+                { releases: store, clock, ids },
+                {
+                    orgId: org,
+                    projectId: project,
+                    configRevisionId: configRevision,
+                    releaseTypes: [web],
+                    source: 'api',
+                    tag: 'web-v1.0.0',
+                    commitSha,
+                    payload: {},
+                    actor: 'token:ci'
+                }
+            )
+
+        expect(await announce('9f2c1ab4e')).toMatchObject({ ok: true, outcome: 'created' })
+        expect(await announce('9f2c1ab4e')).toMatchObject({ ok: true, outcome: 'unchanged' })
+        const result = await announce('abcdef1234')
+
+        expect(result).toMatchObject({ ok: true, outcome: 'reannounced', release: { revision: 2 } })
+        const id = (result as { release: { id: string } }).release.id
+
+        expect((await store.listReleaseEvents(id)).map((event) => event.type)).toEqual([
+            'announced',
+            'reannounced'
+        ])
+        expect((await jobsOf(id)).map((job) => job.type).sort()).toEqual([
+            'notify.card',
+            'release.enrich',
+            'release.enrich'
+        ])
+    })
+
+    it('treats ids that are not UUIDs as not found', async () => {
+        expect(await store.getRelease('nope')).toBeUndefined()
+        expect(await store.findRelease('nope', 'web', 'web-v1.0.0')).toBeUndefined()
+        expect(await store.listReleaseEvents('nope')).toEqual([])
+        expect(
+            await store.updateRelease(
+                { id: 'nope', expected: { revision: 1, status: 'ready' }, set: {}, now: clock.now() },
+                { events: [], jobs: [] }
+            )
+        ).toBeUndefined()
+    })
+})

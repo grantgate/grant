@@ -11,7 +11,14 @@ export {
     LIMITS
 } from './cel.ts'
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'
-export { globMatches, re2Matches, semverCompare, semverSatisfies } from './functions.ts'
+export {
+    globMatches,
+    re2FullMatch,
+    re2Groups,
+    re2Matches,
+    semverCompare,
+    semverSatisfies
+} from './functions.ts'
 export { ExpressionError, type Issue } from './issues.ts'
 export {
     type ConfigNode,
