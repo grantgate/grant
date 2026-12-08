@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5bfbd703-01f8-456c-8e9d-6ace638584d5",
+  "id": "7f844cbf-73fd-4722-9139-6fcd7e578a11",
   "prevIds": [
     "e233c2fe-7e16-4dff-bd4b-02cb9748902a"
   ],
@@ -1191,6 +1191,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "1",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "release",
+      "name": "build_pending",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
       "generated": null,
       "entityType": "columns"
     },
@@ -3648,6 +3658,12 @@
       "table": "release",
       "name": "release_authors_json",
       "value": "json_valid(authors)",
+      "entityType": "checks"
+    },
+    {
+      "table": "release",
+      "name": "release_build_pending_bool",
+      "value": "build_pending IN (0, 1)",
       "entityType": "checks"
     },
     {

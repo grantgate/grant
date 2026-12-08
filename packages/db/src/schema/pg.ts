@@ -301,6 +301,8 @@ export const release = pgTable(
         opToken: text('op_token'),
         // Up by one on every write: a re-announce that read an older row loses (D-10.28).
         rowVersion: integer('row_version').notNull().default(1),
+        // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
+        buildPending: boolean('build_pending').notNull().default(false),
         enrichedAt: timestamp('enriched_at', tz),
         readyAt: timestamp('ready_at', tz),
         createdAt: timestamp('created_at', tz).notNull(),

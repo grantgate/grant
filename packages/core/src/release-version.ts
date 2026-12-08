@@ -3,7 +3,7 @@
 // Pure: no I/O. Calver formats and user patterns go through RE2 (D-07.1); semver is a fixed pattern.
 
 import { CALVER_ROLES, type CalverRole, parseCalverFormat, type ReleaseType } from '@grantgate/config-model'
-import { re2GroupNames, re2Groups, re2MatchAll } from '@grantgate/expression'
+import { type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
 
 export type VersionSpec = ReleaseType['version']
 
@@ -85,9 +85,14 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
     // RE2, so no format can make the search explode (D-07.1). The last match that is not part of a longer
     // number: `2026.12.081` and `12026.12.08` carry no YYYY.0M.0D date.
     const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
-    const found = re2MatchAll(tag, pattern)
-        .filter((candidate) => !digit(candidate.start - 1) && !digit(candidate.end))
-        .at(-1)
+    let found: Re2Match | undefined
+
+    // Every match, overlapping ones too (a rejected `26.12` must not hide `12.08` in `2026.12.08`).
+    for (let at = re2Find(tag, pattern); at; at = re2Find(tag, pattern, at.start + 1)) {
+        if (!digit(at.start - 1) && !digit(at.end)) {
+            found = at
+        }
+    }
 
     if (!found) {
         return undefined

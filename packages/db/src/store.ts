@@ -9,6 +9,7 @@ import type {
     OrgScope,
     ReleaseRecord,
     ReleaseRepository,
+    ReleaseWrite,
     RunDetail,
     RunRepository,
     RunTransition
@@ -118,6 +119,15 @@ export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
     /** Oldest first. */
     listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]>
+}
+
+/** The seed a write that supersedes or restores must carry for its card jobs. */
+export function cardSeedOf(write: ReleaseWrite): string | undefined {
+    if ((write.supersede || write.restore) && !write.cardSeed) {
+        throw new Error('A release write that supersedes or restores needs a cardSeed from the IdGenerator')
+    }
+
+    return write.cardSeed
 }
 
 /** createRun retries this often when it loses a run-number race or a lock holder finishes meanwhile. */

@@ -104,6 +104,15 @@ describe('parseVersion: calver', () => {
         expect(parseVersion(tag, { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })).toBeUndefined()
     })
 
+    it('finds a date that overlaps a longer number before it', () => {
+        expect(parseVersion('2026.12.08', { scheme: 'calver', calverFormat: '0M.0D' })).toMatchObject({
+            raw: '12.08'
+        })
+        expect(parseVersion('112.05.07', { scheme: 'calver', calverFormat: '0M.0D' })).toMatchObject({
+            raw: '05.07'
+        })
+    })
+
     it('takes the last date that stands on its own', () => {
         expect(
             parseVersion('2026.12.081-2026.12.09', { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })

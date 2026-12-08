@@ -2,10 +2,10 @@
 import { describe, expect, it } from 'vitest'
 import {
     globMatches,
+    re2Find,
     re2FullMatch,
     re2GroupNames,
     re2Groups,
-    re2MatchAll,
     re2Matches,
     semver,
     semverCompare,
@@ -128,18 +128,26 @@ describe('re2FullMatch and re2Groups', () => {
     })
 })
 
-describe('re2MatchAll and re2GroupNames', () => {
-    it('returns every match with its groups and where it is', () => {
-        expect(re2MatchAll('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})')).toEqual([
-            { groups: ['2026.12', '2026', '12'], start: 2, end: 9 },
-            { groups: ['2027.01', '2027', '01'], start: 12, end: 19 }
-        ])
-        expect(re2MatchAll('v1', '(\\d)(x)?')).toEqual([{ groups: ['1', '1', ''], start: 1, end: 2 }])
-        expect(re2MatchAll('none', '\\d')).toEqual([])
+describe('re2Find and re2GroupNames', () => {
+    it('returns the first match from a position, with its groups and where it is', () => {
+        expect(re2Find('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})')).toEqual({
+            groups: ['2026.12', '2026', '12'],
+            start: 2,
+            end: 9
+        })
+        expect(re2Find('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})', 3)?.groups[0]).toBe('2027.01')
+        expect(re2Find('v1', '(\\d)(x)?')).toEqual({ groups: ['1', '1', ''], start: 1, end: 2 })
+        expect(re2Find('none', '\\d')).toBeUndefined()
+        expect(re2Find('v1', '\\d', 9)).toBeUndefined()
+    })
+
+    it('finds a match that overlaps the one before it', () => {
+        expect(re2Find('2026.12.08', '\\d{2}\\.\\d{2}')?.groups[0]).toBe('26.12')
+        expect(re2Find('2026.12.08', '\\d{2}\\.\\d{2}', 3)?.groups[0]).toBe('12.08')
     })
 
     it('finds nothing in input that makes a backtracking engine explode', () => {
-        expect(re2MatchAll('1'.repeat(5000), '(\\d+)(\\d+)(\\d+)(\\d+)x')).toEqual([])
+        expect(re2Find('1'.repeat(5000), '(\\d+)(\\d+)(\\d+)(\\d+)x')).toBeUndefined()
     })
 
     it('lists the named groups RE2 compiles, not text that looks like one', () => {

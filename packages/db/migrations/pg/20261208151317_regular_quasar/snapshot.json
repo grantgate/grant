@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "f286e373-68eb-48b6-8c7c-0dd7964ccbd0",
+  "id": "c722ec93-d177-4257-8ee5-4b87c571c57f",
   "prevIds": [
     "380148ee-e16b-4c9e-92b3-77710e355f6b"
   ],
@@ -591,6 +591,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
+        "name": "build_pending",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
         "generated": null,
         "identity": null,
         "entityType": "columns"

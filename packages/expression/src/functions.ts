@@ -62,25 +62,22 @@ export interface Re2Match {
 }
 
 /**
- * Every match of `pattern` in `value`, left to right and not overlapping. RE2 never backtracks, so no
- * pattern can make one search explode; each match costs at most one pass over the rest of the value.
+ * The first match of `pattern` in `value` that starts at `from` or later, or undefined. Searching again from
+ * a match's start + 1 finds matches that overlap it. RE2 never backtracks, so one search costs at most a
+ * pass over the rest of the value whatever the pattern.
  */
-export function re2MatchAll(value: string, pattern: string): Re2Match[] {
+export function re2Find(value: string, pattern: string, from = 0): Re2Match | undefined {
     const matcher = re2(pattern).matcher(value)
-    const matches: Re2Match[] = []
 
-    while (matcher.find()) {
-        matches.push({
-            groups: Array.from(
-                { length: matcher.groupCount() + 1 },
-                (_, index) => matcher.group(index) ?? ''
-            ),
-            start: matcher.start(),
-            end: matcher.end()
-        })
+    if (from > value.length || !matcher.find(from)) {
+        return undefined
     }
 
-    return matches
+    return {
+        groups: Array.from({ length: matcher.groupCount() + 1 }, (_, index) => matcher.group(index) ?? ''),
+        start: matcher.start(),
+        end: matcher.end()
+    }
 }
 
 /** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */

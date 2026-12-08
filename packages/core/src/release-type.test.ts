@@ -367,6 +367,13 @@ describe('resolveFields', () => {
         ).toEqual([
             { field: 'artifcat', message: 'artifcat is not a field of this release type and was ignored' }
         ])
+        expect(
+            resolveFields(
+                [field({ from: 'fields.docker.image' })],
+                { fields: { docker: { image: 'x' } } },
+                {}
+            )
+        ).toMatchObject({ fields: { artifact: 'x' }, warnings: [] })
     })
 
     it('stores numbers as numbers', () => {

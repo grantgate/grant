@@ -100,7 +100,8 @@ export function memoryReleases(): MemoryReleases {
                 supersededBy: null,
                 enrichedAt: null,
                 updatedAt: release.createdAt,
-                rowVersion: 1
+                rowVersion: 1,
+                buildPending: false
             }
 
             releases.push(record)

@@ -469,6 +469,63 @@ describe('status an announce asks for', () => {
     })
 })
 
+describe('late results and cards', () => {
+    it('ignores a failure the build reports after the same build was ready, but takes one the caller states', async () => {
+        const s = setup()
+        const failures = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact],
+            detection: {
+                sources: [
+                    { kind: 'ci_run', source: 'gh', workflow: 'ci.yml', conclusion: ['success', 'failure'] }
+                ]
+            }
+        })
+        const run = (conclusion: 'success' | 'failure') => ({
+            releaseTypes: [failures],
+            source: { kind: 'ci_run' as const, source: 'gh', workflow: 'ci.yml', conclusion }
+        })
+
+        await s.announce(run('success'))
+        expect(await s.announce(run('failure'))).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'ready' }
+        })
+        expect(await s.announce({ ...run('failure'), status: 'failed' })).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'failed' }
+        })
+    })
+
+    it('refreshes the card of a ready release that a rebuild sends back to building', async () => {
+        const s = setup()
+
+        await s.announce()
+        await s.announce({ status: 'building', commitSha: 'abcdef1234' })
+        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.write(1)).toMatchObject({ restore: true, cardSeed: expect.any(String) })
+    })
+
+    it('records a failed rebuild as failed in the log', async () => {
+        const s = setup()
+
+        await s.announce()
+        await s.announce({ status: 'failed', commitSha: 'abcdef1234' })
+        expect(s.write(1).events.map((event) => event.type)).toEqual(['reannounced', 'failed'])
+    })
+
+    it('gives the store a seed for the cards of releases it supersedes, and none when it supersedes nothing', async () => {
+        const s = setup()
+
+        await s.announce()
+        expect(s.write(0).cardSeed).toEqual(expect.stringMatching(/^0193d1f2-/))
+        await s.announce({ status: 'building' })
+        expect(s.releases.writes).toHaveLength(1)
+        await s.announce({ url: 'https://ci.example.com/1' })
+        expect(s.write(1).cardSeed).toBeUndefined()
+    })
+})
+
 describe('races, stale values and other inputs', () => {
     it('merges with a same-build write that landed between its read and its update', async () => {
         const s = setup()
@@ -611,20 +668,51 @@ describe('a superseded release announced again', () => {
 
     it('stays superseded through a rebuild or retry that starts as building', async () => {
         const s = await superseded()
+        const readyBefore = new Date('2026-12-01T00:00:00Z')
+
+        s.stored().readyAt = readyBefore
 
         expect(await s.announce({ status: 'building' })).toMatchObject({
             outcome: 'unchanged',
             release: { status: 'superseded' }
         })
-        // Its new build is not finished: no ready_at, so a restore cannot make it ready.
+        // Its new build is not finished: a restore would make it building. It keeps the time it was
+        // ready before it was superseded, which a restore compares.
         expect(await s.announce({ status: 'building', commitSha: 'abcdef1234' })).toMatchObject({
             outcome: 'reannounced',
-            release: { status: 'superseded', supersededBy: 'newer', readyAt: null }
+            release: { status: 'superseded', supersededBy: 'newer', buildPending: true, readyAt: readyBefore }
         })
+        // The build finishing is recorded, though the release stays superseded.
         expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
-            outcome: 'unchanged',
-            release: { status: 'superseded' }
+            outcome: 'updated',
+            release: { status: 'superseded', buildPending: false, readyAt: readyBefore }
         })
+        expect(s.write(2).events).toEqual([
+            expect.objectContaining({
+                type: 'announced',
+                payload: expect.objectContaining({ buildFinished: true })
+            })
+        ])
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({ outcome: 'unchanged' })
+    })
+
+    it('fails a superseded release whose pending rebuild reports failure', async () => {
+        const s = await superseded()
+        const failures = {
+            ...mobile,
+            detection: {
+                sources: [{ kind: 'api' as const, conclusion: ['success' as const, 'failure' as const] }]
+            }
+        }
+
+        await s.announce({ status: 'building', commitSha: 'abcdef1234' })
+        expect(
+            await s.announce({
+                releaseTypes: [failures],
+                commitSha: 'abcdef1234',
+                source: { kind: 'api', conclusion: 'failure' }
+            })
+        ).toMatchObject({ outcome: 'status_changed', release: { status: 'failed', buildPending: false } })
     })
 
     it('is no longer superseded by anything once it fails, and hands back what it superseded', async () => {

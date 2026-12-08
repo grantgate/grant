@@ -172,9 +172,17 @@ export interface ReleaseRecord {
     updatedAt: Date
     /** Goes up on every write to the row: an update that read an older one loses (re-announce races). */
     rowVersion: number
+    /**
+     * A superseded release was rebuilt and the new build has not finished: a restore makes it `building`,
+     * not `ready`. Its `readyAt` stays when it was ready before it was superseded (03 D-03.24).
+     */
+    buildPending: boolean
 }
 
-export type NewRelease = Omit<ReleaseRecord, 'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion'>
+export type NewRelease = Omit<
+    ReleaseRecord,
+    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending'
+>
 
 export interface NewReleaseEvent {
     type: ReleaseEventType
@@ -198,6 +206,12 @@ export interface ReleaseWrite {
      * card job, unless a newer ready release of their type now supersedes them instead.
      */
     restore?: boolean
+    /**
+     * Required with `supersede` or `restore`: an id from the IdGenerator. The card job for each release
+     * superseded or restored gets this id with its last 12 hex digits replaced by the release id's, so
+     * the ids come from the port, stay unique per write, and replay the same in tests.
+     */
+    cardSeed?: string
 }
 
 /** Columns an update sets; undefined leaves a column as it is. */
@@ -217,6 +231,7 @@ export interface ReleaseChanges {
     readyAt?: Date | null
     /** A superseded release that becomes something else is no longer superseded by anything. */
     supersededBy?: null
+    buildPending?: boolean
 }
 
 export interface ReleaseUpdate {

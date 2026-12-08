@@ -14,10 +14,10 @@ export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CO
 export {
     globMatches,
     type Re2Match,
+    re2Find,
     re2FullMatch,
     re2GroupNames,
     re2Groups,
-    re2MatchAll,
     re2Matches,
     semverCompare,
     semverSatisfies

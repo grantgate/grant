@@ -304,6 +304,8 @@ export const release = sqliteTable(
         opToken: text('op_token'),
         // Up by one on every write: a re-announce that read an older row loses (D-10.28).
         rowVersion: integer('row_version').notNull().default(1),
+        // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
+        buildPending: integer('build_pending', { mode: 'boolean' }).notNull().default(false),
         enrichedAt: text('enriched_at'),
         readyAt: text('ready_at'),
         createdAt: text('created_at').notNull(),
@@ -315,6 +317,7 @@ export const release = sqliteTable(
         check('release_version_json', sql`json_valid(version)`),
         check('release_fields_json', sql`json_valid(fields)`),
         check('release_authors_json', sql`json_valid(authors)`),
+        check('release_build_pending_bool', sql`build_pending IN (0, 1)`),
         uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
         index('release_recent').on(t.projectId, t.createdAt),
         index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort),

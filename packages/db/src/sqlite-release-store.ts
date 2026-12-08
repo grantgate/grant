@@ -21,7 +21,7 @@ import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
 import { releaseOlder, releaseOlderText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
-import type { ReleaseEventRow, ReleaseStore } from './store.ts'
+import { cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
 
 type Row = typeof release.$inferSelect
 
@@ -47,7 +47,8 @@ const toRecord = (row: Row): ReleaseRecord => ({
     readyAt: row.readyAt === null ? null : new Date(row.readyAt),
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt),
-    rowVersion: row.rowVersion
+    rowVersion: row.rowVersion,
+    buildPending: row.buildPending
 })
 
 /** The release columns a change sets; undefined fields are left alone. */
@@ -66,7 +67,8 @@ function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert
         announcedBy: set.announcedBy,
         enrichedAt: set.enrichedAt === undefined ? undefined : null,
         readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt),
-        supersededBy: set.supersededBy
+        supersededBy: set.supersededBy,
+        buildPending: set.buildPending
     }
 
     return Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
@@ -122,7 +124,6 @@ function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
 function expireRunsIf(
     releaseId: string,
     reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
-    revision: number | undefined,
     now: Date,
     token: string
 ): Statement[] {
@@ -134,7 +135,9 @@ function expireRunsIf(
             db.run(sql`
                 INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
                 SELECT org_id, id, 'status_changed', status, 'expired',
-                       ${JSON.stringify({ reason, releaseRevision: revision })}, 'system', ${at}
+                       json_object('reason', ${reason},
+                                   'releaseRevision', (SELECT revision FROM release WHERE id = ${releaseId})),
+                       'system', ${at}
                 FROM run WHERE ${open}`),
         (db) =>
             db.run(sql`
@@ -188,38 +191,44 @@ function restoreIf(releaseId: string, now: Date, token: string): Statement[] {
                 WHERE id IN (${supersededByIt(true)})`),
         (db) =>
             db.run(sql`
-                UPDATE release SET status = CASE WHEN ready_at IS NULL THEN 'building' ELSE 'ready' END,
-                                   superseded_by = NULL, updated_at = ${at}, row_version = row_version + 1,
+                UPDATE release SET status = CASE WHEN build_pending = 1 THEN 'building' ELSE 'ready' END,
+                                   build_pending = 0, superseded_by = NULL, updated_at = ${at},
+                                   row_version = row_version + 1,
                                    op_token = ${token}
                 WHERE id IN (${supersededByIt(false)})`)
     ]
 }
 
-/** A random version-4 UUID in SQL: the card jobs below are one per row of a set the write decides. */
-const sqlUuid =
-    sql.raw(`lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2)
-    || '-' || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))`)
-
 /**
  * A card job for each other release this write superseded or restored: they carry its token now, and their
- * cards must stop or start offering actions.
+ * cards must stop or start offering actions. Only releases of the written one's project and type can. Each
+ * job id is the write's seed (an IdGenerator id) with its last 12 hex digits replaced by the id of the event
+ * this write gave that release, its latest: event ids never repeat, so neither do job ids, and tests replay.
  */
-function cardsIf(releaseId: string, now: Date, token: string): Statement {
+function cardsIf(releaseId: string, seed: string, now: Date, token: string): Statement {
     const at = iso(now)
 
     return (db) =>
         db.run(sql`
             INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
-            SELECT ${sqlUuid}, org_id, ${RELEASE_CARD_JOB}, json_object('releaseId', id), 'pending', 0, ${at}, 5, NULL, ${at}, ${at}
-            FROM release WHERE op_token = ${token} AND id <> ${releaseId}`)
+            SELECT substr(${seed}, 1, 24) || printf('%012x', ev.id), other.org_id, ${RELEASE_CARD_JOB},
+                   json_object('releaseId', other.id), 'pending', 0, ${at}, 5, NULL, ${at}, ${at}
+            FROM release AS cur
+            JOIN release AS other
+              ON other.project_id = cur.project_id AND other.release_type_id = cur.release_type_id
+            JOIN release_event AS ev
+              ON ev.id = (SELECT max(latest.id) FROM release_event AS latest WHERE latest.release_id = other.id)
+            WHERE cur.id = ${releaseId} AND other.op_token = ${token} AND other.id <> cur.id`)
 }
 
 function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
+    const seed = cardSeedOf(write)
+
     return [
         ...eventsIf(releaseId, write.events, now, token),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
         ...(write.restore ? restoreIf(releaseId, now, token) : []),
-        ...(write.supersede || write.restore ? [cardsIf(releaseId, now, token)] : []),
+        ...(seed ? [cardsIf(releaseId, seed, now, token)] : []),
         ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
     ]
 }
@@ -333,7 +342,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
             const [updated] = await driver.atomic([
                 update,
-                ...(expireOpenRuns ? expireRunsIf(id, expireOpenRuns, set.revision, now, token) : []),
+                ...(expireOpenRuns ? expireRunsIf(id, expireOpenRuns, now, token) : []),
                 ...sideEffects(id, write, now, token)
             ])
 

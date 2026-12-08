@@ -20,6 +20,7 @@ CREATE TABLE "release" (
 	"superseded_by" uuid,
 	"op_token" text,
 	"row_version" integer DEFAULT 1 NOT NULL,
+	"build_pending" boolean DEFAULT false NOT NULL,
 	"enriched_at" timestamp with time zone,
 	"ready_at" timestamp with time zone,
 	"created_at" timestamp with time zone NOT NULL,

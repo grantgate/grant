@@ -414,7 +414,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                         ...(cardEvent(status) ? [cardJob(ports, release, now)] : []),
                         ...(status !== 'failed' ? [enrichJob(ports, release, 1, now)] : [])
                     ],
-                    supersede: supersedes(status)
+                    supersede: supersedes(status),
+                    ...(supersedes(status) && { cardSeed: ports.ids.next() })
                 }
             )
 
@@ -435,15 +436,25 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         )
         const rebuilt =
             !sameCommit(existing.commitSha, commitSha) || (changedByPayload && existing.status !== 'building')
+        // A result for a build that has already finished is late: a `building`, or a failure the build's own
+        // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
+        // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
+        const finished =
+            existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
+        const late =
+            !rebuilt &&
+            finished &&
+            (status === 'building' || (status === 'failed' && input.status === undefined))
         // A superseded release stays superseded unless its build fails: a newer release took its place,
-        // and rebuilding or re-announcing the old one does not give it back. A late `building` for a build
-        // that is already ready is a delivery out of order, not a step back.
-        const next: ReleaseStatus =
-            existing.status === 'superseded' && status !== 'failed'
-                ? 'superseded'
-                : !rebuilt && existing.status === 'ready' && status === 'building'
-                  ? 'ready'
-                  : status
+        // and rebuilding or re-announcing the old one does not give it back.
+        const next: ReleaseStatus = late
+            ? existing.status
+            : existing.status === 'superseded' && status !== 'failed'
+              ? 'superseded'
+              : status
+        // The pending rebuild of a superseded release has finished: a restore may now make it ready.
+        const buildFinished =
+            !rebuilt && existing.status === 'superseded' && existing.buildPending && status === 'ready'
         const commit = mergedCommit(existing.commitSha, commitSha)
 
         if (rebuilt && type.lifecycle.reannounce === 'reject') {
@@ -484,9 +495,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 configRevisionId: input.configRevisionId,
                 announcedBy: input.actor,
                 enrichedAt: null,
-                // A superseded release rebuilt keeps its place behind the newer one; ready_at says whether
-                // the new build is finished, so a restore can tell a ready build from one still running.
-                readyAt: next === 'ready' || (next === 'superseded' && status === 'ready') ? now : null,
+                // A superseded release rebuilt keeps its place behind the newer one, and the time it was
+                // ready before (restore compares it, D-03.24); buildPending says whether the new build is done.
+                readyAt: next === 'ready' ? now : next === 'superseded' ? existing.readyAt : null,
+                buildPending: next === 'superseded' && status !== 'ready',
                 ...(existing.status === 'superseded' && next !== 'superseded' && { supersededBy: null })
             }
             events = [
@@ -494,7 +506,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     type: 'reannounced',
                     payload: { revision, previousCommitSha: existing.commitSha, status: next },
                     actor: input.actor
-                }
+                },
+                ...(next === 'failed'
+                    ? [{ type: 'failed' as const, payload: { revision }, actor: input.actor }]
+                    : [])
             ]
         } else {
             // The same build: keep what was stored, take what is new. An omitted URL or ref keeps the old one.
@@ -502,8 +517,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ...(statusChanged && {
                     status: next,
                     readyAt: next === 'ready' ? now : existing.readyAt,
-                    ...(existing.status === 'superseded' && { supersededBy: null })
+                    ...(existing.status === 'superseded' && { supersededBy: null, buildPending: false })
                 }),
+                ...(buildFinished && { buildPending: false }),
                 ...(commit !== existing.commitSha && { commitSha: commit }),
                 ...(url && url !== existing.url && { url }),
                 ...(ref && ref !== existing.ref && { ref }),
@@ -511,10 +527,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             }
 
             const updated = Object.keys(set).filter(
-                (key) => key !== 'status' && key !== 'readyAt' && key !== 'supersededBy'
+                (key) => !['status', 'readyAt', 'supersededBy', 'buildPending'].includes(key)
             )
 
-            if (!statusChanged && updated.length === 0) {
+            if (!statusChanged && !buildFinished && updated.length === 0) {
                 // Same tag, commit, fields, link and status: nothing to do, no new card (10 §14).
                 return { ok: true, outcome: 'unchanged', release: existing, warnings }
             }
@@ -529,16 +545,27 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                           }
                       ]
                     : []),
+                ...(buildFinished
+                    ? [
+                          {
+                              type: 'announced' as const,
+                              payload: { status: next, revision, buildFinished: true },
+                              actor: input.actor
+                          }
+                      ]
+                    : []),
                 ...(updated.length > 0
                     ? [{ type: 'fields_updated' as const, payload: { changed: updated }, actor: input.actor }]
                     : [])
             ]
         }
 
+        const supersede = supersedes(next) && (statusChanged || rebuilt)
         const write: ReleaseWrite = {
             events,
             jobs: [
-                ...(cardEvent(next) ? [cardJob(ports, existing, now)] : []),
+                // A card for a status that has one, and for leaving a status that had one (ready to building).
+                ...(cardEvent(next) || statusChanged ? [cardJob(ports, existing, now)] : []),
                 // A new revision is a new build to enrich; the same build is enriched if it never was,
                 // such as one first announced as failed.
                 ...(next !== 'failed' && (rebuilt || existing.enrichedAt === null)
@@ -547,8 +574,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             ],
             // Supersede when the release becomes ready or is rebuilt, not when a link or SHA is added to it:
             // a late hotfix on an older line stays ready as it did when it was announced.
-            supersede: supersedes(next) && (statusChanged || rebuilt),
-            restore: leftReady
+            supersede,
+            restore: leftReady,
+            ...((supersede || leftReady) && { cardSeed: ports.ids.next() })
         }
         const result = await ports.releases.updateRelease(
             scope,

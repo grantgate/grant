@@ -78,7 +78,12 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
     const announced = { type: 'announced', actor: 'token:ci' } as const
     const create = (input: NewRelease, supersede = false) =>
-        store.createRelease(input, { events: [announced], jobs: [cardJob(input.id)], supersede })
+        store.createRelease(input, {
+            events: [announced],
+            jobs: [cardJob(input.id)],
+            supersede,
+            ...(supersede && { cardSeed: ids.next() })
+        })
     const jobsOf = async (releaseId: string) =>
         (await store.listJobs()).filter(
             (job) => (job.payload as { releaseId?: string }).releaseId === releaseId
@@ -134,7 +139,8 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 supersededBy: null,
                 enrichedAt: null,
                 updatedAt: input.createdAt,
-                rowVersion: 1
+                rowVersion: 1,
+                buildPending: false
             }
         })
         expect(await store.findRelease(scope, project, 'web', 'web-v1.4.2')).toMatchObject({ id: input.id })
@@ -217,7 +223,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         const lost = await store.updateRelease(
             scope,
             { id: current.id, expected: { rowVersion: 99 }, set: {}, now: clock.now() },
-            { events: [], jobs: [], supersede: true }
+            { events: [], jobs: [], supersede: true, cardSeed: ids.next() }
         )
 
         expect(lost).toBeUndefined()
@@ -239,7 +245,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         store.updateRelease(
             scope,
             { id, expected: await readNow(id), set: { status: 'failed' }, now: clock.now() },
-            { events: [], jobs: [], restore: true }
+            { events: [], jobs: [], restore: true, cardSeed: ids.next() }
         )
 
     scenario('restores what a release superseded when it leaves ready', async () => {
@@ -338,7 +344,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 set: { status: 'ready', supersededBy: null },
                 now: clock.now()
             },
-            { events: [], jobs: [], supersede: true }
+            { events: [], jobs: [], supersede: true, cardSeed: ids.next() }
         )
         expect(await statusOf(second.id)).toBe('ready')
     })
@@ -359,7 +365,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 set: { status: 'failed' },
                 now: clock.now()
             },
-            { events: [], jobs: [], restore: true }
+            { events: [], jobs: [], restore: true, cardSeed: ids.next() }
         )
         await store.updateRelease(
             scope,
@@ -369,7 +375,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 set: { revision: 2 },
                 now: clock.now()
             },
-            { events: [], jobs: [], restore: true }
+            { events: [], jobs: [], restore: true, cardSeed: ids.next() }
         )
         expect(await store.getRelease(scope, old.id)).toMatchObject({
             status: 'superseded',
@@ -391,7 +397,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await store.updateRelease(
             scope,
             { id: current.id, expected: { rowVersion: 99 }, set: {}, now: clock.now() },
-            { events: [], jobs: [], restore: true }
+            { events: [], jobs: [], restore: true, cardSeed: ids.next() }
         )
         expect(await statusOf(old.id)).toBe('superseded')
     })
@@ -425,11 +431,21 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         await store.createRelease(old, { events: [], jobs: [] })
         await store.createRelease(bystander, { events: [], jobs: [] })
-        await store.createRelease(current, { events: [], jobs: [], supersede: true })
+        await store.createRelease(current, { events: [], jobs: [], supersede: true, cardSeed: ids.next() })
         expect(await cardsOf(old.id)).toEqual([expect.objectContaining({ payload: { releaseId: old.id } })])
 
         await fail(current.id)
         expect(await cardsOf(old.id)).toHaveLength(2)
+        // Ids from the write's seed, ending in the id of the event the write gave the release.
+        const events = await store.listReleaseEvents(scope, old.id)
+        const hex = (id: number) => id.toString(16).padStart(12, '0')
+
+        expect((await cardsOf(old.id)).map((job) => job.id.slice(24)).sort()).toEqual(
+            events
+                .filter((event) => event.type !== 'announced')
+                .map((event) => hex(event.id))
+                .sort()
+        )
         expect(await cardsOf(bystander.id)).toEqual([])
         // The written release's own card is the caller's job, not the store's.
         expect(await cardsOf(current.id)).toEqual([])
@@ -447,7 +463,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             {
                 id: old.id,
                 expected: await readNow(old.id),
-                set: { revision: 2, commitSha: 'abcdef1234', readyAt: null },
+                set: { revision: 2, commitSha: 'abcdef1234', buildPending: true },
                 now: clock.now()
             },
             { events: [], jobs: [] }
@@ -474,6 +490,12 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             status: 'superseded',
             supersededBy: calver.id
         })
+    })
+
+    it('refuses a write that supersedes or restores without a card seed', async () => {
+        await expect(
+            store.createRelease(release('web-v1.0.0'), { events: [], jobs: [], supersede: true })
+        ).rejects.toThrow(/cardSeed/)
     })
 
     scenario('keeps each organization to its own releases (10 §17)', async () => {
@@ -536,7 +558,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             { events: [], jobs: [] }
         )
         expect(await store.listRunEvents(waiting)).toContainEqual(
-            expect.objectContaining({ toStatus: 'expired', payload: { reason: 'release_failed' } })
+            expect.objectContaining({
+                toStatus: 'expired',
+                payload: { reason: 'release_failed', releaseRevision: 1 }
+            })
         )
     })
 

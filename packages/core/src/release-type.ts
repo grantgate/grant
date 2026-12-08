@@ -410,12 +410,13 @@ export function resolveFields(
     }
 
     // A field the type does not have is ignored, and said so: a typo must not pass for a value.
-    const read = new Set(defs.map((def) => def.from ?? `fields.${def.key}`))
+    const read = defs.map((def) => def.from ?? `fields.${def.key}`)
     const sent = payload.fields
 
     if (sent && typeof sent === 'object' && !Array.isArray(sent)) {
         for (const key of Object.keys(sent)) {
-            if (!read.has(`fields.${key}`)) {
+            // `fields.docker.image` reads `docker` too.
+            if (!read.some((path) => path === `fields.${key}` || path.startsWith(`fields.${key}.`))) {
                 out.warnings.push({
                     field: key,
                     message: `${key} is not a field of this release type and was ignored`
