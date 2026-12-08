@@ -34,17 +34,8 @@ export class ChatClient {
      */
     async #credentials(): Promise<{ clientEmail: string; pem: string }> {
         const raw = await this.#ctx.secrets.get('SERVICE_ACCOUNT_KEY')
-        let fromKey: string | undefined
-
-        try {
-            const parsed = JSON.parse(raw) as { client_email?: unknown }
-            fromKey =
-                typeof parsed.client_email === 'string' && parsed.client_email !== ''
-                    ? parsed.client_email
-                    : undefined
-        } catch {
-            // A PEM key: the email has to come from the connection's settings.
-        }
+        // The same decoding for the email as for the key: a JSON key, or base64 of one, names its account.
+        const { pem, clientEmail: fromKey } = this.#ctx.crypto.readPrivateKey(raw, 'SERVICE_ACCOUNT_KEY')
 
         if (fromKey && this.#configuredEmail && fromKey !== this.#configuredEmail) {
             throw notConfigured(
@@ -62,18 +53,19 @@ export class ChatClient {
             )
         }
 
-        return { clientEmail, pem: this.#ctx.crypto.normalizePrivateKey(raw, 'SERVICE_ACCOUNT_KEY') }
+        return { clientEmail, pem }
     }
 
-    async accessToken(): Promise<string> {
-        return (await this.#token()).token
+    /** `fresh` signs in even when a token is cached: a health check must not report an old success. */
+    async accessToken(options: { fresh?: boolean } = {}): Promise<string> {
+        return (await this.#token(options.fresh ?? false)).token
     }
 
     /** The token and the cache key it is kept under, so a 401 can drop exactly that one. */
-    async #token(): Promise<{ token: string; cacheKey: string }> {
+    async #token(fresh = false): Promise<{ token: string; cacheKey: string }> {
         const { clientEmail, pem } = await this.#credentials()
         const cacheKey = `google_chat:token:${this.#ctx.connection.id}:${clientEmail}`
-        const cached = await this.#ctx.kv.get<string>(cacheKey)
+        const cached = fresh ? undefined : await this.#ctx.kv.get<string>(cacheKey)
 
         if (cached) {
             return { token: cached, cacheKey }
@@ -117,7 +109,8 @@ export class ChatClient {
         if (typeof token !== 'string') {
             throw new ConnectorError('unknown', 'Google answered the sign-in without an access token.', {
                 retryable: true,
-                sentToProvider: 'yes'
+                sentToProvider: 'yes',
+                hint: 'Grant tries again; if it keeps happening, check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
             })
         }
 
@@ -152,15 +145,95 @@ export class ChatClient {
             await this.#ctx.kv.delete(signedIn.cacheKey)
         }
 
+        const google = await googleError(response)
+        const explained = explain(response.status, google, options)
+
+        // A 403 Google marks as quota is a rate limit: Grant waits and retries, it is not a permission.
+        if (response.status === 403 && google.status === 'RESOURCE_EXHAUSTED') {
+            throw new ConnectorError(
+                'rate_limited',
+                explained.message ?? 'Google Chat is limiting requests.',
+                {
+                    retryable: true,
+                    sentToProvider: 'yes',
+                    providerStatus: 403,
+                    ...(google.message && { providerMessage: google.message }),
+                    ...(explained.hint && { hint: explained.hint })
+                }
+            )
+        }
+
         throw await ConnectorError.fromResponse(response, `Google Chat ${options.operation}`, {
-            ...explain(response.status, options.what),
+            ...explained,
             now: this.#ctx.clock.now()
         })
     }
 }
 
-/** What a Chat API status means for Grant's users, and what to do about it (BH-16, PV-28). */
-function explain(status: number, what: string): { message?: string; hint?: string } {
+interface GoogleErrorInfo {
+    /** `PERMISSION_DENIED`, `NOT_FOUND`, `RESOURCE_EXHAUSTED`, … */
+    status?: string
+    /** From `details[].reason`, such as `SERVICE_DISABLED`. */
+    reasons: string[]
+    message?: string
+}
+
+/** Google's `{ error: { status, message, details } }`, read from a copy so the response stays readable. */
+async function googleError(response: Response): Promise<GoogleErrorInfo> {
+    const body = (await response
+        .clone()
+        .json()
+        .catch(() => ({}))) as { error?: { status?: unknown; message?: unknown; details?: unknown } }
+    const error = body.error && typeof body.error === 'object' ? body.error : {}
+    const details = Array.isArray(error.details) ? error.details : []
+
+    return {
+        ...(typeof error.status === 'string' && { status: error.status }),
+        ...(typeof error.message === 'string' && { message: error.message }),
+        reasons: details.flatMap((detail) =>
+            detail &&
+            typeof detail === 'object' &&
+            typeof (detail as { reason?: unknown }).reason === 'string'
+                ? [(detail as { reason: string }).reason]
+                : []
+        )
+    }
+}
+
+/** What a Chat API answer means for Grant's users, and what to do about it (BH-16, PV-28). */
+function explain(
+    status: number,
+    google: GoogleErrorInfo,
+    options: { what: string; operation: string }
+): { message?: string; hint?: string } {
+    const { what, operation } = options
+
+    if (operation === 'google_chat.webhook' && status >= 400 && status < 500 && status !== 429) {
+        // A webhook needs no app membership: its URL is its credential.
+        return {
+            message: `Google Chat refused the incoming webhook for ${what}: it may have been deleted or its token revoked.`,
+            hint: 'Create a webhook again in the space’s Apps & integrations > Webhooks and save its URL in the secret.'
+        }
+    }
+
+    const disabled =
+        google.reasons.includes('SERVICE_DISABLED') ||
+        /has not been used in project|is disabled/i.test(google.message ?? '')
+
+    if (status === 403 && disabled) {
+        return {
+            message: 'The Google Chat API is not enabled in the service account’s Cloud project.',
+            hint: 'Enable it in Google Cloud > APIs & Services > Library > Google Chat API, then try again.'
+        }
+    }
+
+    if (google.status === 'RESOURCE_EXHAUSTED' || status === 429) {
+        return {
+            message: `Google Chat is limiting messages to ${what}; Grant retries shortly.`,
+            hint: 'Chat allows about one message per second in a space.'
+        }
+    }
+
     switch (status) {
         case 400:
             return {
@@ -169,23 +242,23 @@ function explain(status: number, what: string): { message?: string; hint?: strin
             }
         case 401:
             return {
-                message: 'Google Chat did not accept Grant’s sign-in.',
-                hint: 'Check that the Google Chat API is enabled in the service account’s Cloud project.'
+                message: 'Google Chat did not accept Grant’s access token.',
+                hint: 'Grant signs in again on the next try; if it keeps failing, create a new key for the service account.'
             }
         case 403:
-            return {
-                message: `The Grant app cannot post to ${what}: it is not a member of it.`,
-                hint: 'Open the space in Google Chat, choose Apps & integrations, and add the app.'
-            }
+            return operation === 'google_chat.update'
+                ? {
+                      message: `Grant cannot update ${what}: an app can only update messages it posted itself.`,
+                      hint: 'The card was posted another way; Grant posts a new one instead.'
+                  }
+                : {
+                      message: `The Grant app cannot reach ${what}: it is not a member of it.`,
+                      hint: 'Open the space in Google Chat, choose Apps & integrations, and add the app.'
+                  }
         case 404:
             return {
                 message: `${what} was not found in Google Chat.`,
                 hint: 'Check the space name on the channel, such as spaces/AAAA, and that the message was not deleted.'
-            }
-        case 429:
-            return {
-                message: `Google Chat is limiting messages to ${what}; Grant retries shortly.`,
-                hint: 'Chat allows about one message per second in a space.'
             }
         default:
             return {}

@@ -104,7 +104,18 @@ async function addonActor(
         return base
     }
 
-    const verified = await verifyIdToken(ctx, userIdToken)
+    let verified: Awaited<ReturnType<typeof verifyIdToken>>
+
+    try {
+        verified = await verifyIdToken(ctx, userIdToken)
+    } catch (error) {
+        // The email is optional: without Google's keys the press goes on, from an actor with no email.
+        ctx.log.warn('Could not check the user ID token in a Google Chat event; the actor has no email', {
+            error: (error as Error).message
+        })
+        return base
+    }
+
     const claims = verified.ok ? verified.claims : {}
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
     const problem = !verified.ok

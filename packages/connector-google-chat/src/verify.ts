@@ -139,18 +139,31 @@ export async function verifyChatRequest(
         return { ok: false, reason: 'missing_signature' }
     }
 
-    // A self-signed JWT from the signer itself (project-number audience) or Google's OIDC ID token.
-    const selfSigned = (claims: Record<string, unknown>) => claims.iss === config.signer
-    const result = await verifyToken(
-        ctx,
-        token,
-        (claims) => (selfSigned(claims) ? jwksUrl(config.signer) : GOOGLE_OIDC_CERTS),
-        (claims) =>
-            selfSigned(claims) ||
-            (OIDC_ISSUERS.has(String(claims.iss)) &&
-                claims.email === config.signer &&
-                claims.email_verified === true)
-    )
+    // A plain Chat app: only the JWT the Chat system account signs itself, for the project number.
+    // An add-on: only Google's OIDC ID token for the add-on's own service agent (D-11.22, D-11.26).
+    const chatApp = config.registration === 'chat_app'
+    let result: Awaited<ReturnType<typeof verifyToken>>
+
+    try {
+        result = await verifyToken(
+            ctx,
+            token,
+            () => (chatApp ? jwksUrl(config.signer) : GOOGLE_OIDC_CERTS),
+            (claims) =>
+                chatApp
+                    ? claims.iss === config.signer
+                    : OIDC_ISSUERS.has(String(claims.iss)) &&
+                      claims.email === config.signer &&
+                      claims.email_verified === true
+        )
+    } catch (error) {
+        // Google's keys could not be loaded: nothing is trusted, and Chat may retry (503, not 401).
+        ctx.log.warn('Could not check a Google Chat request: the signing keys are unavailable', {
+            error: (error as Error).message
+        })
+        return { ok: false, reason: 'unavailable' }
+    }
+
     const claims = decodeJwt(token)?.claims ?? {}
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
     const reason: Failure | undefined = !result.ok

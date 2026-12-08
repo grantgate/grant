@@ -152,16 +152,37 @@ describe('verify', () => {
     })
 })
 
+describe('verify when Google’s keys cannot be loaded', () => {
+    it('answers unavailable, not a bad signature, so Chat may retry', async () => {
+        const s = await setup()
+
+        s.chat.failNext('jwks', { status: 503 })
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('unavailable')
+        expect(failed(await s.inbound.verify(s.chat.request({}, await s.addonToken())))).toBe('ok')
+    })
+})
+
 describe('verify for a plain Chat app', () => {
-    it('accepts Google’s ID token for chat@system with the endpoint as audience', async () => {
-        const s = await setup({ signer: CHAT_SYSTEM_SIGNER })
+    it('refuses Google’s ID token for chat@system: any project’s app pointed at the URL gets one (D-11.26)', async () => {
+        const s = await setup({ signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] })
         const token = await s.chat.idToken({ email: CHAT_SYSTEM_SIGNER, email_verified: true, aud: HOOK })
 
-        expect(failed(await s.inbound.verify(s.chat.request({}, token)))).toBe('ok')
+        expect(failed(await s.inbound.verify(s.chat.request({}, token)))).not.toBe('ok')
+        // Even signed with the system account's key, a token that is not its own JWT is refused.
+        const google = await s.chat.idToken(
+            { email: CHAT_SYSTEM_SIGNER, email_verified: true, aud: '123456789012' },
+            { key: 'chat', kid: 'c1' }
+        )
+
+        expect(failed(await s.inbound.verify(s.chat.request({}, google)))).toBe('wrong_signer')
+        expect(
+            failed(await s.inbound.verify(s.chat.request({}, await s.chat.systemToken({ aud: '999' }))))
+        ).toBe('wrong_audience')
     })
 
     it('accepts the self-signed JWT with the project number as audience, only with the system account’s key', async () => {
-        const s = await setup({ signer: CHAT_SYSTEM_SIGNER, audiences: [HOOK, '123456789012'] })
+        const s = await setup({ signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] })
 
         expect(failed(await s.inbound.verify(s.chat.request({}, await s.chat.systemToken())))).toBe('ok')
         // Google's OIDC key is not the system account's, even under a kid the system set has.
@@ -179,10 +200,7 @@ describe('parse', () => {
     /** The request Chat would send to this connection: the token matches its signer. */
     const parse = async (s: Awaited<ReturnType<typeof setup>>, body: unknown) => {
         const signer = (s.ctx.connection.config as { signer: string }).signer
-        const token =
-            signer === CHAT_SYSTEM_SIGNER
-                ? await s.chat.idToken({ email: CHAT_SYSTEM_SIGNER, email_verified: true, aud: HOOK })
-                : await s.addonToken()
+        const token = signer === CHAT_SYSTEM_SIGNER ? await s.chat.systemToken() : await s.addonToken()
         const request = s.chat.request(body, token)
         const verified = await s.inbound.verify(request)
 
@@ -197,7 +215,7 @@ describe('parse', () => {
 
         return event && 'context' in event ? event.context.actor : undefined
     }
-    const plainApp = () => setup({ signer: CHAT_SYSTEM_SIGNER })
+    const plainApp = () => setup({ signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] })
     const ADDON_CLIENT = '1234-addon.apps.googleusercontent.com'
     const userToken = (s: Awaited<ReturnType<typeof setup>>, claims: Record<string, unknown> = {}) =>
         s.chat.idToken({
@@ -275,6 +293,23 @@ describe('parse', () => {
                 fields: expect.objectContaining({ reason: 'audience not allowed', aud: ADDON_CLIENT })
             })
         ])
+    })
+
+    it('keeps a press when the user token cannot be checked, from an actor with no email', async () => {
+        const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
+
+        await s.inbound.verify(s.chat.request({}, await s.addonToken()))
+        s.ctx.clock.advance(5 * 60_000)
+        s.chat.failNext('jwks', { status: 503 })
+
+        const userIdToken = await s.chat.idToken(
+            { email: 'alice@example.com', email_verified: true, aud: ADDON_CLIENT, sub: '1001' },
+            { kid: 'new' }
+        )
+        const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
+
+        expect(events).toEqual([expect.objectContaining({ type: 'interaction.button' })])
+        expect(actorOf(events)).toMatchObject({ emailVerified: false })
     })
 
     it('refuses a body in the other registration’s shape, so it cannot pick how the actor is trusted', async () => {

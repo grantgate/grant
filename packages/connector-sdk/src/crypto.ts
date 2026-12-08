@@ -137,7 +137,16 @@ function unreadable(name: string, reason: string): ConnectorError {
  * its value.
  */
 export function normalizePrivateKey(raw: string, name: string): string {
+    return readPrivateKey(raw, name).pem
+}
+
+/**
+ * The same, plus the `client_email` of a service-account JSON key wherever it was found (base64 of the
+ * JSON too), so a connector reads the key's account through the same decoding as the key itself.
+ */
+export function readPrivateKey(raw: string, name: string): { pem: string; clientEmail?: string } {
     let text = raw.trim()
+    let clientEmail: string | undefined
 
     for (let depth = 0; depth < 3; depth++) {
         if (text.startsWith('{')) {
@@ -149,7 +158,14 @@ export function normalizePrivateKey(raw: string, name: string): string {
                 throw unreadable(name, 'looks like JSON but is not valid JSON.')
             }
 
-            const key = (parsed as { private_key?: unknown }).private_key
+            const { private_key: key, client_email: email } = parsed as {
+                private_key?: unknown
+                client_email?: unknown
+            }
+
+            if (typeof email === 'string' && email !== '') {
+                clientEmail = email
+            }
 
             if (typeof key !== 'string') {
                 throw unreadable(name, 'is JSON without a "private_key" field.')
@@ -200,7 +216,10 @@ export function normalizePrivateKey(raw: string, name: string): string {
         throw unreadable(name, 'has a damaged PEM body.')
     }
 
-    return toPem('PRIVATE KEY', label === 'RSA PRIVATE KEY' ? wrapPkcs1(data) : data)
+    return {
+        pem: toPem('PRIVATE KEY', label === 'RSA PRIVATE KEY' ? wrapPkcs1(data) : data),
+        ...(clientEmail && { clientEmail })
+    }
 }
 
 // ── JWT ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -335,6 +354,7 @@ export async function verifyRs256(jwk: JsonWebKey, data: string, signature: Uint
 
 export const connectorCrypto: ConnectorCrypto = {
     normalizePrivateKey,
+    readPrivateKey,
     signJwtRs256,
     hmacSha256,
     timingSafeEqual

@@ -73,7 +73,9 @@ const context: InteractionContext = {
 describe('render', () => {
     it('sends presses to the hook URL for an add-on and to `grant` for a plain Chat app', async () => {
         const addon = await setup()
-        const plain = await setup({ config: { signer: 'chat@system.gserviceaccount.com' } })
+        const plain = await setup({
+            config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }
+        })
         const functionOf = (notifier: Notifier) =>
             /"function":"([^"]+)"/.exec(
                 JSON.stringify(notifier.render(readyCard(), { mode: 'app' }).body)
@@ -150,7 +152,7 @@ describe('post and update', () => {
 
         expect(error).toMatchObject({
             code: 'permission_denied',
-            message: 'The Grant app cannot post to spaces/BBBB: it is not a member of it.',
+            message: 'The Grant app cannot reach spaces/BBBB: it is not a member of it.',
             options: { hint: expect.stringContaining('Apps & integrations'), sentToProvider: 'yes' }
         })
     })
@@ -201,8 +203,8 @@ describe('post and update', () => {
 
         await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
             code: 'auth_failed',
-            message: 'Google Chat did not accept Grant’s sign-in.',
-            options: { hint: expect.stringContaining('Google Chat API is enabled') }
+            message: 'Google Chat did not accept Grant’s access token.',
+            options: { hint: expect.stringContaining('signs in again') }
         })
     })
 
@@ -216,6 +218,106 @@ describe('post and update', () => {
             )
         ).rejects.toMatchObject({
             code: 'auth_failed',
+            message: expect.stringContaining('old-sa@acme.iam.gserviceaccount.com'),
+            options: { hint: expect.stringContaining('Clear the client email') }
+        })
+    })
+
+    it.each([
+        [
+            'a disabled Chat API by its reason',
+            'create',
+            {
+                status: 403,
+                body: {
+                    error: {
+                        code: 403,
+                        status: 'PERMISSION_DENIED',
+                        message: 'Permission denied.',
+                        details: [{ reason: 'SERVICE_DISABLED' }]
+                    }
+                }
+            },
+            'permission_denied',
+            'APIs & Services'
+        ],
+        [
+            'a disabled Chat API by its message',
+            'create',
+            {
+                status: 403,
+                body: {
+                    error: {
+                        code: 403,
+                        status: 'PERMISSION_DENIED',
+                        message: 'Google Chat API has not been used in project 1 before or it is disabled.'
+                    }
+                }
+            },
+            'permission_denied',
+            'APIs & Services'
+        ],
+        [
+            'a quota 403',
+            'create',
+            {
+                status: 403,
+                body: { error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded' } }
+            },
+            'rate_limited',
+            'one message per second'
+        ]
+    ] as const)('explains %s with its own fix', async (_, route, failure, code, hint) => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext(route, failure)
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({ code, options: { hint: expect.stringContaining(hint) } })
+    })
+
+    it('explains a 403 on update as a message Grant did not post', async () => {
+        const { chat, notifier } = await setup()
+        const ref = await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' })
+        )
+
+        chat.failNext('patch', {
+            status: 403,
+            body: { error: { code: 403, status: 'PERMISSION_DENIED', message: 'denied' } }
+        })
+        await expect(
+            notifier.update(ref, notifier.render(readyCard(), { mode: 'app' }))
+        ).rejects.toMatchObject({
+            message: expect.stringContaining('only update messages it posted')
+        })
+    })
+
+    it('signs in with a base64 JSON key, and still notices it names another account', async () => {
+        const secrets: Record<string, string> = {}
+        const { chat, notifier } = await setup({ secrets })
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        // Some secret stores take only base64: the key's own email is read through it.
+        secrets.SERVICE_ACCOUNT_KEY = btoa(chat.serviceAccount.json)
+        expect(await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).toEqual({
+            name: 'spaces/AAAA/messages/m1'
+        })
+
+        const otherSecrets: Record<string, string> = {}
+        const other = await setup({
+            config: { clientEmail: 'old-sa@acme.iam.gserviceaccount.com' },
+            secrets: otherSecrets
+        })
+
+        otherSecrets.SERVICE_ACCOUNT_KEY = btoa(other.chat.serviceAccount.json)
+        await expect(
+            other.notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
+        ).rejects.toMatchObject({
             message: expect.stringContaining('old-sa@acme.iam.gserviceaccount.com'),
             options: { hint: expect.stringContaining('Clear the client email') }
         })
@@ -273,6 +375,30 @@ describe('webhook mode', () => {
         expect(JSON.stringify(chat.messages[0]?.body)).toContain('https://grant.example.com/l/run')
         expect(message.warnings.map((warning) => warning.code)).toContain('CARD-301')
         await expect(notifier.update(ref, message)).rejects.toMatchObject({ code: 'invalid_request' })
+    })
+
+    it('explains a refused webhook as the webhook, not as the app', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const ctx = createTestContext({
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: {} },
+            secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
+        })
+        const notifier = googleChat.create(ctx).notifier as Required<Notifier>
+
+        chat.failNext('create', {
+            status: 404,
+            body: { error: { code: 404, status: 'NOT_FOUND', message: 'Not found' } }
+        })
+        await expect(
+            notifier.post(
+                { mode: 'webhook', address: 'WEBHOOK_RELEASES' },
+                notifier.render(readyCard(), { mode: 'webhook' })
+            )
+        ).rejects.toMatchObject({
+            message: expect.stringContaining('incoming webhook for spaces/WEBH'),
+            options: { hint: expect.stringContaining('Webhooks') }
+        })
     })
 
     it('refuses a secret that is not a Google Chat webhook URL, without sending it anywhere', async () => {
@@ -389,19 +515,20 @@ describe('reply', () => {
         expect(notifier.reply({ kind: 'ack' }, context).body).toEqual({})
     })
 
-    it('sends a normal message when the event had no user id, which a private one needs', async () => {
+    it('only acknowledges when the event had no user id: text for one person never goes to the space', async () => {
         const { notifier } = await setup()
         const body = notifier.reply(
             { kind: 'ephemeral', text: 'You cannot deploy.' },
             { ...context, actor: { ...actor, externalId: '' } }
         ).body
 
-        expect(JSON.stringify(body)).not.toContain('privateMessageViewer')
-        expect(JSON.stringify(body)).toContain('You cannot deploy.')
+        expect(body).toEqual({})
     })
 
     it('answers a plain Chat app without the envelope', async () => {
-        const { notifier } = await setup({ config: { signer: 'chat@system.gserviceaccount.com' } })
+        const { notifier } = await setup({
+            config: { signer: 'chat@system.gserviceaccount.com', audiences: ['123456789012'] }
+        })
 
         expect(notifier.reply({ kind: 'replace_card', card: readyCard() }, context).body).toMatchObject({
             actionResponse: { type: 'UPDATE_MESSAGE' },
@@ -439,15 +566,38 @@ describe('health', () => {
         expect(checks[2]?.message).toContain('Apps & integrations')
     })
 
+    it('signs in afresh, so a key revoked under a cached token shows as failing', async () => {
+        const { chat, notifier } = await setup()
+
+        await notifier.post(
+            { mode: 'app', address: 'spaces/AAAA' },
+            notifier.render(readyCard(), { mode: 'app' })
+        )
+        chat.failNext('token', {
+            status: 400,
+            body: { error: 'invalid_grant', error_description: 'Invalid JWT Signature.' }
+        })
+
+        expect((await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }]))[0]).toMatchObject({
+            id: 'service_account',
+            status: 'fail'
+        })
+    })
+
     it('warns when the registration setting does not match the signer', async () => {
-        const { notifier } = await setup({ config: { registration: 'chat_app' } })
+        const { notifier } = await setup({
+            config: { registration: 'chat_app', audiences: ['123456789012'] }
+        })
         const checks = await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }])
 
         expect(checks.find((check) => check.id === 'registration')).toMatchObject({ status: 'warn' })
     })
 
     it('fails with the fix when the key is missing its email', async () => {
-        const { notifier } = await setup({ secrets: { SERVICE_ACCOUNT_KEY: '-----BEGIN PRIVATE KEY-----' } })
+        const holder = await fakeGoogleChat({ hookUrl: HOOK })
+        const { notifier } = await setup({
+            secrets: { SERVICE_ACCOUNT_KEY: holder.serviceAccount.privateKeyPem }
+        })
         const [check] = await notifier.health([])
 
         expect(check).toMatchObject({ id: 'service_account', status: 'fail' })

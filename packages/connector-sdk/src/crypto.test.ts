@@ -5,6 +5,7 @@ import {
     base64UrlDecode,
     hmacSha256,
     normalizePrivateKey,
+    readPrivateKey,
     signJwtRs256,
     timingSafeEqual,
     toHex
@@ -69,6 +70,22 @@ describe('normalizePrivateKey', () => {
         ]) {
             expect(normalizePrivateKey(raw, 'PRIVATE_KEY')).toBe(github.privateKeyPem)
         }
+    })
+
+    it('reads the account of a JSON key, also through base64', () => {
+        const json = JSON.stringify({
+            client_email: 'poster@acme.iam.gserviceaccount.com',
+            private_key: github.privateKeyPem
+        })
+
+        for (const raw of [json, base64Encode(new TextEncoder().encode(json))]) {
+            expect(readPrivateKey(raw, 'KEY')).toEqual({
+                pem: github.privateKeyPem,
+                clientEmail: 'poster@acme.iam.gserviceaccount.com'
+            })
+        }
+
+        expect(readPrivateKey(github.privateKeyPem, 'KEY')).toEqual({ pem: github.privateKeyPem })
     })
 
     it.each([

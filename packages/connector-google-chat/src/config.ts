@@ -11,7 +11,10 @@ export interface GoogleChatConfig {
     registration: Registration
     /** Who signs Chat's requests: `service-{project}@gcp-sa-gsuiteaddons…` or `chat@system.gserviceaccount.com`. */
     signer: string
-    /** Accepted `aud` values: the endpoint URL, and the project number for an app set up that way. */
+    /**
+     * Accepted `aud` values. An add-on: the endpoint URL (the default). A plain Chat app: its Cloud project
+     * number, which is required (D-11.26).
+     */
     audiences: string[]
     /**
      * `aud` values of the add-on's user ID tokens that may prove who pressed (D-11.23). Empty: no actor
@@ -65,22 +68,43 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
         )
     }
 
-    const audiences = strings(raw.audiences)
+    const audiences = list(raw.audiences, 'audiences')
+
+    // An endpoint-URL token from chat@system says nothing about which Cloud project's app sent it, so any
+    // app pointed at this URL would pass. The project number does (D-11.26).
+    if (
+        registration === 'chat_app' &&
+        (audiences.length === 0 || audiences.some((aud) => !/^\d+$/.test(aud)))
+    ) {
+        throw invalid(
+            'A Chat app connection needs its Cloud project number as the audience, and only that.',
+            'In the Chat API configuration, set Authentication Audience to Project Number, and enter the project number here.'
+        )
+    }
 
     return {
         registration,
         signer,
         audiences: audiences.length > 0 ? audiences : [hookUrl],
-        userTokenAudiences: strings(raw.userTokenAudiences)
+        userTokenAudiences: list(raw.userTokenAudiences, 'userTokenAudiences')
     }
 }
 
-const strings = (value: unknown): string[] =>
-    Array.isArray(value)
-        ? value
-              .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-              .map((item) => item.trim())
-        : []
+/** A list setting: absent is empty, anything but a list of non-empty text is refused, not ignored. */
+function list(value: unknown, name: string): string[] {
+    if (value === undefined || value === null) {
+        return []
+    }
+
+    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item.trim() === '')) {
+        throw invalid(
+            `The Google Chat connection's ${name} must be a list of values.`,
+            `Enter each value of ${name} on its own, such as ["123456789012"].`
+        )
+    }
+
+    return value.map((item: string) => item.trim())
+}
 
 /**
  * The posting service account's email from the connection, when set. Posting needs no signer, so a

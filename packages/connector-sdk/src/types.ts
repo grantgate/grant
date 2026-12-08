@@ -99,6 +99,8 @@ export interface Clock {
 export interface ConnectorCrypto {
     /** PEM (PKCS#1 or PKCS#8), escaped newlines, service-account JSON or base64 of those → PKCS#8 PEM. */
     normalizePrivateKey(raw: string, name: string): string
+    /** The same, with the `client_email` of a service-account JSON key (also when base64-wrapped). */
+    readPrivateKey(raw: string, name: string): { pem: string; clientEmail?: string }
     signJwtRs256(
         claims: Record<string, unknown>,
         pkcs8Pem: string,
@@ -258,6 +260,11 @@ export type VerifyResult =
               | 'unknown_key'
               /** The connection has no secret to check with: the fix is on Grant's side, not the sender's. */
               | 'missing_secret'
+              /**
+               * The check could not run, such as the provider's signing keys being unreachable: answer 503 so
+               * the sender may retry, not 401. Nothing about the request is trusted.
+               */
+              | 'unavailable'
       }
 
 export type NormalizedEvent =

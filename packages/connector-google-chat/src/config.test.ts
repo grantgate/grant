@@ -14,12 +14,12 @@ describe('parseConfig', () => {
             userTokenAudiences: []
         })
         expect(
-            parseConfig({ signer: ADDON, userTokenAudiences: [' client-1 ', '', 3] }, HOOK).userTokenAudiences
+            parseConfig({ signer: ADDON, userTokenAudiences: [' client-1 '] }, HOOK).userTokenAudiences
         ).toEqual(['client-1'])
-        expect(parseConfig({ registration: 'chat_app', audiences: [HOOK, '123'] }, HOOK)).toEqual({
+        expect(parseConfig({ registration: 'chat_app', audiences: ['123456789012'] }, HOOK)).toEqual({
             registration: 'chat_app',
             signer: CHAT_SYSTEM_SIGNER,
-            audiences: [HOOK, '123'],
+            audiences: ['123456789012'],
             userTokenAudiences: []
         })
     })
@@ -32,7 +32,20 @@ describe('parseConfig', () => {
             'Chat API configuration'
         ],
         ['a lookalike add-on signer', { signer: `x${ADDON}.evil.example` }, 'Chat API configuration'],
-        ['an unknown registration', { signer: ADDON, registration: 'bot' }, 'detect it']
+        ['an unknown registration', { signer: ADDON, registration: 'bot' }, 'detect it'],
+        ['a Chat app without its project number', { signer: CHAT_SYSTEM_SIGNER }, 'Project Number'],
+        [
+            'a Chat app with the endpoint as audience',
+            { signer: CHAT_SYSTEM_SIGNER, audiences: [HOOK] },
+            'Project Number'
+        ],
+        ['audiences that are not a list', { signer: ADDON, audiences: '123456789012' }, 'on its own'],
+        [
+            'user token audiences that are not a list',
+            { signer: ADDON, userTokenAudiences: 'client-id' },
+            'on its own'
+        ],
+        ['an empty audience', { signer: ADDON, audiences: [''] }, 'on its own']
     ])('refuses %s with the fix', (_, config, hint) => {
         expect(() => parseConfig(config, HOOK)).toThrow(
             expect.objectContaining({

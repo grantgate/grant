@@ -74,7 +74,8 @@ export function googleChatNotifier(
                 'Google Chat accepted the message but did not say where it is.',
                 {
                     retryable: false,
-                    sentToProvider: 'yes'
+                    sentToProvider: 'yes',
+                    hint: 'The card was posted but cannot be updated in place; check for a proxy between Grant and chat.googleapis.com that changes responses.'
                 }
             )
         }
@@ -205,15 +206,16 @@ export function googleChatNotifier(
                 }
                 case 'ephemeral':
                     // Only the person who pressed sees it (BH-05): "you cannot deploy this" and the like.
-                    // Without the user's id Chat refuses a private message, so they get a normal one.
-                    return respond(
-                        message({
-                            text: chatPlainText(reply.text),
-                            ...(/^users\/[^/]+$/.test(context.actor.externalId) && {
-                                privateMessageViewer: { name: context.actor.externalId }
-                            })
-                        })
-                    )
+                    // Without the user's id Chat refuses a private message, and text meant for one person
+                    // must not go to the whole space: the press is acknowledged and nothing is shown.
+                    return /^users\/[^/]+$/.test(context.actor.externalId)
+                        ? respond(
+                              message({
+                                  text: chatPlainText(reply.text),
+                                  privateMessageViewer: { name: context.actor.externalId }
+                              })
+                          )
+                        : respond({})
                 case 'message':
                     return respond(message({ text: chatPlainText(reply.text) }))
                 case 'ack':
@@ -252,7 +254,7 @@ export function googleChatNotifier(
             // Webhook-only connections need no service account; one that has a key still gets it checked.
             if (app || (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) !== undefined) {
                 try {
-                    await client.accessToken()
+                    await client.accessToken({ fresh: true })
                     signedIn = true
                     checks.push({
                         id: 'service_account',
