@@ -245,6 +245,16 @@ describe('SafeFetch on Node', () => {
         expect(await (await safeFetch()(`http://dual.test:${port}/ok`)).text()).toBe('hello')
     })
 
+    it('lets http reach a host name whose address is in an allowed range', async () => {
+        const ranged = createSafeFetch({
+            transport: createNodeTransport({ resolve: async () => ['127.0.0.1'] }),
+            policy: { privateAccess: parseEgressAllowPrivate('127.0.0.0/8'), hostAllowlist: ['*.corp'] },
+            version: 'test'
+        })
+
+        expect(await (await ranged(`http://jenkins.corp:${port}/ok`)).text()).toBe('hello')
+    })
+
     it('knows a refused connection never reached the server', async () => {
         const error = await failure(safeFetch()(`http://safe.test:${closedPort}/ok`))
 
@@ -304,7 +314,7 @@ describe.skipIf(!openssl)('SafeFetch on Node over TLS', () => {
                 '-subj',
                 '/CN=safe.test',
                 '-addext',
-                'subjectAltName=DNS:safe.test'
+                'subjectAltName=DNS:safe.test,IP:127.0.0.1'
             ],
             { stdio: 'ignore' }
         )
@@ -332,6 +342,27 @@ describe.skipIf(!openssl)('SafeFetch on Node over TLS', () => {
     it('connects to the pinned address with the host name as SNI and verifies its certificate', async () => {
         expect(await (await safeFetch({ ca })(`https://safe.test:${tlsPort}/`)).text()).toBe('secure')
         expect(servernames.at(-1)).toBe('safe.test')
+    })
+
+    it('sends no SNI to an IP literal, as RFC 6066 requires', async () => {
+        const warnings: string[] = []
+        const onWarning = (warning: Error) => warnings.push(warning.message)
+        const literal = createSafeFetch({
+            transport: createNodeTransport({ ca }),
+            policy: { privateAccess: parseEgressAllowPrivate('127.0.0.1/32'), hostAllowlist: ['127.0.0.1'] },
+            version: 'test'
+        })
+
+        process.on('warning', onWarning)
+
+        try {
+            expect(await (await literal(`https://127.0.0.1:${tlsPort}/`)).text()).toBe('secure')
+        } finally {
+            process.off('warning', onWarning)
+        }
+
+        expect(servernames.at(-1)).toBe(false)
+        expect(warnings.join(' ')).not.toContain('RFC 6066')
     })
 
     it('rejects a certificate it cannot verify, as never sent', async () => {

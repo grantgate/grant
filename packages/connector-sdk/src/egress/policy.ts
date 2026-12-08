@@ -134,7 +134,11 @@ const HTTPS_PORTS = new Set(['', '443', '8443'])
 const HTTP_PORTS = new Set(['', '80', '8080', '443', '8443'])
 
 /** Steps 1–3 of 13 §7.1, and the address check for IP literals. */
-export function checkUrl(input: string | URL, policy: EgressPolicy): CheckedUrl {
+export function checkUrl(
+    input: string | URL,
+    policy: EgressPolicy,
+    options: { resolves?: boolean } = {}
+): CheckedUrl {
     let url: URL
 
     try {
@@ -158,8 +162,10 @@ export function checkUrl(input: string | URL, policy: EgressPolicy): CheckedUrl 
         throw blocked(`${host} is a cloud metadata service, which Grant never calls.`)
     }
 
-    // http only to destinations an operator opted in (13 §7.1 step 1).
-    if (url.protocol === 'http:' && !inPrivateList) {
+    // http only to destinations an operator opted in (13 §7.1 step 1), by name or by range. A host name in
+    // an allowed range is known only after DNS, so where Grant resolves, checkResolved decides; where it
+    // cannot (Workers), only listed names and literals can use http.
+    if (url.protocol === 'http:' && !inPrivateList && (literal !== undefined || !options.resolves)) {
         throw blocked(`${host} must be reached over https.`, PRIVATE_HINT)
     }
 

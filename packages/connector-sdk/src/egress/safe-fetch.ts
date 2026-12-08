@@ -44,6 +44,8 @@ export const SAFE_FETCH_DEFAULTS = {
     timeoutMs: 15_000,
     maxTimeoutMs: 30_000,
     maxResponseBytes: 1024 * 1024,
+    /** No caller may raise the cap beyond this. */
+    maxResponseCeiling: 8 * 1024 * 1024,
     maxRedirects: 3
 } as const
 
@@ -104,6 +106,26 @@ function afterSending(error: unknown): unknown {
         : error
 }
 
+/** A whole number at or above `min`; undefined means the default. Anything else is a caller bug. */
+function limit(value: number | undefined, name: string, fallback: number, min: number): number {
+    if (value === undefined) {
+        return fallback
+    }
+
+    if (Number.isNaN(value) || value < min || (Number.isFinite(value) && !Number.isInteger(value))) {
+        throw new ConnectorError(
+            'invalid_request',
+            `SafeFetch ${name} must be a whole number of at least ${min}.`,
+            {
+                retryable: false,
+                sentToProvider: 'no'
+            }
+        )
+    }
+
+    return value
+}
+
 /** Why the request's signal fired: SafeFetch's own deadline, or the caller cancelling. */
 export function abortError(
     signal: AbortSignal,
@@ -127,7 +149,8 @@ async function readCapped(
     response: TransportResponse,
     cap: number,
     host: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    bodiless: boolean
 ): Promise<Uint8Array> {
     const tooLarge = () =>
         new ConnectorError('response_too_large', `${host} sent more than ${Math.floor(cap / 1024)} KB.`, {
@@ -136,7 +159,8 @@ async function readCapped(
         })
     const declared = Number(response.headers.get('content-length') ?? Number.NaN)
 
-    if (declared > cap) {
+    // HEAD and 304 state the length of a body they never send.
+    if (!bodiless && declared > cap) {
         response.cancel()
         throw tooLarge()
     }
@@ -195,14 +219,21 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
             throw abortError(init.signal, '', 'no')
         }
 
+        // A limit that is not a number would switch the limit off: refuse it instead.
         const timeoutMs = Math.min(
-            init.timeoutMs ?? SAFE_FETCH_DEFAULTS.timeoutMs,
+            limit(init.timeoutMs, 'timeoutMs', SAFE_FETCH_DEFAULTS.timeoutMs, 1),
             SAFE_FETCH_DEFAULTS.maxTimeoutMs
         )
-        const cap = init.maxResponseBytes ?? SAFE_FETCH_DEFAULTS.maxResponseBytes
+        const cap = Math.min(
+            limit(init.maxResponseBytes, 'maxResponseBytes', SAFE_FETCH_DEFAULTS.maxResponseBytes, 1),
+            SAFE_FETCH_DEFAULTS.maxResponseCeiling
+        )
+        const maxRedirects = Math.min(
+            limit(init.followRedirects, 'followRedirects', SAFE_FETCH_DEFAULTS.maxRedirects, 0),
+            SAFE_FETCH_DEFAULTS.maxRedirects
+        )
         // `redirect: 'manual'` or followRedirects 0 hands a 3xx back to the caller (to read Location).
-        const manual = init.redirect === 'manual' || init.followRedirects === 0
-        const maxRedirects = Math.min(init.followRedirects ?? SAFE_FETCH_DEFAULTS.maxRedirects, 3)
+        const manual = init.redirect === 'manual' || maxRedirects === 0
         const credentials = [
             ...CREDENTIAL_HEADERS,
             ...(init.credentialHeaders ?? []).map((h) => h.toLowerCase())
@@ -212,8 +243,8 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
             () => controller.abort(new DOMException('SafeFetch timed out', 'TimeoutError')),
             timeoutMs
         )
-        const onCallerAbort = () =>
-            controller.abort(new DOMException('The caller cancelled the request', 'AbortError'))
+        // Keep the caller's reason: its own deadline (AbortSignal.timeout) stays a timeout.
+        const onCallerAbort = () => controller.abort(init.signal?.reason)
 
         init.signal?.addEventListener('abort', onCallerAbort, { once: true })
 
@@ -234,7 +265,7 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
 
             for (let hop = 0; ; hop++) {
                 try {
-                    const checked = checkUrl(current, policy)
+                    const checked = checkUrl(current, policy, { resolves: transport.resolve !== undefined })
                     let addresses = checked.literal ? [checked.literal] : []
 
                     host = checked.host
@@ -328,7 +359,13 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                         continue
                     }
 
-                    const bytes = await readCapped(response, cap, checked.host, controller.signal)
+                    const bytes = await readCapped(
+                        response,
+                        cap,
+                        checked.host,
+                        controller.signal,
+                        method === 'HEAD' || NULL_BODY.has(status)
+                    )
 
                     return new Response(NULL_BODY.has(status) ? null : (bytes as Uint8Array<ArrayBuffer>), {
                         status,

@@ -407,4 +407,74 @@ describe('SafeFetch', () => {
             (await failure(fetch('https://api.example.com/logs', { redirect: 'error' }))).message
         ).toContain('does not allow')
     })
+
+    it('does not hold HEAD or 304 to the length of a body they never send', async () => {
+        const { transport } = scripted({
+            'HEAD https://releases.example.com/app.tar.gz': { headers: { 'content-length': '50000000' } },
+            'GET https://releases.example.com/cached': {
+                status: 304,
+                headers: { 'content-length': '50000000' }
+            }
+        })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+
+        expect(
+            (await fetch('https://releases.example.com/app.tar.gz', { method: 'HEAD' })).headers.get(
+                'content-length'
+            )
+        ).toBe('50000000')
+        expect((await fetch('https://releases.example.com/cached')).status).toBe(304)
+    })
+
+    it.each([
+        ['followRedirects', { followRedirects: Number.NaN }],
+        ['followRedirects', { followRedirects: -1 }],
+        ['followRedirects', { followRedirects: 1.5 }],
+        ['maxResponseBytes', { maxResponseBytes: Number.NaN }],
+        ['maxResponseBytes', { maxResponseBytes: 0 }],
+        ['timeoutMs', { timeoutMs: Number.NaN }]
+    ])('refuses a %s that would switch its limit off (%j)', async (name, init) => {
+        const { transport, sent } = scripted({ 'https://api.example.com/': { body: 'ok' } })
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', init)
+        )
+
+        expect(error).toMatchObject({ code: 'invalid_request', options: { sentToProvider: 'no' } })
+        expect(error.message).toContain(name)
+        expect(sent).toEqual([])
+    })
+
+    it('caps limits set too high at their ceilings', async () => {
+        const endless = (async function* () {
+            for (;;) {
+                yield new Uint8Array(64 * 1024)
+            }
+        })()
+        const { transport } = scripted({ 'https://api.example.com/': { body: endless } })
+
+        expect(
+            await failure(
+                createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+                    maxResponseBytes: Number.POSITIVE_INFINITY
+                })
+            )
+        ).toMatchObject({ code: 'response_too_large', message: 'api.example.com sent more than 8192 KB.' })
+    })
+
+    it("keeps the caller's own deadline a timeout, whenever it fires", async () => {
+        const { transport } = scripted({ 'https://api.example.com/slow': { hang: true } })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+        const caller = new AbortController()
+        const pending = fetch('https://api.example.com/slow', { signal: caller.signal })
+
+        caller.abort(new DOMException('deadline', 'TimeoutError'))
+        expect(await failure(pending)).toMatchObject({ code: 'timeout', options: { retryable: true } })
+        expect(
+            await failure(
+                fetch('https://api.example.com/slow', {
+                    signal: AbortSignal.abort(new DOMException('x', 'TimeoutError'))
+                })
+            )
+        ).toMatchObject({ code: 'timeout' })
+    })
 })

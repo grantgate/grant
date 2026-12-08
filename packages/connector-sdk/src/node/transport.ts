@@ -7,7 +7,7 @@ import { lookup } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import type { LookupFunction } from 'node:net'
-import { formatAddress } from '../egress/ip.ts'
+import { formatAddress, parseAddress } from '../egress/ip.ts'
 import { normalizeHost } from '../egress/policy.ts'
 import {
     abortError,
@@ -147,7 +147,11 @@ export function createNodeTransport(options: NodeTransportOptions = {}): Transpo
                     lookup: pin,
                     // A fresh socket per request: a pooled one may point at an address checked for another host.
                     agent: false,
-                    ...(https && { servername: host, ...(options.ca && { ca: options.ca }) })
+                    ...(https && {
+                        // SNI carries names only (RFC 6066); an IP literal host sends none.
+                        ...(parseAddress(host) === undefined && { servername: host }),
+                        ...(options.ca && { ca: options.ca })
+                    })
                 })
                 const connectTimer = setTimeout(
                     () => fail(failure('timeout', `Could not connect to ${host} in time.`, false)),

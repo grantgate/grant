@@ -25,16 +25,30 @@ export function createFetchTransport(
 ): Transport {
     return {
         async send(request): Promise<TransportResponse> {
+            const init: RequestInit = {
+                method: request.method,
+                headers: request.headers,
+                ...(request.body && { body: request.body as Uint8Array<ArrayBuffer> }),
+                redirect: 'manual',
+                signal: request.signal
+            }
+
+            // Build it first: a request fetch refuses (a GET with a body, a bad header) is the caller's
+            // mistake, not a network failure, and must not be retried.
+            try {
+                new Request(request.url, init)
+            } catch (error) {
+                throw new ConnectorError(
+                    'invalid_request',
+                    `The request to ${request.url.hostname} is not valid: ${(error as Error).message}`,
+                    { retryable: false, sentToProvider: 'no' }
+                )
+            }
+
             let response: Response
 
             try {
-                response = await fetchImpl(request.url, {
-                    method: request.method,
-                    headers: request.headers,
-                    ...(request.body && { body: request.body as Uint8Array<ArrayBuffer> }),
-                    redirect: 'manual',
-                    signal: request.signal
-                })
+                response = await fetchImpl(request.url, init)
             } catch {
                 // fetch does not say whether the request left before it failed.
                 throw request.signal.aborted

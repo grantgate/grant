@@ -174,6 +174,17 @@ describe('checkResolved', () => {
         expect(() => checkResolved(['example.com'], checked, open)).toThrow('not an IP address')
     })
 
+    it('lets an http host name in an allowed range through once DNS shows the address, where Grant resolves', () => {
+        const policy = { privateAccess: parseEgressAllowPrivate('10.20.0.0/16') }
+        const checked = checkUrl('http://jenkins.corp:8080/job', policy, { resolves: true })
+
+        expect(checkResolved(['10.20.1.5'], checked, policy)).toHaveLength(1)
+        expect(() => checkResolved(['10.21.0.1'], checked, policy)).toThrow('private address')
+        expect(() => checkResolved(['140.82.112.3'], checked, policy)).toThrow('must be reached over https')
+        // Without DNS (Workers) the range cannot be known, so only listed names may use http.
+        expect(() => checkUrl('http://jenkins.corp:8080/job', policy)).toThrow('must be reached over https')
+    })
+
     it('requires an http destination to be opted in by name or range even when public', () => {
         const policy = { privateAccess: parseEgressAllowPrivate('jenkins.internal,10.9.0.0/16') }
 

@@ -2,8 +2,9 @@
     "extends": "../../tsconfig.base.json",
     "compilerOptions": {
         "noEmit": true,
-        "types": ["node"],
+        "types": [],
         "lib": ["es2023", "webworker"]
     },
-    "include": ["src"]
+    "include": ["src"],
+    "exclude": ["src/node", "src/**/*.test.ts"]
 }
