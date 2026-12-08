@@ -2,5 +2,29 @@
 // Contract between Grant and its connectors (.plan/11).
 
 export * from './crypto.ts'
+export { createFetchTransport } from './egress/fetch-transport.ts'
+export {
+    type Address,
+    type AddressVerdict,
+    classifyAddress,
+    formatAddress,
+    parseAddress,
+    parseCidr
+} from './egress/ip.ts'
+export {
+    describeAllowlist,
+    type EgressPolicy,
+    NO_PRIVATE_ACCESS,
+    type PrivateAllowlist,
+    parseEgressAllowPrivate
+} from './egress/policy.ts'
+export {
+    createSafeFetch,
+    SAFE_FETCH_DEFAULTS,
+    type SafeFetchOptions,
+    type Transport,
+    type TransportRequest,
+    type TransportResponse
+} from './egress/safe-fetch.ts'
 export * from './errors.ts'
 export * from './types.ts'

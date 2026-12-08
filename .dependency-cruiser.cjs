@@ -46,6 +46,21 @@ module.exports = {
             to: { path: pkg('core|db|auth|ui') }
         },
         {
+            name: 'connector-sdk-no-node',
+            comment:
+                'Connectors run on Workers: only connector-sdk/node (the Node edition transport) uses Node APIs.',
+            severity: 'error',
+            from: { path: '^packages/connector-sdk/(src|dist)/(?!node/)' },
+            to: { dependencyTypes: ['core'] }
+        },
+        {
+            name: 'connectors-no-node-transport',
+            comment: 'The composition root picks the transport; a connector only ever sees ctx.http.',
+            severity: 'error',
+            from: { path: '^packages/connector-(?!sdk/)[^/]+/(src|dist)/' },
+            to: { path: '^@grantgate/connector-sdk/node|^packages/connector-sdk/(src|dist)/node/' }
+        },
+        {
             name: 'ui-no-server-side',
             severity: 'error',
             from: { path: '^packages/ui/(src|dist)/' },

@@ -229,6 +229,9 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../../packages/config-model
+      '@grantgate/connector-sdk':
+        specifier: workspace:*
+        version: link:../../packages/connector-sdk
       '@grantgate/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -254,9 +257,6 @@ importers:
       '@grantgate/connector-github':
         specifier: workspace:*
         version: link:../../packages/connector-github
-      '@grantgate/connector-sdk':
-        specifier: workspace:*
-        version: link:../../packages/connector-sdk
       '@grantgate/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -408,6 +408,13 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../config-model
+    devDependencies:
+      miniflare:
+        specifier: 4.20260730.0
+        version: 4.20260730.0
+      vite:
+        specifier: 8.4.0
+        version: 8.4.0(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1)
 
   packages/core:
     dependencies:

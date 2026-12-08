@@ -17,6 +17,10 @@
         "./testing": {
             "types": "./dist/testing/index.d.ts",
             "default": "./dist/testing/index.js"
+        },
+        "./node": {
+            "types": "./dist/node/index.d.ts",
+            "default": "./dist/node/index.js"
         }
     },
     "files": [
@@ -34,5 +38,9 @@
     "publishConfig": {
         "access": "public",
         "provenance": true
+    },
+    "devDependencies": {
+        "miniflare": "4.20260730.0",
+        "vite": "8.4.0"
     }
 }

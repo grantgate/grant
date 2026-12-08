@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+// SafeFetch over a scripted transport: the checks every edition shares. The Node transport is tested
+// against real sockets in node/transport.test.ts.
+
+import { describe, expect, it } from 'vitest'
+import { ConnectorError } from '../errors.ts'
+import { formatAddress } from './ip.ts'
+import { NO_PRIVATE_ACCESS, parseEgressAllowPrivate } from './policy.ts'
+import {
+    createSafeFetch,
+    type Transport,
+    type TransportRequest,
+    type TransportResponse
+} from './safe-fetch.ts'
+
+type Reply = { status?: number; headers?: Record<string, string>; body?: string | AsyncIterable<Uint8Array> }
+
+function scripted(routes: Record<string, Reply>, dns?: Record<string, string[]>) {
+    const sent: Array<TransportRequest & { addressText?: string }> = []
+    const lookups: string[] = []
+    const transport: Transport = {
+        ...(dns && {
+            resolve: async (host: string) => {
+                lookups.push(host)
+                return dns[host] ?? []
+            }
+        }),
+        async send(request): Promise<TransportResponse> {
+            sent.push({
+                ...request,
+                headers: new Headers(request.headers),
+                ...(request.address && { addressText: formatAddress(request.address) })
+            })
+            const reply = routes[`${request.method} ${request.url.href}`] ??
+                routes[request.url.href] ?? { status: 404 }
+            const body = reply.body ?? ''
+
+            return {
+                status: reply.status ?? 200,
+                statusText: '',
+                headers: new Headers(reply.headers),
+                body:
+                    typeof body === 'string'
+                        ? (async function* () {
+                              yield new TextEncoder().encode(body)
+                          })()
+                        : body,
+                cancel: () => undefined
+            }
+        }
+    }
+
+    return { transport, sent, lookups }
+}
+
+const policy = { privateAccess: NO_PRIVATE_ACCESS }
+
+async function failure(promise: Promise<unknown>) {
+    try {
+        await promise
+    } catch (error) {
+        expect(error).toBeInstanceOf(ConnectorError)
+        return error as ConnectorError
+    }
+
+    throw new Error('expected a failure')
+}
+
+describe('SafeFetch', () => {
+    it('sends with a Grant user agent and returns the response', async () => {
+        const { transport, sent } = scripted({ 'https://api.example.com/x?q=1': { body: 'hello' } })
+        const logs: unknown[] = []
+        const fetch = createSafeFetch({
+            transport,
+            policy,
+            version: '1.2.3',
+            log: { debug() {}, info: (_m, fields) => logs.push(fields), warn() {}, error() {} },
+            now: () => 0
+        })
+        const response = await fetch('https://api.example.com/x?q=1', {
+            headers: { host: 'evil.internal', authorization: 'Bearer secret' },
+            operation: 'probe'
+        })
+
+        expect(await response.text()).toBe('hello')
+        expect(sent[0]?.headers.get('user-agent')).toBe('Grant/1.2.3')
+        expect(sent[0]?.headers.get('host')).toBeNull()
+        // No query string, headers or body in the log.
+        expect(logs).toEqual([
+            { method: 'GET', host: 'api.example.com', status: 200, durationMs: 0, operation: 'probe' }
+        ])
+    })
+
+    it('resolves once per hop and connects to the address it checked', async () => {
+        const { transport, sent, lookups } = scripted(
+            { 'https://api.example.com/': { body: 'ok' } },
+            { 'api.example.com': ['140.82.112.3', '2606:4700::1'] }
+        )
+
+        await createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/')
+        expect(lookups).toEqual(['api.example.com'])
+        expect(sent[0]?.addressText).toBe('140.82.112.3')
+    })
+
+    it('refuses a host whose DNS answer mixes public and private addresses, before connecting', async () => {
+        const { transport, sent } = scripted({}, { 'mixed.example.com': ['140.82.112.3', '10.0.0.1'] })
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://mixed.example.com/')
+        )
+
+        expect(error).toMatchObject({ code: 'egress_blocked', options: { sentToProvider: 'no' } })
+        expect(sent).toEqual([])
+    })
+
+    it('checks every redirect hop, and refuses metadata on the way', async () => {
+        const { transport, sent } = scripted({
+            'https://api.example.com/start': {
+                status: 302,
+                headers: { location: 'http://169.254.169.254/latest' }
+            }
+        })
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/start')
+        )
+
+        expect(error.code).toBe('egress_blocked')
+        // The first hop reached the provider, so this is not "never sent".
+        expect(error.options.sentToProvider).toBe('yes')
+        expect(sent).toHaveLength(1)
+    })
+
+    it('follows at most 3 redirects', async () => {
+        const hop = (n: number) => ({ status: 302, headers: { location: `/hop${n + 1}` } })
+        const { transport, sent } = scripted({
+            'https://api.example.com/hop0': hop(0),
+            'https://api.example.com/hop1': hop(1),
+            'https://api.example.com/hop2': hop(2),
+            'https://api.example.com/hop3': hop(3),
+            'https://api.example.com/hop4': { body: 'too far' }
+        })
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/hop0')
+        )
+
+        expect(error.message).toContain('more than 3 times')
+        expect(sent).toHaveLength(4)
+    })
+
+    it('never follows https to http', async () => {
+        const privateAccess = parseEgressAllowPrivate('ci.internal')
+        const { transport } = scripted({
+            'https://ci.internal/': { status: 301, headers: { location: 'http://ci.internal/' } }
+        })
+        const error = await failure(
+            createSafeFetch({ transport, policy: { privateAccess }, version: '0' })('https://ci.internal/')
+        )
+
+        expect(error.message).toContain('from https to http')
+    })
+
+    it('drops credentials when a redirect leaves the origin, and keeps them inside it', async () => {
+        const { transport, sent } = scripted({
+            'https://api.example.com/a': { status: 307, headers: { location: '/b' } },
+            'https://api.example.com/b': { status: 307, headers: { location: 'https://cdn.example.net/c' } },
+            'https://cdn.example.net/c': { body: 'ok' }
+        })
+
+        await createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/a', {
+            method: 'POST',
+            body: '{"a":1}',
+            headers: {
+                authorization: 'Bearer t',
+                cookie: 's=1',
+                'x-api-key': 'k',
+                'content-type': 'application/json'
+            },
+            credentialHeaders: ['X-Api-Key']
+        })
+
+        const names = (i: number) => [...(sent[i]?.headers.keys() ?? [])].sort()
+
+        expect(names(1)).toContain('authorization')
+        expect(names(2)).not.toContain('authorization')
+        expect(names(2)).not.toContain('cookie')
+        expect(names(2)).not.toContain('x-api-key')
+        // 307 keeps the method and body.
+        expect(sent[2]).toMatchObject({ method: 'POST' })
+        expect(new TextDecoder().decode(sent[2]?.body)).toBe('{"a":1}')
+    })
+
+    it('turns a POST into a GET without a body on 303', async () => {
+        const { transport, sent } = scripted({
+            'POST https://api.example.com/a': { status: 303, headers: { location: '/b' } },
+            'GET https://api.example.com/b': { body: 'ok' }
+        })
+
+        await createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/a', {
+            method: 'POST',
+            body: 'x',
+            headers: { 'content-type': 'text/plain' }
+        })
+        expect(sent[1]).toMatchObject({ method: 'GET' })
+        expect(sent[1]?.body).toBeUndefined()
+        expect(sent[1]?.headers.get('content-type')).toBeNull()
+    })
+
+    it('caps the response size, by header and while reading', async () => {
+        const endless = (async function* () {
+            for (;;) {
+                yield new Uint8Array(64 * 1024)
+            }
+        })()
+        const { transport } = scripted({
+            'https://api.example.com/declared': { headers: { 'content-length': String(2 ** 31) } },
+            'https://api.example.com/endless': { body: endless }
+        })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+
+        expect(await failure(fetch('https://api.example.com/declared'))).toMatchObject({
+            code: 'response_too_large'
+        })
+        expect(
+            await failure(fetch('https://api.example.com/endless', { maxResponseBytes: 256 * 1024 }))
+        ).toMatchObject({ code: 'response_too_large', message: 'api.example.com sent more than 256 KB.' })
+    })
+
+    it('without DNS (Workers) still refuses literals and metadata names, and passes host names on', async () => {
+        const { transport, sent } = scripted({ 'https://api.example.com/': { body: 'ok' } })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+
+        expect((await failure(fetch('https://[::ffff:127.0.0.1]/'))).code).toBe('egress_blocked')
+        expect((await failure(fetch('https://metadata.google.internal/'))).code).toBe('egress_blocked')
+        expect(await (await fetch('https://api.example.com/')).text()).toBe('ok')
+        expect(sent[0]?.address).toBeUndefined()
+    })
+
+    it('refuses bodies it cannot send as bytes', async () => {
+        const { transport } = scripted({})
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+                method: 'POST',
+                body: new Blob(['x'])
+            })
+        )
+
+        expect(error.code).toBe('invalid_request')
+    })
+})

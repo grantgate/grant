@@ -14,6 +14,7 @@
     },
     "dependencies": {
         "@grantgate/config-model": "workspace:*",
+        "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/core": "workspace:*",
         "@hono/node-server": "2.1.11",
         "hono": "4.13.23",
@@ -24,7 +25,6 @@
         "@grantgate/auth": "workspace:*",
         "@grantgate/cli": "workspace:*",
         "@grantgate/connector-github": "workspace:*",
-        "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/db": "workspace:*"
     }
 }
