@@ -117,8 +117,17 @@ function button(item: RenderedButton, options: GoogleChatOptions, grantUrl: stri
     }
 }
 
-function listHtml(list: Extract<RenderedChild, { type: 'list' }>, doc: CardDocument): string {
+/** A list's lines; its title too when it is not the section header (a list inside a collapsible). */
+function listHtml(
+    list: Extract<RenderedChild, { type: 'list' }>,
+    doc: CardDocument,
+    titled: boolean
+): string {
     const lines = list.items.map(chatHtml)
+
+    if (titled && list.title) {
+        lines.unshift(`<b>${escapeChatHtml(list.title)}</b>`)
+    }
 
     if (list.more > 0) {
         lines.push(escapeChatHtml(strings(doc.locale).more(list.more)))
@@ -127,16 +136,16 @@ function listHtml(list: Extract<RenderedChild, { type: 'list' }>, doc: CardDocum
     return lines.join('<br>')
 }
 
-function childWidgets(child: RenderedChild, doc: CardDocument): Json[] {
+function childWidgets(child: RenderedChild, doc: CardDocument, titled = true): Json[] {
     switch (child.type) {
         case 'text':
             return [{ textParagraph: { text: chatHtml(child.text) } }]
         case 'list':
-            return [{ textParagraph: { text: listHtml(child, doc) } }]
+            return [{ textParagraph: { text: listHtml(child, doc, titled) } }]
         case 'facts':
             return child.items.map((fact) => ({
                 decoratedText: {
-                    topLabel: escapeChatHtml(fact.label),
+                    ...(fact.label && { topLabel: escapeChatHtml(fact.label) }),
                     text: fact.href
                         ? `<a href="${escapeChatHtml(fact.href)}">${escapeChatHtml(fact.value)}</a>`
                         : escapeChatHtml(fact.value),
@@ -200,7 +209,10 @@ export function renderGoogleChat(
                 if (block.title) {
                     // A titled list starts its own section, with the title as the section header.
                     close()
-                    sections.push({ header: escapeChatHtml(block.title), widgets: childWidgets(block, doc) })
+                    sections.push({
+                        header: escapeChatHtml(block.title),
+                        widgets: childWidgets(block, doc, false)
+                    })
                 } else {
                     current.push(...childWidgets(block, doc))
                 }

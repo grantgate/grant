@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
 import { BUTTONS, FIXTURES } from './cards.fixtures.ts'
-import { DEFAULT_CARDS } from './defaults.ts'
+import { DEFAULT_CARDS, defaultCards } from './defaults.ts'
 import { type CardInput, renderCard } from './render.ts'
 import type { CardEvent, CardTemplate, RenderedBlock } from './types.ts'
 import { validateCardTemplate } from './validate.ts'
@@ -268,6 +268,30 @@ describe('buttons', () => {
         expect(doc.warnings.map((warning) => warning.code)).toContain('CARD-201')
     })
 
+    it('puts one "More actions" on a card, however many actions blocks it has', () => {
+        const explicit = (count: number) =>
+            card([
+                { type: 'actions', items: 'auto' },
+                {
+                    type: 'actions',
+                    items: Array.from({ length: count }, () => ({ op: 'run' as const, actionId: 'deploy' }))
+                }
+            ])
+        const input = {
+            ...typical('release.ready'),
+            buttons: { auto: BUTTONS.seven, resolve: () => BUTTONS.one[0] }
+        }
+
+        for (const count of [1, 2]) {
+            const buttons = renderCard(explicit(count), input).blocks.flatMap((block) =>
+                block.type === 'actions' ? block.buttons : []
+            )
+
+            expect(buttons.filter((button) => button.label === 'More actions')).toHaveLength(1)
+            expect(buttons.filter((button) => button.payload)).toHaveLength(4)
+        }
+    })
+
     it('shortens long labels to 30 characters with a warning', () => {
         const long = { ...BUTTONS.one[0], label: 'Deploy the web application to every production region' }
         const doc = renderCard(card([{ type: 'actions', items: 'auto' }]), {
@@ -400,6 +424,15 @@ describe('collapsible titles', () => {
 })
 
 describe('approval times', () => {
+    it('show Gregorian years in Thai, as the date filter does', () => {
+        const input = { ...typical('run.awaiting_approval'), locale: 'th' as const }
+        const list = find(blocksOf(card([{ type: 'list', source: 'approvals' }]), input), 'list')
+        const text = list?.items[0]?.map((inline) => inline.text).join('')
+
+        expect(text).toContain('2026')
+        expect(text).not.toContain('2569')
+    })
+
     it('shows a time without a zone offset as written, not in the host’s zone', () => {
         const input = {
             ...typical('run.awaiting_approval'),
@@ -412,7 +445,51 @@ describe('approval times', () => {
     })
 })
 
+describe('a second header', () => {
+    it('is left out with a warning, so every platform shows the same card', () => {
+        const doc = renderCard(
+            card([
+                { type: 'header', title: 'One' },
+                { type: 'header', title: 'Two' }
+            ]),
+            typical('release.ready')
+        )
+
+        expect(doc.blocks).toEqual([{ type: 'header', title: 'One' }])
+        expect(doc.warnings).toEqual([expect.objectContaining({ code: 'CARD-109', path: 'blocks[1]' })])
+    })
+})
+
+describe('default cards in the channel’s locale', () => {
+    it('are written in Thai for a Thai channel and pass validation', () => {
+        const thai = defaultCards('th')
+        const doc = renderCard(thai['release.ready'], { ...typical('release.ready'), locale: 'th' })
+
+        expect(find(doc.blocks, 'header')?.title).toBe('Release พร้อมแล้ว')
+        expect(find(doc.blocks, 'list')?.title).toBe('ผู้เขียน')
+
+        for (const event of Object.keys(thai) as CardEvent[]) {
+            expect(validateCardTemplate(thai[event], { actions: [], environments: [] })).toEqual([])
+        }
+    })
+})
+
 describe('links from core', () => {
+    it('warns when a provider link is left out, and allows an http Grant URL', () => {
+        const input = typical('release.ready')
+        const doc = renderCard(card([{ type: 'links', items: ['release_notes', 'open_in_grant'] }]), {
+            ...input,
+            urls: { openInGrant: 'http://grant.internal/r/1', releaseNotes: 'http://notes.example.com' }
+        })
+
+        expect(find(doc.blocks, 'links')?.items).toEqual([
+            { label: 'Open in Grant', url: 'http://grant.internal/r/1', kind: 'open_in_grant' }
+        ])
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0]' })
+        ])
+    })
+
     it('leaves out a release or build URL that is not https', () => {
         const input = typical('release.ready')
         const doc = renderCard(

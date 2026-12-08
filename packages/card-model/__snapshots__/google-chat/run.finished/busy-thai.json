@@ -24,21 +24,21 @@
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Requested by",
+                    "topLabel": "ขอโดย",
                     "text": "alice@example.com",
                     "wrapText": true
                   }
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Duration",
+                    "topLabel": "ระยะเวลา",
                     "text": "4m 12s",
                     "wrapText": true
                   }
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Next",
+                    "topLabel": "ขั้นต่อไป",
                     "text": "Promote to production when ready.",
                     "wrapText": true
                   }

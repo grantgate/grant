@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Production is frozen · Acme Web",
+    "text": "Production ถูกระงับชั่วคราว · Acme Web",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Production is frozen",
+          "text": "Production ถูกระงับชั่วคราว",
           "emoji": false
         }
       },
@@ -24,11 +24,11 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": "*Reason*\nYear-end freeze"
+            "text": "*เหตุผล*\nYear-end freeze"
           },
           {
             "type": "mrkdwn",
-            "text": "*Until*\n2027-01-02 07:00"
+            "text": "*จนถึง*\n2027-01-02 07:00"
           }
         ]
       },
@@ -37,7 +37,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "Deploys to this environment are paused until then."
+            "text": "การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น"
           }
         ]
       },

@@ -33,15 +33,15 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": "*Requested by*\nalice@example.com"
+            "text": "*ขอโดย*\nalice@example.com"
           },
           {
             "type": "mrkdwn",
-            "text": "*Duration*\n4m 12s"
+            "text": "*ระยะเวลา*\n4m 12s"
           },
           {
             "type": "mrkdwn",
-            "text": "*Next*\nPromote to production when ready."
+            "text": "*ขั้นต่อไป*\nPromote to production when ready."
           }
         ]
       },

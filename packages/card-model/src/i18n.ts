@@ -20,6 +20,29 @@ interface Catalog {
     buildLog: string
     runLog: string
     commits: (count: number) => string
+    /** The builder-visible text of the default cards (08 §7, §15); no `{{`, no markdown-lite markers. */
+    defaults: {
+        approvalNeeded: string
+        /** Between two counts: "1 of 2". */
+        of: string
+        isFrozen: string
+        commit: string
+        recommended: string
+        authors: string
+        changes: string
+        requestedBy: string
+        reason: string
+        expires: string
+        decisions: string
+        startedBy: string
+        approvedBy: string
+        duration: string
+        next: string
+        until: string
+        nothingPublished: string
+        outcomeReplaces: string
+        deploysPaused: string
+    }
 }
 
 const plural = (locale: Locale, count: number, forms: { one: string; other: string }) =>
@@ -58,7 +81,28 @@ const CATALOGS: Record<Locale, Catalog> = {
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
         runLog: 'Run log',
-        commits: (count) => `${count} ${plural('en', count, { one: 'commit', other: 'commits' })}`
+        commits: (count) => `${count} ${plural('en', count, { one: 'commit', other: 'commits' })}`,
+        defaults: {
+            approvalNeeded: 'Approval needed',
+            of: 'of',
+            isFrozen: 'is frozen',
+            commit: 'Commit',
+            recommended: 'Recommended',
+            authors: 'Authors',
+            changes: 'Changes',
+            requestedBy: 'Requested by',
+            reason: 'Reason',
+            expires: 'Expires',
+            decisions: 'Decisions',
+            startedBy: 'Started by',
+            approvedBy: 'Approved by',
+            duration: 'Duration',
+            next: 'Next',
+            until: 'Until',
+            nothingPublished: 'Nothing was published, so there is nothing to deploy.',
+            outcomeReplaces: 'The outcome replaces this card.',
+            deploysPaused: 'Deploys to this environment are paused until then.'
+        }
     },
     th: {
         events: {
@@ -92,7 +136,28 @@ const CATALOGS: Record<Locale, Catalog> = {
         releaseNotes: 'Release notes',
         buildLog: 'Build log',
         runLog: 'Run log',
-        commits: (count) => `${count} commit`
+        commits: (count) => `${count} commit`,
+        defaults: {
+            approvalNeeded: 'รออนุมัติ',
+            of: 'จาก',
+            isFrozen: 'ถูกระงับชั่วคราว',
+            commit: 'Commit',
+            recommended: 'แนะนำ',
+            authors: 'ผู้เขียน',
+            changes: 'การเปลี่ยนแปลง',
+            requestedBy: 'ขอโดย',
+            reason: 'เหตุผล',
+            expires: 'หมดอายุ',
+            decisions: 'การตัดสินใจ',
+            startedBy: 'เริ่มโดย',
+            approvedBy: 'อนุมัติโดย',
+            duration: 'ระยะเวลา',
+            next: 'ขั้นต่อไป',
+            until: 'จนถึง',
+            nothingPublished: 'ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy',
+            outcomeReplaces: 'ผลลัพธ์จะแทนที่ card นี้',
+            deploysPaused: 'การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น'
+        }
     }
 }
 

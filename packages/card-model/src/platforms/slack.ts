@@ -46,7 +46,7 @@ export interface SlackMessage {
     blocks: Json[]
 }
 
-const ZWSP = '​'
+const ZWSP = '\u200B'
 
 const entities = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -139,7 +139,7 @@ function childBlocks(child: RenderedChild, doc: CardDocument): Json[] {
             ]
         case 'facts': {
             const fields = child.items.map((fact) => {
-                const label = `*${escapeSlack(fact.label)}*\n`
+                const label = fact.label ? `*${escapeSlack(fact.label)}*\n` : ''
                 const value = (text: string) =>
                     fact.href ? link(fact.href, text) : fact.mono ? code(text) : escapeSlack(text)
 

@@ -6,7 +6,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { FIXTURES } from '../cards.fixtures.ts'
-import { DEFAULT_CARDS } from '../defaults.ts'
+import { DEFAULT_CARDS, defaultCards } from '../defaults.ts'
 import { renderCard } from '../render.ts'
 import type {
     CardDocument,
@@ -26,11 +26,12 @@ const chatApp = {
 } as const
 const signedLink = (payload: { op: string }) => `https://grant.example.com/l/signed-${payload.op}`
 
-const doc = (event: CardEvent, fixture: string) =>
-    renderCard(
-        DEFAULT_CARDS[event],
-        (FIXTURES.find((f) => f.name === fixture) as (typeof FIXTURES)[number]).input(event)
-    )
+/** The default card in the fixture's locale, as a channel without its own cards gets it. */
+const doc = (event: CardEvent, fixture: string) => {
+    const input = (FIXTURES.find((f) => f.name === fixture) as (typeof FIXTURES)[number]).input(event)
+
+    return renderCard(defaultCards(input.locale ?? 'en')[event], input)
+}
 
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 
@@ -265,6 +266,39 @@ describe('Slack webhook links', () => {
     })
 })
 
+describe('titles and labels', () => {
+    const card = doc('release.ready', 'typical')
+
+    it('keep a list’s title inside a Google Chat collapsible', () => {
+        const blocks: RenderedBlock[] = [
+            {
+                type: 'collapsible',
+                title: 'Details',
+                preview: 0,
+                blocks: [{ type: 'list', title: 'Authors', items: [[{ text: 'Alice' }]], more: 0 }]
+            }
+        ]
+        const sections = renderGoogleChat({ ...card, blocks }, chatApp).message.cardsV2[0]?.card.sections
+
+        expect(JSON.stringify(sections)).toContain('<b>Authors</b><br>Alice')
+    })
+
+    it('leave out an empty fact label rather than show empty markup', () => {
+        const blocks: RenderedBlock[] = [
+            { type: 'facts', items: [{ label: '', value: 'v1.2.3', mono: false }] }
+        ]
+        const slack = renderSlack({ ...card, blocks }, { mode: 'app' }).message.blocks[0] as {
+            fields: Array<{ text: string }>
+        }
+        const chat = renderGoogleChat({ ...card, blocks }, chatApp).message.cardsV2[0]?.card.sections[0] as {
+            widgets: Array<{ decoratedText: Record<string, unknown> }>
+        }
+
+        expect(slack.fields[0]?.text).toBe('v1.2.3')
+        expect(chat.widgets[0]?.decoratedText).not.toHaveProperty('topLabel')
+    })
+})
+
 describe('Google Chat message', () => {
     it('puts the summary in fallbackText, not in a text line above the card', () => {
         const { message } = renderGoogleChat(doc('release.ready', 'typical'), chatApp)
@@ -315,7 +349,7 @@ describe('collapsible sections', () => {
         const slack = renderSlack(card, { mode: 'app' })
 
         expect(chat.find((section) => section.collapsible)).toMatchObject({
-            header: 'Changes (300)',
+            header: 'การเปลี่ยนแปลง (300)',
             uncollapsibleWidgetsCount: 0
         })
         expect(slack.warnings.map((w) => w.code)).toContain('CARD-202')

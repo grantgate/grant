@@ -24,21 +24,21 @@
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Started by",
+                    "topLabel": "เริ่มโดย",
                     "text": "alice@example.com",
                     "wrapText": true
                   }
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Approved by",
+                    "topLabel": "อนุมัติโดย",
                     "text": "bob@example.com",
                     "wrapText": true
                   }
                 },
                 {
                   "textParagraph": {
-                    "text": "<font color=\"#5f6368\">The outcome replaces this card.</font>"
+                    "text": "<font color=\"#5f6368\">ผลลัพธ์จะแทนที่ card นี้</font>"
                   }
                 },
                 {

@@ -33,11 +33,11 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": "*Started by*\nalice@example.com"
+            "text": "*เริ่มโดย*\nalice@example.com"
           },
           {
             "type": "mrkdwn",
-            "text": "*Approved by*\nbob@example.com"
+            "text": "*อนุมัติโดย*\nbob@example.com"
           }
         ]
       },
@@ -46,7 +46,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "The outcome replaces this card."
+            "text": "ผลลัพธ์จะแทนที่ card นี้"
           }
         ]
       },

@@ -103,6 +103,19 @@ describe('validateCardTemplate', () => {
         expect(check(blocks)).toContain(expected)
     })
 
+    it('reports a missing template once', () => {
+        expect(check([{ type: 'header' }])).toEqual(['CARD-101 blocks[0].title'])
+    })
+
+    it('allows one header block', () => {
+        expect(
+            check([
+                { type: 'header', title: 'a' },
+                { type: 'header', title: 'b' }
+            ])
+        ).toEqual(['CARD-109 blocks[1]'])
+    })
+
     it('limits a card to 30 blocks', () => {
         expect(check(Array.from({ length: 31 }, () => ({ type: 'divider' })))).toEqual(['CARD-102 blocks'])
     })

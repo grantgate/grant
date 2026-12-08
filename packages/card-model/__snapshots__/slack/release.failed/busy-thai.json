@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Release failed · Acme Web · v1.4.2 — ล้มเหลว",
+    "text": "Release ล้มเหลว · Acme Web · v1.4.2 — ล้มเหลว",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Release failed",
+          "text": "Release ล้มเหลว",
           "emoji": false
         }
       },
@@ -32,7 +32,7 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "Nothing was published, so there is nothing to deploy."
+          "text": "ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy"
         }
       },
       {

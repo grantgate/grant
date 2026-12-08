@@ -1,12 +1,12 @@
 {
   "message": {
-    "fallbackText": "Release ready · Acme Web · v1.4.2",
+    "fallbackText": "Release พร้อมแล้ว · Acme Web · v1.4.2",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",
         "card": {
           "header": {
-            "title": "Release ready",
+            "title": "Release พร้อมแล้ว",
             "subtitle": "Acme Web · v1.4.2"
           },
           "sections": [
@@ -28,7 +28,7 @@
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Recommended",
+                    "topLabel": "แนะนำ",
                     "text": "Deploy · Staging",
                     "wrapText": true
                   }
@@ -36,7 +36,7 @@
               ]
             },
             {
-              "header": "Authors",
+              "header": "ผู้เขียน",
               "widgets": [
                 {
                   "textParagraph": {
@@ -46,7 +46,7 @@
               ]
             },
             {
-              "header": "Changes (300)",
+              "header": "การเปลี่ยนแปลง (300)",
               "collapsible": true,
               "uncollapsibleWidgetsCount": 0,
               "widgets": [

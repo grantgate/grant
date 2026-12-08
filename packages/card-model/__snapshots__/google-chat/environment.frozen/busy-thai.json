@@ -1,12 +1,12 @@
 {
   "message": {
-    "fallbackText": "Production is frozen · Acme Web",
+    "fallbackText": "Production ถูกระงับชั่วคราว · Acme Web",
     "cardsV2": [
       {
         "cardId": "grant-7859d16e",
         "card": {
           "header": {
-            "title": "Production is frozen",
+            "title": "Production ถูกระงับชั่วคราว",
             "subtitle": "Acme Web"
           },
           "sections": [
@@ -14,21 +14,21 @@
               "widgets": [
                 {
                   "decoratedText": {
-                    "topLabel": "Reason",
+                    "topLabel": "เหตุผล",
                     "text": "Year-end freeze",
                     "wrapText": true
                   }
                 },
                 {
                   "decoratedText": {
-                    "topLabel": "Until",
+                    "topLabel": "จนถึง",
                     "text": "2027-01-02 07:00",
                     "wrapText": true
                   }
                 },
                 {
                   "textParagraph": {
-                    "text": "<font color=\"#5f6368\">Deploys to this environment are paused until then.</font>"
+                    "text": "<font color=\"#5f6368\">การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น</font>"
                   }
                 },
                 {

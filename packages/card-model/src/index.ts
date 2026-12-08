@@ -2,7 +2,7 @@
 // Card Block Model shared by every notifier (.plan/08): templates, rendering to a platform-neutral card,
 // validation, and the Google Chat and Slack renderers.
 
-export { DEFAULT_CARDS } from './defaults.ts'
+export { DEFAULT_CARDS, defaultCards } from './defaults.ts'
 export { fitToBudget } from './fit.ts'
 export { STATUS_ICONS, strings } from './i18n.ts'
 export {

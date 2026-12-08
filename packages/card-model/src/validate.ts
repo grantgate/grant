@@ -75,7 +75,10 @@ class Checker {
         }
 
         if (typeof value !== 'string') {
-            this.add('CARD-101', `\`${path}\` must be text`, path)
+            // A missing property may already be reported by `props`: one issue per path.
+            if (!this.issues.some((issue) => issue.path === path)) {
+                this.add('CARD-101', `\`${path}\` must be text`, path)
+            }
             return
         }
 
@@ -439,8 +442,14 @@ export function validateCardTemplate(
         checker.add('CARD-102', `A card can have at most ${CARD_LIMITS.blocks} blocks`, 'blocks')
     }
 
+    let headers = 0
+
     for (const [i, block] of blocks.entries()) {
         checker.block(block, `blocks[${i}]`, false)
+
+        if (isObject(block) && block.type === 'header' && ++headers > 1) {
+            checker.add('CARD-109', 'A card has one header block; remove this one', `blocks[${i}]`)
+        }
     }
     return checker.issues
 }

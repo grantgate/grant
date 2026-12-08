@@ -1,12 +1,12 @@
 {
   "message": {
-    "fallbackText": "Release failed · Acme Web · v1.4.2 — ล้มเหลว",
+    "fallbackText": "Release ล้มเหลว · Acme Web · v1.4.2 — ล้มเหลว",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",
         "card": {
           "header": {
-            "title": "Release failed",
+            "title": "Release ล้มเหลว",
             "subtitle": "Acme Web · v1.4.2"
           },
           "sections": [
@@ -24,7 +24,7 @@
                 },
                 {
                   "textParagraph": {
-                    "text": "Nothing was published, so there is nothing to deploy."
+                    "text": "ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy"
                   }
                 },
                 {

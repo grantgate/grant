@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Approval needed: Deploy · Acme Web · v1.4.2 · Production — รออนุมัติ · 1 of 2",
+    "text": "รออนุมัติ: Deploy · Acme Web · v1.4.2 · Production — รออนุมัติ · 1 จาก 2",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Approval needed: Deploy",
+          "text": "รออนุมัติ: Deploy",
           "emoji": false
         }
       },
@@ -24,7 +24,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": ":raised_hand: *รออนุมัติ* · 1 of 2"
+            "text": ":raised_hand: *รออนุมัติ* · 1 จาก 2"
           }
         ]
       },
@@ -33,15 +33,15 @@
         "fields": [
           {
             "type": "mrkdwn",
-            "text": "*Requested by*\nalice@example.com"
+            "text": "*ขอโดย*\nalice@example.com"
           },
           {
             "type": "mrkdwn",
-            "text": "*Reason*\nHotfix for checkout"
+            "text": "*เหตุผล*\nHotfix for checkout"
           },
           {
             "type": "mrkdwn",
-            "text": "*Expires*\n2026-12-08 17:00"
+            "text": "*หมดอายุ*\n2026-12-08 17:00"
           }
         ]
       },

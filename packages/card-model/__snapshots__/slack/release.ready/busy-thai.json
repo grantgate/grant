@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Release ready · Acme Web · v1.4.2",
+    "text": "Release พร้อมแล้ว · Acme Web · v1.4.2",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Release ready",
+          "text": "Release พร้อมแล้ว",
           "emoji": false
         }
       },
@@ -32,7 +32,7 @@
           },
           {
             "type": "mrkdwn",
-            "text": "*Recommended*\nDeploy · Staging"
+            "text": "*แนะนำ*\nDeploy · Staging"
           }
         ]
       },
@@ -40,14 +40,14 @@
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Authors*\n• ผู้พัฒนา 1\n• ผู้พัฒนา 2 · 1 commit\n• ผู้พัฒนา 3 · 2 commit\n• ผู้พัฒนา 4 · 3 commit\n• ผู้พัฒนา 5 · 4 commit\n• ผู้พัฒนา 6 · 5 commit\n• ผู้พัฒนา 7 · 6 commit\n• ผู้พัฒนา 8 · 7 commit\n• ผู้พัฒนา 9 · 8 commit\n• ผู้พัฒนา 10 · 9 commit\n… และอีก 20 รายการ"
+          "text": "*ผู้เขียน*\n• ผู้พัฒนา 1\n• ผู้พัฒนา 2 · 1 commit\n• ผู้พัฒนา 3 · 2 commit\n• ผู้พัฒนา 4 · 3 commit\n• ผู้พัฒนา 5 · 4 commit\n• ผู้พัฒนา 6 · 5 commit\n• ผู้พัฒนา 7 · 6 commit\n• ผู้พัฒนา 8 · 7 commit\n• ผู้พัฒนา 9 · 8 commit\n• ผู้พัฒนา 10 · 9 commit\n… และอีก 20 รายการ"
         }
       },
       {
         "type": "section",
         "text": {
           "type": "mrkdwn",
-          "text": "*Changes (300)*"
+          "text": "*การเปลี่ยนแปลง (300)*"
         }
       },
       {

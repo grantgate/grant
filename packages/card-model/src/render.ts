@@ -113,6 +113,7 @@ export interface CardInput {
 }
 
 const HTTPS = /^https:\/\/[^\s<>"]+$/i
+const GRANT_URL = /^https?:\/\/[^\s<>"]+$/i
 
 /** Longer URLs are left out rather than cut, since a cut URL points somewhere else. */
 const URL_LIMIT = 2000
@@ -122,6 +123,8 @@ interface State {
     locale: Locale
     /** The channel's time zone, or UTC when it is not a valid IANA name (CARD-209). */
     timezone: string
+    /** Whether the card has its one "More actions" button yet (D-08.12). */
+    moreActions: boolean
     warnings: CardIssue[]
 }
 
@@ -340,7 +343,10 @@ function sourceItems(
             const time = new Intl.DateTimeFormat(state.locale, {
                 dateStyle: 'medium',
                 timeStyle: 'short',
-                timeZone: state.timezone
+                timeZone: state.timezone,
+                // As the `date` filter does: Thai would otherwise show Buddhist-era years.
+                calendar: 'gregory',
+                numberingSystem: 'latn'
             })
 
             return {
@@ -524,9 +530,21 @@ function linkItems(
                 open_in_grant: [catalog.openInGrant, urls.openInGrant]
             }[item]
             const [label, url] = known as [string, string | undefined]
+            // Grant's own URL is the operator's GRANT_BASE_URL, which may be http on an internal network;
+            // provider links must be https (D-08.24).
+            const allowed = item === 'open_in_grant' ? GRANT_URL : HTTPS
 
-            if (url && HTTPS.test(url)) {
+            if (url && allowed.test(url)) {
                 out.push({ label, url, kind: item })
+            } else if (url) {
+                state.warnings.push({
+                    code: 'CARD-208',
+                    message:
+                        item === 'open_in_grant'
+                            ? `The "${label}" link was left out: its URL must be http or https; check GRANT_BASE_URL`
+                            : `The "${label}" link was left out: its URL must use https`,
+                    path: `${path}.items[${i}]`
+                })
             }
 
             continue
@@ -570,9 +588,22 @@ function limitButtons(buttons: RenderedButton[], state: State, room: number): Re
     })
     const interactive = labelled.filter((button) => button.payload !== null)
 
-    if (interactive.length <= room) {
+    // Once "More actions" is on the card, every later action is behind it too.
+    if (interactive.length <= (state.moreActions ? 0 : room)) {
         return labelled
     }
+
+    if (state.moreActions) {
+        // "More actions" is already on the card: the rest of the actions are behind it too.
+        state.warnings.push({
+            code: 'CARD-201',
+            message: 'Too many buttons; extra actions moved to "More actions"'
+        })
+
+        return labelled.filter((button) => button.payload === null)
+    }
+
+    state.moreActions = true
 
     // Recommended first among those kept, then the rest in their order, until 4 fit.
     const keep = new Set(
@@ -605,6 +636,7 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
         input,
         locale: input.locale ?? 'en',
         timezone: validTimezone(input.timezone, warnings),
+        moreActions: false,
         warnings
     }
     const eventName = strings(state.locale).events[template.event]
@@ -616,6 +648,16 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
 
         switch (block.type) {
             case 'header': {
+                if (blocks.some((other) => other.type === 'header')) {
+                    // A card has one header (CARD-109); Google Chat could not show a second one.
+                    state.warnings.push({
+                        code: 'CARD-109',
+                        message: 'A card has one header block; this one was left out',
+                        path
+                    })
+                    break
+                }
+
                 const title = text(block.title, state, `${path}.title`, VALUE_LIMITS.header) || eventName
                 const subtitle = text(block.subtitle, state, `${path}.subtitle`, VALUE_LIMITS.header)
 
