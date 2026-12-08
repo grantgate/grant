@@ -40,15 +40,24 @@ const respond = (body: unknown): PlatformResponse => ({
     body
 })
 
-export function googleChatNotifier(ctx: ConnectorContext, config: GoogleChatConfig): Notifier {
-    const client = new ChatClient(ctx, config)
-    // Add-ons send a press to the URL in `function`; a plain Chat app has one endpoint already (20.5).
-    const buttonFunction = config.registration === 'addon' ? ctx.hookUrl : 'grant'
+/**
+ * `config` is read only where the inbound settings matter: buttons in app mode and replies. A connection
+ * that only posts through incoming webhooks needs no signer (D-11.25).
+ */
+export function googleChatNotifier(
+    ctx: ConnectorContext,
+    config: () => GoogleChatConfig,
+    clientEmail: string | undefined
+): Notifier {
+    const client = new ChatClient(ctx, clientEmail)
 
     const render = (card: CardDocument, options: NotifierRenderOptions): RenderedMessage => {
         const { message, warnings } = renderGoogleChat(card, {
             mode: options.mode,
-            buttonFunction,
+            // Add-ons send a press to the URL in `function`; a plain Chat app has one endpoint (20.5).
+            // Webhook mode has no presses: its buttons are links.
+            buttonFunction:
+                options.mode === 'webhook' ? '' : config().registration === 'addon' ? ctx.hookUrl : 'grant',
             ...(options.signedLink && { signedLink: options.signedLink })
         })
 
@@ -174,7 +183,7 @@ export function googleChatNotifier(ctx: ConnectorContext, config: GoogleChatConf
         },
 
         reply(reply: InteractionReply, context: InteractionContext): PlatformResponse {
-            const addon = config.registration === 'addon'
+            const addon = config().registration === 'addon'
             const message = (body: Record<string, unknown>) =>
                 addon
                     ? { hostAppDataAction: { chatDataAction: { createMessageAction: { message: body } } } }
@@ -196,10 +205,13 @@ export function googleChatNotifier(ctx: ConnectorContext, config: GoogleChatConf
                 }
                 case 'ephemeral':
                     // Only the person who pressed sees it (BH-05): "you cannot deploy this" and the like.
+                    // Without the user's id Chat refuses a private message, so they get a normal one.
                     return respond(
                         message({
                             text: chatPlainText(reply.text),
-                            privateMessageViewer: { name: context.actor.externalId }
+                            ...(/^users\/[^/]+$/.test(context.actor.externalId) && {
+                                privateMessageViewer: { name: context.actor.externalId }
+                            })
                         })
                     )
                 case 'message':
@@ -211,31 +223,45 @@ export function googleChatNotifier(ctx: ConnectorContext, config: GoogleChatConf
 
         async health(targets): Promise<HealthCheck[]> {
             const checks: HealthCheck[] = []
-            const detected = detectRegistration(config.signer)
+            const fail = (id: string, error: unknown): HealthCheck => ({
+                id,
+                status: 'fail',
+                message: `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+            })
+            const app = targets.some((target) => target.mode === 'app')
+            let signedIn = false
 
-            try {
-                await client.accessToken()
-                checks.push({
-                    id: 'service_account',
-                    status: 'ok',
-                    message: 'The service account can sign in.'
-                })
-            } catch (error) {
-                checks.push({
-                    id: 'service_account',
-                    status: 'fail',
-                    message:
-                        `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
-                })
-                return checks
+            // The inbound settings matter for presses and replies, which only app mode has.
+            if (app) {
+                try {
+                    const { registration, signer } = config()
+                    const detected = detectRegistration(signer)
+
+                    if (detected && detected !== registration) {
+                        checks.push({
+                            id: 'registration',
+                            status: 'warn',
+                            message: `The signer belongs to a ${detected === 'addon' ? 'Workspace add-on' : 'plain Chat app'}, but the connection says ${registration}; buttons will not reach Grant. Clear the registration setting to detect it.`
+                        })
+                    }
+                } catch (error) {
+                    checks.push(fail('registration', error))
+                }
             }
 
-            if (detected && detected !== config.registration) {
-                checks.push({
-                    id: 'registration',
-                    status: 'warn',
-                    message: `The signer belongs to a ${detected === 'addon' ? 'Workspace add-on' : 'plain Chat app'}, but the connection says ${config.registration}; buttons will not reach Grant. Clear the registration setting to detect it.`
-                })
+            // Webhook-only connections need no service account; one that has a key still gets it checked.
+            if (app || (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) !== undefined) {
+                try {
+                    await client.accessToken()
+                    signedIn = true
+                    checks.push({
+                        id: 'service_account',
+                        status: 'ok',
+                        message: 'The service account can sign in.'
+                    })
+                } catch (error) {
+                    checks.push(fail('service_account', error))
+                }
             }
 
             for (const target of targets) {
@@ -263,6 +289,15 @@ export function googleChatNotifier(ctx: ConnectorContext, config: GoogleChatConf
                         id: `space:${target.address}`,
                         status: 'fail',
                         message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
+                    })
+                    continue
+                }
+
+                if (!signedIn) {
+                    checks.push({
+                        id: `space:${target.address}`,
+                        status: 'fail',
+                        message: `Membership of ${target.address} cannot be checked until the service account signs in.`
                     })
                     continue
                 }

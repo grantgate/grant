@@ -10,12 +10,17 @@ describe('parseConfig', () => {
         expect(parseConfig({ signer: ADDON }, HOOK)).toEqual({
             registration: 'addon',
             signer: ADDON,
-            audiences: [HOOK]
+            audiences: [HOOK],
+            userTokenAudiences: []
         })
+        expect(
+            parseConfig({ signer: ADDON, userTokenAudiences: [' client-1 ', '', 3] }, HOOK).userTokenAudiences
+        ).toEqual(['client-1'])
         expect(parseConfig({ registration: 'chat_app', audiences: [HOOK, '123'] }, HOOK)).toEqual({
             registration: 'chat_app',
             signer: CHAT_SYSTEM_SIGNER,
-            audiences: [HOOK, '123']
+            audiences: [HOOK, '123'],
+            userTokenAudiences: []
         })
     })
 

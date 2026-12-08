@@ -3,7 +3,7 @@
 // import core, db or auth, and every HTTP call goes through `ctx.http`.
 
 import type { ButtonPayload, CardDocument, CardIssue } from '@grantgate/card-model'
-import type { ChannelMode, ExecutorKind, ResultMode } from '@grantgate/config-model'
+import type { ChannelMode, ExecutorKind, NotifierKind, ResultMode } from '@grantgate/config-model'
 
 export type Capability = 'scm' | 'executor' | 'notifier' | 'inbound' | 'release_source'
 
@@ -267,15 +267,19 @@ export type NormalizedEvent =
     | {
           type: 'interaction.message'
           deliveryId: string
-          /** `added`: the app joined a space; `mention`/`command`: someone asked it something (20.8). */
-          trigger: 'added' | 'mention' | 'command'
+          /**
+           * `added`: the app joined a space; `mention`, `direct` (a direct message, which needs no mention)
+           * and `command` (a slash command): someone asked it something (20.8).
+           */
+          trigger: 'added' | 'mention' | 'direct' | 'command'
           text: string
           context: InteractionContext
       }
 
 /** Who pressed or wrote, as the chat platform reports it (11 §9, D-19). */
 export interface ChatActor {
-    provider: 'google_chat' | 'slack' | 'teams' | 'discord'
+    /** The notifier kinds people press buttons in. */
+    provider: Extract<NotifierKind, 'google_chat' | 'slack' | 'teams' | 'discord'>
     /** `users/123`, `U012AB`, … */
     externalId: string
     /** Only when the platform verified it: the one thing identity linking may trust (D-19). */
@@ -305,7 +309,7 @@ export interface InboundHandler {
 // ── Notifier ──────────────────────────────────────────────────────────────────────────────────────────
 
 export interface NotifierManifest {
-    platform: 'google_chat' | 'slack' | 'teams' | 'discord' | 'email' | 'webhook'
+    platform: NotifierKind
     modes: readonly ChannelMode[]
     supportsUpdate: boolean
     supportsThread: boolean

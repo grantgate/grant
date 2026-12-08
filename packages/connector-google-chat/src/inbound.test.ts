@@ -176,8 +176,14 @@ describe('verify for a plain Chat app', () => {
 })
 
 describe('parse', () => {
+    /** The request Chat would send to this connection: the token matches its signer. */
     const parse = async (s: Awaited<ReturnType<typeof setup>>, body: unknown) => {
-        const request = s.chat.request(body, await s.addonToken())
+        const signer = (s.ctx.connection.config as { signer: string }).signer
+        const token =
+            signer === CHAT_SYSTEM_SIGNER
+                ? await s.chat.idToken({ email: CHAT_SYSTEM_SIGNER, email_verified: true, aud: HOOK })
+                : await s.addonToken()
+        const request = s.chat.request(body, token)
         const verified = await s.inbound.verify(request)
 
         if (!verified.ok) {
@@ -186,14 +192,25 @@ describe('parse', () => {
 
         return s.inbound.parse(request, verified)
     }
+    const actorOf = (events: Awaited<ReturnType<typeof parse>>) => {
+        const [event] = events
 
-    it('turns an add-on button press into the canonical payload, with the email from the user’s ID token', async () => {
-        const s = await setup()
-        const userIdToken = await s.chat.idToken({
+        return event && 'context' in event ? event.context.actor : undefined
+    }
+    const plainApp = () => setup({ signer: CHAT_SYSTEM_SIGNER })
+    const ADDON_CLIENT = '1234-addon.apps.googleusercontent.com'
+    const userToken = (s: Awaited<ReturnType<typeof setup>>, claims: Record<string, unknown> = {}) =>
+        s.chat.idToken({
             email: 'Alice@Example.com',
             email_verified: true,
-            aud: 'client-id'
+            aud: ADDON_CLIENT,
+            sub: '1001',
+            ...claims
         })
+
+    it('turns an add-on button press into the canonical payload, with the email from the user’s ID token', async () => {
+        const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
+        const userIdToken = await userToken(s)
 
         const [event] = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
 
@@ -215,31 +232,77 @@ describe('parse', () => {
         })
     })
 
-    it('does not take the email from an add-on event’s body, nor from a user token that fails', async () => {
-        const s = await setup()
-        const forged = await s.chat.idToken(
-            { email: 'boss@example.com', email_verified: true },
-            { key: 'rogue' }
-        )
-        const unverified = await s.chat.idToken({ email: 'boss@example.com', email_verified: false })
+    it('takes no email from an add-on event’s body, nor from a user token that fails', async () => {
+        const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
+        const tokens = {
+            forged: await s.chat.idToken(
+                { email: 'boss@example.com', email_verified: true, aud: ADDON_CLIENT, sub: '1001' },
+                { key: 'rogue' }
+            ),
+            unverified: await userToken(s, { email: 'boss@example.com', email_verified: false }),
+            'another app’s token': await userToken(s, {
+                email: 'boss@example.com',
+                aud: 'other-app.apps.googleusercontent.com'
+            }),
+            'another user’s token': await userToken(s, { email: 'boss@example.com', sub: '2002' })
+        }
 
-        for (const body of [
-            s.chat.addonEvent('button', { parameters: BUTTON }),
-            s.chat.addonEvent('button', { parameters: BUTTON, userIdToken: forged }),
-            s.chat.addonEvent('button', { parameters: BUTTON, userIdToken: unverified })
-        ]) {
-            const [event] = await parse(s, body)
+        expect(actorOf(await parse(s, s.chat.addonEvent('button', { parameters: BUTTON })))).toMatchObject({
+            emailVerified: false
+        })
 
-            expect(event?.type === 'interaction.button' && event.context.actor).toEqual(
-                expect.objectContaining({ emailVerified: false })
-            )
-            expect(JSON.stringify(event)).not.toContain('example.com')
+        for (const [name, userIdToken] of Object.entries(tokens)) {
+            const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
+
+            expect({ name, actor: actorOf(events) }).toEqual({
+                name,
+                actor: expect.objectContaining({ emailVerified: false })
+            })
+            expect(JSON.stringify(events)).not.toContain('example.com')
         }
     })
 
-    it('reads a plain Chat app press from its parameter list', async () => {
+    it('takes no email from a user token until its audience is allowed, and logs the audience to allow', async () => {
         const s = await setup()
+        const events = await parse(
+            s,
+            s.chat.addonEvent('button', { parameters: BUTTON, userIdToken: await userToken(s) })
+        )
 
+        expect(actorOf(events)).toMatchObject({ emailVerified: false })
+        expect(s.ctx.logs).toEqual([
+            expect.objectContaining({
+                fields: expect.objectContaining({ reason: 'audience not allowed', aud: ADDON_CLIENT })
+            })
+        ])
+    })
+
+    it('refuses a body in the other registration’s shape, so it cannot pick how the actor is trusted', async () => {
+        const addon = await setup({ userTokenAudiences: [ADDON_CLIENT] })
+        const plain = await plainApp()
+        const forged = addon.chat.chatAppEvent('CARD_CLICKED', {
+            parameters: BUTTON,
+            user: { name: 'users/1', email: 'admin@example.com' }
+        })
+
+        await expect(parse(addon, forged)).rejects.toMatchObject({ code: 'invalid_request' })
+        await expect(
+            parse(plain, plain.chat.addonEvent('button', { parameters: BUTTON }))
+        ).rejects.toMatchObject({
+            code: 'invalid_request'
+        })
+        // Both shapes at once: still not the plain app's event.
+        await expect(
+            parse(plain, {
+                ...plain.chat.addonEvent('button', { parameters: BUTTON }),
+                type: 'CARD_CLICKED',
+                common: { parameters: BUTTON }
+            })
+        ).rejects.toMatchObject({ code: 'invalid_request' })
+    })
+
+    it('reads a plain Chat app press from its parameter list, with the email Chat sent', async () => {
+        const s = await plainApp()
         const [event] = await parse(s, s.chat.chatAppEvent('CARD_CLICKED', { parameters: BUTTON }))
 
         expect(event).toMatchObject({
@@ -247,26 +310,67 @@ describe('parse', () => {
             button: { op: 'run', rev: 7 },
             context: { actor: { email: 'alice@example.com', emailVerified: true } }
         })
+        expect(
+            actorOf(
+                await parse(
+                    s,
+                    s.chat.chatAppEvent('CARD_CLICKED', {
+                        parameters: BUTTON,
+                        user: { name: 'users/1', email: '' }
+                    })
+                )
+            )
+        ).toEqual({ provider: 'google_chat', externalId: 'users/1', emailVerified: false })
     })
 
-    it('turns mentions, commands and joining a space into messages for the readiness report (BH-15)', async () => {
-        const s = await setup()
+    it('turns mentions, commands, direct messages and joining a space into messages (BH-15)', async () => {
+        const addon = await setup()
+        const plain = await plainApp()
+        const direct = (body: Record<string, unknown>, path: 'addon' | 'plain') => {
+            if (path === 'plain') {
+                return { ...body, space: { name: 'spaces/DM1', type: 'DM' } }
+            }
 
-        const kinds = [
-            [s.chat.addonEvent('message', { text: ' status' }), 'mention', 'status'],
-            [s.chat.addonEvent('command'), 'command', '/status'],
-            [s.chat.addonEvent('added'), 'added', ''],
-            [s.chat.chatAppEvent('MESSAGE'), 'mention', 'status'],
-            [s.chat.chatAppEvent('ADDED_TO_SPACE'), 'added', '']
+            const chat = body.chat as { messagePayload: { space: unknown } }
+
+            return {
+                ...body,
+                chat: {
+                    ...chat,
+                    messagePayload: {
+                        ...chat.messagePayload,
+                        space: { name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE' }
+                    }
+                }
+            }
+        }
+        const slash = (body: Record<string, unknown>) => ({
+            ...body,
+            message: { ...(body.message as object), slashCommand: { commandId: '1' }, argumentText: '' }
+        })
+        const cases = [
+            [addon, addon.chat.addonEvent('message', { text: ' status' }), 'mention', 'status'],
+            [
+                addon,
+                direct(addon.chat.addonEvent('message', { text: 'status' }), 'addon'),
+                'direct',
+                'status'
+            ],
+            [addon, addon.chat.addonEvent('command'), 'command', '/status'],
+            [addon, addon.chat.addonEvent('added'), 'added', ''],
+            [plain, plain.chat.chatAppEvent('MESSAGE'), 'mention', 'status'],
+            [plain, direct(plain.chat.chatAppEvent('MESSAGE'), 'plain'), 'direct', 'status'],
+            [plain, slash(plain.chat.chatAppEvent('MESSAGE', { text: '/deploy' })), 'command', ''],
+            [plain, plain.chat.chatAppEvent('ADDED_TO_SPACE'), 'added', '']
         ] as const
 
-        for (const [body, trigger, text] of kinds) {
+        for (const [s, body, trigger, text] of cases) {
             expect(await parse(s, body)).toEqual([
                 expect.objectContaining({ type: 'interaction.message', trigger, text })
             ])
         }
 
-        expect(await parse(s, s.chat.chatAppEvent('REMOVED_FROM_SPACE'))).toEqual([])
+        expect(await parse(plain, plain.chat.chatAppEvent('REMOVED_FROM_SPACE'))).toEqual([])
     })
 
     it.each([
@@ -276,7 +380,6 @@ describe('parse', () => {
         ['an empty id', { ...BUTTON, releaseId: '' }]
     ])('refuses a button with %s, saying what to do', async (_, parameters) => {
         const s = await setup()
-
         const error = await parse(s, s.chat.addonEvent('button', { parameters })).catch(
             (caught: ConnectorError) => caught
         )

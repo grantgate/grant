@@ -53,7 +53,10 @@ async function setup(options: { config?: Record<string, unknown>; secrets?: Reco
     const ctx = createTestContext({
         fakes: chat.servers,
         connection: { kind: 'google_chat', config: { signer: chat.addonSigner, ...options.config } },
-        secrets: { SERVICE_ACCOUNT_KEY: chat.serviceAccount.json, ...options.secrets }
+        // The same object, so a test can change a secret while the connection is in use.
+        secrets: Object.assign(options.secrets ?? {}, {
+            SERVICE_ACCOUNT_KEY: options.secrets?.SERVICE_ACCOUNT_KEY ?? chat.serviceAccount.json
+        })
     })
 
     now = () => ctx.clock.now()
@@ -186,6 +189,38 @@ describe('post and update', () => {
         expect(chat.counts.token).toBe(2)
     })
 
+    it('keeps Chat’s own explanation of a 401', async () => {
+        const { chat, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        await notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)
+        chat.failNext('create', {
+            status: 401,
+            body: { error: { code: 401, message: 'Invalid credentials' } }
+        })
+
+        await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
+            code: 'auth_failed',
+            message: 'Google Chat did not accept Grant’s sign-in.',
+            options: { hint: expect.stringContaining('Google Chat API is enabled') }
+        })
+    })
+
+    it('refuses a client email setting that names another account than the JSON key', async () => {
+        const { notifier } = await setup({ config: { clientEmail: 'old-sa@acme.iam.gserviceaccount.com' } })
+
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({
+            code: 'auth_failed',
+            message: expect.stringContaining('old-sa@acme.iam.gserviceaccount.com'),
+            options: { hint: expect.stringContaining('Clear the client email') }
+        })
+    })
+
     it('refuses a target that is not a space name before calling Chat', async () => {
         const { ctx, notifier } = await setup()
         const error = (await notifier
@@ -260,6 +295,42 @@ describe('webhook mode', () => {
     })
 })
 
+describe('a connection that only uses incoming webhooks', () => {
+    it('posts and passes its health checks with no signer and no service account', async () => {
+        const chat = await fakeGoogleChat({ hookUrl: HOOK })
+        const ctx = createTestContext({
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: {} },
+            secrets: { WEBHOOK_RELEASES: chat.webhookUrl('spaces/WEBH') }
+        })
+        const notifier = googleChat.create(ctx).notifier as Required<Notifier>
+        const target = { mode: 'webhook', address: 'WEBHOOK_RELEASES' } as const
+
+        await notifier.post(target, notifier.render(readyCard(), { mode: 'webhook' }))
+
+        expect(chat.messages).toHaveLength(1)
+        expect(await notifier.health([target])).toEqual([
+            { id: 'webhook:WEBHOOK_RELEASES', status: 'ok', message: 'The webhook URL is set.' }
+        ])
+    })
+
+    it('still checks webhooks when the service account cannot sign in', async () => {
+        const { notifier } = await setup({
+            secrets: { SERVICE_ACCOUNT_KEY: 'not a key', WEBHOOK_RELEASES: 'https://example.com/x' }
+        })
+        const checks = await notifier.health([
+            { mode: 'app', address: 'spaces/AAAA' },
+            { mode: 'webhook', address: 'WEBHOOK_RELEASES' }
+        ])
+
+        expect(checks.map((check) => [check.id, check.status])).toEqual([
+            ['service_account', 'fail'],
+            ['space:spaces/AAAA', 'fail'],
+            ['webhook:WEBHOOK_RELEASES', 'fail']
+        ])
+    })
+})
+
 describe('direct messages', () => {
     it('posts in the user’s direct message when there is one', async () => {
         const { chat, notifier } = await setup()
@@ -318,6 +389,17 @@ describe('reply', () => {
         expect(notifier.reply({ kind: 'ack' }, context).body).toEqual({})
     })
 
+    it('sends a normal message when the event had no user id, which a private one needs', async () => {
+        const { notifier } = await setup()
+        const body = notifier.reply(
+            { kind: 'ephemeral', text: 'You cannot deploy.' },
+            { ...context, actor: { ...actor, externalId: '' } }
+        ).body
+
+        expect(JSON.stringify(body)).not.toContain('privateMessageViewer')
+        expect(JSON.stringify(body)).toContain('You cannot deploy.')
+    })
+
     it('answers a plain Chat app without the envelope', async () => {
         const { notifier } = await setup({ config: { signer: 'chat@system.gserviceaccount.com' } })
 
@@ -359,7 +441,7 @@ describe('health', () => {
 
     it('warns when the registration setting does not match the signer', async () => {
         const { notifier } = await setup({ config: { registration: 'chat_app' } })
-        const checks = await notifier.health([])
+        const checks = await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }])
 
         expect(checks.find((check) => check.id === 'registration')).toMatchObject({ status: 'warn' })
     })

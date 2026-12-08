@@ -12,6 +12,7 @@ import {
     type InteractionContext,
     type NormalizedEvent
 } from '@grantgate/connector-sdk'
+import type { GoogleChatConfig, Registration } from './config.ts'
 import { verifyIdToken } from './verify.ts'
 
 type Json = Record<string, unknown>
@@ -80,17 +81,21 @@ function parametersOf(...sources: unknown[]): Record<string, string> {
 }
 
 /**
- * The add-on's user, with the email from the user's ID token when Chat sends one and it verifies. Chat
- * signs the request, not the body, so the body's own email is not proof of who pressed (PV-14).
+ * The add-on's user, with an email only from the user's ID token, and only when that token is for this
+ * add-on (`aud` in `userTokenAudiences`) and for the same user as the event (`sub` = the id in
+ * `users/{id}`). Chat signs the request, not the body, so nothing in the body is proof of who pressed
+ * (PV-14, D-11.23).
  */
 async function addonActor(
     ctx: ConnectorContext,
+    config: GoogleChatConfig,
     user: Json,
     userIdToken: string | undefined
 ): Promise<ChatActor> {
+    const externalId = text(user.name) ?? ''
     const base: ChatActor = {
         provider: 'google_chat',
-        externalId: text(user.name) ?? '',
+        externalId,
         emailVerified: false,
         ...(text(user.displayName) && { displayName: text(user.displayName) })
     }
@@ -100,27 +105,36 @@ async function addonActor(
     }
 
     const verified = await verifyIdToken(ctx, userIdToken)
+    const claims = verified.ok ? verified.claims : {}
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
+    const problem = !verified.ok
+        ? verified.reason
+        : claims.email_verified !== true || typeof claims.email !== 'string' || claims.email === ''
+          ? 'email not verified'
+          : `users/${String(claims.sub)}` !== externalId
+            ? 'token is for another user'
+            : !audiences.some((aud) => typeof aud === 'string' && config.userTokenAudiences.includes(aud))
+              ? 'audience not allowed'
+              : undefined
 
-    if (
-        !verified.ok ||
-        verified.claims.email_verified !== true ||
-        typeof verified.claims.email !== 'string'
-    ) {
-        ctx.log.warn('The user ID token in a Google Chat event did not verify; the actor has no email', {
-            reason: verified.ok ? 'email not verified' : verified.reason
+    if (problem) {
+        // The token's audience is not a secret, and it is the value to allow once it is known (20.7).
+        ctx.log.warn('The user ID token in a Google Chat event was not used; the actor has no email', {
+            reason: problem,
+            ...(verified.ok && { aud: claims.aud, allowed: config.userTokenAudiences })
         })
         return base
     }
 
-    return { ...base, email: verified.claims.email.toLowerCase(), emailVerified: true }
+    return { ...base, email: (claims.email as string).toLowerCase(), emailVerified: true }
 }
 
 /**
  * A plain Chat app has no user token: the email is the one Chat puts in the event, trusted because Chat
- * signed the request (D-11.16).
+ * signed the request (D-11.23).
  */
 function chatAppActor(user: Json): ChatActor {
-    const email = text(user.email)
+    const email = text(user.email) || undefined
 
     return {
         provider: 'google_chat',
@@ -138,8 +152,27 @@ function context(actor: ChatActor, space: unknown, message: unknown): Interactio
     return { actor, ...(channel && { channel }), ...(name && { messageRef: { name } }) }
 }
 
+/** A direct message needs no mention: it is its own trigger. */
+const isDirect = (space: unknown) => {
+    const { spaceType, type } = object(space)
+
+    return spaceType === 'DIRECT_MESSAGE' || type === 'DM'
+}
+
+const wrongShape = (registration: Registration) =>
+    new ConnectorError(
+        'invalid_request',
+        `The request is not a ${registration === 'addon' ? 'Workspace add-on' : 'Chat app'} event, as this connection is set up for.`,
+        {
+            retryable: false,
+            sentToProvider: 'no',
+            hint: 'Check the registration on the Google Chat connection; clear it to detect it from the signer.'
+        }
+    )
+
 export async function parseChatEvent(
     ctx: ConnectorContext,
+    config: GoogleChatConfig,
     request: InboundRequest,
     deliveryId: string
 ): Promise<NormalizedEvent[]> {
@@ -155,11 +188,21 @@ export async function parseChatEvent(
         })
     }
 
-    // The body's shape decides, not the setting: a wrong setting shows up in the health checks instead.
-    if ('chat' in body) {
+    // The connection's registration decides how the actor is trusted, never the body's shape: a body
+    // that does not match it is refused (D-11.23).
+    if (config.registration === 'addon') {
+        if (!('chat' in body)) {
+            throw wrongShape('addon')
+        }
+
         const chat = object(body.chat)
         const user = object(chat.user)
-        const actor = await addonActor(ctx, user, text(object(body.authorizationEventObject).userIdToken))
+        const actor = await addonActor(
+            ctx,
+            config,
+            user,
+            text(object(body.authorizationEventObject).userIdToken)
+        )
         const clicked = object(chat.buttonClickedPayload)
         const said = object(chat.messagePayload)
         const command = object(chat.appCommandPayload)
@@ -184,7 +227,12 @@ export async function parseChatEvent(
                 {
                     type: 'interaction.message',
                     deliveryId,
-                    trigger: 'messagePayload' in chat ? 'mention' : 'command',
+                    trigger:
+                        'appCommandPayload' in chat
+                            ? 'command'
+                            : isDirect(payload.space)
+                              ? 'direct'
+                              : 'mention',
                     text: (text(message.argumentText) ?? text(message.text) ?? '').trim(),
                     context: context(actor, payload.space, payload.message)
                 }
@@ -204,6 +252,10 @@ export async function parseChatEvent(
         }
 
         return []
+    }
+
+    if ('chat' in body || typeof body.type !== 'string') {
+        throw wrongShape('chat_app')
     }
 
     const actor = chatAppActor(object(body.user))
@@ -227,7 +279,13 @@ export async function parseChatEvent(
                 {
                     type: 'interaction.message',
                     deliveryId,
-                    trigger: body.type === 'MESSAGE' ? 'mention' : 'command',
+                    // A slash command to a plain Chat app arrives as MESSAGE with `slashCommand`.
+                    trigger:
+                        body.type === 'APP_COMMAND' || 'slashCommand' in message
+                            ? 'command'
+                            : isDirect(body.space)
+                              ? 'direct'
+                              : 'mention',
                     text: (text(message.argumentText) ?? text(message.text) ?? '').trim(),
                     context: context(actor, body.space, body.message)
                 }

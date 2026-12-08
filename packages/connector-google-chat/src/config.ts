@@ -13,8 +13,11 @@ export interface GoogleChatConfig {
     signer: string
     /** Accepted `aud` values: the endpoint URL, and the project number for an app set up that way. */
     audiences: string[]
-    /** The posting service account; read from the JSON key when not set. */
-    clientEmail?: string
+    /**
+     * `aud` values of the add-on's user ID tokens that may prove who pressed (D-11.23). Empty: no actor
+     * gets an email from a token, and people link their account instead (20.7).
+     */
+    userTokenAudiences: string[]
 }
 
 export const CHAT_SYSTEM_SIGNER = 'chat@system.gserviceaccount.com'
@@ -62,16 +65,29 @@ export function parseConfig(config: unknown, hookUrl: string): GoogleChatConfig 
         )
     }
 
-    const audiences = Array.isArray(raw.audiences)
-        ? raw.audiences.filter((value): value is string => typeof value === 'string' && value.trim() !== '')
-        : []
-    const clientEmail =
-        typeof raw.clientEmail === 'string' && raw.clientEmail !== '' ? raw.clientEmail : undefined
+    const audiences = strings(raw.audiences)
 
     return {
         registration,
         signer,
         audiences: audiences.length > 0 ? audiences : [hookUrl],
-        ...(clientEmail && { clientEmail })
+        userTokenAudiences: strings(raw.userTokenAudiences)
     }
+}
+
+const strings = (value: unknown): string[] =>
+    Array.isArray(value)
+        ? value
+              .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+              .map((item) => item.trim())
+        : []
+
+/**
+ * The posting service account's email from the connection, when set. Posting needs no signer, so a
+ * connection that only uses incoming webhooks needs none of the inbound settings.
+ */
+export function clientEmailOf(config: unknown): string | undefined {
+    const { clientEmail } = (config ?? {}) as Record<string, unknown>
+
+    return typeof clientEmail === 'string' && clientEmail.trim() !== '' ? clientEmail.trim() : undefined
 }

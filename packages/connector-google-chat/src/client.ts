@@ -3,7 +3,6 @@
 // JWT bearer grant and are cached for 55 minutes in ctx.kv; every error says what to fix (BH-16).
 
 import { type ConnectorContext, ConnectorError } from '@grantgate/connector-sdk'
-import type { GoogleChatConfig } from './config.ts'
 
 export const CHAT_API = 'https://chat.googleapis.com/v1'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -21,26 +20,40 @@ const notConfigured = (message: string, hint: string) =>
 
 export class ChatClient {
     readonly #ctx: ConnectorContext
-    readonly #config: GoogleChatConfig
+    /** The connection's client email setting, needed only for a PEM key. */
+    readonly #configuredEmail: string | undefined
 
-    constructor(ctx: ConnectorContext, config: GoogleChatConfig) {
+    constructor(ctx: ConnectorContext, configuredEmail: string | undefined) {
         this.#ctx = ctx
-        this.#config = config
+        this.#configuredEmail = configuredEmail
     }
 
-    /** The service account's email and PKCS#8 key from SERVICE_ACCOUNT_KEY (JSON key or PEM). */
+    /**
+     * The service account's email and PKCS#8 key from SERVICE_ACCOUNT_KEY. A JSON key names its own
+     * account, and a setting that says otherwise is refused rather than signed in as the wrong one.
+     */
     async #credentials(): Promise<{ clientEmail: string; pem: string }> {
         const raw = await this.#ctx.secrets.get('SERVICE_ACCOUNT_KEY')
-        let clientEmail = this.#config.clientEmail
+        let fromKey: string | undefined
 
-        if (!clientEmail) {
-            try {
-                const parsed = JSON.parse(raw) as { client_email?: unknown }
-                clientEmail = typeof parsed.client_email === 'string' ? parsed.client_email : undefined
-            } catch {
-                // A PEM key: the email has to come from the connection's settings.
-            }
+        try {
+            const parsed = JSON.parse(raw) as { client_email?: unknown }
+            fromKey =
+                typeof parsed.client_email === 'string' && parsed.client_email !== ''
+                    ? parsed.client_email
+                    : undefined
+        } catch {
+            // A PEM key: the email has to come from the connection's settings.
         }
+
+        if (fromKey && this.#configuredEmail && fromKey !== this.#configuredEmail) {
+            throw notConfigured(
+                `The service account key is for ${fromKey}, but the connection says ${this.#configuredEmail}.`,
+                'Clear the client email on the connection, or paste the key of the account it names.'
+            )
+        }
+
+        const clientEmail = fromKey ?? this.#configuredEmail
 
         if (!clientEmail) {
             throw notConfigured(
@@ -53,12 +66,17 @@ export class ChatClient {
     }
 
     async accessToken(): Promise<string> {
+        return (await this.#token()).token
+    }
+
+    /** The token and the cache key it is kept under, so a 401 can drop exactly that one. */
+    async #token(): Promise<{ token: string; cacheKey: string }> {
         const { clientEmail, pem } = await this.#credentials()
         const cacheKey = `google_chat:token:${this.#ctx.connection.id}:${clientEmail}`
         const cached = await this.#ctx.kv.get<string>(cacheKey)
 
         if (cached) {
-            return cached
+            return { token: cached, cacheKey }
         }
 
         const now = Math.floor(this.#ctx.clock.now().getTime() / 1000)
@@ -104,7 +122,7 @@ export class ChatClient {
         }
 
         await this.#ctx.kv.set(cacheKey, token, TOKEN_TTL_SECONDS)
-        return token
+        return { token, cacheKey }
     }
 
     /** A Chat API call; `what` names the space or message in errors. */
@@ -113,11 +131,11 @@ export class ChatClient {
         url: string,
         options: { body?: unknown; operation: string; what: string; auth?: boolean }
     ): Promise<Response> {
-        const auth = options.auth ?? true
+        const signedIn = (options.auth ?? true) ? await this.#token() : undefined
         const response = await this.#ctx.http(url, {
             method,
             headers: {
-                ...(auth && { authorization: `Bearer ${await this.accessToken()}` }),
+                ...(signedIn && { authorization: `Bearer ${signedIn.token}` }),
                 ...(options.body !== undefined && { 'content-type': 'application/json; charset=utf-8' })
             },
             ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
@@ -129,11 +147,9 @@ export class ChatClient {
             return response
         }
 
-        if (response.status === 401 && auth) {
+        if (response.status === 401 && signedIn) {
             // A revoked or rotated key: the next call signs in again instead of reusing the token.
-            const { clientEmail } = await this.#credentials()
-
-            await this.#ctx.kv.delete(`google_chat:token:${this.#ctx.connection.id}:${clientEmail}`)
+            await this.#ctx.kv.delete(signedIn.cacheKey)
         }
 
         throw await ConnectorError.fromResponse(response, `Google Chat ${options.operation}`, {
