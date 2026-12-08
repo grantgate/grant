@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// CardDocument → Google Chat cardsV2 (.plan/08 §8.1, §9.2). Text widgets take an HTML subset, so every
-// character a value carries is escaped; formatting comes only from the builder's markdown-lite.
+// CardDocument → Google Chat cardsV2 (.plan/08 §8.1, §9.2). Text widgets, section headers and fact labels
+// take an HTML subset, so every character a value carries is escaped there; formatting comes only from
+// the builder's markdown-lite.
 
 import { fitToBudget } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
@@ -28,7 +29,11 @@ export interface GoogleChatOptions {
 type Json = Record<string, unknown>
 
 export interface GoogleChatMessage {
-    text: string
+    /**
+     * What notifications and clients that cannot show cards display. The message has no `text`: Chat
+     * would show it as a line above the card, repeating the card's header.
+     */
+    fallbackText: string
     cardsV2: Array<{ cardId: string; card: { header?: Json; sections: Json[] } }>
 }
 
@@ -56,7 +61,7 @@ export function chatHtml(rich: RichText): string {
 }
 
 /**
- * For a message's own `text`: Chat reads `<users/…>` there as a mention and `*`, `_`, `~` as formatting,
+ * For the message's plain text: Chat reads `<users/…>` there as a mention and `*`, `_`, `~` as formatting,
  * so a zero-width space breaks every such sequence without changing what people read.
  */
 export const chatPlainText = (text: string) => text.replace(/([<*_~`])/g, '$1\u200B')
@@ -130,7 +135,7 @@ function childWidgets(child: RenderedChild, doc: CardDocument): Json[] {
         case 'facts':
             return child.items.map((fact) => ({
                 decoratedText: {
-                    topLabel: fact.label,
+                    topLabel: escapeChatHtml(fact.label),
                     text: fact.href
                         ? `<a href="${escapeChatHtml(fact.href)}">${escapeChatHtml(fact.value)}</a>`
                         : escapeChatHtml(fact.value),
@@ -139,6 +144,9 @@ function childWidgets(child: RenderedChild, doc: CardDocument): Json[] {
             }))
     }
 }
+
+/** Widgets of one child block: a widget per fact, one for text or a list. */
+const childCount = (child: RenderedChild) => (child.type === 'facts' ? child.items.length : 1)
 
 /** Widgets per block, to count against the 100-widget budget. */
 function widgetCount(blocks: RenderedBlock[]): number {
@@ -149,13 +157,7 @@ function widgetCount(blocks: RenderedBlock[]): number {
             case 'facts':
                 return total + block.items.length
             case 'collapsible':
-                return (
-                    total +
-                    block.blocks.reduce(
-                        (sum, child) => sum + (child.type === 'facts' ? child.items.length : 1),
-                        0
-                    )
-                )
+                return total + block.blocks.reduce((sum, child) => sum + childCount(child), 0)
             default:
                 return total + 1
         }
@@ -197,7 +199,7 @@ export function renderGoogleChat(
                 if (block.title) {
                     // A titled list starts its own section, with the title as the section header.
                     close()
-                    sections.push({ header: block.title, widgets: childWidgets(block, doc) })
+                    sections.push({ header: escapeChatHtml(block.title), widgets: childWidgets(block, doc) })
                 } else {
                     current.push(...childWidgets(block, doc))
                 }
@@ -211,9 +213,12 @@ export function renderGoogleChat(
 
                 close()
                 sections.push({
-                    header: block.title,
+                    header: escapeChatHtml(block.title),
                     collapsible: true,
-                    uncollapsibleWidgetsCount: Math.min(block.preview, widgets.length),
+                    // `preview` counts child blocks (08 §4.7); Chat counts widgets, and facts are one each.
+                    uncollapsibleWidgetsCount: block.blocks
+                        .slice(0, block.preview)
+                        .reduce((sum, child) => sum + childCount(child), 0),
                     widgets
                 })
                 break
@@ -260,7 +265,7 @@ export function renderGoogleChat(
 
     return {
         message: {
-            text: chatPlainText(doc.fallbackText),
+            fallbackText: chatPlainText(doc.fallbackText),
             cardsV2: [
                 { cardId: `grant-${cardHash(doc.cardKey)}`, card: { ...(header && { header }), sections } }
             ]

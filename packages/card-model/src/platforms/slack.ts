@@ -106,14 +106,9 @@ function fitString(text: string, limit: number, build: (cut: string) => string =
 }
 
 /** A list as mrkdwn within `limit`: items that do not fit are counted in "… and N more" instead. */
-function listText(
-    list: Extract<RenderedChild, { type: 'list' }>,
-    doc: CardDocument,
-    limit: number,
-    shown = list.items.length
-): string {
+function listText(list: Extract<RenderedChild, { type: 'list' }>, doc: CardDocument, limit: number): string {
     const title = list.title ? `*${escapeSlack(list.title)}*\n` : ''
-    const lines = list.items.slice(0, shown).map((item) => `• ${mrkdwn(item)}`)
+    const lines = list.items.map((item) => `• ${mrkdwn(item)}`)
     let hidden = list.more + list.items.length - lines.length
     const join = () =>
         `${title}${[...lines, ...(hidden > 0 ? [escapeSlack(strings(doc.locale).more(hidden))] : [])].join('\n')}`
@@ -128,7 +123,7 @@ function listText(
         : `${title}• ${fitted(list.items[0] ?? [], limit - title.length - 2)}`
 }
 
-function childBlocks(child: RenderedChild, doc: CardDocument, shown?: number): Json[] {
+function childBlocks(child: RenderedChild, doc: CardDocument): Json[] {
     switch (child.type) {
         case 'text':
             return [
@@ -141,7 +136,7 @@ function childBlocks(child: RenderedChild, doc: CardDocument, shown?: number): J
             return [
                 {
                     type: 'section',
-                    text: { type: 'mrkdwn', text: listText(child, doc, SLACK_LIMITS.sectionText, shown) }
+                    text: { type: 'mrkdwn', text: listText(child, doc, SLACK_LIMITS.sectionText) }
                 }
             ]
         case 'facts': {
@@ -170,6 +165,28 @@ function childBlocks(child: RenderedChild, doc: CardDocument, shown?: number): J
 const sectionsFor = (child: RenderedChild) =>
     child.type === 'facts' ? Math.ceil(child.items.length / SLACK_LIMITS.fieldsPerSection) : 1
 
+const PREVIEW_ITEMS = 3
+
+/**
+ * What Slack shows of a collapsible, which it cannot collapse: the first `preview` child blocks, as Chat
+ * shows them folded (08 §4.7). With no preview, the first child, a list of it cut to 3 items (08 §8.2).
+ */
+function previewChildren(block: Extract<RenderedBlock, { type: 'collapsible' }>): RenderedChild[] {
+    if (block.preview > 0) {
+        return block.blocks.slice(0, block.preview)
+    }
+
+    return block.blocks.slice(0, 1).map((child) =>
+        child.type === 'list' && child.items.length > PREVIEW_ITEMS
+            ? {
+                  ...child,
+                  items: child.items.slice(0, PREVIEW_ITEMS),
+                  more: child.more + child.items.length - PREVIEW_ITEMS
+              }
+            : child
+    )
+}
+
 /** Blocks per rendered block, to count against Slack's 50. */
 function blockCount(blocks: RenderedBlock[]): number {
     return blocks.reduce((total, block) => {
@@ -181,8 +198,8 @@ function blockCount(blocks: RenderedBlock[]): number {
             case 'facts':
                 return total + sectionsFor(block)
             case 'collapsible':
-                // A title section, the children and a "See all in Grant" context.
-                return total + 2 + block.blocks.reduce((sum, child) => sum + sectionsFor(child), 0)
+                // A title section, the children shown and a "See all in Grant" context.
+                return total + 2 + previewChildren(block).reduce((sum, child) => sum + sectionsFor(child), 0)
             default:
                 return total + 1
         }
@@ -252,9 +269,7 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
                 blocks.push(...childBlocks(block, doc))
                 break
             case 'collapsible': {
-                // Slack cannot collapse: show a preview (3 when none is set) and a way to see all (08 §8.2).
-                const shown = block.preview > 0 ? block.preview : 3
-
+                // Slack cannot collapse: show a preview and a way to see all (08 §8.2).
                 warnings.push({
                     code: 'CARD-202',
                     message: 'Slack cannot collapse sections; showing a preview instead'
@@ -267,8 +282,8 @@ export function renderSlack(doc: CardDocument, options: SlackOptions): PlatformR
                     }
                 })
 
-                for (const child of block.blocks) {
-                    blocks.push(...childBlocks(child, doc, shown))
+                for (const child of previewChildren(block)) {
+                    blocks.push(...childBlocks(child, doc))
                 }
 
                 blocks.push(context(link(doc.grantUrl, strings(doc.locale).seeAll)))

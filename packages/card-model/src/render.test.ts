@@ -97,7 +97,50 @@ describe('empty values (D-08.1)', () => {
             blocksOf(
                 card([{ type: 'header', title: '{{ release.nothing }}', subtitle: '{{ run.nothing }}' }])
             )
-        ).toEqual([{ type: 'header', title: 'release.ready' }])
+        ).toEqual([{ type: 'header', title: 'Release ready' }])
+    })
+
+    it('leaves out a line whose value is empty, with its label and separators (D-08.21)', () => {
+        const blocks = blocksOf(
+            card([
+                { type: 'header', title: 'Deploy: {{ release.nothing }}', subtitle: 'Tag {{ release.tag }}' },
+                { type: 'text', text: 'Reason: {{ run.nothing }}\nTag: **{{ release.tag }}**' },
+                { type: 'context', text: 'Approved by {{ run.nothing }}' }
+            ])
+        )
+
+        expect(blocks).toEqual([
+            { type: 'header', title: 'Release ready', subtitle: 'Tag v1.4.2' },
+            { type: 'text', text: [{ text: 'Tag: ' }, { text: 'v1.4.2', bold: true }] }
+        ])
+    })
+
+    it('leaves no stray separators on the default cards', () => {
+        const doc = renderCard(DEFAULT_CARDS['run.awaiting_approval'], empty('run.awaiting_approval'))
+
+        expect(find(doc.blocks, 'header')).toEqual({ type: 'header', title: 'Approval needed' })
+        expect(find(doc.blocks, 'status')).toEqual({
+            type: 'status',
+            status: 'awaiting_approval',
+            label: 'Awaiting approval'
+        })
+        expect(find(blocksOf(DEFAULT_CARDS['run.started'], empty('run.started')), 'header')?.title).toBe(
+            'Run started'
+        )
+    })
+})
+
+describe('time zones', () => {
+    it('shows times in UTC with a warning when the channel’s time zone is not valid', () => {
+        const input = { ...typical('run.awaiting_approval'), timezone: 'Asia/Bangkk' }
+        const doc = renderCard(DEFAULT_CARDS['run.awaiting_approval'], input)
+        const decisions = find(doc.blocks, 'list')
+            ?.items[0]?.map((inline) => inline.text)
+            .join('')
+
+        expect(decisions).toBe('Bob approved · Dec 8, 2026, 9:00 AM')
+        expect(doc.warnings.map((warning) => warning.code)).toEqual(['CARD-209'])
+        expect(doc.warnings[0]?.message).toContain('Asia/Bangkk')
     })
 })
 
@@ -126,6 +169,86 @@ describe('lists', () => {
             [{ text: 'Staging', italic: true }, { text: ' first' }],
             [{ text: 'v1.4.2' }]
         ])
+    })
+
+    it('keeps the default format of an item whose template renders empty, and drops empty custom items', () => {
+        const blocks = blocksOf(
+            card([
+                { type: 'list', source: 'authors', item: '{{ item.email }}' },
+                { type: 'list', source: 'custom', items: ['{{ run.nothing }}', 'Tag {{ release.tag }}'] }
+            ])
+        )
+        const [authors, custom] = blocks as Array<Extract<RenderedBlock, { type: 'list' }>>
+
+        expect(authors?.items[0]).toEqual([{ text: 'Alice · 8 commits' }])
+        expect(custom?.items).toEqual([[{ text: 'Tag v1.4.2' }]])
+    })
+
+    it('renders items only until maxItems are shown, and reports a failing item template once', () => {
+        const touched = new Set<number>()
+        const changes = Array.from({ length: 5000 }, (_, i) => ({
+            sha: String(i),
+            message: `Change ${i}`,
+            get shortSha() {
+                touched.add(i)
+                return String(i)
+            }
+        }))
+        const input = { ...typical('release.ready'), lists: { changes } }
+        const ok = blocksOf(
+            card([{ type: 'list', source: 'changes', maxItems: 5, item: '{{ item.shortSha }}' }]),
+            input
+        )
+
+        expect(find(ok, 'list')).toMatchObject({ more: 4995 })
+        expect(touched.size).toBeLessThanOrEqual(5)
+
+        const bad = renderCard(
+            card([{ type: 'list', source: 'changes', maxItems: 5, item: '{{ item.sha | truncate(-1) }}' }]),
+            input
+        )
+
+        expect(bad.warnings).toEqual([expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].item' })])
+    })
+
+    it('reports a warning from a custom item once', () => {
+        const doc = renderCard(
+            card([{ type: 'list', source: 'custom', items: ['{{ release.tag | truncate(-1) }}'] }]),
+            typical('release.ready')
+        )
+
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0]' })
+        ])
+    })
+})
+
+describe('facts', () => {
+    it('shows at most 10 facts, the last one a link to the rest in Grant', () => {
+        const input = {
+            ...typical('release.ready'),
+            releaseFields: Array.from({ length: 25 }, (_, i) => ({ label: `Field ${i}`, value: `${i}` }))
+        }
+        const doc = renderCard(
+            card([
+                {
+                    type: 'facts',
+                    includeReleaseFields: true,
+                    items: [{ label: 'Tag', value: '{{ release.tag }}' }]
+                }
+            ]),
+            input
+        )
+        const facts = find(doc.blocks, 'facts')?.items ?? []
+
+        expect(facts).toHaveLength(10)
+        expect(facts.at(-1)).toEqual({
+            label: 'More',
+            value: 'More',
+            mono: false,
+            href: input.urls.openInGrant
+        })
+        expect(doc.warnings.map((warning) => warning.code)).toEqual(['CARD-203'])
     })
 })
 
@@ -205,6 +328,28 @@ describe('links and images', () => {
     })
 })
 
+describe('long URLs', () => {
+    it('leaves out a link or image whose URL is too long instead of cutting it', () => {
+        const long = `https://example.com/${'a'.repeat(2100)}`
+        const doc = renderCard(
+            card([
+                { type: 'links', items: [{ label: 'Long', url: '{{ release.fields.url }}' }] },
+                { type: 'image', url: '{{ release.fields.url }}', alt: 'Shot' }
+            ]),
+            {
+                ...typical('release.ready'),
+                context: { ...typical('release.ready').context, release: { fields: { url: long } } }
+            }
+        )
+
+        expect(doc.blocks.map((block) => block.type)).toEqual([])
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0].url' }),
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[1].url' })
+        ])
+    })
+})
+
 describe('links from core', () => {
     it('leaves out a release or build URL that is not https', () => {
         const input = typical('release.ready')
@@ -225,6 +370,20 @@ describe('links from core', () => {
 })
 
 describe('values that cannot render', () => {
+    it('replaces only the value that cannot render, keeping the rest of the text', () => {
+        const doc = renderCard(
+            card([
+                {
+                    type: 'header',
+                    title: 'Deploy {{ release.tag | truncate(-1) }} to {{ environment.name }}'
+                }
+            ]),
+            typical('release.ready')
+        )
+
+        expect(find(doc.blocks, 'header')?.title).toBe('Deploy — to Production')
+    })
+
     it('shows "—" and warns instead of failing the card', () => {
         const doc = renderCard(
             card([{ type: 'facts', items: [{ label: 'Tag', value: '{{ release.tag | truncate(-1) }}' }] }]),

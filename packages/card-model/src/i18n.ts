@@ -3,9 +3,11 @@
 // is never translated. The web app's react-i18next catalog uses the same keys under `card.*`.
 
 import type { RunStatus } from '@grantgate/config-model'
-import type { Locale } from './types.ts'
+import type { CardEvent, Locale } from './types.ts'
 
 interface Catalog {
+    /** A card's title when its template's title renders empty (08 §4.2). */
+    events: Record<CardEvent, string>
     status: Record<RunStatus, string>
     more: (count: number) => string
     moreActions: string
@@ -23,6 +25,14 @@ const plural = (locale: Locale, count: number, forms: { one: string; other: stri
 
 const CATALOGS: Record<Locale, Catalog> = {
     en: {
+        events: {
+            'release.ready': 'Release ready',
+            'release.failed': 'Release failed',
+            'run.awaiting_approval': 'Approval needed',
+            'run.started': 'Run started',
+            'run.finished': 'Run finished',
+            'environment.frozen': 'Environment frozen'
+        },
         status: {
             created: 'Created',
             awaiting_approval: 'Awaiting approval',
@@ -48,6 +58,14 @@ const CATALOGS: Record<Locale, Catalog> = {
         commits: (count) => `${count} ${plural('en', count, { one: 'commit', other: 'commits' })}`
     },
     th: {
+        events: {
+            'release.ready': 'Release พร้อมแล้ว',
+            'release.failed': 'Release ล้มเหลว',
+            'run.awaiting_approval': 'รออนุมัติ',
+            'run.started': 'เริ่มทำงานแล้ว',
+            'run.finished': 'ทำงานเสร็จแล้ว',
+            'environment.frozen': 'Environment ถูกระงับชั่วคราว'
+        },
         status: {
             created: 'สร้างแล้ว',
             awaiting_approval: 'รออนุมัติ',

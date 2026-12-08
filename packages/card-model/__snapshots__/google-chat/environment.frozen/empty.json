@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "is frozen · Acme Web",
+    "fallbackText": "Environment frozen · Acme Web",
     "cardsV2": [
       {
         "cardId": "grant-7859d16e",
         "card": {
           "header": {
-            "title": "is frozen",
+            "title": "Environment frozen",
             "subtitle": "Acme Web"
           },
           "sections": [

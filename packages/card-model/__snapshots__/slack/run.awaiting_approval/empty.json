@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "Approval needed: · Acme Web · v1.4.2 · — Awaiting approval · of",
+    "text": "Approval needed — Awaiting approval",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "Approval needed:",
+          "text": "Approval needed",
           "emoji": false
         }
       },
@@ -15,16 +15,7 @@
         "elements": [
           {
             "type": "mrkdwn",
-            "text": "Acme Web · v1.4.2 ·"
-          }
-        ]
-      },
-      {
-        "type": "context",
-        "elements": [
-          {
-            "type": "mrkdwn",
-            "text": ":raised_hand: *Awaiting approval* · of"
+            "text": ":raised_hand: *Awaiting approval*"
           }
         ]
       },

@@ -1,12 +1,12 @@
 {
   "message": {
-    "text": "is frozen · Acme Web",
+    "text": "Environment frozen · Acme Web",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": "is frozen",
+          "text": "Environment frozen",
           "emoji": false
         }
       },

@@ -73,14 +73,15 @@ const collect = (value: unknown, keep: (node: Record<string, unknown>) => string
             ]
           : []
 
-/** The Chat fields that read HTML: textParagraph and decoratedText text. */
+/** The Chat fields that read HTML: textParagraph and decoratedText text, fact labels, section headers. */
 const chatMarkup = (message: unknown) =>
-    collect(message, (node) =>
-        ['textParagraph', 'decoratedText'].flatMap((key) => {
-            const widget = node[key] as { text?: string } | undefined
-            return widget?.text ? [widget.text] : []
-        })
-    )
+    collect(message, (node) => [
+        ...['textParagraph', 'decoratedText'].flatMap((key) => {
+            const widget = node[key] as { text?: string; topLabel?: string } | undefined
+            return [widget?.text, widget?.topLabel].filter((text): text is string => typeof text === 'string')
+        }),
+        ...(Array.isArray(node.widgets) && typeof node.header === 'string' ? [node.header] : [])
+    ])
 
 /** The Slack fields that read mrkdwn. */
 const slackMarkup = (blocks: unknown) =>
@@ -113,11 +114,40 @@ describe('hostile values', () => {
                 /<script|<!channel>|<https:\/\/evil|<b>bold<\/b>|<a href="https:\/\/evil/
             )
             // The text Chat shows in notifications: no mention syntax survives.
-            expect(chatMessage.text).not.toMatch(/<!|<users|<script/)
+            expect(chatMessage.fallbackText).not.toMatch(/<!|<users|<script/)
             // Slack mrkdwn, the notification text included: no mention, link or formatting from a value.
             expect(slack).not.toMatch(/<!channel>|<!|<https:\/\/evil|<script|\*bold\*|_it_|~x~/)
         })
     }
+
+    it('escapes values in Chat section headers and fact labels', () => {
+        const card = renderCard(
+            {
+                event: 'release.ready',
+                channel: null,
+                releaseTypes: [],
+                updateMode: 'in_place',
+                blocks: [
+                    { type: 'header', title: 'Release' },
+                    { type: 'facts', items: [{ label: '{{ run.reason }}', value: 'x' }] },
+                    { type: 'list', title: 'Changes for {{ release.tag }}', source: 'changes' },
+                    {
+                        type: 'collapsible',
+                        title: 'More for {{ release.tag }}',
+                        blocks: [{ type: 'list', source: 'authors' }]
+                    }
+                ]
+            },
+            (FIXTURES.find((f) => f.name === 'hostile') as (typeof FIXTURES)[number]).input('release.ready')
+        )
+        const message = renderGoogleChat(card, chatApp).message
+        const sections = message.cardsV2[0]?.card.sections ?? []
+        const markup = chatMarkup(message)
+
+        expect(sections.filter((section) => typeof section.header === 'string')).toHaveLength(2)
+        expect(markup.filter((text) => text.includes('&lt;script&gt;')).length).toBeGreaterThanOrEqual(3)
+        expect(markup.join('\n')).not.toMatch(/<script|<!channel>|<https:\/\/evil/)
+    })
 
     it('escapes for each platform rather than dropping the text', () => {
         const card = doc('run.awaiting_approval', 'hostile')
@@ -196,7 +226,50 @@ describe('buttons', () => {
     })
 })
 
+describe('Google Chat message', () => {
+    it('puts the summary in fallbackText, not in a text line above the card', () => {
+        const { message } = renderGoogleChat(doc('release.ready', 'typical'), chatApp)
+
+        expect(message).not.toHaveProperty('text')
+        expect(message.fallbackText).toBe('Release ready · Acme Web · v1.4.2')
+    })
+})
+
 describe('collapsible sections', () => {
+    const facts: RenderedChild = {
+        type: 'facts',
+        items: ['a', 'b', 'c', 'd'].map((label) => ({ label, value: label, mono: false }))
+    }
+    const changes: RenderedChild = {
+        type: 'list',
+        items: Array.from({ length: 6 }, (_, i) => [{ text: `change ${i}` }]),
+        more: 0
+    }
+    const withCollapsible = (preview: number, blocks: RenderedChild[]): CardDocument => ({
+        ...doc('release.ready', 'typical'),
+        blocks: [{ type: 'collapsible', title: 'Details', preview, blocks }]
+    })
+
+    it('count preview in child blocks: Chat keeps every widget of those children unfolded', () => {
+        const sections = renderGoogleChat(withCollapsible(1, [facts, changes]), chatApp).message.cardsV2[0]
+            ?.card.sections
+
+        expect(sections?.[0]).toMatchObject({ collapsible: true, uncollapsibleWidgetsCount: 4 })
+    })
+
+    it('show the same children on Slack, or the first child cut to 3 items when there is no preview', () => {
+        const shown = (card: CardDocument) =>
+            JSON.stringify(renderSlack(card, { mode: 'app' }).message.blocks)
+
+        expect(shown(withCollapsible(1, [facts, changes]))).toContain('*d*')
+        expect(shown(withCollapsible(1, [facts, changes]))).not.toContain('change 0')
+        expect(shown(withCollapsible(2, [facts, changes]))).toContain('change 5')
+        expect(shown(withCollapsible(0, [changes, facts]))).toContain('change 2')
+        expect(shown(withCollapsible(0, [changes, facts]))).not.toContain('change 3')
+        expect(shown(withCollapsible(0, [changes, facts]))).toContain('and 3 more')
+        expect(shown(withCollapsible(0, [changes, facts]))).not.toContain('*a*')
+    })
+
     it('collapse on Google Chat and become a preview with a link on Slack', () => {
         const card = doc('release.ready', 'busy-thai')
         const chat = renderGoogleChat(card, chatApp).message.cardsV2[0]?.card.sections ?? []

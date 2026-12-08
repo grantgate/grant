@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Deploy succeeded: v1.4.2 · Acme Web · Production — สำเร็จ",
+    "fallbackText": "Deploy succeeded: v1.4.2 · Acme Web · Production — สำเร็จ",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

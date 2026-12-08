@@ -1,13 +1,12 @@
 {
   "message": {
-    "text": ": v1.4.2 · Acme Web · — Running",
+    "fallbackText": "Run started — Running",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",
         "card": {
           "header": {
-            "title": ": v1.4.2",
-            "subtitle": "Acme Web ·"
+            "title": "Run started"
           },
           "sections": [
             {

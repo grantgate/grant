@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Release ready · Acme Web · v1.4.2",
+    "fallbackText": "Release ready · Acme Web · v1.4.2",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

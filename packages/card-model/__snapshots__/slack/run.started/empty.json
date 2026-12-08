@@ -1,23 +1,14 @@
 {
   "message": {
-    "text": ": v1.4.2 · Acme Web · — Running",
+    "text": "Run started — Running",
     "blocks": [
       {
         "type": "header",
         "text": {
           "type": "plain_text",
-          "text": ": v1.4.2",
+          "text": "Run started",
           "emoji": false
         }
-      },
-      {
-        "type": "context",
-        "elements": [
-          {
-            "type": "mrkdwn",
-            "text": "Acme Web ·"
-          }
-        ]
       },
       {
         "type": "context",

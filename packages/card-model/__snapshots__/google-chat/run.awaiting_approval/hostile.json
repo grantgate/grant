@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Approval needed: Deploy · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip… — Awaiting approval · 1 of 2",
+    "fallbackText": "Approval needed: Deploy · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip… — Awaiting approval · 1 of 2",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

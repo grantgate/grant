@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Deploy: v1.4.2 · Acme Web · Production — Running",
+    "fallbackText": "Deploy: v1.4.2 · Acme Web · Production — Running",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

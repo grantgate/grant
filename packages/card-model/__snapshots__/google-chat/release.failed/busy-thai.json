@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Release failed · Acme Web · v1.4.2 — ล้มเหลว",
+    "fallbackText": "Release failed · Acme Web · v1.4.2 — ล้มเหลว",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

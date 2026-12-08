@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // renderCard (.plan/08 §1.4, §4, §6): a card template and the event's context become a platform-neutral
-// CardDocument. Empty values drop what they belong to (D-08.1), a value that cannot be rendered becomes
-// "—" with a warning, and nothing here can make the whole card fail (08 §1.3).
+// CardDocument. A line with a value that renders empty is left out, and a field or block with nothing
+// left is left out too (D-08.1, D-08.21); a value that cannot be rendered becomes "—" with a warning, and
+// nothing here can make the whole card fail (08 §1.3).
 
 import type { RunStatus } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
@@ -104,64 +105,105 @@ export interface CardInput {
 
 const HTTPS = /^https:\/\/[^\s<>"]+$/i
 
+/** Longer URLs are left out rather than cut, since a cut URL points somewhere else. */
+const URL_LIMIT = 2000
+
 interface State {
     input: CardInput
     locale: Locale
+    /** The channel's time zone, or UTC when it is not a valid IANA name (CARD-209). */
+    timezone: string
     warnings: CardIssue[]
 }
 
-/** A template as pieces: the builder's text, and each interpolated value as plain text. */
-function pieces(
-    source: string,
-    state: State,
-    path: string,
-    extra: Record<string, unknown> = {}
-): Piece[] | undefined {
-    const { ast } = parseTemplate(source)
-    const fail = () => {
-        state.warnings.push({
-            code: 'CARD-208',
-            message: 'A value could not be rendered and was replaced with "—"',
-            path
+const unrenderable = (state: State, path: string) =>
+    state.warnings.push({
+        code: 'CARD-208',
+        message: 'A value could not be rendered and was replaced with "—"',
+        path
+    })
+
+function validTimezone(timezone: string | undefined, warnings: CardIssue[]): string {
+    if (timezone === undefined) {
+        return 'UTC'
+    }
+
+    try {
+        new Intl.DateTimeFormat('en', { timeZone: timezone })
+        return timezone
+    } catch {
+        warnings.push({
+            code: 'CARD-209',
+            message: `The channel's time zone "${timezone}" is not valid; times are shown in UTC. Set an IANA time zone such as Asia/Bangkok on the channel.`
         })
+        return 'UTC'
+    }
+}
+
+/**
+ * A template as pieces: the builder's text, and each interpolated value as plain text. A line of the
+ * builder's text with a value that renders empty is left out whole, so no label or separator is left
+ * hanging (D-08.21); a value that cannot be rendered becomes "—" and the rest of the line stays.
+ */
+function pieces(source: string, state: State, path: string, extra: Record<string, unknown> = {}): Piece[] {
+    const { ast } = parseTemplate(source)
+
+    if (!ast) {
+        unrenderable(state, path)
         return [{ text: '—', value: true }]
     }
 
-    if (!ast) {
-        return fail()
-    }
-
     const activation = { ...state.input.context, ...extra }
-    const out: Piece[] = []
+    const lines: Array<{ pieces: Piece[]; empty: boolean }> = [{ pieces: [], empty: false }]
 
     for (const part of ast.parts) {
+        let line = lines.at(-1) as (typeof lines)[number]
+
         if (part.kind === 'text') {
-            out.push({ text: part.value, value: false })
+            for (const [i, segment] of part.value.split('\n').entries()) {
+                if (i > 0) {
+                    line = { pieces: [], empty: false }
+                    lines.push(line)
+                }
+
+                if (segment !== '') {
+                    line.pieces.push({ text: segment, value: false })
+                }
+            }
             continue
         }
 
         const { value, error } = render(source.slice(part.range.start, part.range.end), activation, {
             context: 'card',
             target: 'text',
-            timezone: state.input.timezone ?? 'UTC',
+            timezone: state.timezone,
             strict: false
         })
 
         if (error) {
-            return fail()
+            unrenderable(state, path)
+            line.pieces.push({ text: '—', value: true })
+            continue
         }
 
-        const text =
+        const text = sanitizeValue(
             typeof value === 'string'
                 ? value
                 : value === null || value === undefined
                   ? ''
                   : stringify(value as never)
+        )
 
-        out.push({ text: sanitizeValue(text), value: true })
+        if (text.trim() === '') {
+            line.empty = true
+        } else {
+            line.pieces.push({ text, value: true })
+        }
     }
 
-    return out
+    return lines
+        .filter((line) => !line.empty)
+        .flatMap((line, i) => (i === 0 ? line.pieces : [{ text: '\n', value: false }, ...line.pieces]))
 }
 
 /** Plain text (headers, labels, fact values): markdown-lite does not apply. */
@@ -176,7 +218,7 @@ function text(
         return ''
     }
 
-    const joined = (pieces(source, state, path, extra) ?? [])
+    const joined = pieces(source, state, path, extra)
         .map((piece) => piece.text)
         .join('')
         .trim()
@@ -196,7 +238,7 @@ function rich(
     limit: number,
     extra?: Record<string, unknown>
 ): RichText {
-    const result = richText(pieces(source, state, path, extra) ?? [])
+    const result = richText(pieces(source, state, path, extra))
     const trimmed = plainText(result).trim() === '' ? [] : result
     const cut = truncateRich(trimmed, limit)
 
@@ -207,59 +249,96 @@ function rich(
     return cut.text
 }
 
+/** A URL as rendered, never shortened: one longer than the limit is left out with a warning. */
+function url(source: string, state: State, path: string): string {
+    const value = pieces(source, state, path)
+        .map((piece) => piece.text)
+        .join('')
+        .trim()
+
+    if (value.length > URL_LIMIT) {
+        state.warnings.push({
+            code: 'CARD-208',
+            message: `A URL longer than ${URL_LIMIT} characters was left out`,
+            path
+        })
+        return ''
+    }
+
+    return value
+}
+
 const firstLine = (message: string) => message.split(/\r?\n/, 1)[0] ?? ''
 
-function defaultItems(
+/** The entries of a list source and the default format of one entry (08 §6.3). */
+function sourceItems(
     source: Exclude<ListSource, 'custom'>,
     state: State
-): Array<{ item: unknown; text: RichText }> {
+): { entries: unknown[]; format: (entry: unknown) => RichText } {
     const lists = state.input.lists ?? {}
     const catalog = strings(state.locale)
-    const time = new Intl.DateTimeFormat(state.locale, {
-        dateStyle: 'medium',
-        timeStyle: 'short',
-        timeZone: state.input.timezone ?? 'UTC'
-    })
 
     switch (source) {
         case 'changes':
-            return (lists.changes ?? []).map((change) => ({
-                item: change,
-                text: [
-                    { text: sanitizeValue(change.shortSha), code: true as const },
-                    { text: ` ${truncate(sanitizeValue(firstLine(change.message)), 120).text}` }
-                ]
-            }))
+            return {
+                entries: lists.changes ?? [],
+                format: (entry) => {
+                    const change = entry as Change
+
+                    return [
+                        { text: sanitizeValue(change.shortSha), code: true },
+                        { text: ` ${truncate(sanitizeValue(firstLine(change.message)), 120).text}` }
+                    ]
+                }
+            }
         case 'authors':
-            return (lists.authors ?? []).map((author) => ({
-                item: author,
-                text: plain(
-                    author.commits > 0
-                        ? `${sanitizeValue(author.name)} · ${catalog.commits(author.commits)}`
-                        : sanitizeValue(author.name)
-                )
-            }))
+            return {
+                entries: lists.authors ?? [],
+                format: (entry) => {
+                    const author = entry as Author
+
+                    return plain(
+                        author.commits > 0
+                            ? `${sanitizeValue(author.name)} · ${catalog.commits(author.commits)}`
+                            : sanitizeValue(author.name)
+                    )
+                }
+            }
         case 'pullRequests':
-            return (lists.pullRequests ?? []).map((pr) => ({
-                item: pr,
-                text: [
-                    {
-                        text: `#${pr.number} ${sanitizeValue(pr.title)}`,
-                        ...(pr.url && HTTPS.test(pr.url) && { href: pr.url })
-                    }
-                ]
-            }))
-        case 'approvals':
-            return (lists.approvals ?? []).map((approval) => ({
-                item: approval,
-                text: plain(
-                    `${sanitizeValue(approval.name)} ${sanitizeValue(approval.decision)} · ${
-                        Number.isNaN(Date.parse(approval.at))
-                            ? approval.at
-                            : time.format(new Date(approval.at))
-                    }`
-                )
-            }))
+            return {
+                entries: lists.pullRequests ?? [],
+                format: (entry) => {
+                    const pr = entry as PullRequest
+
+                    return [
+                        {
+                            text: `#${pr.number} ${sanitizeValue(pr.title)}`,
+                            ...(pr.url && HTTPS.test(pr.url) && { href: pr.url })
+                        }
+                    ]
+                }
+            }
+        case 'approvals': {
+            const time = new Intl.DateTimeFormat(state.locale, {
+                dateStyle: 'medium',
+                timeStyle: 'short',
+                timeZone: state.timezone
+            })
+
+            return {
+                entries: lists.approvals ?? [],
+                format: (entry) => {
+                    const approval = entry as Approval
+                    const at = Number.isNaN(Date.parse(approval.at))
+                        ? sanitizeValue(approval.at)
+                        : time.format(new Date(approval.at))
+
+                    return plain(
+                        `${sanitizeValue(approval.name)} ${sanitizeValue(approval.decision)} · ${at}`
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -269,6 +348,11 @@ function listCount(source: ListSource | undefined, state: State): number | undef
     return source && source !== 'custom' ? (lists[source]?.length ?? 0) : undefined
 }
 
+/**
+ * Items are rendered only until `maxItems` are shown; the entries after them are counted in "… and N
+ * more". An entry whose `item` template renders empty keeps the source's default format, so a change or
+ * an author is never left out of the list unnoticed (D-08.21).
+ */
 function renderList(
     block: Extract<BlockTemplate, { type: 'list' }>,
     state: State,
@@ -278,20 +362,56 @@ function renderList(
         Math.max(block.maxItems ?? CARD_LIMITS.listItemsDefault, 1),
         CARD_LIMITS.listItemsMax
     )
-    const entries =
-        block.source === 'custom'
-            ? (block.items ?? []).slice(0, CARD_LIMITS.customItems).map((source, i) => ({
-                  item: { value: text(source, state, `${path}.items[${i}]`, VALUE_LIMITS.listItem) },
-                  text: rich(source, state, `${path}.items[${i}]`, VALUE_LIMITS.listItem)
-              }))
-            : defaultItems(block.source, state)
-    const items = entries
-        .map(({ item, text: fallback }) =>
-            block.item
-                ? rich(block.item, state, `${path}.item`, VALUE_LIMITS.listItem, { item })
-                : truncateRich(fallback, VALUE_LIMITS.listItem).text
-        )
-        .filter((item) => plainText(item).trim() !== '')
+    const limit = VALUE_LIMITS.listItem
+    const items: RichText[] = []
+    const shown = (item: RichText) => plainText(item).trim() !== ''
+    let total: number
+    let used = 0
+
+    if (block.source === 'custom') {
+        const sources = (block.items ?? []).slice(0, CARD_LIMITS.customItems)
+
+        total = sources.length
+
+        for (const [i, source] of sources.entries()) {
+            if (items.length === max) {
+                break
+            }
+
+            used++
+
+            const value = rich(source, state, `${path}.items[${i}]`, limit)
+            const item =
+                block.item && shown(value)
+                    ? rich(block.item, state, `${path}.item`, limit, { item: { value: plainText(value) } })
+                    : value
+
+            if (shown(item)) {
+                items.push(item)
+            }
+        }
+    } else {
+        const { entries, format } = sourceItems(block.source, state)
+
+        total = entries.length
+
+        for (const entry of entries) {
+            if (items.length === max) {
+                break
+            }
+
+            used++
+
+            const templated = block.item
+                ? rich(block.item, state, `${path}.item`, limit, { item: entry })
+                : []
+            const item = shown(templated) ? templated : truncateRich(format(entry), limit).text
+
+            if (shown(item)) {
+                items.push(item)
+            }
+        }
+    }
 
     if (items.length === 0) {
         return undefined
@@ -299,12 +419,7 @@ function renderList(
 
     const title = text(block.title, state, `${path}.title`, VALUE_LIMITS.header)
 
-    return {
-        type: 'list',
-        ...(title && { title }),
-        items: items.slice(0, max),
-        more: Math.max(0, items.length - max)
-    }
+    return { type: 'list', ...(title && { title }), items, more: total - used }
 }
 
 function renderFacts(
@@ -335,6 +450,23 @@ function renderFacts(
             text(item.value, state, `${path}.items[${i}].value`, VALUE_LIMITS.factValue),
             item.mono ?? false
         )
+    }
+
+    if (facts.length > CARD_LIMITS.facts) {
+        // Release fields can add more than the 10 facts a block allows: the rest are a link away.
+        const more = strings(state.locale).moreFacts
+
+        state.warnings.push({
+            code: 'CARD-203',
+            message: `Too many facts; the first ${CARD_LIMITS.facts - 1} are shown and the rest are in Grant`,
+            path
+        })
+        facts.splice(CARD_LIMITS.facts - 1, Infinity, {
+            label: more,
+            value: more,
+            mono: false,
+            href: state.input.urls.openInGrant
+        })
     }
 
     return facts.length > 0 ? { type: 'facts', items: facts } : undefined
@@ -382,14 +514,14 @@ function linkItems(
             continue
         }
 
-        const url = text(item.url, state, `${path}.items[${i}].url`, 2000)
+        const href = url(item.url, state, `${path}.items[${i}].url`)
         const label = text(item.label, state, `${path}.items[${i}].label`, VALUE_LIMITS.linkLabel)
 
-        if (url === '') {
+        if (href === '') {
             continue
         }
 
-        if (!HTTPS.test(url) || label === '') {
+        if (!HTTPS.test(href) || label === '') {
             state.warnings.push({
                 code: 'CARD-208',
                 message: 'A link without an https URL or a label was left out',
@@ -398,7 +530,7 @@ function linkItems(
             continue
         }
 
-        out.push({ label, url })
+        out.push({ label, url: href })
     }
 
     return out.slice(0, CARD_LIMITS.links)
@@ -450,7 +582,14 @@ function limitButtons(buttons: RenderedButton[], state: State, room: number): Re
 }
 
 export function renderCard(template: CardTemplate, input: CardInput): CardDocument {
-    const state: State = { input, locale: input.locale ?? 'en', warnings: [] }
+    const warnings: CardIssue[] = []
+    const state: State = {
+        input,
+        locale: input.locale ?? 'en',
+        timezone: validTimezone(input.timezone, warnings),
+        warnings
+    }
+    const eventName = strings(state.locale).events[template.event]
     const blocks: RenderedBlock[] = []
     let buttonRoom: number = CARD_LIMITS.interactiveButtons
 
@@ -459,7 +598,7 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
 
         switch (block.type) {
             case 'header': {
-                const title = text(block.title, state, `${path}.title`, VALUE_LIMITS.header) || template.event
+                const title = text(block.title, state, `${path}.title`, VALUE_LIMITS.header) || eventName
                 const subtitle = text(block.subtitle, state, `${path}.subtitle`, VALUE_LIMITS.header)
 
                 blocks.push({ type: 'header', title, ...(subtitle && { subtitle }) })
@@ -511,12 +650,12 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                 blocks.push({ type: 'divider' })
                 break
             case 'image': {
-                const url = text(block.url, state, `${path}.url`, 2000)
+                const src = url(block.url, state, `${path}.url`)
                 const alt = text(block.alt, state, `${path}.alt`, VALUE_LIMITS.header)
 
-                if (HTTPS.test(url) && alt !== '') {
-                    blocks.push({ type: 'image', url, alt })
-                } else if (url !== '') {
+                if (HTTPS.test(src) && alt !== '') {
+                    blocks.push({ type: 'image', url: src, alt })
+                } else if (src !== '') {
                     state.warnings.push({
                         code: 'CARD-208',
                         message: 'An image without an https URL or alt text was left out',
@@ -571,11 +710,20 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
         grantUrl: input.urls.openInGrant,
         blocks,
         fallbackText: [
-            header ? [header.title, header.subtitle].filter(Boolean).join(' · ') : template.event,
+            header ? [header.title, header.subtitle].filter(Boolean).join(' · ') : eventName,
             status ? `— ${status.label}${status.text ? ` · ${status.text}` : ''}` : ''
         ]
             .filter(Boolean)
             .join(' '),
-        warnings: state.warnings
+        // The same warning from every item of a list is reported once.
+        warnings: warnings.filter(
+            (warning, i) =>
+                warnings.findIndex(
+                    (other) =>
+                        other.code === warning.code &&
+                        other.path === warning.path &&
+                        other.message === warning.message
+                ) === i
+        )
     }
 }

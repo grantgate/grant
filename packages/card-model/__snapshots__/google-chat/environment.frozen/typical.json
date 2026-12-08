@@ -1,6 +1,6 @@
 {
   "message": {
-    "text": "Production is frozen · Acme Web",
+    "fallbackText": "Production is frozen · Acme Web",
     "cardsV2": [
       {
         "cardId": "grant-7859d16e",
