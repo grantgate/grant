@@ -138,6 +138,14 @@ export interface NewJob {
 
 // ── Releases ──────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * The organization a repository call acts in (.plan/10 §17): every query filters on it, so an id from
+ * another organization is not found. The run and config repositories take it in Phase 1.
+ */
+export interface OrgScope {
+    readonly orgId: string
+}
+
 /** A release row (.plan/10 §8.1). */
 export interface ReleaseRecord {
     id: string
@@ -162,9 +170,11 @@ export interface ReleaseRecord {
     readyAt: Date | null
     createdAt: Date
     updatedAt: Date
+    /** Goes up on every write to the row: an update that read an older one loses (re-announce races). */
+    rowVersion: number
 }
 
-export type NewRelease = Omit<ReleaseRecord, 'supersededBy' | 'enrichedAt' | 'updatedAt'>
+export type NewRelease = Omit<ReleaseRecord, 'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion'>
 
 export interface NewReleaseEvent {
     type: ReleaseEventType
@@ -192,6 +202,9 @@ export interface ReleaseWrite {
 /** Columns an update sets; undefined leaves a column as it is. */
 export interface ReleaseChanges {
     status?: ReleaseStatus
+    source?: ReleaseSourceKind
+    version?: ReleaseVersion
+    versionSort?: string
     commitSha?: string | null
     ref?: string | null
     url?: string | null
@@ -207,14 +220,14 @@ export interface ReleaseChanges {
 
 export interface ReleaseUpdate {
     id: string
-    /** The update loses unless the row still has this revision and status (re-announce races). */
-    expected: { revision: number; status: ReleaseStatus }
+    /** The update loses unless the row is still as it was read: no other write since. */
+    expected: { rowVersion: number }
     set: ReleaseChanges
     /**
-     * Runs of this release that have not started (`created`, `awaiting_approval`, `blocked`) become
-     * `expired`: they were for what the release was before (.plan/10 §14).
+     * Runs of this release that have not started (`UNSTARTED_RUN_STATUSES`) become `expired`, with this
+     * reason on their events: they were for a build that changed or failed (.plan/10 §14).
      */
-    expireOpenRuns?: boolean
+    expireOpenRuns?: 'release_changed' | 'release_failed'
     now: Date
 }
 
@@ -225,8 +238,18 @@ export type CreateReleaseResult =
 
 /** The part of the release store that release ingest uses (packages/db implements it). */
 export interface ReleaseRepository {
-    findRelease(projectId: string, releaseTypeId: string, tag: string): Promise<ReleaseRecord | undefined>
+    findRelease(
+        scope: OrgScope,
+        projectId: string,
+        releaseTypeId: string,
+        tag: string
+    ): Promise<ReleaseRecord | undefined>
+    /** In the release's own organization. */
     createRelease(release: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult>
-    /** The updated release, or undefined when the expected revision and status no longer hold. */
-    updateRelease(update: ReleaseUpdate, write: ReleaseWrite): Promise<ReleaseRecord | undefined>
+    /** The updated release, or undefined when it changed since it was read (or is not in the scope). */
+    updateRelease(
+        scope: OrgScope,
+        update: ReleaseUpdate,
+        write: ReleaseWrite
+    ): Promise<ReleaseRecord | undefined>
 }

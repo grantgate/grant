@@ -7,7 +7,8 @@ import {
     RELEASE_SOURCE_KINDS,
     RELEASE_STATUSES,
     RUN_EVENT_TYPES,
-    RUN_STATUSES
+    RUN_STATUSES,
+    UNSTARTED_RUN_STATUSES
 } from '@grantgate/config-model'
 import { sql } from 'drizzle-orm'
 
@@ -54,6 +55,5 @@ export const releaseStatusCheck = sql`status IN (${list(RELEASE_STATUSES)})`
 export const releaseSourceCheck = sql`source IN (${list(RELEASE_SOURCE_KINDS)})`
 export const releaseEventTypeCheck = sql`type IN (${list(RELEASE_EVENT_TYPES)})`
 
-/** Runs of a release that have not started; a re-announce expires them (.plan/10 §14). */
-export const UNSTARTED_RUN_STATUSES = ['created', 'awaiting_approval', 'blocked'] as const
+/** Runs of a release that have not started; a change or failure of the release expires them (10 §14). */
 export const unstartedRunList = list(UNSTARTED_RUN_STATUSES)

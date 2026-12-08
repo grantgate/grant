@@ -72,6 +72,8 @@ export type TypeMatch =
       }
     /** More than one type takes it: a config error, never a guess (03 §7.3). */
     | { ok: false; reason: 'ambiguous'; types: string[] }
+    /** The tag matches a type's pattern, but carries no version of the type's scheme. */
+    | { ok: false; reason: 'version_unreadable'; types: Array<{ type: string; scheme: string }> }
     /** Nothing matched, and a type's tag pattern or version format could not be used. */
     | { ok: false; reason: 'invalid_pattern'; types: Array<{ type: string; message: string }> }
 
@@ -84,12 +86,11 @@ const takesSource = (type: ReleaseType, source: TagSource) =>
             (source.conclusion === undefined || detection.conclusion.includes(source.conclusion))
     )
 
-/** The version when the type's pattern takes the whole tag and its scheme reads a version from it. */
-function versionOf(tag: string, type: ReleaseType): ReleaseVersion | undefined {
+/** The type's tag pattern takes the whole tag. */
+function patternMatches(tag: string, type: ReleaseType): boolean {
     const { syntax, value } = type.matching.tagPattern
-    const matches = syntax === 'glob' ? globMatches(tag, value) : re2FullMatch(tag, value)
 
-    return matches ? parseVersion(tag, type.version) : undefined
+    return syntax === 'glob' ? globMatches(tag, value) : re2FullMatch(tag, value)
 }
 
 /**
@@ -126,12 +127,19 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
 
     const broken: Array<{ type: string; message: string }> = []
     const matched: Array<{ type: ReleaseType; version: ReleaseVersion; branchAllowed: boolean }> = []
+    const unreadable: Array<{ type: string; scheme: string }> = []
 
     for (const type of candidates) {
         try {
-            const version = versionOf(tag, type)
+            if (!patternMatches(tag, type)) {
+                continue
+            }
 
-            if (version) {
+            const version = parseVersion(tag, type.version)
+
+            if (!version) {
+                unreadable.push({ type: type.id, scheme: type.version.scheme })
+            } else {
                 const { branches } = type.matching
                 const branchAllowed =
                     !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
@@ -167,6 +175,10 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
             branch,
             types: matched.map(({ type }) => ({ type: type.id, branches: type.matching.branches }))
         }
+    }
+
+    if (unreadable.length > 0) {
+        return { ok: false, reason: 'version_unreadable', types: unreadable }
     }
 
     return {
@@ -206,9 +218,22 @@ const unsafeJson = (value: unknown): boolean =>
           : value !== null &&
             typeof value === 'object' &&
             Object.entries(value).some(([key, item]) => unsafeJson(key) || unsafeJson(item))
-/** `registry/name` with an optional registry port, then a tag, a digest, or a tag pinned by its digest. */
-const IMAGE_REF =
-    /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::\d{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?=[:@])(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/
+/**
+ * An image reference in the distribution grammar: an optional registry (any case, with a dot or a port,
+ * or localhost),
+ * lowercase path components joined by `.`, `_`, `__` or hyphens, then a tag, a digest, or a tag pinned by
+ * its digest. Matched with RE2, so its length cannot slow it down.
+ */
+const IMAGE_REF = (() => {
+    const host = '[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?'
+    const path = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*'
+    const digest = '@sha256:[a-f0-9]{64}'
+
+    // The first component is a registry only when it has a dot or a port, or is localhost.
+    const registry = `(?:(?:${host}(?:\\.${host})+|localhost)(?::[0-9]{1,5})?|${host}:[0-9]{1,5})`
+
+    return `(?:${registry}/)?${path}(?:/${path})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:${digest})?|${digest})`
+})()
 
 /** `fields.key` or another dot path into the announce payload (03 §7.5: a path, not CEL). */
 function pick(payload: Record<string, unknown>, path: string): unknown {
@@ -258,7 +283,7 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 ? { value }
                 : { message: `must be one of ${(def.options ?? []).join(', ')}` }
         case 'image_ref':
-            return typeof value === 'string' && value.length <= 512 && IMAGE_REF.test(value)
+            return typeof value === 'string' && value.length <= 512 && re2FullMatch(value, IMAGE_REF)
                 ? { value }
                 : { message: 'must be an image reference such as registry/name:tag, name@sha256:… or both' }
         case 'json': {
@@ -298,14 +323,17 @@ export function resolveFields(
 
     for (const def of defs) {
         let value = pick(payload, def.from ?? `fields.${def.key}`)
+        const given = !empty(value)
 
-        if (!empty(value)) {
+        if (given) {
             out.given.push(def.key)
-        } else if (Object.hasOwn(stored, def.key)) {
-            value = stored[def.key]
+        } else if (Object.hasOwn(stored, def.key) && !empty(stored[def.key])) {
+            // Accepted when it was announced: kept as it is, even if the type's rules have changed since.
+            out.fields[def.key] = stored[def.key] as FieldValue
+            continue
         }
 
-        if (empty(value) && def.default !== null) {
+        if (!given && def.default !== null) {
             const rendered = render(
                 def.default,
                 { release },
@@ -332,10 +360,32 @@ export function resolveFields(
 
         const result = coerce(def, value)
 
-        if ('message' in result) {
+        if (!('message' in result)) {
+            out.fields[def.key] = result.value
+        } else if (given) {
             out.issues.push({ field: def.key, message: `${def.label} ${result.message}` })
         } else {
-            out.fields[def.key] = result.value
+            // Only what the caller sent can refuse the announce; a default that does not fit is left out.
+            out.warnings.push({ field: def.key, message: `default ${result.message}` })
+
+            if (def.required) {
+                out.missing.push(def.key)
+            }
+        }
+    }
+
+    // A field the type does not have is ignored, and said so: a typo must not pass for a value.
+    const read = new Set(defs.map((def) => def.from ?? `fields.${def.key}`))
+    const sent = payload.fields
+
+    if (sent && typeof sent === 'object' && !Array.isArray(sent)) {
+        for (const key of Object.keys(sent)) {
+            if (!read.has(`fields.${key}`)) {
+                out.warnings.push({
+                    field: key,
+                    message: `${key} is not a field of this release type and was ignored`
+                })
+            }
         }
     }
 

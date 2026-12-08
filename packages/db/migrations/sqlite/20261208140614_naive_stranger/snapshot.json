@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "48678f66-f8ed-499f-bea4-b3438af133e6",
+  "id": "5bfbd703-01f8-456c-8e9d-6ace638584d5",
   "prevIds": [
     "e233c2fe-7e16-4dff-bd4b-02cb9748902a"
   ],
@@ -1181,6 +1181,16 @@
       "notNull": false,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "release",
+      "name": "row_version",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "1",
       "generated": null,
       "entityType": "columns"
     },

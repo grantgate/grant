@@ -37,6 +37,7 @@ export type {
     NewRelease,
     NewReleaseEvent,
     NewRunEvent,
+    OrgScope,
     ReleaseChanges,
     ReleaseRecord,
     ReleaseRepository,

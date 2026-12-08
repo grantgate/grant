@@ -31,8 +31,22 @@ describe('matchReleaseType', () => {
         })
     })
 
-    it('does not match a tag whose version does not parse', () => {
-        expect(match([web], 'web-vnext')).toMatchObject({ ok: false, reason: 'no_match' })
+    it('says when the tag matches but carries no version of the scheme', () => {
+        expect(match([web], 'web-vnext')).toEqual({
+            ok: false,
+            reason: 'version_unreadable',
+            types: [{ type: 'web', scheme: 'semver' }]
+        })
+        // Another type that reads it still takes it.
+        expect(
+            match(
+                [web, releaseType('named', { pattern: 'web-v*', version: { scheme: 'none' } })],
+                'web-vnext'
+            )
+        ).toMatchObject({
+            ok: true,
+            type: { id: 'named' }
+        })
     })
 
     it('says when no type takes releases from the source', () => {
@@ -264,6 +278,13 @@ describe('resolveFields', () => {
             `localhost:5000/web@sha256:${'b'.repeat(64)}`,
             'web:1.0@sha256:short'
         ],
+        [
+            'image_ref with double separators',
+            { type: 'image_ref' },
+            'Registry.Example-Host.com/team/my--service:1.0',
+            'Team/app:1'
+        ],
+        ['image_ref with __', { type: 'image_ref' }, 'my_org__app:2', 'my_org___app:2'],
         ['datetime', { type: 'datetime' }, '2026-12-08T10:00:00Z', '2026-12-08 10:00'],
         ['json', { type: 'json' }, { a: [1, 2] }, { big: 'x'.repeat(17 * 1024) }],
         ['text', { type: 'text' }, 'ok', { not: 'text' }],
@@ -307,6 +328,46 @@ describe('resolveFields', () => {
             given: []
         })
         expect(resolveFields(defs, { fields: { size: 2 } }, {}, { artifact: 'a' }).given).toEqual(['size'])
+    })
+
+    it('keeps a stored value as it is, even if the rules changed since', () => {
+        const channel = field({
+            key: 'channel',
+            label: 'Channel',
+            type: 'enum',
+            options: ['internal', 'public']
+        })
+
+        expect(resolveFields([channel], {}, {}, { channel: 'beta' })).toMatchObject({
+            fields: { channel: 'beta' },
+            issues: []
+        })
+        // What the caller sends is still checked.
+        expect(resolveFields([channel], { fields: { channel: 'beta' } }, {}, {}).issues).toHaveLength(1)
+    })
+
+    it('leaves out a default that does not fit, with a warning, instead of refusing', () => {
+        const resolved = resolveFields(
+            [field({ type: 'number', default: '{{ release.tag }}' })],
+            {},
+            { tag: 'v1' }
+        )
+
+        expect(resolved).toMatchObject({ fields: {}, issues: [], warnings: [{ field: 'artifact' }] })
+    })
+
+    it('warns about a field the type does not have', () => {
+        expect(
+            resolveFields(
+                [field({}), field({ key: 'x', label: 'X', from: 'fields.renamed' })],
+                {
+                    fields: { artifact: 'a', renamed: 'r', artifcat: 'typo' }
+                },
+                {}
+            ).warnings
+        ).toEqual([
+            { field: 'artifcat', message: 'artifcat is not a field of this release type and was ignored' }
+        ])
     })
 
     it('stores numbers as numbers', () => {

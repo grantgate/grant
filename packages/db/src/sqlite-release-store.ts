@@ -9,6 +9,7 @@ import type {
     FieldValue,
     NewRelease,
     NewReleaseEvent,
+    OrgScope,
     ReleaseChanges,
     ReleaseRecord,
     ReleaseUpdate,
@@ -44,13 +45,17 @@ const toRecord = (row: Row): ReleaseRecord => ({
     enrichedAt: row.enrichedAt === null ? null : new Date(row.enrichedAt),
     readyAt: row.readyAt === null ? null : new Date(row.readyAt),
     createdAt: new Date(row.createdAt),
-    updatedAt: new Date(row.updatedAt)
+    updatedAt: new Date(row.updatedAt),
+    rowVersion: row.rowVersion
 })
 
 /** The release columns a change sets; undefined fields are left alone. */
 function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert> {
     const columns: Partial<typeof release.$inferInsert> = {
         status: set.status,
+        source: set.source,
+        version: set.version === undefined ? undefined : JSON.stringify(set.version),
+        versionSort: set.versionSort,
         commitSha: set.commitSha,
         ref: set.ref,
         url: set.url,
@@ -106,7 +111,8 @@ function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
                 FROM release WHERE id IN (${supersededBy(releaseId, token)})`),
         (db) =>
             db.run(sql`
-                UPDATE release SET status = 'superseded', superseded_by = ${releaseId}, updated_at = ${at}
+                UPDATE release SET status = 'superseded', superseded_by = ${releaseId}, updated_at = ${at},
+                                   row_version = row_version + 1
                 WHERE id IN (${supersededBy(releaseId, token)})`)
     ]
 }
@@ -114,6 +120,7 @@ function supersedeIf(releaseId: string, now: Date, token: string): Statement[] {
 /** Runs of the release that had not started become expired, each with a status_changed event (10 §14). */
 function expireRunsIf(
     releaseId: string,
+    reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
     revision: number | undefined,
     now: Date,
     token: string
@@ -126,7 +133,7 @@ function expireRunsIf(
             db.run(sql`
                 INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
                 SELECT org_id, id, 'status_changed', status, 'expired',
-                       ${JSON.stringify({ reason: 'release_changed', releaseRevision: revision })}, 'system', ${at}
+                       ${JSON.stringify({ reason, releaseRevision: revision })}, 'system', ${at}
                 FROM run WHERE ${open}`),
         (db) =>
             db.run(sql`
@@ -175,11 +182,13 @@ function restoreIf(releaseId: string, now: Date, token: string): Statement[] {
                 FROM release WHERE id IN (${supersededByIt(true)})`),
         (db) =>
             db.run(sql`
-                UPDATE release SET superseded_by = ${newerReady('release')}, updated_at = ${at}
+                UPDATE release SET superseded_by = ${newerReady('release')}, updated_at = ${at},
+                                   row_version = row_version + 1
                 WHERE id IN (${supersededByIt(true)})`),
         (db) =>
             db.run(sql`
-                UPDATE release SET status = 'ready', superseded_by = NULL, updated_at = ${at}
+                UPDATE release SET status = 'ready', superseded_by = NULL, updated_at = ${at},
+                                   row_version = row_version + 1
                 WHERE id IN (${supersededByIt(false)})`)
     ]
 }
@@ -196,18 +205,23 @@ function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: s
 export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
     const { db } = driver
 
-    const getRelease = async (id: string) => {
-        const [row] = await db.select().from(release).where(eq(release.id, id)).limit(1)
+    const getRelease = async (scope: OrgScope, id: string) => {
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
+            .limit(1)
 
         return row && toRecord(row)
     }
 
-    const findRelease = async (projectId: string, releaseTypeId: string, tag: string) => {
+    const findRelease = async (scope: OrgScope, projectId: string, releaseTypeId: string, tag: string) => {
         const [row] = await db
             .select()
             .from(release)
             .where(
                 and(
+                    eq(release.orgId, scope.orgId),
                     eq(release.projectId, projectId),
                     eq(release.releaseTypeId, releaseTypeId),
                     eq(release.tag, tag)
@@ -258,10 +272,10 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             ])
 
             if (inserted === 1) {
-                return { created: true, release: (await getRelease(input.id)) as ReleaseRecord }
+                return { created: true, release: (await getRelease(input, input.id)) as ReleaseRecord }
             }
 
-            const existing = await findRelease(input.projectId, input.releaseTypeId, input.tag)
+            const existing = await findRelease(input, input.projectId, input.releaseTypeId, input.tag)
 
             if (!existing) {
                 throw new Error(
@@ -272,34 +286,43 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             return { created: false, existing }
         },
 
-        async updateRelease({ id, expected, set, expireOpenRuns, now }: ReleaseUpdate, write: ReleaseWrite) {
+        async updateRelease(
+            scope: OrgScope,
+            { id, expected, set, expireOpenRuns, now }: ReleaseUpdate,
+            write: ReleaseWrite
+        ) {
             const token = crypto.randomUUID()
             const update: Statement = (db) =>
                 db
                     .update(release)
-                    .set({ ...changeColumns(set), opToken: token, updatedAt: iso(now) })
+                    .set({
+                        ...changeColumns(set),
+                        opToken: token,
+                        updatedAt: iso(now),
+                        rowVersion: sql`${release.rowVersion} + 1`
+                    })
                     .where(
                         and(
+                            eq(release.orgId, scope.orgId),
                             eq(release.id, id),
-                            eq(release.revision, expected.revision),
-                            eq(release.status, expected.status)
+                            eq(release.rowVersion, expected.rowVersion)
                         )
                     )
 
             const [updated] = await driver.atomic([
                 update,
-                ...(expireOpenRuns ? expireRunsIf(id, set.revision, now, token) : []),
+                ...(expireOpenRuns ? expireRunsIf(id, expireOpenRuns, set.revision, now, token) : []),
                 ...sideEffects(id, write, now, token)
             ])
 
-            return updated === 1 ? getRelease(id) : undefined
+            return updated === 1 ? getRelease(scope, id) : undefined
         },
 
-        async listReleaseEvents(releaseId: string): Promise<ReleaseEventRow[]> {
+        async listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]> {
             const rows = await db
                 .select()
                 .from(releaseEvent)
-                .where(eq(releaseEvent.releaseId, releaseId))
+                .where(and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId)))
                 .orderBy(asc(releaseEvent.id))
 
             return rows.map(({ orgId: _org, ...row }) => ({

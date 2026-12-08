@@ -173,6 +173,12 @@ describe('parseConfig', () => {
             'releaseTypes[site].detection.sources[0].workflow'
         ],
         [
+            'version pattern without a major or value group',
+            (d: Doc) => (d.releaseTypes[0].version = { scheme: 'regex', pattern: 'build-(\\d+)' }),
+            'CFG-103',
+            'releaseTypes[site].version.pattern'
+        ],
+        [
             'calver format that cannot be read',
             (d: Doc) => (d.releaseTypes[0].version = { scheme: 'calver', calverFormat: 'MINORMICRO' }),
             'CFG-103',

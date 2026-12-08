@@ -26,6 +26,13 @@ export const LOCK_HOLDING_STATUSES = [
     'running'
 ] as const satisfies readonly RunStatus[]
 
+/** Runs that have not started: a release that changes or fails under them expires them (.plan/10 §14). */
+export const UNSTARTED_RUN_STATUSES = [
+    'created',
+    'awaiting_approval',
+    'blocked'
+] as const satisfies readonly RunStatus[]
+
 /** Terminal statuses; `timed_out` still accepts a late result (D-10.6). */
 export const TERMINAL_RUN_STATUSES = [
     'rejected',

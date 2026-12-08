@@ -68,6 +68,7 @@ export interface AnnounceError {
         | 'release.no_matching_type'
         | 'release.branch_not_allowed'
         | 'release.ambiguous_type'
+        | 'release.version_unreadable'
         | 'release.invalid_pattern'
         | 'release.invalid_fields'
         | 'release.missing_fields'
@@ -97,9 +98,9 @@ const refuse = (error: AnnounceError) => ({ ok: false as const, error })
 const cardEvent = (status: ReleaseStatus) =>
     status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
 
-/** The branch a ref names; a tag ref names none. */
-function branchOf(ref: string | null): string | null {
-    if (!ref) {
+/** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
+function branchOf(ref: string | null, tag: string): string | null {
+    if (!ref || ref === tag) {
         return null
     }
 
@@ -196,6 +197,14 @@ function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }
                 hint: `Build it from ${match.types.flatMap((type) => type.branches).join(' or ')}, or add the branch to the release type.`,
                 details: { branch: match.branch, types: match.types }
             }
+        case 'version_unreadable':
+            return {
+                ...base,
+                code: 'release.version_unreadable',
+                message: `${input.tag} matches release type ${match.types.map((type) => type.type).join(', ')}, but has no ${match.types.map((type) => type.scheme).join(' or ')} version in it.`,
+                hint: "Put the version in the tag the way the release type's version scheme reads it, or change the scheme.",
+                details: { types: match.types }
+            }
         case 'ambiguous':
             return {
                 ...base,
@@ -252,7 +261,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     const match = matchReleaseType(input.releaseTypes, {
         tag: input.tag,
         source: input.source,
-        branch: branchOf(ref),
+        branch: branchOf(ref, input.tag),
         typeId: input.typeId
     })
 
@@ -261,6 +270,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     }
 
     const { type, version } = match
+    const scope = { orgId: input.orgId }
     const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
     /**
@@ -305,7 +315,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             })
         }
 
-        let status: ReleaseStatus = input.status ?? 'ready'
+        // Without a status, the build's own result decides (03 §7.2: a failure makes a failed release).
+        let status: ReleaseStatus =
+            input.status ?? (input.source.conclusion === 'failure' ? 'failed' : 'ready')
 
         // Only a ready release needs its required fields: one that is not ready yet either waits as
         // building (`readyOn: fields_complete`, until a re-announce fills them) or is refused.
@@ -331,7 +343,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
 
     for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
         const now = ports.clock.now()
-        const existing = await ports.releases.findRelease(input.projectId, type.id, input.tag)
+        const existing = await ports.releases.findRelease(scope, input.projectId, type.id, input.tag)
 
         if (existing?.status === 'withdrawn') {
             return fail({
@@ -428,7 +440,13 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         }
 
         const statusChanged = next !== existing.status
-        const leftReady = existing.status === 'ready' && next !== 'ready'
+        // A release that stops being ready, or stops being superseded because its build failed, hands back
+        // what it superseded: those still point at it.
+        const leftReady =
+            (existing.status === 'ready' || existing.status === 'superseded') &&
+            next !== 'ready' &&
+            next !== 'superseded'
+        const sameBuild = sameCommit(existing.commitSha, commitSha)
         let set: ReleaseChanges
         let events: NewReleaseEvent[]
         let revision = existing.revision
@@ -437,9 +455,13 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             revision += 1
             set = {
                 status: next,
+                source: input.source.kind,
+                version,
+                versionSort: versionSortKey(version, existing.createdAt),
                 commitSha: commit,
-                ref,
-                url,
+                // The same commit rebuilt with other fields keeps a link or ref the announce leaves out.
+                ref: ref ?? (sameBuild ? existing.ref : null),
+                url: url ?? (sameBuild ? existing.url : null),
                 fields,
                 revision,
                 configRevisionId: input.configRevisionId,
@@ -510,11 +532,17 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             restore: leftReady
         }
         const result = await ports.releases.updateRelease(
+            scope,
             {
                 id: existing.id,
-                expected: { revision: existing.revision, status: existing.status },
+                expected: { rowVersion: existing.rowVersion },
                 set,
-                expireOpenRuns: rebuilt,
+                // Runs not started yet were for the build as it was: a new one, or one that failed, ends them.
+                expireOpenRuns: rebuilt
+                    ? 'release_changed'
+                    : next === 'failed' && statusChanged
+                      ? 'release_failed'
+                      : undefined,
                 now
             },
             write

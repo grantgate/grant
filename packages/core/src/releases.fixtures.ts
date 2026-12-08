@@ -54,6 +54,8 @@ export interface MemoryReleases extends ReleaseRepository {
     raceNextCreate(record: ReleaseRecord): void
     /** The next n updates lose (someone wrote the release in between). */
     loseNextUpdates(n: number): void
+    /** Another writer changes the release between the next read and the update that follows it. */
+    interleave(change: (release: ReleaseRecord) => void): void
 }
 
 export function memoryReleases(): MemoryReleases {
@@ -61,6 +63,7 @@ export function memoryReleases(): MemoryReleases {
     const writes: MemoryReleases['writes'] = []
     let raced: ReleaseRecord | undefined
     let losing = 0
+    let between: ((release: ReleaseRecord) => void) | undefined
 
     return {
         releases,
@@ -71,10 +74,16 @@ export function memoryReleases(): MemoryReleases {
         loseNextUpdates: (n) => {
             losing = n
         },
-        async findRelease(projectId, typeId, tag) {
+        interleave: (change) => {
+            between = change
+        },
+        async findRelease(scope, projectId, typeId, tag) {
             return releases.find(
                 (release) =>
-                    release.projectId === projectId && release.releaseTypeId === typeId && release.tag === tag
+                    release.orgId === scope.orgId &&
+                    release.projectId === projectId &&
+                    release.releaseTypeId === typeId &&
+                    release.tag === tag
             )
         },
         async createRelease(release: NewRelease, write): Promise<CreateReleaseResult> {
@@ -90,15 +99,25 @@ export function memoryReleases(): MemoryReleases {
                 ...release,
                 supersededBy: null,
                 enrichedAt: null,
-                updatedAt: release.createdAt
+                updatedAt: release.createdAt,
+                rowVersion: 1
             }
 
             releases.push(record)
             writes.push({ kind: 'create', write })
             return { created: true, release: record }
         },
-        async updateRelease(update, write) {
+        async updateRelease(scope, update, write) {
             const index = releases.findIndex((release) => release.id === update.id)
+
+            if (between && releases[index]) {
+                const other = { ...releases[index] } as ReleaseRecord
+
+                between(other)
+                releases[index] = { ...other, rowVersion: other.rowVersion + 1 }
+                between = undefined
+            }
+
             const current = releases[index]
 
             if (losing > 0) {
@@ -108,13 +127,18 @@ export function memoryReleases(): MemoryReleases {
 
             if (
                 !current ||
-                current.revision !== update.expected.revision ||
-                current.status !== update.expected.status
+                current.orgId !== scope.orgId ||
+                current.rowVersion !== update.expected.rowVersion
             ) {
                 return undefined
             }
 
-            const next: ReleaseRecord = { ...current, ...update.set, updatedAt: update.now } as ReleaseRecord
+            const next: ReleaseRecord = {
+                ...current,
+                ...update.set,
+                updatedAt: update.now,
+                rowVersion: current.rowVersion + 1
+            } as ReleaseRecord
 
             releases[index] = next
             writes.push({ kind: 'update', write, update })

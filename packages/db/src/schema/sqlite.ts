@@ -302,6 +302,8 @@ export const release = sqliteTable(
         supersededBy: text('superseded_by').references((): AnySQLiteColumn => release.id),
         // As on run: lets the side effects in the same atomic group tell that their own write won.
         opToken: text('op_token'),
+        // Up by one on every write: a re-announce that read an older row loses (D-10.28).
+        rowVersion: integer('row_version').notNull().default(1),
         enrichedAt: text('enriched_at'),
         readyAt: text('ready_at'),
         createdAt: text('created_at').notNull(),

@@ -6,6 +6,7 @@ import type { ReleaseEventType, RunEventType, RunStatus } from '@grantgate/confi
 import type {
     NewJob,
     NewRunEvent,
+    OrgScope,
     ReleaseRecord,
     ReleaseRepository,
     RunDetail,
@@ -114,9 +115,9 @@ export interface ReleaseEventRow {
  * superseded releases, expired runs and jobs, which are written only when the row write itself won.
  */
 export interface ReleaseStore extends ReleaseRepository {
-    getRelease(id: string): Promise<ReleaseRecord | undefined>
+    getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
     /** Oldest first. */
-    listReleaseEvents(releaseId: string): Promise<ReleaseEventRow[]>
+    listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]>
 }
 
 /** createRun retries this often when it loses a run-number race or a lock holder finishes meanwhile. */

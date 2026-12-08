@@ -7,6 +7,7 @@ import type {
     CreateReleaseResult,
     FieldValue,
     NewRelease,
+    OrgScope,
     ReleaseChanges,
     ReleaseRecord,
     ReleaseUpdate,
@@ -59,7 +60,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
         await tx.execute(sql`
             WITH superseded AS (
                 UPDATE release AS prev
-                SET status = 'superseded', superseded_by = cur.id, updated_at = ${now}::timestamptz
+                SET status = 'superseded', superseded_by = cur.id, updated_at = ${now}::timestamptz,
+                    row_version = prev.row_version + 1
                 FROM release AS cur
                 WHERE cur.id = ${releaseId}::uuid AND cur.status = 'ready'
                   AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
@@ -93,7 +95,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                 UPDATE release
                 SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded' ELSE 'ready' END,
                     superseded_by = CASE WHEN prev.undeployed THEN prev.newer END,
-                    updated_at = ${now}::timestamptz
+                    updated_at = ${now}::timestamptz,
+                    row_version = release.row_version + 1
                 FROM prev WHERE release.id = prev.id
                 RETURNING release.id, release.org_id, release.status, release.superseded_by
             )
@@ -112,7 +115,13 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
 }
 
 /** Runs of the release that had not started become expired, each with a status_changed event (10 §14). */
-const expireRuns = (tx: Tx, releaseId: string, revision: number | undefined, now: Date) =>
+const expireRuns = (
+    tx: Tx,
+    releaseId: string,
+    reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
+    revision: number | undefined,
+    now: Date
+) =>
     tx.execute(sql`
         WITH before AS (
             SELECT id, status FROM run
@@ -127,24 +136,28 @@ const expireRuns = (tx: Tx, releaseId: string, revision: number | undefined, now
         )
         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
         SELECT org_id, id, 'status_changed', from_status, 'expired',
-               ${JSON.stringify({ reason: 'release_changed', releaseRevision: revision })}::jsonb, 'system',
+               ${JSON.stringify({ reason, releaseRevision: revision })}::jsonb, 'system',
                ${now}::timestamptz
         FROM expired`)
 
 export function createPgReleaseStore(db: PgDb): ReleaseStore {
     // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
-    const getRelease = async (id: string) => {
-        if (!isUuid(id)) {
+    const getRelease = async (scope: OrgScope, id: string) => {
+        if (!isUuid(scope.orgId) || !isUuid(id)) {
             return undefined
         }
 
-        const [row] = await db.select().from(release).where(eq(release.id, id)).limit(1)
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
+            .limit(1)
 
         return row && toRecord(row)
     }
 
-    const findRelease = async (projectId: string, releaseTypeId: string, tag: string) => {
-        if (!isUuid(projectId)) {
+    const findRelease = async (scope: OrgScope, projectId: string, releaseTypeId: string, tag: string) => {
+        if (!isUuid(scope.orgId) || !isUuid(projectId)) {
             return undefined
         }
 
@@ -153,6 +166,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             .from(release)
             .where(
                 and(
+                    eq(release.orgId, scope.orgId),
                     eq(release.projectId, projectId),
                     eq(release.releaseTypeId, releaseTypeId),
                     eq(release.tag, tag)
@@ -186,10 +200,10 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             })
 
             if (created) {
-                return { created: true, release: (await getRelease(input.id)) as ReleaseRecord }
+                return { created: true, release: (await getRelease(input, input.id)) as ReleaseRecord }
             }
 
-            const existing = await findRelease(input.projectId, input.releaseTypeId, input.tag)
+            const existing = await findRelease(input, input.projectId, input.releaseTypeId, input.tag)
 
             if (!existing) {
                 throw new Error(
@@ -200,8 +214,12 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             return { created: false, existing }
         },
 
-        async updateRelease({ id, expected, set, expireOpenRuns, now }: ReleaseUpdate, write: ReleaseWrite) {
-            if (!isUuid(id)) {
+        async updateRelease(
+            scope: OrgScope,
+            { id, expected, set, expireOpenRuns, now }: ReleaseUpdate,
+            write: ReleaseWrite
+        ) {
+            if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return undefined
             }
 
@@ -209,7 +227,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 const [current] = await tx
                     .select({ projectId: release.projectId, releaseTypeId: release.releaseTypeId })
                     .from(release)
-                    .where(eq(release.id, id))
+                    .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
 
                 if (!current) {
                     return false
@@ -219,12 +237,16 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
 
                 const rows = await tx
                     .update(release)
-                    .set({ ...changeColumns(set), updatedAt: now })
+                    .set({
+                        ...changeColumns(set),
+                        updatedAt: now,
+                        rowVersion: sql`${release.rowVersion} + 1`
+                    })
                     .where(
                         and(
+                            eq(release.orgId, scope.orgId),
                             eq(release.id, id),
-                            eq(release.revision, expected.revision),
-                            eq(release.status, expected.status)
+                            eq(release.rowVersion, expected.rowVersion)
                         )
                     )
                     .returning({ id: release.id })
@@ -235,25 +257,25 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 }
 
                 if (expireOpenRuns) {
-                    await expireRuns(tx, id, set.revision, now)
+                    await expireRuns(tx, id, expireOpenRuns, set.revision, now)
                 }
 
                 await sideEffects(tx, id, write, now)
                 return true
             })
 
-            return updated ? getRelease(id) : undefined
+            return updated ? getRelease(scope, id) : undefined
         },
 
-        async listReleaseEvents(releaseId: string): Promise<ReleaseEventRow[]> {
-            if (!isUuid(releaseId)) {
+        async listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]> {
+            if (!isUuid(scope.orgId) || !isUuid(releaseId)) {
                 return []
             }
 
             const rows = await db
                 .select()
                 .from(releaseEvent)
-                .where(eq(releaseEvent.releaseId, releaseId))
+                .where(and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId)))
                 .orderBy(asc(releaseEvent.id))
 
             return rows.map(({ orgId: _org, ...row }) => ({

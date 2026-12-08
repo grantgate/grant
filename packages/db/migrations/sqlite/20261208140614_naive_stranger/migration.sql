@@ -19,6 +19,7 @@ CREATE TABLE `release` (
 	`announced_by` text NOT NULL,
 	`superseded_by` text,
 	`op_token` text,
+	`row_version` integer DEFAULT 1 NOT NULL,
 	`enriched_at` text,
 	`ready_at` text,
 	`created_at` text NOT NULL,

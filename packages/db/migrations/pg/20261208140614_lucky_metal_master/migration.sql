@@ -19,6 +19,7 @@ CREATE TABLE "release" (
 	"announced_by" text NOT NULL,
 	"superseded_by" uuid,
 	"op_token" text,
+	"row_version" integer DEFAULT 1 NOT NULL,
 	"enriched_at" timestamp with time zone,
 	"ready_at" timestamp with time zone,
 	"created_at" timestamp with time zone NOT NULL,

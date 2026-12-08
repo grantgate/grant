@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "2a0265aa-9505-4aa3-8869-f4498f9bae6b",
+  "id": "f286e373-68eb-48b6-8c7c-0dd7964ccbd0",
   "prevIds": [
     "380148ee-e16b-4c9e-92b3-77710e355f6b"
   ],
@@ -575,6 +575,22 @@
         "notNull": false,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
+        "name": "row_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
         "generated": null,
         "identity": null,
         "entityType": "columns"

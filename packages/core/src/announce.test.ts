@@ -236,7 +236,8 @@ describe('a re-announce of the same build (10 §14)', () => {
             release: { status: 'failed', revision: 1 }
         })
         expect(s.releases.writes[1]).toMatchObject({
-            update: { expected: { revision: 1, status: 'ready' }, expireOpenRuns: false },
+            // A failed build ends the runs still waiting for it.
+            update: { expected: { rowVersion: 1 }, expireOpenRuns: 'release_failed' },
             write: {
                 events: [{ type: 'failed', payload: { from: 'ready', to: 'failed' } }],
                 supersede: false,
@@ -286,7 +287,7 @@ describe('a re-announce of the same build (10 §14)', () => {
             release: { status: 'ready', revision: 1, fields: { artifact: 'app.aab' } }
         })
         expect(s.releases.writes[1]).toMatchObject({
-            update: { expireOpenRuns: false },
+            update: { expireOpenRuns: undefined },
             write: {
                 events: [
                     { type: 'announced', payload: { from: 'building', to: 'ready' } },
@@ -361,7 +362,7 @@ describe('what a same-build announce leaves out', () => {
             events: [{ type: 'fields_updated', payload: { changed: ['fields'] } }],
             supersede: false
         })
-        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe(false)
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBeUndefined()
     })
 
     it('fills a building release field by field', async () => {
@@ -432,6 +433,119 @@ describe('status an announce asks for', () => {
     })
 })
 
+describe('races, stale values and other inputs', () => {
+    it('merges with a same-build write that landed between its read and its update', async () => {
+        const s = setup()
+        const both = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [
+                { ...artifact, key: 'a', label: 'A' },
+                { ...artifact, key: 'b', label: 'B' }
+            ],
+            lifecycle: { readyOn: 'fields_complete' }
+        })
+
+        await s.announce({ releaseTypes: [both], payload: {} })
+        s.releases.interleave((other) => {
+            other.fields = { a: '1' }
+        })
+        expect(await s.announce({ releaseTypes: [both], payload: { fields: { b: '2' } } })).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'ready', fields: { a: '1', b: '2' } }
+        })
+    })
+
+    it('records a failure even when a stored value no longer fits the type', async () => {
+        const s = setup()
+
+        await s.announce()
+        s.stored().fields = { artifact: { no: 'longer text' } } as never
+        expect(await s.announce({ status: 'failed', payload: {} })).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'failed' }
+        })
+    })
+
+    it('keeps the link and ref when the same commit is rebuilt with other fields', async () => {
+        const s = setup()
+
+        await s.announce({ url: 'https://ci.example.com/1', ref: 'refs/heads/main' })
+        expect(await s.announce({ payload: { fields: { artifact: 'app-2.aab' } } })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, url: 'https://ci.example.com/1', ref: 'refs/heads/main' }
+        })
+    })
+
+    it('reads a ref that is the tag itself as no branch', async () => {
+        expect(
+            await setup().announce({
+                ref: 'mobile-v1.4.2',
+                releaseTypes: [releaseType('mobile', { branches: ['main'] })]
+            })
+        ).toMatchObject({ ok: true })
+    })
+
+    it('takes a failed build’s result as the status when none is given', async () => {
+        const failures = releaseType('mobile', {
+            detection: {
+                sources: [
+                    { kind: 'ci_run', source: 'gh', workflow: 'ci.yml', conclusion: ['success', 'failure'] }
+                ]
+            }
+        })
+
+        expect(
+            await setup().announce({
+                releaseTypes: [failures],
+                source: { kind: 'ci_run', source: 'gh', workflow: 'ci.yml', conclusion: 'failure' }
+            })
+        ).toMatchObject({ release: { status: 'failed' } })
+    })
+
+    it('re-reads the version and source of a rebuild against the current config', async () => {
+        const s = setup()
+
+        await s.announce()
+        const unversioned = {
+            ...mobile,
+            version: { scheme: 'none' as const },
+            detection: {
+                sources: [{ kind: 'scm_tag' as const, source: 'gh', conclusion: ['success' as const] }]
+            }
+        }
+
+        expect(
+            await s.announce({
+                releaseTypes: [unversioned],
+                commitSha: 'abcdef1234',
+                source: { kind: 'scm_tag', source: 'gh' }
+            })
+        ).toMatchObject({
+            outcome: 'reannounced',
+            release: {
+                version: { scheme: 'none', raw: 'mobile-v1.4.2' },
+                versionSort: expect.stringMatching(/^r:/),
+                source: 'scm_tag'
+            }
+        })
+    })
+
+    it('says which fields it ignored', async () => {
+        expect(await setup().announce({ payload: { fields: { artifact: 'a', imgae: 'x' } } })).toMatchObject({
+            ok: true,
+            warnings: [{ field: 'imgae' }]
+        })
+    })
+
+    it('does not find or change a release of another organization', async () => {
+        const s = setup()
+
+        await s.announce()
+        expect(await s.announce({ orgId: 'org-2' })).toMatchObject({ outcome: 'created' })
+        expect(s.releases.releases.map((release) => release.orgId)).toEqual(['org-1', 'org-2'])
+    })
+})
+
 describe('a superseded release announced again', () => {
     async function superseded() {
         const s = setup()
@@ -476,13 +590,15 @@ describe('a superseded release announced again', () => {
         })
     })
 
-    it('is no longer superseded by anything once it fails', async () => {
+    it('is no longer superseded by anything once it fails, and hands back what it superseded', async () => {
         const s = await superseded()
 
         expect(await s.announce({ status: 'failed' })).toMatchObject({
             outcome: 'status_changed',
             release: { status: 'failed', supersededBy: null }
         })
+        expect(s.write(1)).toMatchObject({ restore: true })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe('release_failed')
     })
 })
 
@@ -497,7 +613,7 @@ describe('a re-announce of another build (10 §14)', () => {
             release: { revision: 2, commitSha: 'abcdef1234', enrichedAt: null, status: 'ready' }
         })
         expect(s.releases.writes[1]).toMatchObject({
-            update: { expireOpenRuns: true, set: { revision: 2 } },
+            update: { expireOpenRuns: 'release_changed', set: { revision: 2 } },
             write: {
                 events: [{ type: 'reannounced', payload: { revision: 2, previousCommitSha: '9f2c1ab4e' } }],
                 restore: false

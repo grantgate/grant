@@ -6,6 +6,7 @@ import {
     announceRelease,
     type NewRelease,
     parseVersion,
+    type ReleaseRecord,
     type ReleaseVersion,
     versionSortKey
 } from '@grantgate/core'
@@ -15,6 +16,7 @@ import type { NewJob, Store } from './store.ts'
 
 const org = ids.next()
 const configRevision = ids.next()
+const scope = { orgId: org }
 
 describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
     let harness: Harness
@@ -80,7 +82,11 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         (await store.listJobs()).filter(
             (job) => (job.payload as { releaseId?: string }).releaseId === releaseId
         )
-    const statusOf = async (id: string) => (await store.getRelease(id))?.status
+    const statusOf = async (id: string) => (await store.getRelease(scope, id))?.status
+    /** What an update expects when it read the release just now. */
+    const readNow = async (id: string) => ({
+        rowVersion: ((await store.getRelease(scope, id)) as ReleaseRecord).rowVersion
+    })
 
     /** A run of the release, left in `status`. */
     async function runOf(
@@ -122,11 +128,17 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         expect(await create(input)).toEqual({
             created: true,
-            release: { ...input, supersededBy: null, enrichedAt: null, updatedAt: input.createdAt }
+            release: {
+                ...input,
+                supersededBy: null,
+                enrichedAt: null,
+                updatedAt: input.createdAt,
+                rowVersion: 1
+            }
         })
-        expect(await store.findRelease(project, 'web', 'web-v1.4.2')).toMatchObject({ id: input.id })
-        expect(await store.findRelease(project, 'mobile', 'web-v1.4.2')).toBeUndefined()
-        expect(await store.listReleaseEvents(input.id)).toEqual([
+        expect(await store.findRelease(scope, project, 'web', 'web-v1.4.2')).toMatchObject({ id: input.id })
+        expect(await store.findRelease(scope, project, 'mobile', 'web-v1.4.2')).toBeUndefined()
+        expect(await store.listReleaseEvents(scope, input.id)).toEqual([
             expect.objectContaining({ type: 'announced', actor: 'token:ci', payload: {} })
         ])
         expect(await jobsOf(input.id)).toHaveLength(1)
@@ -143,8 +155,8 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 created: false,
                 existing: expect.objectContaining({ id: first.id, commitSha: '9f2c1ab4e' })
             })
-            expect(await store.listReleaseEvents(first.id)).toHaveLength(1)
-            expect(await store.listReleaseEvents(second.id)).toEqual([])
+            expect(await store.listReleaseEvents(scope, first.id)).toHaveLength(1)
+            expect(await store.listReleaseEvents(scope, second.id)).toEqual([])
             expect(await jobsOf(second.id)).toEqual([])
         }
     )
@@ -165,8 +177,8 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await create(current, true)
 
         expect(await statusOf(old.id)).toBe('superseded')
-        expect(await store.getRelease(old.id)).toMatchObject({ supersededBy: current.id })
-        expect(await store.listReleaseEvents(old.id)).toEqual([
+        expect(await store.getRelease(scope, old.id)).toMatchObject({ supersededBy: current.id })
+        expect(await store.listReleaseEvents(scope, old.id)).toEqual([
             expect.objectContaining({ type: 'announced' }),
             expect.objectContaining({
                 type: 'superseded',
@@ -202,7 +214,8 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         // Nor does a losing update of a ready release.
         const lost = await store.updateRelease(
-            { id: current.id, expected: { revision: 9, status: 'ready' }, set: {}, now: clock.now() },
+            scope,
+            { id: current.id, expected: { rowVersion: 99 }, set: {}, now: clock.now() },
             { events: [], jobs: [], supersede: true }
         )
 
@@ -221,9 +234,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
     })
 
     /** The release leaves ready, restoring what it superseded. */
-    const fail = (id: string) =>
+    const fail = async (id: string) =>
         store.updateRelease(
-            { id, expected: { revision: 1, status: 'ready' }, set: { status: 'failed' }, now: clock.now() },
+            scope,
+            { id, expected: await readNow(id), set: { status: 'failed' }, now: clock.now() },
             { events: [], jobs: [], restore: true }
         )
 
@@ -238,8 +252,8 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await create(release('web-v0.9.0'))
 
         expect(await fail(current.id)).toMatchObject({ status: 'failed' })
-        expect(await store.getRelease(old.id)).toMatchObject({ status: 'ready', supersededBy: null })
-        expect((await store.listReleaseEvents(old.id)).at(-1)).toMatchObject({
+        expect(await store.getRelease(scope, old.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect((await store.listReleaseEvents(scope, old.id)).at(-1)).toMatchObject({
             type: 'restored',
             actor: 'system',
             payload: { wasSupersededBy: current.id }
@@ -261,16 +275,19 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await runOf(deployed.id, 'succeeded')
         await fail(current.id)
 
-        expect(await store.getRelease(old.id)).toMatchObject({
+        expect(await store.getRelease(scope, old.id)).toMatchObject({
             status: 'superseded',
             supersededBy: newest.id
         })
-        expect((await store.listReleaseEvents(old.id)).at(-1)).toMatchObject({
+        expect((await store.listReleaseEvents(scope, old.id)).at(-1)).toMatchObject({
             type: 'superseded',
             payload: { supersededBy: newest.id }
         })
         // Deployed since it was superseded: never superseded again (03 §7.7), so it comes back.
-        expect(await store.getRelease(deployed.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect(await store.getRelease(scope, deployed.id)).toMatchObject({
+            status: 'ready',
+            supersededBy: null
+        })
         expect(await statusOf(newest.id)).toBe('ready')
     })
 
@@ -289,7 +306,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         expect(await statusOf(hotfix.id)).toBe('superseded')
 
         await fail(next.id)
-        expect(await store.getRelease(hotfix.id)).toMatchObject({ status: 'ready', supersededBy: null })
+        expect(await store.getRelease(scope, hotfix.id)).toMatchObject({
+            status: 'ready',
+            supersededBy: null
+        })
         expect(await statusOf(newer.id)).toBe('ready')
     })
 
@@ -302,7 +322,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         expect(second.versionSort).toBe(first.versionSort)
         await create(second, true)
-        expect(await store.getRelease(first.id)).toMatchObject({
+        expect(await store.getRelease(scope, first.id)).toMatchObject({
             status: 'superseded',
             supersededBy: second.id
         })
@@ -310,9 +330,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         // The earlier build announced again does not take the place of the later one.
         clock.advance(1000)
         await store.updateRelease(
+            scope,
             {
                 id: first.id,
-                expected: { revision: 1, status: 'superseded' },
+                expected: await readNow(first.id),
                 set: { status: 'ready', supersededBy: null },
                 now: clock.now()
             },
@@ -327,44 +348,48 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         await create(old)
         await create(current, true)
-        const events = await store.listReleaseEvents(old.id)
+        const events = await store.listReleaseEvents(scope, old.id)
 
         await store.updateRelease(
+            scope,
             {
                 id: current.id,
-                expected: { revision: 9, status: 'ready' },
+                expected: { rowVersion: 99 },
                 set: { status: 'failed' },
                 now: clock.now()
             },
             { events: [], jobs: [], restore: true }
         )
         await store.updateRelease(
+            scope,
             {
                 id: current.id,
-                expected: { revision: 1, status: 'ready' },
+                expected: await readNow(current.id),
                 set: { revision: 2 },
                 now: clock.now()
             },
             { events: [], jobs: [], restore: true }
         )
-        expect(await store.getRelease(old.id)).toMatchObject({
+        expect(await store.getRelease(scope, old.id)).toMatchObject({
             status: 'superseded',
             supersededBy: current.id
         })
-        expect(await store.listReleaseEvents(old.id)).toEqual(events)
+        expect(await store.listReleaseEvents(scope, old.id)).toEqual(events)
 
         // Not ready any more, but a losing write still restores nothing.
         await store.updateRelease(
+            scope,
             {
                 id: current.id,
-                expected: { revision: 2, status: 'ready' },
+                expected: await readNow(current.id),
                 set: { status: 'failed' },
                 now: clock.now()
             },
             { events: [], jobs: [] }
         )
         await store.updateRelease(
-            { id: current.id, expected: { revision: 9, status: 'failed' }, set: {}, now: clock.now() },
+            scope,
+            { id: current.id, expected: { rowVersion: 99 }, set: {}, now: clock.now() },
             { events: [], jobs: [], restore: true }
         )
         expect(await statusOf(old.id)).toBe('superseded')
@@ -377,9 +402,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await create(release('web-v2.0.0'), true)
         expect(
             await store.updateRelease(
+                scope,
                 {
                     id: old.id,
-                    expected: { revision: 1, status: 'superseded' },
+                    expected: await readNow(old.id),
                     set: { status: 'failed', supersededBy: null },
                     now: clock.now()
                 },
@@ -388,7 +414,71 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         ).toMatchObject({ status: 'failed', supersededBy: null })
     })
 
-    scenario('updates only from the expected revision and status, with its side effects', async () => {
+    scenario('keeps each organization to its own releases (10 §17)', async () => {
+        const input = release('web-v1.0.0')
+        const other = { orgId: ids.next() }
+
+        await create(input)
+        expect(await store.getRelease(other, input.id)).toBeUndefined()
+        expect(await store.findRelease(other, project, 'web', 'web-v1.0.0')).toBeUndefined()
+        expect(await store.listReleaseEvents(other, input.id)).toEqual([])
+        expect(
+            await store.updateRelease(
+                other,
+                {
+                    id: input.id,
+                    expected: await readNow(input.id),
+                    set: { status: 'failed' },
+                    now: clock.now()
+                },
+                { events: [], jobs: [] }
+            )
+        ).toBeUndefined()
+        expect(await statusOf(input.id)).toBe('ready')
+    })
+
+    scenario('counts every write to a release, so an update that read it before loses', async () => {
+        const old = release('web-v1.0.0')
+        const stale = await (async () => {
+            await create(old)
+            return readNow(old.id)
+        })()
+
+        // Superseding it is a write too.
+        await create(release('web-v2.0.0'), true)
+        expect(await readNow(old.id)).toEqual({ rowVersion: stale.rowVersion + 1 })
+        expect(
+            await store.updateRelease(
+                scope,
+                { id: old.id, expected: stale, set: { url: 'https://ci.example.com/1' }, now: clock.now() },
+                { events: [], jobs: [] }
+            )
+        ).toBeUndefined()
+    })
+
+    scenario('expires waiting runs with the reason the release gives', async () => {
+        const input = release('web-v1.0.0')
+
+        await create(input)
+        const waiting = await runOf(input.id, 'awaiting_approval')
+
+        await store.updateRelease(
+            scope,
+            {
+                id: input.id,
+                expected: await readNow(input.id),
+                set: { status: 'failed' },
+                expireOpenRuns: 'release_failed',
+                now: clock.now()
+            },
+            { events: [], jobs: [] }
+        )
+        expect(await store.listRunEvents(waiting)).toContainEqual(
+            expect.objectContaining({ toStatus: 'expired', payload: { reason: 'release_failed' } })
+        )
+    })
+
+    scenario('updates only from the row version it read, with its side effects', async () => {
         const input = release('web-v1.0.0')
 
         await create(input)
@@ -397,9 +487,10 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             jobs: [cardJob(input.id)]
         }
         const stale = await store.updateRelease(
+            scope,
             {
                 id: input.id,
-                expected: { revision: 1, status: 'building' },
+                expected: { rowVersion: 99 },
                 set: { revision: 2 },
                 now: clock.now()
             },
@@ -407,13 +498,14 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         )
 
         expect(stale).toBeUndefined()
-        expect(await store.listReleaseEvents(input.id)).toHaveLength(1)
+        expect(await store.listReleaseEvents(scope, input.id)).toHaveLength(1)
 
         clock.advance(1000)
         const updated = await store.updateRelease(
+            scope,
             {
                 id: input.id,
-                expected: { revision: 1, status: 'ready' },
+                expected: await readNow(input.id),
                 set: {
                     revision: 2,
                     commitSha: 'abcdef1234',
@@ -435,7 +527,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             updatedAt: clock.now(),
             createdAt: input.createdAt
         })
-        expect((await store.listReleaseEvents(input.id)).map((event) => event.type)).toEqual([
+        expect((await store.listReleaseEvents(scope, input.id)).map((event) => event.type)).toEqual([
             'announced',
             'reannounced'
         ])
@@ -456,19 +548,21 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         const update = {
             id: input.id,
             set: { revision: 2, commitSha: 'abcdef1234' },
-            expireOpenRuns: true,
+            expireOpenRuns: 'release_changed' as const,
             now: clock.now()
         }
 
         // A losing update expires nothing.
         await store.updateRelease(
-            { ...update, expected: { revision: 2, status: 'ready' } },
+            scope,
+            { ...update, expected: { rowVersion: 99 } },
             { events: [], jobs: [] }
         )
         expect((await store.getRun(created))?.status).toBe('created')
 
         await store.updateRelease(
-            { ...update, expected: { revision: 1, status: 'ready' } },
+            scope,
+            { ...update, expected: await readNow(input.id) },
             { events: [], jobs: [] }
         )
 
@@ -522,7 +616,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         expect(result).toMatchObject({ ok: true, outcome: 'reannounced', release: { revision: 2 } })
         const id = (result as { release: { id: string } }).release.id
 
-        expect((await store.listReleaseEvents(id)).map((event) => event.type)).toEqual([
+        expect((await store.listReleaseEvents(scope, id)).map((event) => event.type)).toEqual([
             'announced',
             'reannounced'
         ])
@@ -536,12 +630,13 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
     })
 
     it('treats ids that are not UUIDs as not found', async () => {
-        expect(await store.getRelease('nope')).toBeUndefined()
-        expect(await store.findRelease('nope', 'web', 'web-v1.0.0')).toBeUndefined()
-        expect(await store.listReleaseEvents('nope')).toEqual([])
+        expect(await store.getRelease(scope, 'nope')).toBeUndefined()
+        expect(await store.findRelease(scope, 'nope', 'web', 'web-v1.0.0')).toBeUndefined()
+        expect(await store.listReleaseEvents(scope, 'nope')).toEqual([])
         expect(
             await store.updateRelease(
-                { id: 'nope', expected: { revision: 1, status: 'ready' }, set: {}, now: clock.now() },
+                scope,
+                { id: 'nope', expected: { rowVersion: 1 }, set: {}, now: clock.now() },
                 { events: [], jobs: [] }
             )
         ).toBeUndefined()
