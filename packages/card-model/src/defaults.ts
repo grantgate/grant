@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// The default card per event (.plan/08 §7), used when a project's `cards[]` has no entry for it and as the
+// starting point in the Card Designer. Their words come from the locale's catalog (08 §15), so a Thai
+// channel gets a Thai card; once a builder edits a copy, it is their text and is never translated.
+
+import { strings } from './i18n.ts'
+import type { CardEvent, CardTemplate, Locale } from './types.ts'
+
+const card = (
+    event: CardEvent,
+    blocks: CardTemplate['blocks'],
+    updateMode: CardTemplate['updateMode'] = 'in_place'
+): CardTemplate => ({
+    event,
+    channel: null,
+    releaseTypes: [],
+    updateMode,
+    blocks
+})
+
+export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
+    const { events, defaults: t } = strings(locale)
+
+    return {
+        'release.ready': card('release.ready', [
+            {
+                type: 'header',
+                title: events['release.ready'],
+                subtitle: '{{ project.name }} · {{ release.tag }}'
+            },
+            {
+                type: 'facts',
+                includeReleaseFields: true,
+                items: [
+                    { label: t.commit, value: '{{ release.commit.shortSha }}', mono: true },
+                    { label: t.recommended, value: '{{ recommendations | join }}' }
+                ]
+            },
+            { type: 'list', title: t.authors, source: 'authors', maxItems: 10 },
+            {
+                type: 'collapsible',
+                title: t.changes,
+                countSource: 'changes',
+                preview: 0,
+                blocks: [{ type: 'list', source: 'changes', maxItems: 50 }]
+            },
+            { type: 'actions', items: 'auto' },
+            { type: 'links', items: ['release_notes', 'build_log', 'open_in_grant'] }
+        ]),
+        'release.failed': card('release.failed', [
+            {
+                type: 'header',
+                title: events['release.failed'],
+                subtitle: '{{ project.name }} · {{ release.tag }}'
+            },
+            { type: 'status' },
+            { type: 'text', text: t.nothingPublished },
+            { type: 'links', items: ['build_log', 'open_in_grant'] }
+        ]),
+        'run.awaiting_approval': card('run.awaiting_approval', [
+            {
+                type: 'header',
+                title: `${t.approvalNeeded}: {{ action.label }}`,
+                subtitle: '{{ project.name }} · {{ release.tag }} · {{ environment.name }}'
+            },
+            { type: 'status', text: `{{ approval.received }} ${t.of} {{ approval.required }}` },
+            {
+                type: 'facts',
+                items: [
+                    { label: t.requestedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.reason, value: '{{ run.reason }}' },
+                    { label: t.expires, value: "{{ approval.expiresAt | date('datetime') }}" }
+                ]
+            },
+            { type: 'list', title: t.decisions, source: 'approvals', maxItems: 5 },
+            { type: 'actions', items: 'auto' },
+            { type: 'links', items: ['open_in_grant'] }
+        ]),
+        'run.started': card('run.started', [
+            {
+                type: 'header',
+                title: '{{ action.label }}: {{ release.tag }}',
+                subtitle: '{{ project.name }} · {{ environment.name }}'
+            },
+            { type: 'status' },
+            {
+                type: 'facts',
+                items: [
+                    { label: t.startedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.approvedBy, value: '{{ run.approvedBy | join }}' }
+                ]
+            },
+            { type: 'context', text: t.outcomeReplaces },
+            { type: 'actions', items: 'auto' },
+            { type: 'links', items: ['run_log', 'open_in_grant'] }
+        ]),
+        'run.finished': card('run.finished', [
+            {
+                type: 'header',
+                title: '{{ result.title }}: {{ release.tag }}',
+                subtitle: '{{ project.name }} · {{ environment.name }}'
+            },
+            { type: 'status' },
+            {
+                type: 'facts',
+                items: [
+                    { label: t.requestedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.duration, value: '{{ result.duration }}' },
+                    { label: t.next, value: '{{ result.note }}' }
+                ]
+            },
+            { type: 'actions', items: 'auto' },
+            { type: 'links', items: ['run_log', 'open_in_grant'] }
+        ]),
+        'environment.frozen': card(
+            'environment.frozen',
+            [
+                {
+                    type: 'header',
+                    title: `{{ environment.name }} ${t.isFrozen}`,
+                    subtitle: '{{ project.name }}'
+                },
+                {
+                    type: 'facts',
+                    items: [
+                        { label: t.reason, value: '{{ freeze.reason }}' },
+                        { label: t.until, value: "{{ freeze.endsAt | date('datetime') }}" }
+                    ]
+                },
+                { type: 'context', text: t.deploysPaused },
+                { type: 'links', items: ['open_in_grant'] }
+            ],
+            'new'
+        )
+    }
+}
+
+/** The English defaults. */
+export const DEFAULT_CARDS: Record<CardEvent, CardTemplate> = defaultCards('en')

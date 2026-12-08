@@ -19,6 +19,7 @@ export {
     type FieldPolicy,
     isSecret,
     parseTemplate,
+    parseTimestamp,
     type Rendered,
     type RenderOptions,
     render,

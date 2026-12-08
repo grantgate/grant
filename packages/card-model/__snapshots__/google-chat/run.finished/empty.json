@@ -1,0 +1,47 @@
+{
+  "message": {
+    "fallbackText": "Run finished — Succeeded",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Run finished"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "check_circle"
+                      }
+                    },
+                    "text": "<b>Succeeded</b>"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

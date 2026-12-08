@@ -13,7 +13,13 @@ export const NAMESPACES = [
     'event',
     'now',
     'secrets',
-    'issue'
+    'issue',
+    // Card-only, computed for display (.plan/08 §6.2–§6.3, D-08.2).
+    'recommendations',
+    'approval',
+    'result',
+    'freeze',
+    'item'
 ] as const
 export type Namespace = (typeof NAMESPACES)[number]
 
@@ -38,7 +44,21 @@ export const CONTEXTS = {
     mapping: ['release', 'project', 'environment', 'action', 'inputs', 'actor', 'run', 'now'],
     result: ['release', 'project', 'environment', 'action', 'inputs', 'actor', 'run', 'now'],
     'routing.when': ['event', 'project', 'now'],
-    card: ['event', 'release', 'project', 'environment', 'action', 'run', 'actor', 'now'],
+    card: [
+        'event',
+        'release',
+        'project',
+        'environment',
+        'action',
+        'run',
+        'actor',
+        'now',
+        'recommendations',
+        'approval',
+        'result',
+        'freeze',
+        'item'
+    ],
     'field.default': ['release'],
     'issue.url': ['project', 'issue']
 } as const satisfies Record<string, readonly Namespace[]>

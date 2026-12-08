@@ -14,7 +14,8 @@
             "!**/coverage",
             "!pnpm-lock.yaml",
             "!**/migrations",
-            "!.changeset/*.md"
+            "!.changeset/*.md",
+            "!**/__snapshots__"
         ]
     },
     "formatter": {

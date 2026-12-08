@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
     type ConfigNode,
     parseTemplate,
+    parseTimestamp,
     type RenderOptions,
     render,
     SecretRef,
@@ -241,7 +242,7 @@ describe('targets', () => {
     })
 
     it('strips bidi controls from values shown to people', () => {
-        const nested = { ...activation, release: { tag: 'v1‮gnp.exe⁦' } }
+        const nested = { ...activation, release: { tag: 'v1\u202Egnp.exe\u2066' } }
         expect(render('Tag {{ release.tag }}', nested, card).value).toBe('Tag v1gnp.exe')
     })
 
@@ -314,6 +315,13 @@ describe('review regressions', () => {
         expect(render('{{ inputs.x | date }}', withInput('2026-03-08'), display).value).toBe(
             '2026-03-08T00:00:00Z'
         )
+    })
+
+    it('parses timestamps for other packages by the same rule', () => {
+        expect(parseTimestamp('2026-03-08T06:59:30+07:00')?.toISOString()).toBe('2026-03-07T23:59:30.000Z')
+        expect(parseTimestamp('2026-03-08')?.toISOString()).toBe('2026-03-08T00:00:00.000Z')
+        expect(parseTimestamp('2026-03-08 06:59')).toBeUndefined()
+        expect(parseTimestamp('9999-99-99T99:99Z')).toBeUndefined()
     })
 
     it('renders Map values like objects', () => {

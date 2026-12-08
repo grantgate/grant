@@ -1,0 +1,57 @@
+{
+  "message": {
+    "text": "Release failed · Acme Web · v1.4.2 — Failed",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Release failed",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":x: *Failed*"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "Nothing was published, so there is nothing to deploy."
+        }
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

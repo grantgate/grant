@@ -1,0 +1,43 @@
+{
+  "message": {
+    "fallbackText": "Environment frozen · Acme Web",
+    "cardsV2": [
+      {
+        "cardId": "grant-7859d16e",
+        "card": {
+          "header": {
+            "title": "Environment frozen",
+            "subtitle": "Acme Web"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "<font color=\"#5f6368\">Deploys to this environment are paused until then.</font>"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

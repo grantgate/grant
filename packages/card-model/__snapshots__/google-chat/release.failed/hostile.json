@@ -1,0 +1,62 @@
+{
+  "message": {
+    "fallbackText": "Release failed · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip… — Failed",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Release failed",
+            "subtitle": "<!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil · <!channel> @everyone <script>alert(1)</scrip…"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "cancel"
+                      }
+                    },
+                    "text": "<b>Failed</b>"
+                  }
+                },
+                {
+                  "textParagraph": {
+                    "text": "Nothing was published, so there is nothing to deploy."
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Build log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/1"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

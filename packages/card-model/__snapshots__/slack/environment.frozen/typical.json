@@ -1,0 +1,63 @@
+{
+  "message": {
+    "text": "Production is frozen · Acme Web",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Production is frozen",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Reason*\nYear-end freeze"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Until*\n2027-01-02 07:00"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Deploys to this environment are paused until then."
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

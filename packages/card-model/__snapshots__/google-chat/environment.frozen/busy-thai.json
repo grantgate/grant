@@ -1,0 +1,57 @@
+{
+  "message": {
+    "fallbackText": "Production ถูกระงับชั่วคราว · Acme Web",
+    "cardsV2": [
+      {
+        "cardId": "grant-7859d16e",
+        "card": {
+          "header": {
+            "title": "Production ถูกระงับชั่วคราว",
+            "subtitle": "Acme Web"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "topLabel": "เหตุผล",
+                    "text": "Year-end freeze",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "จนถึง",
+                    "text": "2027-01-02 07:00",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "textParagraph": {
+                    "text": "<font color=\"#5f6368\">การ deploy ไปยัง environment นี้หยุดไว้จนถึงเวลานั้น</font>"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

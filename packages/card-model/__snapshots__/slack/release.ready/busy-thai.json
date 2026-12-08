@@ -1,0 +1,170 @@
+{
+  "message": {
+    "text": "Release พร้อมแล้ว · Acme Web · v1.4.2",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Release พร้อมแล้ว",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Runtime version*\n`1.4.0`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Commit*\n`a1b2c3d`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*แนะนำ*\nDeploy · Staging"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*ผู้เขียน*\n• ผู้พัฒนา 1\n• ผู้พัฒนา 2 · 1 commit\n• ผู้พัฒนา 3 · 2 commit\n• ผู้พัฒนา 4 · 3 commit\n• ผู้พัฒนา 5 · 4 commit\n• ผู้พัฒนา 6 · 5 commit\n• ผู้พัฒนา 7 · 6 commit\n• ผู้พัฒนา 8 · 7 commit\n• ผู้พัฒนา 9 · 8 commit\n• ผู้พัฒนา 10 · 9 commit\n… และอีก 20 รายการ"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*การเปลี่ยนแปลง (300)*"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "• `aaaaaa0` แก้ไขการแสดงผลภาษาไทยในหน้ารายละเอียดของรายการที่ยาวมาก\n• `aaaaaa1` Change number 2\n• `aaaaaa2` Change number 3\n… และอีก 297 รายการ"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/acme-web/releases/v1.4.2|ดูทั้งหมดใน Grant>"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-actions-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Region 1",
+              "emoji": false
+            },
+            "action_id": "grant:run:0",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · region 1\",\"rev\":7}"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Region 2",
+              "emoji": false
+            },
+            "action_id": "grant:run:1",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · region 2\",\"rev\":7}"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Region 3",
+              "emoji": false
+            },
+            "action_id": "grant:run:2",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · region 3\",\"rev\":7}"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Region 6",
+              "emoji": false
+            },
+            "action_id": "grant:run:3",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · region 6\",\"rev\":7}",
+            "style": "primary"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "การทำงานอื่น",
+              "emoji": false
+            },
+            "action_id": "grant:link:4",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-2",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Release notes",
+              "emoji": false
+            },
+            "action_id": "grant:link:5",
+            "url": "https://github.com/acme/web/releases/tag/v1.4.2"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Build log",
+              "emoji": false
+            },
+            "action_id": "grant:link:6",
+            "url": "https://github.com/acme/web/actions/runs/1"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "เปิดใน Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:7",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "CARD-202",
+      "message": "Slack cannot collapse sections; showing a preview instead"
+    }
+  ]
+}

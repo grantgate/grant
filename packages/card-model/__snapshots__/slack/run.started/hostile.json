@@ -1,0 +1,78 @@
+{
+  "message": {
+    "text": "Deploy: &lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · &lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · Production — Running",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Deploy: <!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · Production"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":arrows_counterclockwise: *Running*"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Started by*\n&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "The outcome replaces this card."
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Run log",
+              "emoji": false
+            },
+            "action_id": "grant:link:0",
+            "url": "https://github.com/acme/web/actions/runs/9001"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:1",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

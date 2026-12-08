@@ -1,0 +1,115 @@
+{
+  "message": {
+    "text": "Deploy succeeded: &lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · &lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · Production — Succeeded",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Deploy succeeded: <!channel> @everyone <script>alert(1)</script> **bold** _it_ ~x~ `c` <https://evil.example|click> evil",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil · Production"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": ":white_check_mark: *Succeeded*"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Requested by*\n&lt;!channel&gt; @everyone &lt;script&gt;alert(1)&lt;/script&gt; *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ &lt;https://evil.example|click&gt; evil"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Duration*\n4m 12s"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Next*\nPromote to production when ready."
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-actions-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Staging",
+              "emoji": false
+            },
+            "action_id": "grant:run:0",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · staging\",\"rev\":7}",
+            "style": "primary"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Production",
+              "emoji": false
+            },
+            "action_id": "grant:request:1",
+            "value": "{\"v\":1,\"op\":\"request\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · production\",\"rev\":7}",
+            "style": "danger"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Publish OTA update",
+              "emoji": false
+            },
+            "action_id": "grant:run:2",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"publish ota update\",\"rev\":7}"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-2",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Run log",
+              "emoji": false
+            },
+            "action_id": "grant:link:3",
+            "url": "https://github.com/acme/web/actions/runs/9001"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:4",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

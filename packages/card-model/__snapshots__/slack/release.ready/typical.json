@@ -1,0 +1,151 @@
+{
+  "message": {
+    "text": "Release ready · Acme Web · v1.4.2",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Release ready",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Runtime version*\n`1.4.0`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Commit*\n`a1b2c3d`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Recommended*\nDeploy · Staging"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Authors*\n• Alice · 8 commits\n• Bob · 1 commit\n• Carol"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Changes (12)*"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "• `aaaaaa0` แก้ไขการแสดงผลภาษาไทยในหน้ารายละเอียดของรายการที่ยาวมาก\n• `aaaaaa1` Change number 2\n• `aaaaaa2` Change number 3\n… and 9 more"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/acme-web/releases/v1.4.2|See all in Grant>"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-actions-1",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Staging",
+              "emoji": false
+            },
+            "action_id": "grant:run:0",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · staging\",\"rev\":7}",
+            "style": "primary"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Deploy · Production",
+              "emoji": false
+            },
+            "action_id": "grant:request:1",
+            "value": "{\"v\":1,\"op\":\"request\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"deploy · production\",\"rev\":7}",
+            "style": "danger"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Publish OTA update",
+              "emoji": false
+            },
+            "action_id": "grant:run:2",
+            "value": "{\"v\":1,\"op\":\"run\",\"releaseId\":\"0193d1f2-0000-7000-8000-0000000000r1\",\"actionId\":\"deploy\",\"environmentId\":\"publish ota update\",\"rev\":7}"
+          }
+        ]
+      },
+      {
+        "type": "actions",
+        "block_id": "grant-links-2",
+        "elements": [
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Release notes",
+              "emoji": false
+            },
+            "action_id": "grant:link:3",
+            "url": "https://github.com/acme/web/releases/tag/v1.4.2"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Build log",
+              "emoji": false
+            },
+            "action_id": "grant:link:4",
+            "url": "https://github.com/acme/web/actions/runs/1"
+          },
+          {
+            "type": "button",
+            "text": {
+              "type": "plain_text",
+              "text": "Open in Grant",
+              "emoji": false
+            },
+            "action_id": "grant:link:5",
+            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "CARD-202",
+      "message": "Slack cannot collapse sections; showing a preview instead"
+    }
+  ]
+}

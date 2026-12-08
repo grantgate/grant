@@ -1,0 +1,220 @@
+{
+  "message": {
+    "fallbackText": "Release ready · Acme Web · v1.4.2",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Release ready",
+            "subtitle": "Acme Web · v1.4.2"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "topLabel": "Runtime version",
+                    "text": "1.4.0",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Commit",
+                    "text": "a1b2c3d",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "Recommended",
+                    "text": "Deploy · Staging",
+                    "wrapText": true
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Authors",
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "Alice · 8 commits<br>Bob · 1 commit<br>Carol"
+                  }
+                }
+              ]
+            },
+            {
+              "header": "Changes (12)",
+              "collapsible": true,
+              "uncollapsibleWidgetsCount": 0,
+              "widgets": [
+                {
+                  "textParagraph": {
+                    "text": "aaaaaa0 แก้ไขการแสดงผลภาษาไทยในหน้ารายละเอียดของรายการที่ยาวมาก<br>aaaaaa1 Change number 2<br>aaaaaa2 Change number 3<br>aaaaaa3 Change number 4<br>aaaaaa4 Change number 5<br>aaaaaa5 Change number 6<br>aaaaaa6 Change number 7<br>aaaaaa7 Change number 8<br>aaaaaa8 Change number 9<br>aaaaaa9 Change number 10<br>aaaaa10 Change number 11<br>aaaaa11 Change number 12"
+                  }
+                }
+              ]
+            },
+            {
+              "widgets": [
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Deploy · Staging",
+                        "type": "FILLED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · staging"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Deploy · Production",
+                        "type": "FILLED",
+                        "color": {
+                          "red": 0.85,
+                          "green": 0.19,
+                          "blue": 0.15,
+                          "alpha": 1
+                        },
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "request"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "deploy · production"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "text": "Publish OTA update",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "action": {
+                            "function": "https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001",
+                            "parameters": [
+                              {
+                                "key": "v",
+                                "value": "1"
+                              },
+                              {
+                                "key": "op",
+                                "value": "run"
+                              },
+                              {
+                                "key": "releaseId",
+                                "value": "0193d1f2-0000-7000-8000-0000000000r1"
+                              },
+                              {
+                                "key": "actionId",
+                                "value": "deploy"
+                              },
+                              {
+                                "key": "environmentId",
+                                "value": "publish ota update"
+                              },
+                              {
+                                "key": "rev",
+                                "value": "7"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Release notes",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/releases/tag/v1.4.2"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Build log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/1"
+                          }
+                        }
+                      },
+                      {
+                        "text": "Open in Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

@@ -1,0 +1,115 @@
+{
+  "message": {
+    "text": "Release ready · Acme Web · v1.4.2",
+    "blocks": [
+      {
+        "type": "header",
+        "text": {
+          "type": "plain_text",
+          "text": "Release ready",
+          "emoji": false
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "Acme Web · v1.4.2"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "fields": [
+          {
+            "type": "mrkdwn",
+            "text": "*Runtime version*\n`1.4.0`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Commit*\n`a1b2c3d`"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "*Recommended*\nDeploy · Staging"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Authors*\n• Alice · 8 commits\n• Bob · 1 commit\n• Carol"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*Changes (12)*"
+        }
+      },
+      {
+        "type": "section",
+        "text": {
+          "type": "mrkdwn",
+          "text": "• `aaaaaa0` แก้ไขการแสดงผลภาษาไทยในหน้ารายละเอียดของรายการที่ยาวมาก\n• `aaaaaa1` Change number 2\n• `aaaaaa2` Change number 3\n… and 9 more"
+        }
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/acme-web/releases/v1.4.2|See all in Grant>"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/l/signed-run|Deploy · Staging>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/l/signed-request|Deploy · Production>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/l/signed-run|Publish OTA update>"
+          }
+        ]
+      },
+      {
+        "type": "context",
+        "elements": [
+          {
+            "type": "mrkdwn",
+            "text": "<https://github.com/acme/web/releases/tag/v1.4.2|Release notes>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://github.com/acme/web/actions/runs/1|Build log>"
+          },
+          {
+            "type": "mrkdwn",
+            "text": "<https://grant.example.com/acme-web/releases/v1.4.2|Open in Grant>"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "CARD-202",
+      "message": "Slack cannot collapse sections; showing a preview instead"
+    },
+    {
+      "code": "CARD-301",
+      "message": "Interactive buttons are not available in webhook mode; buttons open Grant instead"
+    }
+  ]
+}

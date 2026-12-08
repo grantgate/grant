@@ -1,0 +1,62 @@
+{
+  "message": {
+    "fallbackText": "Release ล้มเหลว · Acme Web · v1.4.2 — ล้มเหลว",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Release ล้มเหลว",
+            "subtitle": "Acme Web · v1.4.2"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "cancel"
+                      }
+                    },
+                    "text": "<b>ล้มเหลว</b>"
+                  }
+                },
+                {
+                  "textParagraph": {
+                    "text": "ไม่มีสิ่งใดถูกเผยแพร่ จึงไม่มีอะไรให้ deploy"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Build log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/1"
+                          }
+                        }
+                      },
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}

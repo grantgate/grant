@@ -1,0 +1,76 @@
+{
+  "message": {
+    "fallbackText": "Deploy: v1.4.2 · Acme Web · Production — กำลังทำงาน",
+    "cardsV2": [
+      {
+        "cardId": "grant-0fa5a7a2",
+        "card": {
+          "header": {
+            "title": "Deploy: v1.4.2",
+            "subtitle": "Acme Web · Production"
+          },
+          "sections": [
+            {
+              "widgets": [
+                {
+                  "decoratedText": {
+                    "startIcon": {
+                      "materialIcon": {
+                        "name": "autorenew"
+                      }
+                    },
+                    "text": "<b>กำลังทำงาน</b>"
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "เริ่มโดย",
+                    "text": "alice@example.com",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "decoratedText": {
+                    "topLabel": "อนุมัติโดย",
+                    "text": "bob@example.com",
+                    "wrapText": true
+                  }
+                },
+                {
+                  "textParagraph": {
+                    "text": "<font color=\"#5f6368\">ผลลัพธ์จะแทนที่ card นี้</font>"
+                  }
+                },
+                {
+                  "buttonList": {
+                    "buttons": [
+                      {
+                        "text": "Run log",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://github.com/acme/web/actions/runs/9001"
+                          }
+                        }
+                      },
+                      {
+                        "text": "เปิดใน Grant",
+                        "type": "OUTLINED",
+                        "onClick": {
+                          "openLink": {
+                            "url": "https://grant.example.com/acme-web/releases/v1.4.2"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "warnings": []
+}
