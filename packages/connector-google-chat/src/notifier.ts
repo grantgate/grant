@@ -213,18 +213,20 @@ export function googleChatNotifier(
                     // Only the person who pressed sees it (BH-05): "you cannot deploy this" and the like.
                     // Without the user's id Chat refuses a private message, and text meant for one person
                     // must not go to the whole space: the press is acknowledged and nothing is shown.
-                    return /^users\/[^/]+$/.test(context.actor.externalId)
-                        ? respond(
-                              message({
-                                  text: chatPlainText(reply.text),
-                                  privateMessageViewer: { name: context.actor.externalId }
-                              })
-                          )
-                        : (ctx.log.warn(
-                              'Dropped a private reply: the Chat event had no user id to show it to',
-                              { channel: context.channel, op: 'ephemeral' }
-                          ),
-                          respond({}))
+                    if (!/^users\/[^/]+$/.test(context.actor.externalId)) {
+                        ctx.log.warn('Dropped a private reply: the Chat event had no user id to show it to', {
+                            channel: context.channel,
+                            op: 'ephemeral'
+                        })
+                        return respond({})
+                    }
+
+                    return respond(
+                        message({
+                            text: chatPlainText(reply.text),
+                            privateMessageViewer: { name: context.actor.externalId }
+                        })
+                    )
                 case 'message':
                     return respond(message({ text: chatPlainText(reply.text) }))
                 case 'ack':

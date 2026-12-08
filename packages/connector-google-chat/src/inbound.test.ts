@@ -264,7 +264,8 @@ describe('parse', () => {
                     externalId: 'users/1001',
                     displayName: 'Alice',
                     email: 'alice@example.com',
-                    emailVerified: true
+                    emailVerified: true,
+                    identityProven: true
                 },
                 channel: 'spaces/AAAA',
                 messageRef: { name: 'spaces/AAAA/messages/m1' }
@@ -296,7 +297,7 @@ describe('parse', () => {
 
             expect({ name, actor: actorOf(events) }).toEqual({
                 name,
-                actor: expect.objectContaining({ emailVerified: false })
+                actor: expect.objectContaining({ emailVerified: false, identityProven: false })
             })
             expect(JSON.stringify(events)).not.toContain('example.com')
         }
@@ -309,7 +310,7 @@ describe('parse', () => {
             s.chat.addonEvent('button', { parameters: BUTTON, userIdToken: await userToken(s) })
         )
 
-        expect(actorOf(events)).toMatchObject({ emailVerified: false })
+        expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
         expect(s.ctx.logs).toEqual([
             expect.objectContaining({
                 fields: expect.objectContaining({ reason: 'audience not allowed', aud: ADDON_CLIENT })
@@ -331,7 +332,7 @@ describe('parse', () => {
         const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
 
         expect(events).toEqual([expect.objectContaining({ type: 'interaction.button' })])
-        expect(actorOf(events)).toMatchObject({ emailVerified: false })
+        expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
     })
 
     it('refuses a body in the other registration’s shape, so it cannot pick how the actor is trusted', async () => {
@@ -365,7 +366,7 @@ describe('parse', () => {
         expect(event).toMatchObject({
             type: 'interaction.button',
             button: { op: 'run', rev: 7 },
-            context: { actor: { externalId: 'users/1001', emailVerified: false } }
+            context: { actor: { externalId: 'users/1001', emailVerified: false, identityProven: false } }
         })
         expect(JSON.stringify(event)).not.toContain('alice@example.com')
         expect(
@@ -378,7 +379,12 @@ describe('parse', () => {
                     })
                 )
             )
-        ).toEqual({ provider: 'google_chat', externalId: 'users/1', emailVerified: false })
+        ).toEqual({
+            provider: 'google_chat',
+            externalId: 'users/1',
+            emailVerified: false,
+            identityProven: false
+        })
     })
 
     it('turns mentions, commands, direct messages and joining a space into messages (BH-15)', async () => {

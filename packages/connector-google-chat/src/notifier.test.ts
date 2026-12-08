@@ -63,7 +63,12 @@ async function setup(options: { config?: Record<string, unknown>; secrets?: Reco
     return { chat, ctx, notifier: googleChat.create(ctx).notifier as Required<Notifier> }
 }
 
-const actor = { provider: 'google_chat', externalId: 'users/1001', emailVerified: true } as const
+const actor = {
+    provider: 'google_chat',
+    externalId: 'users/1001',
+    emailVerified: true,
+    identityProven: true
+} as const
 const context: InteractionContext = {
     actor,
     channel: 'spaces/AAAA',

@@ -97,6 +97,7 @@ async function addonActor(
         provider: 'google_chat',
         externalId,
         emailVerified: false,
+        identityProven: false,
         ...(text(user.displayName) && { displayName: text(user.displayName) })
     }
 
@@ -137,7 +138,13 @@ async function addonActor(
         return base
     }
 
-    return { ...base, email: (claims.email as string).toLowerCase(), emailVerified: true }
+    // Google signed this token for this add-on and this user: the press is theirs (D-11.27).
+    return {
+        ...base,
+        email: (claims.email as string).toLowerCase(),
+        emailVerified: true,
+        identityProven: true
+    }
 }
 
 /**
@@ -150,6 +157,8 @@ function chatAppActor(user: Json): ChatActor {
         provider: 'google_chat',
         externalId: text(user.name) ?? '',
         emailVerified: false,
+        // No user token exists for a plain Chat app: its presses are confirmed in Grant (D-11.27).
+        identityProven: false,
         ...(text(user.displayName) && { displayName: text(user.displayName) })
     }
 }

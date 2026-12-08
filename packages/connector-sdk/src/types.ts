@@ -292,6 +292,12 @@ export interface ChatActor {
     /** Only when the platform verified it: the one thing identity linking may trust (D-19). */
     email?: string
     emailVerified: boolean
+    /**
+     * Whether a token the platform signed for this user proves who pressed, beyond the request itself.
+     * Without it the actor's ids come from a body nothing ties to the request's token, so core runs no
+     * action straight from the press: it sends a signed link to confirm in Grant (D-11.27).
+     */
+    identityProven: boolean
     /** Never used for authorization. */
     displayName?: string
 }
