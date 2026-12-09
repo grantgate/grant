@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+// A fixed-window limit per client, in memory per replica (09 D-09.6). IPv6 clients count per /64, the block
+// one subscriber usually gets, so rotating addresses inside it does not reset the count. The map is swept
+// at most once per window and never holds more than `maxKeys`: a flood of new addresses costs constant
+// work per request and bounded memory.
+
+import type { Clock } from '@grantgate/core'
+
+export interface RateLimit {
+    /** True while `client` (an IP address) is within its limit; counts the call. */
+    take(client: string): boolean
+}
+
+/** Default room for distinct clients in one window. */
+export const RATE_LIMIT_MAX_KEYS = 50_000
+
+/** The first four groups of an IPv6 address (its /64); an IPv4 or IPv4-mapped address as is. */
+export function clientKey(address: string): string {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)
+
+    if (mapped) {
+        return mapped[1] as string
+    }
+
+    if (!address.includes(':')) {
+        return address
+    }
+
+    const [head = '', tail] = address.toLowerCase().split('%')[0]?.split('::') ?? []
+    const left = head ? head.split(':') : []
+    const right = tail ? tail.split(':') : []
+    const groups =
+        tail === undefined
+            ? left
+            : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+
+    return `${groups
+        .slice(0, 4)
+        .map((group) => group.replace(/^0+(?=.)/, '') || '0')
+        .join(':')}::/64`
+}
+
+export function rateLimit({
+    max,
+    windowMs,
+    clock,
+    maxKeys = RATE_LIMIT_MAX_KEYS
+}: {
+    max: number
+    windowMs: number
+    clock: Clock
+    maxKeys?: number
+}): RateLimit {
+    const windows = new Map<string, { count: number; resetAt: number }>()
+    let nextSweepAt = 0
+
+    return {
+        take(client) {
+            const now = clock.now().getTime()
+            const key = clientKey(client)
+            const current = windows.get(key)
+
+            if (current && current.resetAt > now) {
+                current.count += 1
+                return current.count <= max
+            }
+
+            if (now >= nextSweepAt) {
+                nextSweepAt = now + windowMs
+
+                for (const [stale, window] of windows) {
+                    if (window.resetAt <= now) {
+                        windows.delete(stale)
+                    }
+                }
+            }
+
+            windows.delete(key)
+
+            // Still full of live windows: forget the oldest (a Map keeps insertion order).
+            while (windows.size >= maxKeys) {
+                const oldest = windows.keys().next().value
+
+                if (oldest === undefined) {
+                    break
+                }
+
+                windows.delete(oldest)
+            }
+
+            windows.set(key, { count: 1, resetAt: now + windowMs })
+            return true
+        },
+        get size() {
+            return windows.size
+        }
+    } as RateLimit & { readonly size: number }
+}

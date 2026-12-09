@@ -47,3 +47,4 @@ export {
     RUN_TOKEN_PREFIX,
     verifyRunToken
 } from './run-token.ts'
+export { createSetupTokens, SETUP_TOKEN_PREFIX } from './setup-token.ts'

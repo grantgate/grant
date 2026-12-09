@@ -24,6 +24,8 @@ export const authUser = pgTable(
         email: text('email').notNull(),
         emailVerified: bool('email_verified').notNull().default(false),
         image: text('image'),
+        // Set when setup completes, never from a request (12 §3.2, D-12.24).
+        isInstanceAdmin: bool('is_instance_admin').notNull().default(false),
         createdAt: timestamp('created_at').notNull(),
         updatedAt: timestamp('updated_at').notNull()
     },

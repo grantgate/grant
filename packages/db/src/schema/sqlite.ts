@@ -348,3 +348,18 @@ export const releaseEvent = sqliteTable(
         index('release_event_release').on(t.releaseId, t.id)
     ]
 )
+
+/**
+ * Instance-wide settings (.plan/10 §11.5). While setup is pending, one `setup_token:<hash>` row per token a
+ * server start issued (several valid at once, at most MAX_SETUP_TOKENS); once it completes, `setup_completed`
+ * and no token rows (12 D-12.24, D-12.25). Values are JSON.
+ */
+export const instanceSetting = sqliteTable(
+    'instance_setting',
+    {
+        key: text('key').primaryKey(),
+        value: text('value').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    () => [check('instance_setting_value_json', sql`json_valid(value)`)]
+)

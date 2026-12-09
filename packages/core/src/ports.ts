@@ -290,3 +290,59 @@ export interface ReleaseRepository {
         write: ReleaseWrite
     ): Promise<ReleaseRecord | undefined>
 }
+
+// ── Setup ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/** One `instance_setting` row `setup_token:<hash>` per token a server start issued (12 §3.1, D-12.24). */
+export interface SetupTokenRecord {
+    hash: string
+    createdAt: Date
+    expiresAt: Date
+}
+
+/** While setup is pending: the stored tokens, newest first; some may have expired since they were stored. */
+export type SetupState = { completed: true } | { completed: false; tokens: SetupTokenRecord[] }
+
+/** Tokens kept at once: one per replica start within 24 hours, more than enough for a rolling update. */
+export const MAX_SETUP_TOKENS = 10
+
+/** What finishing setup writes, all or nothing (10 §5.1, D-12.24). */
+export interface CompleteSetupWrite {
+    /** Only a token with this hash that has not expired at `now` can be used, and only once: finishing setup
+     * removes every token. */
+    tokenHash: string
+    now: Date
+    /** The signed-in user who becomes instance admin and owner of the first organization. */
+    userId: string
+    organization: { id: string; name: string; slug: string }
+    memberId: string
+}
+
+export type CompleteSetupResult = 'completed' | 'invalid_token' | 'slug_taken'
+
+/** The instance's setup state (packages/db implements it). */
+export interface SetupRepository {
+    getSetupState(): Promise<SetupState>
+    /**
+     * Adds a token beside those of other replicas, unless setup has completed: then false, and nothing is
+     * written. Expired tokens are dropped, and the oldest beyond `MAX_SETUP_TOKENS`.
+     */
+    saveSetupToken(token: SetupTokenRecord): Promise<boolean>
+    /**
+     * Only if a token with this hash has not expired: creates the organization, its owner, the instance
+     * admin flag and `setup_completed`, and deletes every token. Two calls with valid tokens: one wins.
+     * `slug_taken` only when the token was valid and the URL name was the reason.
+     */
+    completeSetup(write: CompleteSetupWrite): Promise<CompleteSetupResult>
+}
+
+/** `grant_setup_` tokens (packages/auth implements it). */
+export interface SetupTokens {
+    /** A new token and the hash to store. */
+    issue(): Promise<{ token: string; hash: string }>
+    /** The shape and checksum are right. */
+    isWellFormed(token: string): boolean
+    hash(token: string): Promise<string>
+    /** Constant-time check of a presented token against a stored hash. */
+    verify(token: string, hash: string): Promise<boolean>
+}

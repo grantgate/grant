@@ -37,8 +37,14 @@ export interface AuthConfig {
     github?: { clientId: string; clientSecret: string }
     google?: { clientId: string; clientSecret: string }
     oidc?: OidcProvider[]
-    /** Who may create organizations (instance setting, 12 §3.2). */
-    canCreateOrganization?: (user: { id: string; email: string }) => boolean | Promise<boolean>
+    /** Passkey sign-in and registration (GRANT_AUTH_PASSKEY); off removes the routes. Default on. */
+    passkey?: boolean
+    /** Who may create organizations (instance setting, 12 §3.2); nobody unless given. */
+    canCreateOrganization?: (user: {
+        id: string
+        email: string
+        isInstanceAdmin: boolean
+    }) => boolean | Promise<boolean>
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
     /**
@@ -147,7 +153,7 @@ export const sessionCookieName = (baseURL: string) =>
 
 /** The signed-in identity, in Grant's own terms rather than Better Auth's types. */
 export interface AuthSession {
-    user: { id: string; email: string; name: string; emailVerified: boolean }
+    user: { id: string; email: string; name: string; emailVerified: boolean; isInstanceAdmin: boolean }
     session: { id: string; createdAt: Date; expiresAt: Date; activeOrganizationId: string | null }
 }
 
@@ -165,6 +171,18 @@ export interface Auth {
      * session cookie, or the cookie's removal when the session ended.
      */
     getSession(headers: Headers): Promise<{ session: AuthSession | null; headers: Headers }>
+    /**
+     * The organizations the signed-in user is a member of, oldest first; null when the session ended since
+     * it was read (signed out in another tab).
+     */
+    organizations(headers: Headers): Promise<Array<{ id: string; name: string; slug: string }> | null>
+    /** How many passkeys the signed-in user has registered (0 with passkeys off); null when the session ended. */
+    passkeyCount(headers: Headers): Promise<number | null>
+    /**
+     * Makes `organizationId` the session's active organization. The headers carry any cookie to send back;
+     * null when the session ended.
+     */
+    setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
 }
 
 /**
@@ -175,7 +193,7 @@ export const isFresh = (session: AuthSession, now: Date, windowSeconds: number =
     now.getTime() - session.session.createdAt.getTime() <= windowSeconds * 1000
 
 interface FoundSession {
-    user: AuthSession['user']
+    user: Omit<AuthSession['user'], 'isInstanceAdmin'> & { isInstanceAdmin?: boolean | null }
     session: AuthSession['session'] & { token: string }
 }
 
@@ -220,7 +238,13 @@ export function createAuth(config: AuthConfig): Auth {
                       max: config.rateLimit?.max ?? 100,
                       customRules: PASSKEY_SIGN_IN_LIMITS
                   },
-        user: { modelName: 'auth_user' },
+        user: {
+            modelName: 'auth_user',
+            // Set only when setup completes (12 §3.2, D-12.24): never from a request body.
+            additionalFields: {
+                isInstanceAdmin: { type: 'boolean', required: false, defaultValue: false, input: false }
+            }
+        },
         account: {
             modelName: 'auth_account',
             // Tokens are dropped by the hooks below; encryption covers any path that still stores one.
@@ -290,9 +314,18 @@ export function createAuth(config: AuthConfig): Auth {
         },
         plugins: [
             organization({
-                teams: { enabled: true },
+                // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
+                // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
+                teams: { enabled: true, defaultTeam: { enabled: false } },
                 allowUserToCreateOrganization: async (user) =>
-                    config.canCreateOrganization ? config.canCreateOrganization(user) : false,
+                    config.canCreateOrganization
+                        ? config.canCreateOrganization({
+                              id: user.id,
+                              email: user.email,
+                              isInstanceAdmin:
+                                  (user as { isInstanceAdmin?: boolean }).isInstanceAdmin === true
+                          })
+                        : false,
                 membershipLimit:
                     config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
                 invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
@@ -315,13 +348,17 @@ export function createAuth(config: AuthConfig): Auth {
                     requireIdTokenVerification: true
                 }))
             }),
-            passkey({
-                rpID: url.hostname,
-                rpName: 'Grant',
-                origin: url.origin,
-                authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-                schema: { passkey: { modelName: 'auth_passkey' } }
-            })
+            ...(config.passkey === false
+                ? []
+                : [
+                      passkey({
+                          rpID: url.hostname,
+                          rpName: 'Grant',
+                          origin: url.origin,
+                          authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+                          schema: { passkey: { modelName: 'auth_passkey' } }
+                      })
+                  ])
         ]
     })
 
@@ -337,8 +374,27 @@ export function createAuth(config: AuthConfig): Auth {
         await context.internalAdapter.deleteSession(found.session.token)
     }
 
+    /** The call's result, or null when Better Auth finds the session gone (it ended since it was read). */
+    async function whileSignedIn<T>(call: () => Promise<T>): Promise<T | null> {
+        try {
+            return await call()
+        } catch (error) {
+            if (error instanceof APIError && error.status === 'UNAUTHORIZED') {
+                return null
+            }
+
+            throw error
+        }
+    }
+
     const toSession = ({ user, session }: FoundSession): AuthSession => ({
-        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
+        user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            emailVerified: user.emailVerified,
+            isInstanceAdmin: user.isInstanceAdmin === true
+        },
         session: {
             id: session.id,
             createdAt: new Date(session.createdAt),
@@ -430,6 +486,42 @@ export function createAuth(config: AuthConfig): Auth {
             }
 
             return { session: toSession(found), headers: result.headers }
+        },
+
+        async organizations(headers) {
+            const list = (await whileSignedIn(() => auth.api.listOrganizations({ headers }))) as Array<{
+                id: string
+                name: string
+                slug: string
+                createdAt: Date | string
+            }> | null
+
+            if (!list) {
+                return null
+            }
+
+            return list
+                .map(({ id, name, slug, createdAt }) => ({ id, name, slug, createdAt: new Date(createdAt) }))
+                .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+                .map(({ id, name, slug }) => ({ id, name, slug }))
+        },
+
+        async passkeyCount(headers) {
+            if (config.passkey === false) {
+                return 0
+            }
+
+            const list = (await whileSignedIn(() => auth.api.listPasskeys({ headers }))) as unknown[] | null
+
+            return list === null ? null : list.length
+        },
+
+        async setActiveOrganization(headers, organizationId) {
+            const result = (await whileSignedIn(() =>
+                auth.api.setActiveOrganization({ headers, body: { organizationId }, returnHeaders: true })
+            )) as { headers: Headers } | null
+
+            return result ? result.headers : null
         }
     }
 }

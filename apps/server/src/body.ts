@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reading a JSON body against a schema, with issues as RFC 6901 pointers for `validation.failed` (09 §14).
+
+import type { Context } from 'hono'
+import type { z } from 'zod'
+
+export async function readBody<T>(c: Context, schema: z.ZodType<T>) {
+    let raw: unknown
+
+    try {
+        raw = await c.req.json()
+    } catch {
+        return {
+            ok: false as const,
+            issues: [{ pointer: '', code: 'invalid_json', message: 'Send a JSON body.' }]
+        }
+    }
+
+    const parsed = schema.safeParse(raw)
+
+    return parsed.success
+        ? { ok: true as const, value: parsed.data }
+        : {
+              ok: false as const,
+              issues: parsed.error.issues.map((issue) => ({
+                  pointer: issue.path.map((segment) => `/${String(segment)}`).join(''),
+                  code: issue.code,
+                  message: issue.message
+              }))
+          }
+}

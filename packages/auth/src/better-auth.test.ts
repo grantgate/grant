@@ -81,6 +81,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
     let other: FakeIdp
     let auth: Auth
     let allowOrganizations = true
+    const askedToCreate: Array<{ id: string; isInstanceAdmin: boolean }> = []
 
     const json = (body: unknown): RequestInit => ({
         method: 'POST',
@@ -148,7 +149,10 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                     clientSecret: other.clientSecret
                 }
             ],
-            canCreateOrganization: () => allowOrganizations,
+            canCreateOrganization: (user) => {
+                askedToCreate.push({ id: user.id, isInstanceAdmin: user.isInstanceAdmin })
+                return allowOrganizations
+            },
             // Flows sign in many times a second from one address; the limit itself is tested below.
             rateLimit: false,
             // Several tests fail on purpose; keep their expected errors out of the output.
@@ -226,6 +230,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         const b = browser()
         await signIn(b, person())
         const owner = await sessionOf(b)
+        expect(await auth.passkeyCount(cookieHeader(b))).toBe(0)
 
         const options = (await (
             await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
@@ -239,6 +244,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             json({ response: await authenticator.register(options, APP), name: 'Laptop' })
         )
         expect(registered.status).toBe(200)
+        expect(await auth.passkeyCount(cookieHeader(b))).toBe(1)
 
         const fresh = browser()
         const challenge = (await (
@@ -282,6 +288,9 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         const org = (await created.json()) as { id: string; members: { role: string }[] }
         expect(org.id).toMatch(UUID_V7)
         expect(org.members[0]?.role).toBe('owner')
+        expect(await auth.organizations(cookieHeader(b))).toEqual([
+            { id: org.id, name: 'Acme', slug: `acme-${sequence}` }
+        ])
 
         await b.fetch(`${APP}/api/auth/organization/set-active`, json({ organizationId: org.id }))
         expect((await sessionOf(b))?.session.activeOrganizationId).toBe(org.id)
@@ -302,6 +311,102 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             json({ name: 'Nope', slug: `nope-${sequence}` })
         )
         expect(refused.status).toBe(403)
+    })
+
+    it('tells whether a user is instance admin, and never lets them say so themselves', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const me = (await sessionOf(b))?.user
+
+        expect(me?.isInstanceAdmin).toBe(false)
+        const update = await b.fetch(`${APP}/api/auth/update-user`, json({ isInstanceAdmin: true }))
+        expect(update.status).toBe(400)
+        expect((await sessionOf(b))?.user.isInstanceAdmin).toBe(false)
+
+        await b.fetch(`${APP}/api/auth/organization/create`, json({ name: 'A', slug: `a-${sequence}` }))
+        expect(askedToCreate.at(-1)).toEqual({ id: me?.id, isInstanceAdmin: false })
+
+        // Setup sets the flag in the database (12 D-12.24); the session and the organization check see it.
+        const admin = browser()
+        await signIn(admin, person())
+        const id = (await sessionOf(admin))?.user.id as string
+        await store.saveSetupToken({
+            hash: 'setup-hash',
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + 60_000)
+        })
+        expect(
+            await store.completeSetup({
+                tokenHash: 'setup-hash',
+                now: new Date(),
+                userId: id,
+                organization: { id: crypto.randomUUID(), name: 'First', slug: `first-${sequence}` },
+                memberId: crypto.randomUUID()
+            })
+        ).toBe('completed')
+        expect((await sessionOf(admin))?.user.isInstanceAdmin).toBe(true)
+        await admin.fetch(`${APP}/api/auth/organization/create`, json({ name: 'B', slug: `b-${sequence}` }))
+        expect(askedToCreate.at(-1)).toEqual({ id, isInstanceAdmin: true })
+    })
+
+    it('gives no organization a team by itself, and sets the active organization for Grant', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const created = await b.fetch(
+            `${APP}/api/auth/organization/create`,
+            json({ name: 'Teams', slug: `teams-${sequence}` })
+        )
+        const { id } = (await created.json()) as { id: string }
+
+        const teams = await b.fetch(`${APP}/api/auth/organization/list-teams?organizationId=${id}`)
+        expect(await teams.json()).toEqual([])
+
+        expect(await auth.setActiveOrganization(cookieHeader(b), id)).toBeInstanceOf(Headers)
+        expect((await sessionOf(b))?.session.activeOrganizationId).toBe(id)
+    })
+
+    it('answers null, not an error, once the session has ended', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const headers = cookieHeader(b)
+
+        await b.fetch(`${APP}/api/auth/sign-out`, json({}))
+        expect(await auth.organizations(headers)).toBeNull()
+        expect(await auth.passkeyCount(headers)).toBeNull()
+        expect(await auth.setActiveOrganization(headers, crypto.randomUUID())).toBeNull()
+    })
+
+    it('removes the passkey routes when passkeys are off', async () => {
+        const off = createAuth({
+            database: store.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            oidc: [
+                {
+                    id: 'corp',
+                    discoveryUrl: idp.discoveryUrl,
+                    clientId: idp.clientId,
+                    clientSecret: idp.clientSecret
+                }
+            ],
+            passkey: false,
+            rateLimit: false,
+            log: () => {}
+        })
+        const b = new Browser(
+            { [APP]: (request) => off.handler(request, CLIENT), [idp.issuer]: idp.handle },
+            APP
+        )
+        idp.login(person())
+        const started = await b.fetch(
+            `${APP}/api/auth/sign-in/social`,
+            json({ provider: 'corp', callbackURL: '/projects', errorCallbackURL: '/login' })
+        )
+        await b.navigate(((await started.json()) as { url: string }).url)
+
+        expect((await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)).status).toBe(404)
+        expect((await b.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)).status).toBe(404)
+        expect(await off.passkeyCount(cookieHeader(b))).toBe(0)
     })
 
     it('refuses state-changing requests from another origin', async () => {

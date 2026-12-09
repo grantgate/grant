@@ -4,11 +4,15 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
+import { Login } from './pages/login.tsx'
+import { Setup } from './pages/setup.tsx'
 import './styles.css'
 
 const rootRoute = createRootRoute()
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
-const router = createRouter({ routeTree: rootRoute.addChildren([homeRoute]) })
+const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
+const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
+const router = createRouter({ routeTree: rootRoute.addChildren([homeRoute, loginRoute, setupRoute]) })
 
 declare module '@tanstack/react-router' {
     interface Register {

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// Sign in with a provider or a passkey (12 §4.1). A provider's error comes back as `?error=…`.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
+import { api } from '../api.ts'
+import { signInWithPasskey } from '../passkey.ts'
+import { signInErrorText } from '../sign-in-errors.ts'
+import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
+
+export function Login() {
+    const navigate = useNavigate()
+    const queryClient = useQueryClient()
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<unknown>(() => {
+        const code = new URLSearchParams(window.location.search).get('error')
+
+        return code ? new Error(signInErrorText(code)) : null
+    })
+    const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+
+    async function run(step: () => Promise<void>) {
+        setBusy(true)
+        setError(null)
+
+        try {
+            await step()
+        } catch (caught) {
+            setError(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <Page title="Sign in to Grant">
+            {meta.isError && <ErrorNote error={meta.error} />}
+            {meta.data && (
+                <>
+                    <ProviderButtons
+                        providers={meta.data.auth?.providers ?? []}
+                        busy={busy}
+                        onPick={(provider) =>
+                            run(async () => {
+                                window.location.assign(await api.signInUrl(provider, '/'))
+                            })
+                        }
+                    />
+                    {meta.data.auth?.passkey && (
+                        <Button
+                            disabled={busy}
+                            onClick={() =>
+                                run(async () => {
+                                    await signInWithPasskey(api)
+                                    // Forget the "nobody" Home saw before it sent us here, or it sends us back.
+                                    await queryClient.resetQueries({ queryKey: ['me'] })
+                                    await navigate({ to: '/' })
+                                })
+                            }
+                        >
+                            Sign in with a passkey
+                        </Button>
+                    )}
+                </>
+            )}
+            <ErrorNote error={error} />
+        </Page>
+    )
+}
