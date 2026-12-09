@@ -183,6 +183,8 @@ export interface Auth {
      * null when the session ended.
      */
     setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
+    /** The user's role in the organization as Better Auth stores it (`owner`, or `admin,member`), or null. */
+    memberRole(userId: string, organizationId: string): Promise<string | null>
 }
 
 /**
@@ -317,6 +319,9 @@ export function createAuth(config: AuthConfig): Auth {
                 // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
                 // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
                 teams: { enabled: true, defaultTeam: { enabled: false } },
+                // Deleting an organization would leave its projects, releases and API tokens behind, tokens
+                // still working and nobody left to revoke them. It comes with a flow that removes them (12 D-12.28).
+                disableOrganizationDeletion: true,
                 allowUserToCreateOrganization: async (user) =>
                     config.canCreateOrganization
                         ? config.canCreateOrganization({
@@ -514,6 +519,25 @@ export function createAuth(config: AuthConfig): Auth {
             const list = (await whileSignedIn(() => auth.api.listPasskeys({ headers }))) as unknown[] | null
 
             return list === null ? null : list.length
+        },
+
+        async memberRole(userId, organizationId) {
+            // Ids are UUIDs; Postgres would fail on anything else rather than find nothing.
+            if (!UUID.test(userId) || !UUID.test(organizationId)) {
+                return null
+            }
+
+            const context = await auth.$context
+            const member = await context.adapter.findOne<{ role: string }>({
+                model: 'member',
+                // Stored lowercase; Postgres would match any case, SQLite and D1 would not (12 D-12.28).
+                where: [
+                    { field: 'organizationId', value: organizationId.toLowerCase() },
+                    { field: 'userId', value: userId.toLowerCase() }
+                ]
+            })
+
+            return member?.role ?? null
         },
 
         async setActiveOrganization(headers, organizationId) {

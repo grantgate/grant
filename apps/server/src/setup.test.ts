@@ -86,6 +86,7 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
             endIfAsked(headers)
             return userOf(headers) ? (user as FakeUser).passkeys : null
         },
+        memberRole: async () => 'owner',
         async setActiveOrganization(headers, organizationId) {
             if (control.failActivation) {
                 throw new Error('database unavailable')

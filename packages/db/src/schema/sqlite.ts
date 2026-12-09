@@ -15,6 +15,9 @@ import {
     uniqueIndex
 } from 'drizzle-orm/sqlite-core'
 import {
+    apiTokenKindCheck,
+    apiTokenOwnerCheck,
+    apiTokenSourceCheck,
     channelModeCheck,
     envHoldingPredicate,
     jobOpenPredicate,
@@ -362,4 +365,42 @@ export const instanceSetting = sqliteTable(
         updatedAt: text('updated_at').notNull()
     },
     () => [check('instance_setting_value_json', sql`json_valid(value)`)]
+)
+
+/**
+ * API tokens (.plan/10 §6.5, 12 §7): only the SHA-256 of a token is kept, as lowercase hex like
+ * run.callback_token_hash (D-10.26). No foreign key to the Better Auth tables: `user_id` and `created_by`
+ * are kept as ids.
+ */
+export const apiToken = sqliteTable(
+    'api_token',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        kind: text('kind').notNull(),
+        projectId: text('project_id').references(() => project.id, { onDelete: 'cascade' }),
+        userId: text('user_id'),
+        name: text('name').notNull(),
+        prefix: text('prefix').notNull(),
+        last4: text('last4').notNull(),
+        tokenHash: text('token_hash').notNull(),
+        scopes: text('scopes').notNull(),
+        source: text('source').notNull().default('manual'),
+        expiresAt: text('expires_at').notNull(),
+        lastUsedAt: text('last_used_at'),
+        lastUsedIp: text('last_used_ip'),
+        revokedAt: text('revoked_at'),
+        createdBy: text('created_by'),
+        createdAt: text('created_at').notNull()
+    },
+    (t) => [
+        check('api_token_kind_check', apiTokenKindCheck),
+        check('api_token_source_check', apiTokenSourceCheck),
+        check('api_token_owner_check', apiTokenOwnerCheck),
+        check('api_token_scopes_json', sql`json_valid(scopes)`),
+        uniqueIndex('api_token_hash').on(t.tokenHash),
+        // The Tokens page: an organization's or a project's tokens, newest first.
+        index('api_token_org_recent').on(t.orgId, t.createdAt),
+        index('api_token_project_recent').on(t.projectId, t.createdAt)
+    ]
 )

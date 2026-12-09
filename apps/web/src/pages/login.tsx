@@ -53,8 +53,9 @@ export function Login() {
                             onClick={() =>
                                 run(async () => {
                                     await signInWithPasskey(api)
-                                    // Forget the "nobody" Home saw before it sent us here, or it sends us back.
-                                    await queryClient.resetQueries({ queryKey: ['me'] })
+                                    // Forget everything cached before: the "nobody" Home saw before it sent us
+                                    // here (or it sends us back), and anything of whoever used this tab before.
+                                    await queryClient.resetQueries()
                                     await navigate({ to: '/' })
                                 })
                             }

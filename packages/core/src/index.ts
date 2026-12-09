@@ -12,6 +12,17 @@ export {
     RELEASE_CARD_JOB
 } from './announce.ts'
 export {
+    API_TOKEN_DAYS,
+    API_TOKEN_NAME_MAX,
+    API_TOKEN_TOUCH_MS,
+    type ApiTokenError,
+    type ApiTokenPorts,
+    authenticateApiToken,
+    type IssueCiTokenInput,
+    issueCiToken,
+    tokenAllows
+} from './api-tokens.ts'
+export {
     CORRELATION_INTERVAL_MS,
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,
@@ -30,12 +41,18 @@ export {
 export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
 export type {
+    ApiTokenKind,
+    ApiTokenQuery,
+    ApiTokenRecord,
+    ApiTokenRepository,
+    ApiTokens,
     Clock,
     CompleteSetupResult,
     CompleteSetupWrite,
     CreateReleaseResult,
     ExternalRunRef,
     IdGenerator,
+    NewApiToken,
     NewJob,
     NewRelease,
     NewReleaseEvent,

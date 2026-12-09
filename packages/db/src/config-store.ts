@@ -151,6 +151,13 @@ export const PROJECTION_TABLES = [
 export interface ConfigStore {
     createProject(project: NewProject): Promise<void>
     getProject(id: string): Promise<ProjectRow | undefined>
+    /**
+     * The organization's projects by slug, at most `limit`, after the slug `after`. Slugs compare byte by
+     * byte on every dialect, so pages are the same everywhere.
+     */
+    listProjects(orgId: string, page: { limit: number; after?: string }): Promise<ProjectRow[]>
+    /** A project of the organization, by id or slug (09 D-09.7). */
+    findProject(orgId: string, ref: string): Promise<ProjectRow | undefined>
     /** Opens the project's single draft (D-03.1), based on the published revision. */
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */
@@ -174,3 +181,6 @@ export interface ConfigStore {
     /** Where a connection is used, to refuse deleting one that is still referenced. */
     connectionUsages(connectionId: string): Promise<{ projectId: string; path: string }[]>
 }
+
+/** Ids are stored lowercase; Postgres compares uuids without case, so SQLite and D1 must too. */
+export const sameId = (value: string) => (isUuid(value) ? value.toLowerCase() : value)

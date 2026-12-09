@@ -4,6 +4,7 @@
 
 import type { ReleaseEventType, RunEventType, RunStatus } from '@grantgate/config-model'
 import type {
+    ApiTokenRepository,
     NewJob,
     NewRelease,
     NewRunEvent,
@@ -164,4 +165,8 @@ export interface AuthDatabase {
 }
 
 /** Every repository of one database, sharing its connection. */
-export type Store = RunStore & ReleaseStore & ConfigStore & SetupRepository & { authDatabase: AuthDatabase }
+export type Store = RunStore &
+    ReleaseStore &
+    ConfigStore &
+    SetupRepository &
+    ApiTokenRepository & { authDatabase: AuthDatabase }

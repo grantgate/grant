@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate } from '@tanstack/react-router'
+import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api } from './api.ts'
 import { Button, ErrorNote, Page } from './ui.tsx'
 
 export function Home() {
     const queryClient = useQueryClient()
-    const [signOutError, setSignOutError] = useState<unknown>(null)
+    const [actionError, setActionError] = useState<unknown>(null)
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: meta.data?.setupRequired === false })
 
@@ -47,7 +47,20 @@ export function Home() {
         return <Navigate to="/login" />
     }
 
-    const { user, organizations } = me.data
+    // The server decides where the dashboard works and what it may offer, as it does for every route.
+    const { user, organizations, workingOrganizationId: working, permissions } = me.data
+
+    /** Forget every answer cached for the old user or organization, and ask again. */
+    const act = async (step: () => Promise<unknown>) => {
+        setActionError(null)
+
+        try {
+            await step()
+            await queryClient.resetQueries()
+        } catch (caught) {
+            setActionError(caught)
+        }
+    }
 
     return (
         <Page title="Grant">
@@ -55,30 +68,41 @@ export function Home() {
             {organizations.length === 0 ? (
                 <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
             ) : (
-                <ul className="list-disc pl-6">
-                    {organizations.map((organization) => (
-                        <li key={organization.id}>{organization.name}</li>
-                    ))}
-                </ul>
+                <>
+                    {organizations.length > 1 && !working && <p>Choose the organization to work in.</p>}
+                    <ul className="space-y-2">
+                        {organizations.map((organization) => (
+                            <li key={organization.id} className="flex items-center justify-between gap-3">
+                                <span>{organization.name}</span>
+                                {organization.id === working ? (
+                                    <span className="text-sm">working here</span>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        className="rounded-md border px-3 py-1 text-sm"
+                                        onClick={() => act(() => api.setActiveOrganization(organization.id))}
+                                    >
+                                        Work in {organization.name}
+                                    </button>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </>
+            )}
+            {working && permissions.includes('token.manage') && (
+                <p>
+                    <Link to="/tokens" className="underline">
+                        API tokens
+                    </Link>{' '}
+                    for your CI pipelines.
+                </p>
             )}
             <p className="text-sm">
                 Server {meta.data.version} ({meta.data.edition}) · pre-alpha
             </p>
-            <Button
-                onClick={async () => {
-                    setSignOutError(null)
-
-                    try {
-                        await api.signOut()
-                        await queryClient.resetQueries({ queryKey: ['me'] })
-                    } catch (caught) {
-                        setSignOutError(caught)
-                    }
-                }}
-            >
-                Sign out
-            </Button>
-            <ErrorNote error={signOutError} />
+            <Button onClick={() => act(() => api.signOut())}>Sign out</Button>
+            <ErrorNote error={actionError} />
         </Page>
     )
 }

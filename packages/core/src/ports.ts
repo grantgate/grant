@@ -2,6 +2,7 @@
 // Port interfaces. Adapters live in apps/* and packages/db; core never imports them (09 §5.2).
 
 import type {
+    Permission,
     ReleaseEventType,
     ReleaseSourceKind,
     ReleaseStatus,
@@ -345,4 +346,69 @@ export interface SetupTokens {
     hash(token: string): Promise<string>
     /** Constant-time check of a presented token against a stored hash. */
     verify(token: string, hash: string): Promise<boolean>
+}
+
+// ── API tokens ────────────────────────────────────────────────────────────────────────────────────────
+
+/** `ci` belongs to a project (its CI), `pat` to a person (12 §7.1). */
+export type ApiTokenKind = 'ci' | 'pat'
+
+/** `api_token` (.plan/10 §6.5), without its hash. */
+export interface ApiTokenRecord {
+    id: string
+    orgId: string
+    kind: ApiTokenKind
+    /** The project a `ci` token acts for. */
+    projectId: string | null
+    /** The person a `pat` token acts for. */
+    userId: string | null
+    name: string
+    /** `grant_ci_7Hq2`: the kind's prefix and four characters, for people to tell tokens apart. */
+    prefix: string
+    last4: string
+    scopes: Permission[]
+    source: 'manual' | 'oidc_exchange'
+    expiresAt: Date
+    lastUsedAt: Date | null
+    lastUsedIp: string | null
+    revokedAt: Date | null
+    /** The user who created it. Kept as an id: nothing clears it when the user is deleted. */
+    createdBy: string | null
+    createdAt: Date
+}
+
+export type NewApiToken = Omit<ApiTokenRecord, 'lastUsedAt' | 'lastUsedIp' | 'revokedAt'> & {
+    /** Lowercase hex SHA-256 of the whole token. */
+    hash: string
+}
+
+/** API tokens (packages/db implements it). */
+export interface ApiTokenRepository {
+    createApiToken(token: NewApiToken): Promise<void>
+    /** Unscoped: a presented token says which organization it belongs to. Revoked and expired ones too. */
+    findApiTokenByHash(hash: string): Promise<ApiTokenRecord | undefined>
+    /**
+     * Newest first, at most `limit`, after `after` (the last one of the previous page). Only tokens still
+     * live at `since`: revoked or expired before it, they are left out.
+     */
+    listApiTokens(scope: OrgScope, query: ApiTokenQuery): Promise<ApiTokenRecord[]>
+    /** False when there is no such token in the scope, or it was revoked already. */
+    revokeApiToken(scope: OrgScope, id: string, now: Date): Promise<boolean>
+    /** Records a use, unless one was recorded after `since` (writes at most once a minute per token). */
+    touchApiToken(id: string, use: { at: Date; ip: string | null; since: Date }): Promise<void>
+}
+
+export interface ApiTokenQuery {
+    projectId?: string
+    since: Date
+    limit: number
+    after?: { createdAt: Date; id: string }
+}
+
+/** `grant_ci_` and `grant_pat_` tokens (packages/auth implements it). */
+export interface ApiTokens {
+    issue(kind: ApiTokenKind): Promise<{ token: string; hash: string; prefix: string; last4: string }>
+    /** The kind a token has the shape and checksum of, or null. Says nothing about whether it is valid. */
+    kindOf(token: string): ApiTokenKind | null
+    hash(token: string): Promise<string>
 }

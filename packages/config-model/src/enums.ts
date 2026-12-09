@@ -175,3 +175,31 @@ export type RuleOutcome = (typeof RULE_OUTCOMES)[number]
 /** Project roles appear in the config document (guards, approvers), so the document's package owns them. */
 export const PROJECT_ROLES = ['project_admin', 'builder', 'deployer', 'approver', 'viewer'] as const
 export type ProjectRole = (typeof PROJECT_ROLES)[number]
+
+/**
+ * Canonical permissions (.plan/12 §12.3). Here rather than in @grantgate/auth so core can name them too
+ * (token scopes, 12 §7.3) without reaching auth; auth re-exports them.
+ */
+export const PERMISSIONS = [
+    'org.manage',
+    'org.connections.manage',
+    'org.guardrails.manage',
+    'project.create',
+    'project.configure',
+    'project.publish',
+    'project.access.manage',
+    'release.create',
+    'action.run',
+    'run.approve',
+    'run.cancel',
+    'run.takeover',
+    'audit.read',
+    'audit.export',
+    'secret.write',
+    'token.manage'
+] as const
+export type Permission = (typeof PERMISSIONS)[number]
+
+/** What a project CI token (`grant_ci_`) may be given (12 §7.3); `release.create` alone by default. */
+export const CI_TOKEN_SCOPES = ['release.create', 'action.run'] as const satisfies readonly Permission[]
+export type CiTokenScope = (typeof CI_TOKEN_SCOPES)[number]

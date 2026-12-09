@@ -6,13 +6,17 @@ import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
+import { Tokens } from './pages/tokens.tsx'
 import './styles.css'
 
 const rootRoute = createRootRoute()
 const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
-const router = createRouter({ routeTree: rootRoute.addChildren([homeRoute, loginRoute, setupRoute]) })
+const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
+const router = createRouter({
+    routeTree: rootRoute.addChildren([homeRoute, loginRoute, setupRoute, tokensRoute])
+})
 
 declare module '@tanstack/react-router' {
     interface Register {

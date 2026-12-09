@@ -4,7 +4,7 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
     isSlugClash,
@@ -15,7 +15,8 @@ import {
     type PublishRevision,
     type RevisionRow,
     type SaveDraft,
-    type StoredProjections
+    type StoredProjections,
+    sameId
 } from './config-store.ts'
 import {
     configRevision,
@@ -117,6 +118,15 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         return row ? toRevision(row) : undefined
     }
 
+    const projectColumns = {
+        id: project.id,
+        orgId: project.orgId,
+        slug: project.slug,
+        name: project.name,
+        publishedRevisionId: project.publishedRevisionId,
+        revisionSeq: project.revisionSeq
+    }
+
     const getProject = async (id: string): Promise<ProjectRow | undefined> => {
         const [row] = await db
             .select({
@@ -178,6 +188,36 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         },
 
         getProject,
+
+        async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
+            // SQLite compares text byte by byte (BINARY), as Postgres does with COLLATE "C".
+            return db
+                .select(projectColumns)
+                .from(project)
+                .where(
+                    and(
+                        eq(project.orgId, sameId(orgId)),
+                        after === undefined ? undefined : gt(project.slug, after)
+                    )
+                )
+                .orderBy(asc(project.slug))
+                .limit(limit)
+        },
+
+        async findProject(orgId: string, ref: string) {
+            const [row] = await db
+                .select(projectColumns)
+                .from(project)
+                .where(
+                    and(
+                        eq(project.orgId, sameId(orgId)),
+                        or(eq(project.id, sameId(ref)), eq(project.slug, ref))
+                    )
+                )
+                .limit(1)
+
+            return row
+        },
 
         async openDraft(input: OpenDraft) {
             const at = iso(input.now)

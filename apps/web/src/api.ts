@@ -33,6 +33,38 @@ export interface Me {
     user: { id: string; email: string; name: string; isInstanceAdmin: boolean }
     organizations: Array<{ id: string; name: string; slug: string }>
     activeOrganizationId: string | null
+    /** The organization the dashboard works in, as the server decides it (09 D-09.7). */
+    workingOrganizationId: string | null
+    /** What the person may do there (12 §12.3). */
+    permissions: string[]
+}
+
+export interface Project {
+    id: string
+    slug: string
+    name: string
+}
+
+export interface ApiTokenView {
+    id: string
+    kind: 'ci' | 'pat'
+    projectId: string | null
+    name: string
+    /** `grant_ci_7Hq2…a1B2` */
+    display: string
+    scopes: string[]
+    expiresAt: string
+    lastUsedAt: string | null
+    lastUsedIp: string | null
+    revokedAt: string | null
+    createdAt: string
+}
+
+export interface NewToken {
+    project: string
+    name: string
+    scopes: string[]
+    expiresInDays: number
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -121,6 +153,37 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             return url
         },
         signOut: () => post<unknown>('/api/auth/sign-out', {}),
+        /** Every project of the organization, by slug, fetched a page at a time. */
+        async projects(): Promise<Project[]> {
+            const all: Project[] = []
+            let cursor: string | null = null
+
+            do {
+                const page: { items: Project[]; nextCursor: string | null } = await call(
+                    `${API_BASE_PATH}/projects?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+                )
+
+                all.push(...page.items)
+                cursor = page.nextCursor
+            } while (cursor)
+
+            return all
+        },
+        /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
+        tokens: (project: string, cursor?: string) =>
+            call<{ items: ApiTokenView[]; nextCursor: string | null }>(
+                `${API_BASE_PATH}/tokens?project=${encodeURIComponent(project)}${
+                    cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+                }`
+            ),
+        /** The organization the dashboard works in (09 D-09.7). */
+        setActiveOrganization: (organizationId: string) =>
+            post<{ activeOrganizationId: string }>(`${API_BASE_PATH}/me/active-org`, { organizationId }),
+        /** The token itself is in this answer only. */
+        createToken: (token: NewToken) =>
+            post<{ token: string; apiToken: ApiTokenView }>(`${API_BASE_PATH}/tokens`, token),
+        revokeToken: (id: string) =>
+            call<void>(`${API_BASE_PATH}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         passkeys: () => call<unknown[]>('/api/auth/passkey/list-user-passkeys'),
         passkeyRegisterOptions: () => call<unknown>('/api/auth/passkey/generate-register-options'),
         passkeyRegister: (response: unknown, name: string) =>

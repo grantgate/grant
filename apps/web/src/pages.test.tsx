@@ -12,10 +12,11 @@ import {
 } from '@tanstack/react-router'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
+import { Tokens } from './pages/tokens.tsx'
 
 vi.mock('./passkey.ts', () => ({
     signInWithPasskey: vi.fn(async () => {
@@ -31,13 +32,22 @@ const server = {
     setupRequired: false,
     metaStatus: 200,
     finished: 0,
-    signIns: [] as unknown[]
+    signIns: [] as unknown[],
+    created: [] as unknown[],
+    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+    tokens: [] as Array<Record<string, unknown>>,
+    createStatus: 201,
+    organizations: [] as Array<{ id: string; name: string; slug: string }>,
+    active: null as string | null,
+    permissions: [] as string[],
+    /** Holds the answer to a new token until released. */
+    hold: null as Promise<void> | null
 }
 
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-function respond(url: string, init?: RequestInit): Response {
+function respond(url: string, init?: RequestInit): Response | Promise<Response> {
     if (url === '/api/v1/meta') {
         return server.metaStatus === 200
             ? json(200, {
@@ -68,7 +78,17 @@ function respond(url: string, init?: RequestInit): Response {
 
     if (url === '/api/v1/me') {
         return server.signedIn
-            ? json(200, { user: { email: 'owner@acme.test' }, organizations: [], activeOrganizationId: null })
+            ? json(200, {
+                  user: { email: 'owner@acme.test' },
+                  organizations: server.organizations,
+                  activeOrganizationId: server.active,
+                  // As the server decides: the chosen one if still a member, else the only one.
+                  workingOrganizationId:
+                      server.organizations.find((organization) => organization.id === server.active)?.id ??
+                      (server.organizations.length === 1 ? server.organizations[0]?.id : null) ??
+                      null,
+                  permissions: server.permissions
+              })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
     }
 
@@ -78,10 +98,74 @@ function respond(url: string, init?: RequestInit): Response {
             : json(429, { code: 'rate_limited', detail: 'Too many requests.' })
     }
 
+    if (url.startsWith('/api/v1/projects')) {
+        return json(200, { items: server.projects, nextCursor: null })
+    }
+
+    if (url.startsWith('/api/v1/tokens?project=')) {
+        // Two to a page, so the list has more than one.
+        const cursor = Number(new URL(url, 'https://grant.test').searchParams.get('cursor') ?? 0)
+
+        return json(200, {
+            items: server.tokens.slice(cursor, cursor + 2),
+            nextCursor: cursor + 2 < server.tokens.length ? String(cursor + 2) : null
+        })
+    }
+
+    if (url === '/api/v1/me/active-org' && init?.method === 'POST') {
+        server.active = (JSON.parse(String(init.body)) as { organizationId: string }).organizationId
+        return json(200, { activeOrganizationId: server.active })
+    }
+
+    if (url === '/api/v1/tokens' && init?.method === 'POST' && server.hold) {
+        const held = server.hold
+
+        server.hold = null
+        return held.then(() => respond(url, init))
+    }
+
+    if (url === '/api/v1/tokens' && init?.method === 'POST') {
+        if (server.createStatus !== 201) {
+            return json(server.createStatus, {
+                code: 'auth.forbidden',
+                detail: 'Only owners and admins of the organization can manage API tokens.'
+            })
+        }
+
+        const body = JSON.parse(String(init.body)) as { name: string; scopes: string[] }
+        const apiToken = {
+            id: `t-${server.tokens.length + 1}`,
+            kind: 'ci',
+            projectId: 'p-1',
+            name: body.name,
+            display: 'grant_ci_AbCd…wXyZ',
+            scopes: body.scopes,
+            expiresAt: '2027-03-09T10:00:00.000Z',
+            lastUsedAt: null,
+            lastUsedIp: null,
+            revokedAt: null,
+            createdAt: '2026-12-09T10:00:00.000Z'
+        }
+
+        server.tokens = [apiToken, ...server.tokens]
+        server.created.push(body)
+        return json(201, { token: `grant_ci_${'Q'.repeat(49)}`, apiToken })
+    }
+
+    const revoke = /^\/api\/v1\/tokens\/(.+)$/.exec(url)
+
+    if (revoke && init?.method === 'DELETE') {
+        server.tokens = server.tokens.map((token) =>
+            token.id === revoke[1] ? { ...token, revokedAt: '2026-12-09T11:00:00.000Z' } : token
+        )
+        return new Response(null, { status: 204 })
+    }
+
     return json(404, {})
 }
 
 let container: HTMLDivElement
+let queries: QueryClient
 let root: Root
 
 async function render(path: string) {
@@ -90,11 +174,12 @@ async function render(path: string) {
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login }),
-            createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
+            createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
-    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     await act(async () => {
         root.render(
@@ -128,7 +213,15 @@ beforeEach(() => {
         setupRequired: false,
         metaStatus: 200,
         finished: 0,
-        signIns: []
+        signIns: [],
+        created: [],
+        projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+        tokens: [],
+        createStatus: 201,
+        organizations: [],
+        active: null,
+        permissions: [],
+        hold: null
     })
     vi.stubGlobal(
         'fetch',
@@ -234,5 +327,318 @@ describe('setting up', () => {
         expect(router.state.location.pathname).toBe('/')
         expect(window.sessionStorage.getItem('grant.setupToken')).toBeNull()
         expect(container.textContent).not.toContain('Finish setup')
+    })
+})
+
+describe('API tokens', () => {
+    beforeEach(() => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            permissions: ['token.manage', 'release.create']
+        })
+    })
+
+    const type = (input: Element | null, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+
+        setter?.call(input, value)
+        input?.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    async function createToken(name: string) {
+        await act(async () => type(container.querySelector('input[placeholder="release pipeline"]'), name))
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+    }
+
+    it('creates a token, shows it once, and lists it without it', async () => {
+        await render('/tokens')
+        await settle()
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await createToken('release pipeline')
+
+        expect(server.created).toEqual([
+            {
+                project: 'p-1',
+                name: 'release pipeline',
+                scopes: ['release.create', 'action.run'],
+                expiresInDays: 90
+            }
+        ])
+        expect(container.querySelector('[role="status"]')?.textContent).toContain(
+            `grant_ci_${'Q'.repeat(49)}`
+        )
+        expect(container.textContent).toContain('grant_ci_AbCd…wXyZ')
+
+        await act(async () => button('Done').click())
+        expect(container.textContent).not.toContain(`grant_ci_${'Q'.repeat(49)}`)
+    })
+
+    it('says why the server refused', async () => {
+        server.createStatus = 403
+        await render('/tokens')
+        await settle()
+        await createToken('ci')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/Only owners and admins/)
+        expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('revokes a token after asking', async () => {
+        server.tokens = [
+            {
+                id: 't-9',
+                kind: 'ci',
+                projectId: 'p-1',
+                name: 'old pipeline',
+                display: 'grant_ci_Old0…0000',
+                scopes: ['release.create'],
+                expiresAt: '2027-03-09T10:00:00.000Z',
+                lastUsedAt: null,
+                lastUsedIp: null,
+                revokedAt: null,
+                createdAt: '2026-12-01T10:00:00.000Z'
+            }
+        ]
+        const confirm = vi.fn()
+        const original = Object.getOwnPropertyDescriptor(window, 'confirm')
+
+        Object.defineProperty(window, 'confirm', { value: confirm, configurable: true })
+        onTestFinished(() => {
+            if (original) {
+                Object.defineProperty(window, 'confirm', original)
+            } else {
+                Reflect.deleteProperty(window, 'confirm')
+            }
+        })
+
+        await render('/tokens')
+        await settle()
+
+        confirm.mockReturnValueOnce(false)
+        await act(async () => button('Revoke old pipeline').click())
+        await settle()
+        expect(server.tokens[0]?.revokedAt).toBeNull()
+
+        confirm.mockReturnValueOnce(true)
+        await act(async () => button('Revoke old pipeline').click())
+        await settle()
+        expect(container.textContent).toMatch(/revoked/)
+        expect(button('Revoke old pipeline')).toBeUndefined()
+    })
+
+    it('explains that a token needs a project', async () => {
+        server.projects = []
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toMatch(/no project yet/)
+    })
+})
+
+describe('API tokens, more', () => {
+    beforeEach(() => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            permissions: ['token.manage', 'release.create']
+        })
+    })
+
+    const token = (index: number) => ({
+        id: `t-${index}`,
+        kind: 'ci',
+        projectId: 'p-1',
+        name: `pipeline ${index}`,
+        display: `grant_ci_${index}…`,
+        scopes: ['release.create'],
+        expiresAt: '2027-03-09T10:00:00.000Z',
+        lastUsedAt: null,
+        lastUsedIp: null,
+        revokedAt: null,
+        createdAt: '2026-12-01T10:00:00.000Z'
+    })
+
+    it('shows older tokens a page at a time', async () => {
+        server.tokens = [1, 2, 3].map(token)
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toContain('pipeline 2')
+        expect(container.textContent).not.toContain('pipeline 3')
+        await act(async () => button('Show older tokens').click())
+        await settle()
+        expect(container.textContent).toContain('pipeline 3')
+        expect(button('Show older tokens')).toBeUndefined()
+    })
+
+    it('says so when it cannot copy, and when it did', async () => {
+        await render('/tokens')
+        await settle()
+        await act(async () => {
+            const input = container.querySelector('input[placeholder="release pipeline"]')
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'ci')
+            input?.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await act(async () => button('Copy').click())
+        await settle()
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/copy it yourself/)
+
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await act(async () => button('Copy').click())
+        await settle()
+        expect(writeText).toHaveBeenCalledWith(`grant_ci_${'Q'.repeat(49)}`)
+        expect(button('Copied')).toBeDefined()
+    })
+})
+
+describe('home', () => {
+    beforeEach(() => {
+        server.signedIn = true
+        server.permissions = ['token.manage']
+    })
+
+    it('links to API tokens only for those who may manage them', async () => {
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        server.permissions = ['project.create']
+        await render('/')
+        await settle()
+
+        expect(container.textContent).toContain('working here')
+        expect(container.textContent).not.toContain('API tokens')
+    })
+
+    it('asks to choose again when the chosen organization is no longer theirs', async () => {
+        server.organizations = [
+            { id: 'o-2', name: 'Beta', slug: 'beta' },
+            { id: 'o-3', name: 'Gamma', slug: 'gamma' }
+        ]
+        server.active = 'o-1'
+        await render('/')
+        await settle()
+
+        expect(container.textContent).toContain('Choose the organization to work in.')
+        expect(container.textContent).not.toContain('API tokens')
+    })
+
+    it('asks someone in several organizations to choose one, then works in it', async () => {
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        await render('/')
+        await settle()
+
+        expect(container.textContent).toContain('Choose the organization to work in.')
+        expect(container.textContent).not.toContain('API tokens')
+
+        await act(async () => button('Work in Beta').click())
+        await settle()
+        expect(server.active).toBe('o-2')
+        expect(container.textContent).toContain('working here')
+        expect(button('Work in Acme')).toBeDefined()
+        expect(container.textContent).toContain('API tokens')
+    })
+
+    it('forgets everything cached for the user who signs out', async () => {
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        const router = await render('/tokens')
+        await settle()
+        expect(queries.getQueryData(['projects'])).toBeDefined()
+
+        await act(async () => router.navigate({ to: '/' }))
+        await settle()
+        server.signedIn = false
+        await act(async () => button('Sign out').click())
+        await settle()
+
+        expect(queries.getQueryData(['projects'])).toBeUndefined()
+        expect(router.state.location.pathname).toBe('/login')
+    })
+})
+
+describe('API tokens, who may', () => {
+    it('sends whoever is signed out to sign in', async () => {
+        const router = await render('/tokens')
+
+        await settle()
+        expect(router.state.location.pathname).toBe('/login')
+    })
+
+    it('tells a member without token.manage whom to ask, with no form to fill in', async () => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            permissions: ['project.create']
+        })
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toMatch(/Only owners and admins/)
+        expect(container.querySelector('form')).toBeNull()
+    })
+
+    it('keeps the project picked while a token is being made for it', async () => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            permissions: ['token.manage'],
+            projects: [
+                { id: 'p-1', slug: 'web', name: 'Web' },
+                { id: 'p-2', slug: 'app', name: 'App' }
+            ]
+        })
+        let release = () => {}
+        server.hold = new Promise((resolve) => {
+            release = resolve
+        })
+
+        await render('/tokens')
+        await settle()
+        await act(async () => {
+            const input = container.querySelector('input[placeholder="release pipeline"]')
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'ci')
+            input?.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => container.querySelector('form')?.requestSubmit())
+
+        expect(container.querySelector('select')?.disabled).toBe(true)
+        await act(async () => release())
+        await settle()
+        expect(container.querySelector('select')?.disabled).toBe(false)
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('Copy the token for ci')
+    })
+
+    it('does not show a new token under another project when the list changes', async () => {
+        Object.assign(server, {
+            signedIn: true,
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            permissions: ['token.manage']
+        })
+
+        await render('/tokens')
+        await settle()
+        await act(async () => {
+            const input = container.querySelector('input[placeholder="release pipeline"]')
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'ci')
+            input?.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('Copy the token for ci')
+
+        // Someone adds a project that sorts first, so it becomes the one shown without being picked.
+        server.projects = [{ id: 'p-0', slug: 'api', name: 'API' }, ...server.projects]
+        await act(async () => queries.invalidateQueries({ queryKey: ['projects'] }))
+        await settle()
+
+        expect(container.querySelector('select')?.value).toBe('p-0')
+        expect(container.querySelector('[role="status"]')).toBeNull()
     })
 })

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+// Who is asking and with what rights, for routes a signed-in person calls (.plan/12 §12.4): the session,
+// the organization it acts in (the active one, or the only one the person belongs to, 09 D-09.7) and the
+// permissions their role there gives. Project roles add to this in Phase 2.
+
+import { type Auth, type AuthSession, type Permission, permissionsOfOrgRole } from '@grantgate/auth'
+import type { Context } from 'hono'
+import { passHeaders } from './headers.ts'
+import { problem } from './problem.ts'
+
+export type OrgAuth = Pick<Auth, 'getSession' | 'organizations' | 'memberRole'>
+
+export interface OrgAccess {
+    session: AuthSession
+    orgId: string
+    permissions: ReadonlySet<Permission>
+}
+
+const notSignedIn = (c: Context) =>
+    problem(c, {
+        status: 401,
+        code: 'auth.unauthenticated',
+        title: 'Not signed in',
+        detail: 'Sign in to continue.'
+    })
+
+/** The caller's access, or the response that refuses them. */
+/**
+ * The organization a session works in: the active one while the person is still a member of it, else their
+ * only one, else none (09 D-09.7). /me and every organization route decide the same way.
+ */
+export function workingOrganization(active: string | null, organizations: readonly { id: string }[]) {
+    const ids = organizations.map((organization) => organization.id)
+    const chosen = active?.toLowerCase()
+
+    if (chosen && ids.includes(chosen)) {
+        return chosen
+    }
+
+    return ids.length === 1 ? (ids[0] as string) : null
+}
+
+const noOrganization = (c: Context, detail: string) =>
+    problem(c, { status: 403, code: 'auth.no_organization', title: 'No organization to work in', detail })
+
+/** The caller's access, or the response that refuses them. */
+export async function orgAccess(
+    c: Context,
+    auth: OrgAuth
+): Promise<{ ok: true; access: OrgAccess } | { ok: false; response: Response }> {
+    const { session, headers } = await auth.getSession(c.req.raw.headers)
+    passHeaders(c, headers)
+
+    if (!session) {
+        return { ok: false, response: notSignedIn(c) }
+    }
+
+    const organizations = await auth.organizations(c.req.raw.headers)
+
+    // Signed out in another tab since the session was read.
+    if (organizations === null) {
+        return { ok: false, response: notSignedIn(c) }
+    }
+
+    const active = session.session.activeOrganizationId
+    const orgId = workingOrganization(active, organizations)
+
+    if (!orgId) {
+        return {
+            ok: false,
+            response: noOrganization(
+                c,
+                organizations.length === 0
+                    ? 'You are not in an organization yet. Ask an admin of your organization to invite you.'
+                    : active
+                      ? 'You are no longer a member of the organization you chose. Choose another one on the home page.'
+                      : 'You belong to several organizations: choose one on the home page first.'
+            )
+        }
+    }
+
+    const role = await auth.memberRole(session.user.id, orgId)
+
+    // Removed from it since the list was read.
+    if (role === null) {
+        return {
+            ok: false,
+            response: noOrganization(
+                c,
+                'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
+            )
+        }
+    }
+
+    return { ok: true, access: { session, orgId, permissions: permissionsOfOrgRole(role) } }
+}
+
+export const forbidden = (c: Context, permission: Permission, detail: string) =>
+    problem(c, { status: 403, code: 'auth.forbidden', title: `Needs ${permission}`, detail, permission })
