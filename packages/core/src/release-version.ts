@@ -41,7 +41,6 @@ const int = (text: string | undefined) => {
 const parts = (text: string | undefined) => (text === undefined || text === '' ? [] : text.split('.'))
 const hasEmpty = (identifiers: readonly string[]) => identifiers.some((identifier) => identifier === '')
 
-/** The last version in the tag that looks like semver: a prefix such as `mobile-v` does not matter. */
 /** The version one SEMVER match at `start` reads, or undefined when it is not a valid one. */
 function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }) | undefined {
     SEMVER.lastIndex = start
@@ -123,16 +122,21 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
             'token' in part ? `(${part.token.digits})` : part.literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         )
         .join('')
-    // RE2, so no format can make the search explode (D-07.1). The last match that is not part of a longer
-    // number: `2026.12.081` and `12026.12.08` carry no YYYY.0M.0D date.
+    // RE2, so no format can make the search explode (D-07.1). As for semver (D-03.28): the last valid match
+    // that is not part of a longer number (`2026.12.081`, `12026.12.08`), does not start inside a dotted
+    // number (`10.1` in `24.10.1`, `12.08` in `2026.12.08`), and does not start inside an earlier valid match.
     const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
+    const insideNumber = (start: number) => digit(start - 1) || (tag[start - 1] === '.' && digit(start - 2))
     let found: ReleaseVersion | undefined
+    let foundEnd = 0
 
-    // Every match, overlapping ones too (a rejected `26.12` must not hide `12.08` in `2026.12.08`); the last
-    // that stands on its own and is a real date wins, so an invalid one after it hides nothing.
     for (let at = re2Find(tag, pattern); at; at = re2Find(tag, pattern, at.start + 1)) {
-        if (!digit(at.start - 1) && !digit(at.end)) {
-            found = calverOf(at, tokens) ?? found
+        const version =
+            at.start >= foundEnd && !insideNumber(at.start) && !digit(at.end) && calverOf(at, tokens)
+
+        if (version) {
+            found = version
+            foundEnd = at.end
         }
     }
 

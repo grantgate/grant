@@ -358,7 +358,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         const changed = resolved.given.some(
             (key) => canonicalJson(same?.fields[key] ?? null) !== canonicalJson(fields[key] ?? null)
         )
-        const alreadyPast = (same?.status === 'ready' || same?.status === 'superseded') && !changed
+        // A superseded release whose rebuild is pending is not past anything: that build still needs them.
+        const alreadyPast =
+            (same?.status === 'ready' || (same?.status === 'superseded' && !same.buildPending)) && !changed
         const warnings = [...resolved.warnings]
 
         if (status === 'ready' && resolved.missing.length > 0 && !alreadyPast) {
@@ -460,13 +462,39 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         const changedByPayload = given.some(
             (key) => canonicalJson(existing.fields[key] ?? null) !== canonicalJson(fields[key] ?? null)
         )
-        const rebuilt =
-            !sameCommit(existing.commitSha, commitSha) || (changedByPayload && existing.status !== 'building')
+        // A build still running takes new fields in place: a building release, or the pending rebuild of a
+        // superseded one.
+        const unfinished =
+            existing.status === 'building' || (existing.status === 'superseded' && existing.buildPending)
+        const rebuilt = !sameCommit(existing.commitSha, commitSha) || (changedByPayload && !unfinished)
         // A result for a build that has already finished is late: a `building`, or a failure the build's own
         // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
         const finished =
             existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
+        // A failure a build's conclusion reports for another commit, after this one's build finished, is an
+        // older run's (the tag moved on, a webhook redelivered): it does not take the release back to that
+        // commit. A `building` for another commit is a new build starting, and a stated failure still counts.
+        if (
+            !sameCommit(existing.commitSha, commitSha) &&
+            finished &&
+            status === 'failed' &&
+            input.status === undefined
+        ) {
+            return {
+                ok: true,
+                outcome: 'unchanged',
+                release: existing,
+                warnings: [
+                    ...warnings,
+                    {
+                        field: 'status',
+                        message: `failed was ignored: it is for commit ${commitSha}, and the build of ${existing.commitSha} is already ${existing.status}. To mark the release failed, send status failed explicitly`
+                    }
+                ]
+            }
+        }
+
         const late =
             !rebuilt &&
             finished &&

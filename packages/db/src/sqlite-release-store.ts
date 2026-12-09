@@ -184,7 +184,7 @@ function restoreIf(releaseId: string, now: Date, token: string, repoints: boolea
         (db) =>
             db.run(sql`
                 UPDATE release SET superseded_by = ${newerReady('release')}, updated_at = ${at},
-                                   row_version = row_version + 1
+                                   row_version = row_version + 1, op_token = ${token}
                 WHERE id IN (${supersededByIt(true)})`),
         (db) =>
             db.run(sql`

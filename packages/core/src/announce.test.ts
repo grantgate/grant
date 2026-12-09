@@ -525,6 +525,33 @@ describe('late results and cards', () => {
         })
     })
 
+    it('ignores a failure a build reports for another commit once this build is ready, and says so', async () => {
+        const s = setup()
+        const failures = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact],
+            detection: { sources: [{ kind: 'api', conclusion: ['success', 'failure'] }] }
+        })
+
+        await s.announce({ releaseTypes: [failures], commitSha: 'bbbbbbb1' })
+        expect(
+            await s.announce({
+                releaseTypes: [failures],
+                commitSha: 'aaaaaaa1',
+                source: { kind: 'api', conclusion: 'failure' }
+            })
+        ).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'ready', commitSha: 'bbbbbbb1', revision: 1 },
+            warnings: [{ field: 'status', message: expect.stringContaining('failed was ignored') }]
+        })
+        expect(s.releases.writes).toHaveLength(1)
+        // A stated failure, or a new build starting, still counts.
+        expect(
+            await s.announce({ releaseTypes: [failures], commitSha: 'aaaaaaa1', status: 'failed' })
+        ).toMatchObject({ outcome: 'reannounced', release: { status: 'failed' } })
+    })
+
     it('refreshes the card of a ready release that a rebuild sends back to building', async () => {
         const s = setup()
 
@@ -722,6 +749,31 @@ describe('a superseded release announced again', () => {
             })
         ])
         expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({ outcome: 'unchanged' })
+    })
+
+    it('fills the pending rebuild of a superseded release in place, and needs its required fields', async () => {
+        const s = await superseded()
+        const notes = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'notes', label: 'Notes', required: false }]
+        })
+
+        await s.announce({ releaseTypes: [notes], status: 'building', commitSha: 'abcdef1234', payload: {} })
+        expect(
+            await s.announce({
+                releaseTypes: [notes],
+                status: 'building',
+                commitSha: 'abcdef1234',
+                payload: { fields: { notes: 'x' } }
+            })
+        ).toMatchObject({
+            outcome: 'updated',
+            release: { revision: 2, buildPending: true, fields: { notes: 'x' } }
+        })
+        // Its build cannot finish without the required field.
+        expect(
+            await s.announce({ releaseTypes: [notes], commitSha: 'abcdef1234', payload: {} })
+        ).toMatchObject({ ok: false, error: { code: 'release.missing_fields' } })
     })
 
     it('fails a superseded release whose pending rebuild reports failure', async () => {

@@ -72,7 +72,7 @@ module.exports = {
                 '@grantgate/db/d1 runs on Workers: no Node APIs, native drivers or the Node entry (10 §21).',
             severity: 'error',
             from: {
-                path: '^packages/db/(src|dist)/(d1|sqlite-store|sqlite-release-store|sqlite-config-store|store|schema/)'
+                path: '^packages/db/(src|dist)/(d1|sqlite-store|sqlite-release-store|sqlite-config-store|config-store|store|schema/)'
             },
             to: { dependencyTypes: ['core'] }
         },
@@ -80,7 +80,7 @@ module.exports = {
             name: 'db-workers-entry-no-drivers',
             severity: 'error',
             from: {
-                path: '^packages/db/(src|dist)/(d1|sqlite-store|sqlite-release-store|sqlite-config-store|store|schema/)'
+                path: '^packages/db/(src|dist)/(d1|sqlite-store|sqlite-release-store|sqlite-config-store|config-store|store|schema/)'
             },
             to: { path: '(^|/)(better-sqlite3|pg)(/|$)|^packages/db/(src|dist)/open\\.' }
         },

@@ -290,6 +290,9 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             type: 'superseded',
             payload: { supersededBy: newest.id }
         })
+        // Handed on, its card is refreshed too: it now points at another release (its own announce,
+        // being superseded, being handed on).
+        expect(await cardsOf(old.id)).toHaveLength(3)
         // Deployed since it was superseded: never superseded again (03 §7.7), so it comes back.
         expect(await store.getRelease(scope, deployed.id)).toMatchObject({
             status: 'ready',

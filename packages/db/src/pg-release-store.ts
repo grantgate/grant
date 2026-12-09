@@ -160,9 +160,9 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                             ELSE jsonb_build_object('wasSupersededBy', ${releaseId}::text) END,
                        'system', ${now}::timestamptz
                 FROM moved
-                RETURNING id, release_id, org_id, type
+                RETURNING id, release_id, org_id
             )
-            ${cards(sql`(SELECT id, release_id, org_id FROM events WHERE type = 'restored') AS restored`, seed as string, now)}`)
+            ${cards(sql`events`, seed as string, now)}`)
     }
 
     for (const item of write.jobs) {

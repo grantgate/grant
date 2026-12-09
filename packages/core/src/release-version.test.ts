@@ -117,12 +117,20 @@ describe('parseVersion: calver', () => {
         expect(parseVersion(tag, { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })).toBeUndefined()
     })
 
-    it('finds a date that overlaps a longer number before it', () => {
-        expect(parseVersion('2026.12.08', { scheme: 'calver', calverFormat: '0M.0D' })).toMatchObject({
-            raw: '12.08'
+    it('reads no date out of the middle of a dotted number, and none inside an earlier date', () => {
+        expect(parseVersion('2026.12.08', { scheme: 'calver', calverFormat: '0M.0D' })).toBeUndefined()
+        expect(parseVersion('112.05.07', { scheme: 'calver', calverFormat: '0M.0D' })).toBeUndefined()
+        expect(parseVersion('v24.10.1', { scheme: 'calver', calverFormat: 'YY.MM' })).toMatchObject({
+            major: 2024,
+            minor: 10
         })
-        expect(parseVersion('112.05.07', { scheme: 'calver', calverFormat: '0M.0D' })).toMatchObject({
-            raw: '05.07'
+        // Not the `10-11` that starts inside `24-10`, whatever separates the numbers.
+        expect(parseVersion('v24-10-11', { scheme: 'calver', calverFormat: 'YY-MM' })).toMatchObject({
+            major: 2024,
+            minor: 10
+        })
+        expect(parseVersion('v26.12.08.15', { scheme: 'calver', calverFormat: 'YY.MM.DD' })).toMatchObject({
+            parts: [2026, 12, 8]
         })
     })
 
