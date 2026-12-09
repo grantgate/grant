@@ -37,8 +37,12 @@ export interface AuthConfig {
     github?: { clientId: string; clientSecret: string }
     google?: { clientId: string; clientSecret: string }
     oidc?: OidcProvider[]
-    /** Who may create organizations (instance setting, 12 §3.2). */
-    canCreateOrganization?: (user: { id: string; email: string }) => boolean | Promise<boolean>
+    /** Who may create organizations (instance setting, 12 §3.2); nobody unless given. */
+    canCreateOrganization?: (user: {
+        id: string
+        email: string
+        isInstanceAdmin: boolean
+    }) => boolean | Promise<boolean>
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
     /**
@@ -147,7 +151,7 @@ export const sessionCookieName = (baseURL: string) =>
 
 /** The signed-in identity, in Grant's own terms rather than Better Auth's types. */
 export interface AuthSession {
-    user: { id: string; email: string; name: string; emailVerified: boolean }
+    user: { id: string; email: string; name: string; emailVerified: boolean; isInstanceAdmin: boolean }
     session: { id: string; createdAt: Date; expiresAt: Date; activeOrganizationId: string | null }
 }
 
@@ -165,6 +169,10 @@ export interface Auth {
      * session cookie, or the cookie's removal when the session ended.
      */
     getSession(headers: Headers): Promise<{ session: AuthSession | null; headers: Headers }>
+    /** The organizations the signed-in user is a member of, oldest first. */
+    organizations(headers: Headers): Promise<Array<{ id: string; name: string; slug: string }>>
+    /** How many passkeys the signed-in user has registered. */
+    passkeyCount(headers: Headers): Promise<number>
 }
 
 /**
@@ -175,7 +183,7 @@ export const isFresh = (session: AuthSession, now: Date, windowSeconds: number =
     now.getTime() - session.session.createdAt.getTime() <= windowSeconds * 1000
 
 interface FoundSession {
-    user: AuthSession['user']
+    user: Omit<AuthSession['user'], 'isInstanceAdmin'> & { isInstanceAdmin?: boolean | null }
     session: AuthSession['session'] & { token: string }
 }
 
@@ -220,7 +228,13 @@ export function createAuth(config: AuthConfig): Auth {
                       max: config.rateLimit?.max ?? 100,
                       customRules: PASSKEY_SIGN_IN_LIMITS
                   },
-        user: { modelName: 'auth_user' },
+        user: {
+            modelName: 'auth_user',
+            // Set only when setup completes (12 §3.2, D-12.24): never from a request body.
+            additionalFields: {
+                isInstanceAdmin: { type: 'boolean', required: false, defaultValue: false, input: false }
+            }
+        },
         account: {
             modelName: 'auth_account',
             // Tokens are dropped by the hooks below; encryption covers any path that still stores one.
@@ -292,7 +306,14 @@ export function createAuth(config: AuthConfig): Auth {
             organization({
                 teams: { enabled: true },
                 allowUserToCreateOrganization: async (user) =>
-                    config.canCreateOrganization ? config.canCreateOrganization(user) : false,
+                    config.canCreateOrganization
+                        ? config.canCreateOrganization({
+                              id: user.id,
+                              email: user.email,
+                              isInstanceAdmin:
+                                  (user as { isInstanceAdmin?: boolean }).isInstanceAdmin === true
+                          })
+                        : false,
                 membershipLimit:
                     config.limits?.membersPerOrganization ?? ORGANIZATION_LIMITS.membersPerOrganization,
                 invitationLimit: config.limits?.pendingInvitations ?? ORGANIZATION_LIMITS.pendingInvitations,
@@ -338,7 +359,13 @@ export function createAuth(config: AuthConfig): Auth {
     }
 
     const toSession = ({ user, session }: FoundSession): AuthSession => ({
-        user: { id: user.id, email: user.email, name: user.name, emailVerified: user.emailVerified },
+        user: {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            emailVerified: user.emailVerified,
+            isInstanceAdmin: user.isInstanceAdmin === true
+        },
         session: {
             id: session.id,
             createdAt: new Date(session.createdAt),
@@ -430,6 +457,26 @@ export function createAuth(config: AuthConfig): Auth {
             }
 
             return { session: toSession(found), headers: result.headers }
+        },
+
+        async organizations(headers) {
+            const list = (await auth.api.listOrganizations({ headers })) as Array<{
+                id: string
+                name: string
+                slug: string
+                createdAt: Date | string
+            }>
+
+            return list
+                .map(({ id, name, slug, createdAt }) => ({ id, name, slug, createdAt: new Date(createdAt) }))
+                .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+                .map(({ id, name, slug }) => ({ id, name, slug }))
+        },
+
+        async passkeyCount(headers) {
+            const list = (await auth.api.listPasskeys({ headers })) as unknown[]
+
+            return list.length
         }
     }
 }

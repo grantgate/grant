@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Small pieces the sign-in and setup pages share, until packages/ui has its components (06).
+
+import type { ReactNode } from 'react'
+import type { ApiError, LoginProvider } from './api.ts'
+
+export function Page({ title, children }: { title: string; children: ReactNode }) {
+    return (
+        <main className="mx-auto max-w-md px-6 py-16">
+            <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
+            <div className="mt-6 space-y-4">{children}</div>
+        </main>
+    )
+}
+
+export function Button({
+    children,
+    onClick,
+    disabled,
+    type = 'button'
+}: {
+    children: ReactNode
+    onClick?: () => void
+    disabled?: boolean
+    type?: 'button' | 'submit'
+}) {
+    return (
+        <button
+            type={type}
+            onClick={onClick}
+            disabled={disabled}
+            className="w-full rounded-md bg-brand px-4 py-2 font-medium text-white disabled:opacity-50"
+        >
+            {children}
+        </button>
+    )
+}
+
+/** What went wrong and what to do, read out to screen readers as it appears. */
+export function ErrorNote({ error }: { error: unknown }) {
+    if (!error) {
+        return null
+    }
+
+    const { message, hint } = error as Partial<ApiError> & { message?: string }
+
+    return (
+        <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+            <p>{message ?? 'Something went wrong. Try again.'}</p>
+            {hint && <p className="mt-1">{hint}</p>}
+        </div>
+    )
+}
+
+export function ProviderButtons({
+    providers,
+    onPick,
+    busy
+}: {
+    providers: LoginProvider[]
+    onPick: (provider: LoginProvider) => void
+    busy: boolean
+}) {
+    if (providers.length === 0) {
+        return (
+            <p className="text-sm">
+                No sign-in method is set up. Set GRANT_AUTH_GITHUB_CLIENT_ID and
+                GRANT_AUTH_GITHUB_CLIENT_SECRET (or the Google or OIDC variables) on the server, restart it,
+                then reload this page.
+            </p>
+        )
+    }
+
+    return (
+        <div className="space-y-2">
+            {providers.map((provider) => (
+                <Button key={provider.id} onClick={() => onPick(provider)} disabled={busy}>
+                    Continue with {provider.name}
+                </Button>
+            ))}
+        </div>
+    )
+}

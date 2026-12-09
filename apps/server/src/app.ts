@@ -1,20 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 // HTTP routes. Composition of adapters into core ports happens in main.ts (09 §5.1).
 
+import type { Auth } from '@grantgate/auth'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
-import type { CallbackPorts } from '@grantgate/core'
+import type { CallbackPorts, IdGenerator, SetupPorts } from '@grantgate/core'
 import { Hono } from 'hono'
+import type { ClientIp } from './client-ip.ts'
+import type { LoginProvider } from './login.ts'
+import { meRoutes } from './me.ts'
+import { problem } from './problem.ts'
+import type { RateLimit } from './rate-limit.ts'
 import { runCallbackRoutes } from './runs.ts'
+import { setupRoutes } from './setup.ts'
 
 export interface AppOptions {
     version: string
     baseUrl: string
     /** Run callbacks; absent until the database is wired in (Phase 1). */
     runs?: CallbackPorts
+    /** Sign-in, sessions and first-run setup (12 D-12.24); absent in tests that need none of it. */
+    identity?: {
+        auth: Auth
+        setup: SetupPorts & { ids: IdGenerator }
+        providers: LoginProvider[]
+        passkey: boolean
+        clientIp?: ClientIp
+        setupLimit?: RateLimit
+        onSetupCompleted?: (event: { userId: string; organizationId: string }) => void
+    }
 }
 
-export function createApp({ version, baseUrl, runs }: AppOptions): Hono {
+const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hono {
     const app = new Hono()
+    const origin = new URL(baseUrl).origin
 
     app.get('/healthz', (c) => c.json({ ok: true }))
 
@@ -22,9 +42,54 @@ export function createApp({ version, baseUrl, runs }: AppOptions): Hono {
     app.get('/readyz', (c) => c.json({ ok: true }))
 
     // Runtime config for the SPA, so the image never bakes settings in at build time (D-09.9).
-    app.get('/api/v1/meta', (c) =>
-        c.json({ version, baseUrl, edition: 'node', configSchemaVersion: SCHEMA_VERSION })
+    app.get('/api/v1/meta', async (c) =>
+        c.json({
+            version,
+            baseUrl,
+            edition: 'node',
+            configSchemaVersion: SCHEMA_VERSION,
+            ...(identity && {
+                setupRequired: !(await identity.setup.setup.getSetupState()).completed,
+                auth: {
+                    providers: identity.providers.map(({ id, name }) => ({ id, name })),
+                    passkey: identity.passkey
+                }
+            })
+        })
     )
+
+    // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).
+    // Better Auth checks its own routes; this covers Grant's.
+    app.use('/api/v1/*', async (c, next) => {
+        if (UNSAFE.has(c.req.method) && c.req.header('cookie') && c.req.header('origin') !== origin) {
+            return problem(c, {
+                status: 403,
+                code: 'auth.forbidden',
+                title: 'Cross-site request refused',
+                detail: `Requests signed in with a session must come from ${origin}.`
+            })
+        }
+
+        await next()
+    })
+
+    if (identity) {
+        const clientIp = identity.clientIp ?? (() => null)
+
+        app.on(['GET', 'POST'], '/api/auth/*', (c) => identity.auth.handler(c.req.raw, clientIp(c)))
+        app.route(
+            '/api/v1/setup',
+            setupRoutes({
+                ports: identity.setup,
+                auth: identity.auth,
+                passkey: identity.passkey,
+                clientIp,
+                limit: identity.setupLimit,
+                onCompleted: identity.onSetupCompleted
+            })
+        )
+        app.route('/api/v1/me', meRoutes(identity.auth))
+    }
 
     if (runs) {
         app.route('/api/v1/runs', runCallbackRoutes(runs))

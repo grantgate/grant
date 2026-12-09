@@ -14,6 +14,7 @@ import {
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { readBody } from './body.ts'
 import { problem } from './problem.ts'
 
 export const MAX_NOTE_LENGTH = 4000
@@ -84,32 +85,6 @@ function answer(c: Context, result: CallbackResult) {
                 detail: result.detail
             })
     }
-}
-
-async function readBody<T>(c: Context, schema: z.ZodType<T>) {
-    let raw: unknown
-
-    try {
-        raw = await c.req.json()
-    } catch {
-        return {
-            ok: false as const,
-            issues: [{ pointer: '', code: 'invalid_json', message: 'Send a JSON body.' }]
-        }
-    }
-
-    const parsed = schema.safeParse(raw)
-
-    return parsed.success
-        ? { ok: true as const, value: parsed.data }
-        : {
-              ok: false as const,
-              issues: parsed.error.issues.map((issue) => ({
-                  pointer: issue.path.map((segment) => `/${String(segment)}`).join(''),
-                  code: issue.code,
-                  message: issue.message
-              }))
-          }
 }
 
 export function runCallbackRoutes(ports: CallbackPorts): Hono<{ Variables: { run: AuthenticatedRun } }> {

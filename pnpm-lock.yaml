@@ -226,6 +226,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@grantgate/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../../packages/config-model
@@ -235,6 +238,9 @@ importers:
       '@grantgate/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@grantgate/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -248,18 +254,12 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@grantgate/auth':
-        specifier: workspace:*
-        version: link:../../packages/auth
       '@grantgate/cli':
         specifier: workspace:*
         version: link:../../packages/cli
       '@grantgate/connector-github':
         specifier: workspace:*
         version: link:../../packages/connector-github
-      '@grantgate/db':
-        specifier: workspace:*
-        version: link:../../packages/db
 
   apps/web:
     dependencies:
@@ -269,6 +269,9 @@ importers:
       '@grantgate/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@simplewebauthn/browser':
+        specifier: 13.3.0
+        version: 13.3.0
       '@tanstack/react-query':
         specifier: 5.108.4
         version: 5.108.4(@types/react@19.3.3)(react@19.3.1)

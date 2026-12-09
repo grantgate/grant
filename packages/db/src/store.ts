@@ -13,7 +13,8 @@ import type {
     ReleaseWrite,
     RunDetail,
     RunRepository,
-    RunTransition
+    RunTransition,
+    SetupRepository
 } from '@grantgate/core'
 import { type ConfigStore, isUuid } from './config-store.ts'
 
@@ -163,4 +164,4 @@ export interface AuthDatabase {
 }
 
 /** Every repository of one database, sharing its connection. */
-export type Store = RunStore & ReleaseStore & ConfigStore & { authDatabase: AuthDatabase }
+export type Store = RunStore & ReleaseStore & ConfigStore & SetupRepository & { authDatabase: AuthDatabase }

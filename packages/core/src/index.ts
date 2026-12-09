@@ -31,6 +31,8 @@ export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
 export type {
     Clock,
+    CompleteSetupResult,
+    CompleteSetupWrite,
     CreateReleaseResult,
     ExternalRunRef,
     IdGenerator,
@@ -50,7 +52,11 @@ export type {
     RunRepository,
     RunResult,
     RunTokens,
-    RunTransition
+    RunTransition,
+    SetupRepository,
+    SetupState,
+    SetupTokenRecord,
+    SetupTokens
 } from './ports.ts'
 export {
     type FieldIssue,
@@ -78,3 +84,17 @@ export {
     type FinishInput,
     finishRunByCallback
 } from './run-callback.ts'
+export {
+    type CompleteSetupInput,
+    checkSetupToken,
+    completeSetup,
+    ORGANIZATION_NAME_MAX,
+    ORGANIZATION_SLUG,
+    ORGANIZATION_SLUG_MAX,
+    organizationIssues,
+    SETUP_TOKEN_TTL_MS,
+    type SetupError,
+    type SetupPorts,
+    type StartSetupResult,
+    startSetup
+} from './setup.ts'

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # docker compose --profile sqlite up        (single container, data in a volume)
 # docker compose --profile postgres up      (Grant + Postgres)
-# Both need GRANT_BASE_URL and GRANT_MASTER_KEY in .env next to this file.
+# Both need GRANT_BASE_URL, GRANT_MASTER_KEY and one GRANT_AUTH_* login provider in .env next to this file.
+# The first start logs a one-time setup link (docker compose logs): open it to become the instance admin.
 
 services:
     grant-sqlite:
@@ -12,6 +13,14 @@ services:
         environment:
             GRANT_BASE_URL: ${GRANT_BASE_URL}
             GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}
+            GRANT_AUTH_GITHUB_CLIENT_ID: ${GRANT_AUTH_GITHUB_CLIENT_ID:-}
+            GRANT_AUTH_GITHUB_CLIENT_SECRET: ${GRANT_AUTH_GITHUB_CLIENT_SECRET:-}
+            GRANT_AUTH_GOOGLE_CLIENT_ID: ${GRANT_AUTH_GOOGLE_CLIENT_ID:-}
+            GRANT_AUTH_GOOGLE_CLIENT_SECRET: ${GRANT_AUTH_GOOGLE_CLIENT_SECRET:-}
+            GRANT_AUTH_OIDC_ISSUER: ${GRANT_AUTH_OIDC_ISSUER:-}
+            GRANT_AUTH_OIDC_CLIENT_ID: ${GRANT_AUTH_OIDC_CLIENT_ID:-}
+            GRANT_AUTH_OIDC_CLIENT_SECRET: ${GRANT_AUTH_OIDC_CLIENT_SECRET:-}
+            GRANT_AUTH_OIDC_NAME: ${GRANT_AUTH_OIDC_NAME:-}
         volumes: [grant-data:/data]
 
     grant-postgres:
@@ -23,6 +32,14 @@ services:
             GRANT_BASE_URL: ${GRANT_BASE_URL}
             GRANT_MASTER_KEY: ${GRANT_MASTER_KEY}
             GRANT_DATABASE_URL: postgres://grant:grant@postgres:5432/grant
+            GRANT_AUTH_GITHUB_CLIENT_ID: ${GRANT_AUTH_GITHUB_CLIENT_ID:-}
+            GRANT_AUTH_GITHUB_CLIENT_SECRET: ${GRANT_AUTH_GITHUB_CLIENT_SECRET:-}
+            GRANT_AUTH_GOOGLE_CLIENT_ID: ${GRANT_AUTH_GOOGLE_CLIENT_ID:-}
+            GRANT_AUTH_GOOGLE_CLIENT_SECRET: ${GRANT_AUTH_GOOGLE_CLIENT_SECRET:-}
+            GRANT_AUTH_OIDC_ISSUER: ${GRANT_AUTH_OIDC_ISSUER:-}
+            GRANT_AUTH_OIDC_CLIENT_ID: ${GRANT_AUTH_OIDC_CLIENT_ID:-}
+            GRANT_AUTH_OIDC_CLIENT_SECRET: ${GRANT_AUTH_OIDC_CLIENT_SECRET:-}
+            GRANT_AUTH_OIDC_NAME: ${GRANT_AUTH_OIDC_NAME:-}
         depends_on:
             postgres: { condition: service_healthy }
 

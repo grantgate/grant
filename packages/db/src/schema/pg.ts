@@ -340,3 +340,13 @@ export const releaseEvent = pgTable(
         index('release_event_release').on(t.releaseId, t.id)
     ]
 )
+
+/**
+ * Instance-wide settings (.plan/10 §11.5): `setup_token` (the hash of the one setup token that works) and
+ * `setup_completed` (12 D-12.24).
+ */
+export const instanceSetting = pgTable('instance_setting', {
+    key: text('key').primaryKey(),
+    value: jsonb('value').notNull(),
+    updatedAt: timestamp('updated_at', tz).notNull()
+})

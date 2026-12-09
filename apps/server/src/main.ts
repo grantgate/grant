@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Node composition root (09 §3). Serves the API and the built dashboard from one process.
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
+import { startSetup, uuidv7Generator } from '@grantgate/core'
+import { openPg, openSqlite, type Store } from '@grantgate/db'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
 import { createApp } from './app.ts'
+import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
+import { deriveSubkey } from './keys.ts'
+import { loginFrom } from './login.ts'
 
 let config: Config
 
@@ -31,7 +38,79 @@ if (privateAccess.length > 0) {
     log.warn({ allowPrivate: privateAccess }, 'egress to these private destinations is allowed')
 }
 
-const app = createApp({ version, baseUrl: config.GRANT_BASE_URL })
+/** `file:/data/grant.db` is SQLite; `postgres://…` is Postgres (09 §16.1). */
+async function openStore(url: string): Promise<Store> {
+    if (url.startsWith('file:')) {
+        const path = url.slice('file:'.length)
+
+        mkdirSync(dirname(path), { recursive: true })
+        return openSqlite(path)
+    }
+
+    if (/^postgres(ql)?:\/\//.test(url)) {
+        return openPg(url, { onError: (error) => log.error({ err: error }, 'postgres pool error') })
+    }
+
+    throw new Error('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
+}
+
+let store: Store
+
+try {
+    store = await openStore(config.GRANT_DATABASE_URL)
+} catch (error) {
+    log.fatal({ err: error }, 'cannot open the database')
+    process.exit(1)
+}
+
+const clock = { now: () => new Date() }
+const ids = uuidv7Generator(clock)
+const login = loginFrom(config)
+const auth = createAuth({
+    database: store.authDatabase,
+    baseURL: config.GRANT_BASE_URL,
+    secret: deriveSubkey(config.GRANT_MASTER_KEY, 'auth'),
+    ...login.auth,
+    // Instance admins create organizations; everyone else is invited (12 §3.2).
+    canCreateOrganization: (user) => user.isInstanceAdmin,
+    clock,
+    ids,
+    log: (level, message, ...details) =>
+        log[level === 'success' ? 'info' : level](
+            { details: details.length > 0 ? details : undefined },
+            message
+        )
+})
+const setup = { setup: store, tokens: createSetupTokens(), clock, ids }
+
+if (login.providers.length === 0) {
+    log.warn(
+        'no login provider is set: set GRANT_AUTH_GITHUB_*, GRANT_AUTH_GOOGLE_* or GRANT_AUTH_OIDC_* so people can sign in'
+    )
+}
+
+const started = await startSetup(setup, config.GRANT_SETUP_TOKEN)
+
+if (started.state === 'pending') {
+    // Printed once per start; only the hash is stored. The fragment never reaches a server or proxy log.
+    log.info(
+        { expiresAt: started.expiresAt.toISOString() },
+        `Grant is not set up yet. Open ${new URL('/setup', config.GRANT_BASE_URL).href}#token=${started.token} to create the first organization.`
+    )
+}
+
+const app = createApp({
+    version,
+    baseUrl: config.GRANT_BASE_URL,
+    identity: {
+        auth,
+        setup,
+        providers: login.providers,
+        passkey: login.passkey,
+        clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
+        onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed')
+    }
+})
 
 // The dashboard is a static SPA: serve its files, and fall back to index.html for client routes.
 const webRoot = process.env.GRANT_WEB_ROOT ?? new URL('../../web/dist', import.meta.url).pathname

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { ApiError, createApi, errorOf } from './api.ts'
+
+const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+function recording(response: () => Response) {
+    const calls: Array<{ url: string; init: RequestInit }> = []
+    const api = createApi(async (url, init = {}) => {
+        calls.push({ url, init })
+        return response()
+    })
+
+    return { api, calls }
+}
+
+describe('errorOf', () => {
+    it('reads a problem, a Better Auth error, or only the status', async () => {
+        expect(
+            await errorOf(
+                json(401, { code: 'setup.invalid_token', detail: 'Not valid.', hint: 'Open the link.' })
+            )
+        ).toMatchObject({
+            status: 401,
+            code: 'setup.invalid_token',
+            message: 'Not valid.',
+            hint: 'Open the link.'
+        })
+        expect(await errorOf(json(400, { code: 'INVALID_ID', message: 'Bad id.' }))).toMatchObject({
+            code: 'INVALID_ID',
+            message: 'Bad id.'
+        })
+        expect(await errorOf(new Response('<html>', { status: 502 }))).toMatchObject({
+            code: 'http.502',
+            message: 'The server answered 502. Try again.'
+        })
+    })
+})
+
+describe('createApi', () => {
+    it('treats 401 from /me as nobody signed in, and throws other errors', async () => {
+        expect(await recording(() => json(401, { code: 'auth.unauthenticated' })).api.me()).toBeNull()
+        await expect(recording(() => json(500, {})).api.me()).rejects.toBeInstanceOf(ApiError)
+    })
+
+    it('sends the setup token as a Bearer header and the organization as JSON', async () => {
+        const { api, calls } = recording(() => json(201, { organization: { id: 'org-1' } }))
+
+        expect(await api.finishSetup('grant_setup_x', { name: 'Acme', slug: 'acme' })).toEqual({
+            organization: { id: 'org-1' }
+        })
+        expect(calls[0]).toMatchObject({
+            url: '/api/v1/setup',
+            init: {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { authorization: 'Bearer grant_setup_x', 'content-type': 'application/json' },
+                body: JSON.stringify({ organization: { name: 'Acme', slug: 'acme' } })
+            }
+        })
+    })
+
+    it('starts sign-in for every provider on the social route', async () => {
+        const { api, calls } = recording(() => json(200, { url: 'https://idp.test/authorize' }))
+
+        expect(await api.signInUrl({ id: 'oidc', name: 'SSO' }, '/setup')).toBe('https://idp.test/authorize')
+        expect(calls.map((call) => [call.url, JSON.parse(call.init.body as string)])).toEqual([
+            [
+                '/api/auth/sign-in/social',
+                { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/login' }
+            ]
+        ])
+    })
+})
