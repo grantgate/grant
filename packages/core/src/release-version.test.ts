@@ -31,6 +31,9 @@ describe('parseVersion: semver', () => {
         })
         expect(parseVersion('v11.2.3', semver)).toMatchObject({ major: 11 })
         expect(parseVersion('1.0.0-rc.1.2.3', semver)).toMatchObject({ raw: '1.0.0-rc.1.2.3' })
+        // A version inside the prerelease of an earlier valid one is part of it.
+        expect(parseVersion('1.0.0-for-2.3.4', semver)).toMatchObject({ raw: '1.0.0-for-2.3.4', major: 1 })
+        expect(parseVersion('app-v1.4.0-node-20.11.1', semver)).toMatchObject({ major: 1, minor: 4 })
     })
 
     it.each([
@@ -40,6 +43,8 @@ describe('parseVersion: semver', () => {
         `v${'9'.repeat(11)}.0.0`,
         `v1.0.0-rc.${'1'.repeat(100)}`,
         'v1.2.3-rc..1',
+        'v1.2.3.4',
+        'release-1.2.3.4-hotfix',
         'v1.02.3',
         'v1.2.3-rc.01',
         'v1.2.3-rc.',
@@ -119,6 +124,12 @@ describe('parseVersion: calver', () => {
         expect(parseVersion('112.05.07', { scheme: 'calver', calverFormat: '0M.0D' })).toMatchObject({
             raw: '05.07'
         })
+    })
+
+    it('keeps a valid date when a later one in the tag does not exist', () => {
+        expect(
+            parseVersion('2026.12.08-x-2026.13.01', { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })
+        ).toMatchObject({ raw: '2026.12.08' })
     })
 
     it('takes the last date that stands on its own', () => {
@@ -251,9 +262,7 @@ describe('versionSortKey', () => {
 
         fc.assert(
             fc.property(version, version, (a, b) => {
-                // A prerelease that is itself X.Y.Z after a hyphen (`1.0.0-2.0.0`) is read as the version
-                // that starts last (D-03.4); compare only tags read whole.
-                fc.pre(parseVersion(a, semver)?.raw === a && parseVersion(b, semver)?.raw === b)
+                expect(parseVersion(a, semver)?.raw).toBe(a)
                 const byKey = key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0
 
                 expect(byKey).toBe(Number(semverCompare(a, b)))

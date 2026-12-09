@@ -60,7 +60,12 @@ export type TypeMatch =
     /** `typeId` names no release type. */
     | { ok: false; reason: 'unknown_type'; typeId: string }
     /** No release type (or not the named one) takes releases from this source. */
-    | { ok: false; reason: 'source_not_accepted'; types: string[] }
+    | {
+          ok: false
+          reason: 'source_not_accepted'
+          /** What each considered type does take, so the error can say what to change. */
+          types: Array<{ type: string; sources: TagSource[] }>
+      }
     /** No type takes this tag: the patterns that would have, for the error (03 §7.3). */
     | { ok: false; reason: 'no_match'; expected: Array<{ type: string; pattern: string }> }
     /** The tag matches, but the release was built from a branch the types do not take. */
@@ -74,7 +79,10 @@ export type TypeMatch =
     | { ok: false; reason: 'ambiguous'; types: string[] }
     /** The tag matches a type's pattern, but carries no version of the type's scheme. */
     | { ok: false; reason: 'version_unreadable'; types: Array<{ type: string; scheme: string }> }
-    /** Nothing matched, and a type's tag pattern or version format could not be used. */
+    /**
+     * A type that takes this source has a tag pattern, version format or branch glob that cannot be used.
+     * It refuses the announce even when another type matches: the broken one might have been the one.
+     */
     | {
           ok: false
           reason: 'invalid_pattern'
@@ -124,7 +132,12 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
         return { ok: false, reason: 'invalid_tag', message: `is longer than ${MAX_TAG_LENGTH} characters` }
     }
 
-    if (tag.trim() === '' || hasUnsafeChars(tag)) {
+    if (tag !== tag.trim()) {
+        // A tag is the release's identity: `v1.2.3 ` must not become a second release next to `v1.2.3`.
+        return { ok: false, reason: 'invalid_tag', message: 'has spaces at its start or end' }
+    }
+
+    if (tag === '' || hasUnsafeChars(tag)) {
         return {
             ok: false,
             reason: 'invalid_tag',
@@ -141,7 +154,19 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
     const candidates = named.filter((type) => takesSource(type, source))
 
     if (candidates.length === 0) {
-        return { ok: false, reason: 'source_not_accepted', types: named.map((type) => type.id) }
+        return {
+            ok: false,
+            reason: 'source_not_accepted',
+            types: named.map((type) => ({
+                type: type.id,
+                sources: type.detection.sources.map(({ kind, source, workflow, conclusion }) => ({
+                    kind,
+                    ...(source && { source }),
+                    ...(workflow && { workflow }),
+                    ...(conclusion.length < 2 && { conclusion: conclusion[0] })
+                }))
+            }))
+        }
     }
 
     const broken: Array<{ type: string; part: TypePart; message: string }> = []

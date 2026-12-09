@@ -57,7 +57,7 @@ describe('matchReleaseType', () => {
         expect(match([tagsOnly], 'web-v1.0.0')).toEqual({
             ok: false,
             reason: 'source_not_accepted',
-            types: ['web']
+            types: [{ type: 'web', sources: [{ kind: 'scm_tag', source: 'gh', conclusion: 'success' }] }]
         })
         expect(match([tagsOnly], 'web-v1.0.0', { source: { kind: 'scm_tag', source: 'gh' } })).toMatchObject({
             ok: true
@@ -164,7 +164,9 @@ describe('matchReleaseType', () => {
         ['with NUL', 'v1.0.0\u0000', /control/],
         ['with a newline', 'v1.0.0\nx', /control/],
         ['with a lone surrogate', 'v1.0.0\ud800', /broken Unicode/],
-        ['blank', ' ', /empty/]
+        ['blank', ' ', /spaces/],
+        ['with a trailing space', 'v1.0.0 ', /spaces at its start or end/],
+        ['empty', '', /empty/]
     ])('refuses a tag %s before any pattern runs', (_, tag, message) => {
         expect(match([releaseType('any', { pattern: '*' })], tag)).toEqual({
             ok: false,

@@ -492,6 +492,55 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         })
     })
 
+    it('refuses ids that are not UUIDs on every dialect', async () => {
+        await expect(
+            store.createRelease(release('web-v1.0.0', { projectId: 'proj-1' }), { events: [], jobs: [] })
+        ).rejects.toThrow(/UUIDs for projectId: got proj-1/)
+    })
+
+    scenario('only restores, handing nothing on, when the type does not supersede', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        clock.advance(1000)
+        await create(release('web-v3.0.0'))
+        await store.updateRelease(
+            scope,
+            {
+                id: current.id,
+                expected: await readNow(current.id),
+                set: { status: 'failed' },
+                now: clock.now()
+            },
+            { events: [], jobs: [], restore: true, restoreRepoints: false, cardSeed: ids.next() }
+        )
+        expect(await store.getRelease(scope, old.id)).toMatchObject({ status: 'ready', supersededBy: null })
+    })
+
+    scenario('hands a release on to the next one of its own scheme before one of another', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        clock.advance(1000)
+        const calver = release('web-2027.1.1', {
+            version: { scheme: 'calver', raw: '2027.1.1', prerelease: [], build: [], parts: [2027, 1, 1] },
+            versionSort: 'c:0000002027.0000000001.0000000001'
+        })
+        const semver = release('web-v3.0.0')
+
+        await create(calver)
+        await create(semver)
+        await fail(current.id)
+        expect(await store.getRelease(scope, old.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: semver.id
+        })
+    })
+
     it('refuses a write that supersedes or restores without a card seed', async () => {
         await expect(
             store.createRelease(release('web-v1.0.0'), { events: [], jobs: [], supersede: true })

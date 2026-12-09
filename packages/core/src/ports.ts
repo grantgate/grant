@@ -217,6 +217,8 @@ export interface ReleaseWrite {
      * `supersede`, which then only acts if the release is still ready.
      */
     resupersede?: boolean
+    /** With `restore`: may hand a restored release to a newer ready one (false when the type does not supersede). */
+    restoreRepoints?: boolean
     /**
      * Required with `supersede` or `restore`: an id from the IdGenerator. The card job for each release
      * superseded or restored gets this id with its last 12 hex digits replaced by the id of the

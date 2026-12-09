@@ -208,6 +208,30 @@ describe('a first announce', () => {
         expect(s.releases.writes).toEqual([])
     })
 
+    it('names the source it was sent and the sources the types take', async () => {
+        const ci = releaseType('mobile', {
+            detection: {
+                sources: [{ kind: 'ci_run', source: 'web', workflow: 'build.yml', conclusion: ['success'] }]
+            }
+        })
+        const result = await setup().announce({
+            releaseTypes: [ci],
+            source: { kind: 'ci_run', source: 'web', workflow: 'release.yml' }
+        })
+
+        expect(result).toMatchObject({
+            ok: false,
+            error: {
+                code: 'release.source_not_accepted',
+                message:
+                    'No release type in this project takes releases from ci_run from repository web, workflow release.yml.',
+                hint: expect.stringContaining(
+                    'mobile from ci_run from repository web, workflow build.yml, with conclusion success'
+                )
+            }
+        })
+    })
+
     it('takes a build from the right branch, and a tag ref without a branch', async () => {
         const main = [releaseType('mobile', { branches: ['main'] })]
 
@@ -740,6 +764,18 @@ describe('a superseded release announced again', () => {
             outcome: 'reannounced',
             release: { status: 'failed', supersededBy: 'newer' }
         })
+    })
+
+    it('stands on its own when the type has stopped superseding', async () => {
+        const s = await superseded()
+        const keeps = [lifecycle({ supersede: false })]
+
+        await s.announce({ status: 'failed', releaseTypes: keeps })
+        expect(s.write(1)).toMatchObject({ restore: true, restoreRepoints: false })
+        expect(await s.announce({ releaseTypes: keeps })).toMatchObject({
+            release: { status: 'ready', supersededBy: null }
+        })
+        expect(s.write(2)).toMatchObject({ resupersede: false })
     })
 
     it('posts a card when a superseded release gets a new link', async () => {

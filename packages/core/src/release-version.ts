@@ -2,7 +2,13 @@
 // A release's version from its tag (.plan/03 §7.4, D-03.4) and the key it sorts by (.plan/10 §8.4).
 // Pure: no I/O. Calver formats and user patterns go through RE2 (D-07.1); semver is a fixed pattern.
 
-import { CALVER_ROLES, type CalverRole, parseCalverFormat, type ReleaseType } from '@grantgate/config-model'
+import {
+    CALVER_ROLES,
+    type CalverRole,
+    type CalverToken,
+    parseCalverFormat,
+    type ReleaseType
+} from '@grantgate/config-model'
 import { type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
 
 export type VersionSpec = ReleaseType['version']
@@ -36,17 +42,10 @@ const parts = (text: string | undefined) => (text === undefined || text === '' ?
 const hasEmpty = (identifiers: readonly string[]) => identifiers.some((identifier) => identifier === '')
 
 /** The last version in the tag that looks like semver: a prefix such as `mobile-v` does not matter. */
-function semver(tag: string): ReleaseVersion | undefined {
-    let match: RegExpExecArray | null = null
-
-    // The semver that starts last, at a start no digit or dot comes before: in `release-2026.12.08-1.2.3`
-    // that is 1.2.3, not 2026.12.8 with 1.2.3 read as its prerelease; in `1.0.0-rc.1.2.3` the whole tag.
-    for (let start = tag.length - 1; start >= 0 && !match; start -= 1) {
-        if (!/[0-9.]/.test(tag[start - 1] ?? '')) {
-            SEMVER.lastIndex = start
-            match = SEMVER.exec(tag)
-        }
-    }
+/** The version one SEMVER match at `start` reads, or undefined when it is not a valid one. */
+function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }) | undefined {
+    SEMVER.lastIndex = start
+    const match = SEMVER.exec(tag)
 
     if (!match) {
         return undefined
@@ -54,16 +53,19 @@ function semver(tag: string): ReleaseVersion | undefined {
 
     const [raw, major, minor, patch, prerelease, build] = match
     const numbers = [int(major), int(minor), int(patch)]
+    const end = start + raw.length
 
-    // SemVer has no leading zeros (`1.02.3`, `rc.01`), which would sort apart from their value; and
-    // version_sort writes a numeric identifier's length in two digits.
+    // SemVer has no leading zeros (`1.02.3`, `rc.01`), which would sort apart from their value;
+    // version_sort writes a numeric identifier's length in two digits; and a fourth number (`1.2.3.4`)
+    // means this is not semver at all, rather than 1.2.3 with the rest dropped.
     if (
         numbers.some((value) => value === undefined) ||
         [major, minor, patch].some((number) => /^0\d/.test(number as string)) ||
         parts(prerelease).some((identifier) => /^0\d+$/.test(identifier)) ||
         hasEmpty(parts(prerelease)) ||
         hasEmpty(parts(build)) ||
-        parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier))
+        parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier)) ||
+        /^\.?[0-9]/.test(tag.slice(end))
     ) {
         return undefined
     }
@@ -75,8 +77,35 @@ function semver(tag: string): ReleaseVersion | undefined {
         minor: numbers[1] as number,
         patch: numbers[2] as number,
         prerelease: parts(prerelease),
-        build: parts(build)
+        build: parts(build),
+        end
     }
+}
+
+/**
+ * The last valid semver in the tag that is not part of an earlier one: a prefix such as `mobile-v` does
+ * not matter (D-03.4). Candidates start where no digit or dot comes before; one that starts inside an
+ * earlier valid version is its prerelease, not a version of its own (`1.0.0-for-2.3.4` is one version),
+ * while an earlier candidate that is not valid hides nothing (`release-2026.12.08-1.2.3` reads 1.2.3).
+ */
+function semver(tag: string): ReleaseVersion | undefined {
+    let found: (ReleaseVersion & { end: number }) | undefined
+
+    for (let start = 0; start < tag.length; start += 1) {
+        if ((found && start < found.end) || /[0-9.]/.test(tag[start - 1] ?? '')) {
+            continue
+        }
+
+        found = semverAt(tag, start) ?? found
+    }
+
+    if (!found) {
+        return undefined
+    }
+
+    const { end: _end, ...version } = found
+
+    return version
 }
 
 /** Digits a calver token reads, by role. */
@@ -97,21 +126,22 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
     // RE2, so no format can make the search explode (D-07.1). The last match that is not part of a longer
     // number: `2026.12.081` and `12026.12.08` carry no YYYY.0M.0D date.
     const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
-    let found: Re2Match | undefined
+    let found: ReleaseVersion | undefined
 
-    // Every match, overlapping ones too (a rejected `26.12` must not hide `12.08` in `2026.12.08`).
+    // Every match, overlapping ones too (a rejected `26.12` must not hide `12.08` in `2026.12.08`); the last
+    // that stands on its own and is a real date wins, so an invalid one after it hides nothing.
     for (let at = re2Find(tag, pattern); at; at = re2Find(tag, pattern, at.start + 1)) {
         if (!digit(at.start - 1) && !digit(at.end)) {
-            found = at
+            found = calverOf(at, tokens) ?? found
         }
     }
 
-    if (!found) {
-        return undefined
-    }
+    return found
+}
 
+/** The version a calver match reads, or undefined when its month or day does not exist. */
+function calverOf(found: Re2Match, tokens: readonly CalverToken[]): ReleaseVersion | undefined {
     const match = found.groups
-
     const values = new Map<CalverRole, number>()
 
     for (const [index, token] of tokens.entries()) {

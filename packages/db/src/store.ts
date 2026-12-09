@@ -5,6 +5,7 @@
 import type { ReleaseEventType, RunEventType, RunStatus } from '@grantgate/config-model'
 import type {
     NewJob,
+    NewRelease,
     NewRunEvent,
     OrgScope,
     ReleaseRecord,
@@ -14,7 +15,7 @@ import type {
     RunRepository,
     RunTransition
 } from '@grantgate/core'
-import type { ConfigStore } from './config-store.ts'
+import { type ConfigStore, isUuid } from './config-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -119,6 +120,22 @@ export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
     /** Oldest first. */
     listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]>
+}
+
+/**
+ * A new release's ids are UUIDs on every dialect: Postgres stores them as uuid, and SQLite and D1 refuse the
+ * same input rather than accept what Postgres would not.
+ */
+export function assertReleaseIds(release: NewRelease) {
+    const bad = (['id', 'orgId', 'projectId', 'configRevisionId'] as const).filter(
+        (key) => !isUuid(release[key])
+    )
+
+    if (bad.length > 0) {
+        throw new Error(
+            `A release needs UUIDs for ${bad.join(', ')}: got ${bad.map((key) => release[key]).join(', ')}`
+        )
+    }
 }
 
 /** The seed a write that supersedes or restores must carry for its card jobs. */

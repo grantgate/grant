@@ -71,14 +71,23 @@ export const releaseOlderText = (a: string, b: string) =>
 export const releaseOlder = (a: string, b: string) => sql.raw(releaseOlderText(a, b))
 
 /**
- * The lowest ready release of `a`'s type that is newer than `a` (`releaseOlder`), as a scalar subquery, or
- * NULL. `a` is a table alias, never input.
+ * The next ready release of `a`'s type after `a` (`releaseOlder`), as a scalar subquery, or NULL: of the
+ * same version scheme the lowest version, else the first announced, so the order agrees with
+ * releaseOlder across schemes. With `readyAfter`, only one that became ready after `a` did. `a` is a table
+ * alias, never input.
  */
-export const newerReadyText = (a: string) => `(
-    SELECT n.id FROM release AS n
-    WHERE n.project_id = ${a}.project_id AND n.release_type_id = ${a}.release_type_id
-      AND n.status = 'ready' AND n.id <> ${a}.id AND ${releaseOlderText(a, 'n')}
-    ORDER BY n.version_sort, n.created_at, n.id LIMIT 1)`
+export const newerReadyText = (a: string, readyAfter = false) => {
+    const next = (scheme: string, order: string) => `(
+        SELECT n.id FROM release AS n
+        WHERE n.project_id = ${a}.project_id AND n.release_type_id = ${a}.release_type_id
+          AND n.status = 'ready' AND n.id <> ${a}.id AND ${releaseOlderText(a, 'n')}
+          AND substr(n.version_sort, 1, 2) ${scheme} substr(${a}.version_sort, 1, 2)
+          ${readyAfter ? `AND n.ready_at > ${a}.ready_at` : ''}
+        ORDER BY ${order} LIMIT 1)`
+
+    // Two subqueries: D1's SQLite cannot use an outer column in a subquery's ORDER BY.
+    return `COALESCE(${next('=', 'n.version_sort, n.created_at, n.id')}, ${next('<>', 'n.created_at, n.id')})`
+}
 
 /** No run of release `a` succeeded: it was never deployed. `a` is a table alias, never input. */
 export const undeployedText = (a: string) =>

@@ -20,7 +20,7 @@ import { isUuid } from './config-store.ts'
 import { insertJob, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
-import { cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
+import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
 
 type Row = typeof release.$inferSelect
 
@@ -58,8 +58,25 @@ const cards = (from: SQL, seed: string, now: Date) => sql`
            ${now}::timestamptz, 5, NULL, ${now}::timestamptz, ${now}::timestamptz
     FROM ${from}`
 
+/**
+ * Holds the runs of the release's type that could still succeed (queued, running, or timed out and still
+ * taking a late result) until the transaction ends, so the "never deployed" checks below see every run
+ * that succeeds before they decide, and none succeeds in between.
+ */
+const lockRuns = (tx: Tx, releaseId: string) =>
+    tx.execute(sql`
+        SELECT run.id FROM run
+        JOIN release AS r ON run.release_id = r.id
+        JOIN release AS cur ON r.project_id = cur.project_id AND r.release_type_id = cur.release_type_id
+        WHERE cur.id = ${releaseId}::uuid AND run.status IN ('queued', 'running', 'timed_out')
+        FOR SHARE OF run`)
+
 async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: Date) {
     const seed = cardSeedOf(write)
+
+    if (write.supersede || write.restore || write.resupersede) {
+        await lockRuns(tx, releaseId)
+    }
 
     for (const event of write.events) {
         await tx.execute(sql`
@@ -119,13 +136,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
         await tx.execute(sql`
             WITH prev AS (
                 SELECT p.id, p.ready_at, p.build_pending,
-                       (SELECT n.id FROM release AS n
-                        WHERE n.project_id = p.project_id AND n.release_type_id = p.release_type_id
-                          AND n.status = 'ready' AND n.ready_at > p.ready_at
-                          AND ${releaseOlder('p', 'n')}
-                        ORDER BY n.version_sort, n.created_at, n.id LIMIT 1) AS newer,
-                       NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = p.id AND run.status = 'succeeded')
-                           AS undeployed
+                       ${write.restoreRepoints === false ? sql`NULL::uuid` : sql.raw(newerReadyText('p', true))} AS newer,
+                       ${sql.raw(undeployedText('p'))} AS undeployed
                 FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id
                 WHERE cur.id = ${releaseId}::uuid AND cur.status <> 'ready' AND p.status = 'superseded'
             ), moved AS (
@@ -227,6 +239,8 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
         findRelease,
 
         async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
+            assertReleaseIds(input)
+
             const created = await db.transaction(async (tx) => {
                 await lockType(tx, input.projectId, input.releaseTypeId)
 

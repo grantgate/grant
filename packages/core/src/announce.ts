@@ -98,6 +98,18 @@ const refuse = (error: AnnounceError) => ({ ok: false as const, error })
 const cardEvent = (status: ReleaseStatus) =>
     status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
 
+/** `ci_run from repository web, workflow build.yml, with conclusion failure`. */
+const describeSource = (source: TagSource) =>
+    [
+        source.kind,
+        source.source && `from repository ${source.source}`,
+        source.workflow && `workflow ${source.workflow}`,
+        source.conclusion && `with conclusion ${source.conclusion}`
+    ]
+        .filter(Boolean)
+        .join(', ')
+        .replace(', from', ' from')
+
 /** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
 function branchOf(ref: string | null, tag: string): string | null {
     if (!ref || ref === tag) {
@@ -173,17 +185,28 @@ function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }
                 hint: 'Use the id of a release type from the project settings, or leave the type out.',
                 details: { types: input.releaseTypes.map((type) => type.id) }
             }
-        case 'source_not_accepted':
+        case 'source_not_accepted': {
+            const sent = describeSource(input.source)
+
             return {
                 ...base,
                 code: 'release.source_not_accepted',
                 message: input.typeId
-                    ? `Release type ${input.typeId} does not take releases from ${kind}.`
-                    : `No release type in this project takes releases from ${kind}.`,
-                hint: `Add ${kind} under the release type's detection sources${
-                    input.source.conclusion === 'failure' ? ', with failure among its conclusions' : ''
-                }.`
+                    ? `Release type ${input.typeId} does not take releases from ${sent}.`
+                    : `No release type in this project takes releases from ${sent}.`,
+                hint: match.types.some((type) => type.sources.length > 0)
+                    ? `They take: ${match.types
+                          .map(
+                              (type) =>
+                                  `${type.type} from ${type.sources.map(describeSource).join(' or ') || 'nothing'}`
+                          )
+                          .join(
+                              '; '
+                          )}. Send from one of these, or add this source to a release type's detection sources.`
+                    : "Add this source to a release type's detection sources.",
+                details: { sent: input.source, types: match.types }
             }
+        }
         case 'no_match':
             return {
                 ...base,
@@ -574,7 +597,13 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
 
         // A release that was superseded once (supersededBy kept through a failure) and is ready again goes
         // back behind a newer ready release, if one is there (03 D-03.26).
-        const resupersede = next === 'ready' && existing.supersededBy !== null
+        // Only while the type supersedes: with it off, the release simply stands, superseded by nothing.
+        const resupersede = next === 'ready' && existing.supersededBy !== null && type.lifecycle.supersede
+
+        if (next === 'ready' && existing.supersededBy !== null && !type.lifecycle.supersede) {
+            set = { ...set, supersededBy: null }
+        }
+
         const supersede = supersedes(next) && (statusChanged || rebuilt)
         const write: ReleaseWrite = {
             events,
@@ -595,6 +624,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             supersede,
             resupersede,
             restore: leftReady,
+            // With superseding off, a restore gives each release back; it hands none to a newer one.
+            restoreRepoints: type.lifecycle.supersede,
             ...((supersede || leftReady) && { cardSeed: ports.ids.next() })
         }
         const result = await ports.releases.updateRelease(

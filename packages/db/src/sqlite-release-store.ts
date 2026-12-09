@@ -18,16 +18,10 @@ import {
     type ReleaseWrite
 } from '@grantgate/core'
 import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
-import {
-    newerReadyText,
-    releaseOlder,
-    releaseOlderText,
-    undeployedText,
-    unstartedRunList
-} from './schema/shared.ts'
+import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
-import { cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
+import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
 
 type Row = typeof release.$inferSelect
 
@@ -156,28 +150,25 @@ function expireRunsIf(
  * The lowest ready release of `prev`'s type above it that became ready after `prev` did, so it would have
  * superseded `prev` on its own: what supersedes `prev` now, if anything.
  */
-const newerReady = (prev: string) =>
-    sql.raw(`(
-    SELECT n.id FROM release AS n
-    WHERE n.project_id = ${prev}.project_id AND n.release_type_id = ${prev}.release_type_id
-      AND n.status = 'ready' AND n.ready_at > ${prev}.ready_at
-      AND ${releaseOlderText(prev, 'n')}
-    ORDER BY n.version_sort, n.created_at, n.id LIMIT 1)`)
+const newerReady = (prev: string) => sql.raw(newerReadyText(prev, true))
 
-const undeployed = (prev: string) =>
-    sql.raw(`NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${prev}.id AND run.status = 'succeeded')`)
+const undeployed = (prev: string) => sql.raw(undeployedText(prev))
 
 /**
  * The written release left ready: what it superseded is ready again, unless it was never deployed and a
  * newer ready release of its type is there, which supersedes it instead (03 §7.7).
  */
-function restoreIf(releaseId: string, now: Date, token: string): Statement[] {
+function restoreIf(releaseId: string, now: Date, token: string, repoints: boolean): Statement[] {
     const at = iso(now)
+    // Handed to a newer one instead of restored; never while the type does not supersede.
+    const handed = repoints
+        ? sql`(${undeployed('prev')} AND ${newerReady('prev')} IS NOT NULL)`
+        : sql`(1 = 0)`
     const supersededByIt = (repoint: boolean) => sql`
         SELECT prev.id FROM release AS prev, release AS cur
         WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status <> 'ready'
           AND prev.superseded_by = cur.id AND prev.status = 'superseded'
-          AND ${repoint ? sql`` : sql`NOT`} (${undeployed('prev')} AND ${newerReady('prev')} IS NOT NULL)`
+          AND ${repoint ? sql`` : sql`NOT`} ${handed}`
 
     return [
         (db) =>
@@ -261,7 +252,7 @@ function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: s
         ...eventsIf(releaseId, write.events, now, token),
         ...(write.resupersede ? resupersedeIf(releaseId, now, token) : []),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
-        ...(write.restore ? restoreIf(releaseId, now, token) : []),
+        ...(write.restore ? restoreIf(releaseId, now, token, write.restoreRepoints !== false) : []),
         ...(seed ? [cardsIf(releaseId, seed, now, token)] : []),
         ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
     ]
@@ -302,6 +293,8 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
         findRelease,
 
         async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
+            assertReleaseIds(input)
+
             const token = crypto.randomUUID()
             const at = iso(input.createdAt)
             const insert: Statement = (db) =>
