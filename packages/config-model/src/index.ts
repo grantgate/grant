@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Project config document: schema, validation, diff and migrations (.plan/03).
 
+export {
+    CALVER_ROLES,
+    type CalverFormat,
+    type CalverPart,
+    type CalverRole,
+    type CalverToken,
+    parseCalverFormat
+} from './calver.ts'
 export { canonicalJson, documentHash } from './canonical.ts'
 export {
     ApplyError,

@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SQL fragments shared by the Postgres and SQLite schemas, so both dialects enforce the same rules.
 
-import { LOCK_HOLDING_STATUSES, RUN_EVENT_TYPES, RUN_STATUSES } from '@grantgate/config-model'
+import {
+    LOCK_HOLDING_STATUSES,
+    RELEASE_EVENT_TYPES,
+    RELEASE_SOURCE_KINDS,
+    RELEASE_STATUSES,
+    RUN_EVENT_TYPES,
+    RUN_STATUSES,
+    UNSTARTED_RUN_STATUSES
+} from '@grantgate/config-model'
 import { sql } from 'drizzle-orm'
 
 // Values are compile-time constants from config-model, never user input, so inlining them is safe.
@@ -42,3 +50,45 @@ export const revisionStatusCheck = sql`status IN (${list(REVISION_STATUSES)})`
 export const openRevisionPredicate = sql`status IN ('draft', 'pending_approval')`
 
 export const channelModeCheck = sql`mode IN ('app', 'webhook')`
+
+export const releaseStatusCheck = sql`status IN (${list(RELEASE_STATUSES)})`
+export const releaseSourceCheck = sql`source IN (${list(RELEASE_SOURCE_KINDS)})`
+export const releaseEventTypeCheck = sql`type IN (${list(RELEASE_EVENT_TYPES)})`
+
+/** Runs of a release that have not started; a change or failure of the release expires them (10 §14). */
+export const unstartedRunList = list(UNSTARTED_RUN_STATUSES)
+
+/**
+ * Release `a` is older than release `b` of the same type (03 D-03.18): by version_sort within one version
+ * scheme, then by when it was announced; across schemes (the type changed its scheme) by when it was
+ * announced alone, since `s:` and `c:` keys do not compare. `a` and `b` are table aliases, never input.
+ */
+export const releaseOlderText = (a: string, b: string) =>
+    `(CASE WHEN substr(${a}.version_sort, 1, 2) = substr(${b}.version_sort, 1, 2)
+        THEN (${a}.version_sort, ${a}.created_at, ${a}.id) < (${b}.version_sort, ${b}.created_at, ${b}.id)
+        ELSE (${a}.created_at, ${a}.id) < (${b}.created_at, ${b}.id) END)`
+
+export const releaseOlder = (a: string, b: string) => sql.raw(releaseOlderText(a, b))
+
+/**
+ * The next ready release of `a`'s type after `a` (`releaseOlder`), as a scalar subquery, or NULL: of the
+ * same version scheme the lowest version, else the first announced, so the order agrees with
+ * releaseOlder across schemes. With `readyAfter`, only one that became ready after `a` did. `a` is a table
+ * alias, never input.
+ */
+export const newerReadyText = (a: string, readyAfter = false) => {
+    const next = (scheme: string, order: string) => `(
+        SELECT n.id FROM release AS n
+        WHERE n.project_id = ${a}.project_id AND n.release_type_id = ${a}.release_type_id
+          AND n.status = 'ready' AND n.id <> ${a}.id AND ${releaseOlderText(a, 'n')}
+          AND substr(n.version_sort, 1, 2) ${scheme} substr(${a}.version_sort, 1, 2)
+          ${readyAfter ? `AND n.ready_at > ${a}.ready_at` : ''}
+        ORDER BY ${order} LIMIT 1)`
+
+    // Two subqueries: D1's SQLite cannot use an outer column in a subquery's ORDER BY.
+    return `COALESCE(${next('=', 'n.version_sort, n.created_at, n.id')}, ${next('<>', 'n.created_at, n.id')})`
+}
+
+/** No run of release `a` succeeded: it was never deployed. `a` is a table alias, never input. */
+export const undeployedText = (a: string) =>
+    `NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${a}.id AND run.status = 'succeeded')`

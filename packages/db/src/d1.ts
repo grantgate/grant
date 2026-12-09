@@ -6,6 +6,7 @@
 import { drizzle } from 'drizzle-orm/d1'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
+import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
@@ -13,7 +14,7 @@ const changesOf = (result: unknown) =>
     (result as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0
 
 export type { ConfigStore } from './config-store.ts'
-export type { AuthDatabase, RunStore, Store } from './store.ts'
+export type { AuthDatabase, ReleaseStore, RunStore, Store } from './store.ts'
 
 export function openD1(binding: D1Database): Store {
     const db = drizzle(binding)
@@ -35,6 +36,7 @@ export function openD1(binding: D1Database): Store {
 
     return {
         ...createSqliteStore(driver),
+        ...createSqliteReleaseStore(driver),
         ...createSqliteConfigStore(driver),
         authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
     }

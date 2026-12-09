@@ -17,7 +17,15 @@ import type { Store } from './store.ts'
 export const ids: IdGenerator = (() => {
     let next = 0
 
-    return { next: () => `00000000-0000-7000-8000-${(++next).toString(16).padStart(12, '0')}` }
+    // Sequential, and different in the leading digits as UUIDv7 ids are (their timestamp and sequence come
+    // first), so ids derived from a seed's prefix do not collide.
+    return {
+        next: () => {
+            const hex = (++next).toString(16)
+
+            return `${hex.padStart(8, '0')}-0000-7000-8000-${hex.padStart(12, '0')}`
+        }
+    }
 })()
 
 export const clock = (() => {

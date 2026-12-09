@@ -4,7 +4,16 @@
 // Types follow .plan/10 §3.2: uuid and timestamps as text, json as text checked with json_valid.
 
 import { sql } from 'drizzle-orm'
-import { check, index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import {
+    type AnySQLiteColumn,
+    check,
+    index,
+    integer,
+    primaryKey,
+    sqliteTable,
+    text,
+    uniqueIndex
+} from 'drizzle-orm/sqlite-core'
 import {
     channelModeCheck,
     envHoldingPredicate,
@@ -13,6 +22,9 @@ import {
     lockHoldingPredicate,
     openRevisionPredicate,
     reconcilePredicate,
+    releaseEventTypeCheck,
+    releaseSourceCheck,
+    releaseStatusCheck,
     revisionStatusCheck,
     runEventTypeCheck,
     runSourceCheck,
@@ -66,6 +78,7 @@ export const run = sqliteTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
+        index('run_release').on(t.releaseId, t.createdAt),
         index('run_project_recent').on(t.projectId, t.createdAt),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
     ]
@@ -260,5 +273,78 @@ export const projectConnectionUsage = sqliteTable(
     (t) => [
         primaryKey({ columns: [t.projectId, t.path] }),
         index('project_connection_usage_connection').on(t.connectionId)
+    ]
+)
+
+// No foreign key to project or config_revision, as on run: releases outlive the revision they were read
+// against, and ingest never writes a project row (.plan/10 §8.1, Implementation Notes).
+export const release = sqliteTable(
+    'release',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        projectId: text('project_id').notNull(),
+        releaseTypeId: text('release_type_id').notNull(),
+        tag: text('tag').notNull(),
+        version: text('version').notNull(),
+        versionSort: text('version_sort').notNull(),
+        commitSha: text('commit_sha'),
+        ref: text('ref'),
+        url: text('url'),
+        status: text('status').notNull(),
+        source: text('source').notNull(),
+        fields: text('fields').notNull().default('{}'),
+        revision: integer('revision').notNull().default(1),
+        configRevisionId: text('config_revision_id').notNull(),
+        changesCount: integer('changes_count').notNull().default(0),
+        authors: text('authors').notNull().default('[]'),
+        announcedBy: text('announced_by').notNull(),
+        supersededBy: text('superseded_by').references((): AnySQLiteColumn => release.id),
+        // As on run: lets the side effects in the same atomic group tell that their own write won.
+        opToken: text('op_token'),
+        // Up by one on every write: a re-announce that read an older row loses (D-10.28).
+        rowVersion: integer('row_version').notNull().default(1),
+        // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
+        buildPending: integer('build_pending', { mode: 'boolean' }).notNull().default(false),
+        // The CI run attempt of the build's latest result, when its source gave one (D-03.32).
+        buildAttempt: integer('build_attempt'),
+        enrichedAt: text('enriched_at'),
+        readyAt: text('ready_at'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [
+        check('release_status_check', releaseStatusCheck),
+        check('release_source_check', releaseSourceCheck),
+        check('release_version_json', sql`json_valid(version)`),
+        check('release_fields_json', sql`json_valid(fields)`),
+        check('release_authors_json', sql`json_valid(authors)`),
+        check('release_build_pending_bool', sql`build_pending IN (0, 1)`),
+        check('release_build_attempt_positive', sql`build_attempt IS NULL OR build_attempt >= 1`),
+        uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
+        index('release_recent').on(t.projectId, t.createdAt),
+        index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort),
+        index('release_superseded_by').on(t.supersededBy),
+        index('release_org_recent').on(t.orgId, t.createdAt)
+    ]
+)
+
+export const releaseEvent = sqliteTable(
+    'release_event',
+    {
+        id: integer('id').primaryKey({ autoIncrement: true }),
+        orgId: text('org_id').notNull(),
+        releaseId: text('release_id')
+            .notNull()
+            .references(() => release.id, { onDelete: 'cascade' }),
+        type: text('type').notNull(),
+        payload: text('payload').notNull().default('{}'),
+        actor: text('actor').notNull(),
+        createdAt: text('created_at').notNull()
+    },
+    (t) => [
+        check('release_event_type_check', releaseEventTypeCheck),
+        check('release_event_payload_json', sql`json_valid(payload)`),
+        index('release_event_release').on(t.releaseId, t.id)
     ]
 )

@@ -33,6 +33,56 @@ export function re2(pattern: string): RE2JS {
     return compiled
 }
 
+/** The whole of `value` matches `pattern`, as if it were anchored at both ends. */
+export const re2FullMatch = (value: string, pattern: string) => re2(pattern).matcher(value).matches()
+
+/** The named groups of the first match of `pattern` in `value`, or undefined when nothing matches. */
+export function re2Groups(value: string, pattern: string): Record<string, string> | undefined {
+    const compiled = re2(pattern)
+    const matcher = compiled.matcher(value)
+
+    if (!matcher.find()) {
+        return undefined
+    }
+
+    return Object.fromEntries(
+        Object.keys(compiled.namedGroups()).flatMap((name) => {
+            const group = matcher.group(name)
+
+            return group === null ? [] : [[name, group]]
+        })
+    )
+}
+
+export interface Re2Match {
+    /** Index 0 is the whole match; a group that took no part is ''. */
+    groups: string[]
+    start: number
+    end: number
+}
+
+/**
+ * The first match of `pattern` in `value` that starts at `from` or later, or undefined. Searching again from
+ * a match's start + 1 finds matches that overlap it. RE2 never backtracks, so one search costs at most a
+ * pass over the rest of the value whatever the pattern.
+ */
+export function re2Find(value: string, pattern: string, from = 0): Re2Match | undefined {
+    const matcher = re2(pattern).matcher(value)
+
+    if (from > value.length || !matcher.find(from)) {
+        return undefined
+    }
+
+    return {
+        groups: Array.from({ length: matcher.groupCount() + 1 }, (_, index) => matcher.group(index) ?? ''),
+        start: matcher.start(),
+        end: matcher.end()
+    }
+}
+
+/** The named groups `pattern` defines, as RE2 compiles it (not as its text looks). */
+export const re2GroupNames = (pattern: string) => Object.keys(re2(pattern).namedGroups())
+
 /** CEL `matches` is a search, not a full match. */
 export const re2Matches = (value: string, pattern: string) => re2(pattern).matcher(value).find()
 

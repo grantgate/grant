@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { globMatches, re2Matches, semver, semverCompare, semverSatisfies, timeOfDay } from './functions.ts'
+import {
+    globMatches,
+    re2Find,
+    re2FullMatch,
+    re2GroupNames,
+    re2Groups,
+    re2Matches,
+    semver,
+    semverCompare,
+    semverSatisfies,
+    timeOfDay
+} from './functions.ts'
 
 describe('semver', () => {
     it('parses SemVer 2.0 with an optional v prefix', () => {
@@ -94,6 +105,54 @@ describe('glob', () => {
 
     it('rejects an unclosed class', () => {
         expect(() => globMatches('a', '[a')).toThrowError(expect.objectContaining({ code: 'EXP-403' }))
+    })
+})
+
+describe('re2FullMatch and re2Groups', () => {
+    it('matches the whole value only', () => {
+        expect(re2FullMatch('mobile-v1.4.2', 'mobile-v[0-9.]+')).toBe(true)
+        expect(re2FullMatch('xmobile-v1.4.2', 'mobile-v[0-9.]+')).toBe(false)
+        expect(re2FullMatch('mobile-v1.4.2-rc', 'mobile-v[0-9.]+')).toBe(false)
+    })
+
+    it('returns the named groups of the first match', () => {
+        expect(
+            re2Groups('build-2026-12-08', '(?P<major>\\d{4})-(?P<minor>\\d{2})-(?P<patch>\\d{2})')
+        ).toEqual({
+            major: '2026',
+            minor: '12',
+            patch: '08'
+        })
+        expect(re2Groups('v7', 'v(?P<major>\\d+)(?:-(?P<prerelease>\\w+))?')).toEqual({ major: '7' })
+        expect(re2Groups('nope', '(?P<major>\\d+)')).toBeUndefined()
+    })
+})
+
+describe('re2Find and re2GroupNames', () => {
+    it('returns the first match from a position, with its groups and where it is', () => {
+        expect(re2Find('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})')).toEqual({
+            groups: ['2026.12', '2026', '12'],
+            start: 2,
+            end: 9
+        })
+        expect(re2Find('a-2026.12 b-2027.01', '(\\d{4})\\.(\\d{2})', 3)?.groups[0]).toBe('2027.01')
+        expect(re2Find('v1', '(\\d)(x)?')).toEqual({ groups: ['1', '1', ''], start: 1, end: 2 })
+        expect(re2Find('none', '\\d')).toBeUndefined()
+        expect(re2Find('v1', '\\d', 9)).toBeUndefined()
+    })
+
+    it('finds a match that overlaps the one before it', () => {
+        expect(re2Find('2026.12.08', '\\d{2}\\.\\d{2}')?.groups[0]).toBe('26.12')
+        expect(re2Find('2026.12.08', '\\d{2}\\.\\d{2}', 3)?.groups[0]).toBe('12.08')
+    })
+
+    it('finds nothing in input that makes a backtracking engine explode', () => {
+        expect(re2Find('1'.repeat(5000), '(\\d+)(\\d+)(\\d+)(\\d+)x')).toBeUndefined()
+    })
+
+    it('lists the named groups RE2 compiles, not text that looks like one', () => {
+        expect(re2GroupNames('v(?P<major>\\d+)\\.(?P<minor>\\d+)')).toEqual(['major', 'minor'])
+        expect(re2GroupNames('v[(?P<major>]\\d+')).toEqual([])
     })
 })
 

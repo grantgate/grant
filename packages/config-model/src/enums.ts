@@ -26,6 +26,13 @@ export const LOCK_HOLDING_STATUSES = [
     'running'
 ] as const satisfies readonly RunStatus[]
 
+/** Runs that have not started: a release that changes or fails under them expires them (.plan/10 §14). */
+export const UNSTARTED_RUN_STATUSES = [
+    'created',
+    'awaiting_approval',
+    'blocked'
+] as const satisfies readonly RunStatus[]
+
 /** Terminal statuses; `timed_out` still accepts a late result (D-10.6). */
 export const TERMINAL_RUN_STATUSES = [
     'rejected',
@@ -56,6 +63,23 @@ export type RunEventType = (typeof RUN_EVENT_TYPES)[number]
 
 export const RELEASE_STATUSES = ['building', 'ready', 'failed', 'superseded', 'withdrawn'] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
+
+/** What a release_event records (.plan/10 §8.2). */
+export const RELEASE_EVENT_TYPES = [
+    'announced',
+    'reannounced',
+    'enriched',
+    'failed',
+    'superseded',
+    /**
+     * A release that had been superseded is back: the release that superseded it left ready. It is ready
+     * again, or building when its own rebuild has not finished; the payload's `status` says which.
+     */
+    'restored',
+    'withdrawn',
+    'fields_updated'
+] as const
+export type ReleaseEventType = (typeof RELEASE_EVENT_TYPES)[number]
 
 export const LOCK_SCOPES = ['release', 'release_environment', 'environment', 'none'] as const
 export type LockScope = (typeof LOCK_SCOPES)[number]

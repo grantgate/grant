@@ -3,9 +3,11 @@
 
 import { sql } from 'drizzle-orm'
 import {
+    type AnyPgColumn,
     bigint,
     boolean,
     check,
+    customType,
     index,
     integer,
     jsonb,
@@ -25,6 +27,9 @@ import {
     lockHoldingPredicate,
     openRevisionPredicate,
     reconcilePredicate,
+    releaseEventTypeCheck,
+    releaseSourceCheck,
+    releaseStatusCheck,
     revisionStatusCheck,
     runEventTypeCheck,
     runSourceCheck,
@@ -32,6 +37,9 @@ import {
 } from './shared.ts'
 
 const tz = { withTimezone: true, mode: 'date' } as const
+
+/** text in the "C" collation: ordered by bytes, so sort keys order the same on every server. */
+const byteText = customType<{ data: string }>({ dataType: () => 'text COLLATE "C"' })
 
 export const run = pgTable(
     'run',
@@ -75,6 +83,7 @@ export const run = pgTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
+        index('run_release').on(t.releaseId, t.createdAt.desc()),
         index('run_project_recent').on(t.projectId, t.createdAt.desc()),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
     ]
@@ -260,5 +269,74 @@ export const projectConnectionUsage = pgTable(
     (t) => [
         primaryKey({ columns: [t.projectId, t.path] }),
         index('project_connection_usage_connection').on(t.connectionId)
+    ]
+)
+
+// No foreign key to project or config_revision, as on run: releases outlive the revision they were read
+// against, and ingest never writes a project row (.plan/10 §8.1, Implementation Notes).
+export const release = pgTable(
+    'release',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        projectId: uuid('project_id').notNull(),
+        releaseTypeId: text('release_type_id').notNull(),
+        tag: text('tag').notNull(),
+        version: jsonb('version').notNull(),
+        // Compared byte by byte, as SQLite does, whatever the database's collation (10 §8.4).
+        versionSort: byteText('version_sort').notNull(),
+        commitSha: text('commit_sha'),
+        ref: text('ref'),
+        url: text('url'),
+        status: text('status').notNull(),
+        source: text('source').notNull(),
+        fields: jsonb('fields').notNull().default({}),
+        revision: integer('revision').notNull().default(1),
+        configRevisionId: uuid('config_revision_id').notNull(),
+        changesCount: integer('changes_count').notNull().default(0),
+        authors: jsonb('authors').notNull().default([]),
+        announcedBy: text('announced_by').notNull(),
+        supersededBy: uuid('superseded_by').references((): AnyPgColumn => release.id),
+        // Kept in step with SQLite; Postgres decides winners with RETURNING inside a transaction.
+        opToken: text('op_token'),
+        // Up by one on every write: a re-announce that read an older row loses (D-10.28).
+        rowVersion: integer('row_version').notNull().default(1),
+        // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
+        buildPending: boolean('build_pending').notNull().default(false),
+        // The CI run attempt of the build's latest result, when its source gave one (D-03.32).
+        buildAttempt: integer('build_attempt'),
+        enrichedAt: timestamp('enriched_at', tz),
+        readyAt: timestamp('ready_at', tz),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [
+        check('release_status_check', releaseStatusCheck),
+        check('release_source_check', releaseSourceCheck),
+        check('release_build_attempt_positive', sql`build_attempt IS NULL OR build_attempt >= 1`),
+        uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
+        index('release_recent').on(t.projectId, t.createdAt.desc()),
+        index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort.desc()),
+        index('release_superseded_by').on(t.supersededBy),
+        index('release_org_recent').on(t.orgId, t.createdAt.desc())
+    ]
+)
+
+export const releaseEvent = pgTable(
+    'release_event',
+    {
+        id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+        orgId: uuid('org_id').notNull(),
+        releaseId: uuid('release_id')
+            .notNull()
+            .references(() => release.id, { onDelete: 'cascade' }),
+        type: text('type').notNull(),
+        payload: jsonb('payload').notNull().default({}),
+        actor: text('actor').notNull(),
+        createdAt: timestamp('created_at', tz).notNull()
+    },
+    (t) => [
+        check('release_event_type_check', releaseEventTypeCheck),
+        index('release_event_release').on(t.releaseId, t.id)
     ]
 )

@@ -25,6 +25,8 @@ export {
     type NewJob,
     type NewRun,
     type NewRunEvent,
+    type ReleaseEventRow,
+    type ReleaseStore,
     type RunDetail,
     type RunEventRow,
     type RunRow,

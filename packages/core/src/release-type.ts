@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: Apache-2.0
+// Which release type a tag belongs to (.plan/03 §7.2–§7.4) and the custom fields it carries (§7.5).
+// Pure: no I/O. Tag patterns go through RE2 (D-07.1); field defaults through the template engine (07).
+
+import type { ReleaseSourceKind, ReleaseType } from '@grantgate/config-model'
+import { ExpressionError, globMatches, parseTimestamp, re2FullMatch, render } from '@grantgate/expression'
+import { parseVersion, type ReleaseVersion, VersionFormatError } from './release-version.ts'
+
+/** Tags longer than this are refused before any pattern runs on them. */
+export const MAX_TAG_LENGTH = 255
+
+/** A UTF-16 surrogate without its other half: not Unicode, and Postgres refuses it in jsonb. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+/**
+ * Text Grant does not store: a C0 control or DEL (never part of a tag, ref or URL; Postgres refuses NUL
+ * in text and jsonb), or broken Unicode. `lines` lets tab, line feed and carriage return through, for
+ * text that may span lines.
+ */
+export function hasUnsafeChars(text: string, lines = false): boolean {
+    for (let index = 0; index < text.length; index += 1) {
+        const code = text.charCodeAt(index)
+
+        if ((code < 0x20 || code === 0x7f) && !(lines && (code === 0x09 || code === 0x0a || code === 0x0d))) {
+            return true
+        }
+    }
+
+    return LONE_SURROGATE.test(text)
+}
+
+/** An https URL without spaces, quotes, angle brackets, control characters or broken Unicode. */
+export const isHttpsUrl = (value: string) =>
+    /^https:\/\/[^\s<>"]{1,2040}$/.test(value) && !hasUnsafeChars(value)
+
+/** Where a tag came from, as far as the release type's detection sources can tell (03 §7.2). */
+export interface TagSource {
+    kind: ReleaseSourceKind
+    /** `sources[].id` of the repository, for scm_tag, scm_release and ci_run. */
+    source?: string
+    /** The workflow file, for ci_run. */
+    workflow?: string
+    /** How the provider says the build ended; only event sources (ci_run) have one. */
+    conclusion?: 'success' | 'failure'
+    /**
+     * The CI run's attempt: 1 for its first run, one more for each re-run of the same commit (GitHub's
+     * `run_attempt`), when the source knows it. Tells a re-run from a late result (03 D-03.32).
+     */
+    attempt?: number
+}
+
+export interface TagInput {
+    tag: string
+    source: TagSource
+    /** The branch the release was built from, when the source knows it (not for a bare tag push). */
+    branch?: string | null
+    /** CLI `--type`: the tag must then match this type. */
+    typeId?: string
+}
+
+export type TypeMatch =
+    | { ok: true; type: ReleaseType; version: ReleaseVersion }
+    /** Too long, or has control characters. */
+    | { ok: false; reason: 'invalid_tag'; message: string }
+    /** `typeId` names no release type. */
+    | { ok: false; reason: 'unknown_type'; typeId: string }
+    /** No release type (or not the named one) takes releases from this source. */
+    | {
+          ok: false
+          reason: 'source_not_accepted'
+          /** What each considered type does take, so the error can say what to change. */
+          types: Array<{ type: string; sources: TagSource[] }>
+      }
+    /** No type takes this tag: the patterns that would have, for the error (03 §7.3). */
+    | { ok: false; reason: 'no_match'; expected: Array<{ type: string; pattern: string }> }
+    /** The tag matches, but the release was built from a branch the types do not take. */
+    | {
+          ok: false
+          reason: 'branch_not_allowed'
+          branch: string
+          types: Array<{ type: string; branches: string[] }>
+      }
+    /** More than one type takes it: a config error, never a guess (03 §7.3). */
+    | { ok: false; reason: 'ambiguous'; types: string[] }
+    /** The tag matches a type's pattern, but carries no version of the type's scheme. */
+    | { ok: false; reason: 'version_unreadable'; types: Array<{ type: string; scheme: string }> }
+    /**
+     * A type that takes this source has a tag pattern, version format or branch glob that cannot be used.
+     * It refuses the announce even when another type matches: the broken one might have been the one.
+     */
+    | {
+          ok: false
+          reason: 'invalid_pattern'
+          types: Array<{ type: string; part: TypePart; message: string }>
+      }
+
+const takesSource = (type: ReleaseType, source: TagSource) =>
+    type.detection.sources.some(
+        (detection) =>
+            detection.kind === source.kind &&
+            (detection.source === undefined || detection.source === source.source) &&
+            (detection.workflow === undefined || detection.workflow === source.workflow) &&
+            (source.conclusion === undefined || detection.conclusion.includes(source.conclusion))
+    )
+
+/** The part of a release type that could not be used, for the error that sends the user to it. */
+export type TypePart = 'tag pattern' | 'version format' | 'branches'
+
+/**
+ * Runs one step on a part of the type, turning an error the settings cause (a pattern RE2 refuses, a
+ * version format that cannot be used) into a report of that part. Any other error is a bug, not the
+ * user's to fix: it is thrown on.
+ */
+function checkPart<T>(
+    part: TypePart,
+    step: () => T
+): { ok: true; value: T } | { ok: false; part: TypePart; message: string } {
+    try {
+        return { ok: true, value: step() }
+    } catch (error) {
+        if (error instanceof ExpressionError || error instanceof VersionFormatError) {
+            return { ok: false, part, message: error.message }
+        }
+
+        throw error
+    }
+}
+
+/** The type's tag pattern takes the whole tag. */
+function patternMatches(tag: string, type: ReleaseType): boolean {
+    const { syntax, value } = type.matching.tagPattern
+
+    return syntax === 'glob' ? globMatches(tag, value) : re2FullMatch(tag, value)
+}
+
+/**
+ * The release type that takes `tag`: its detection takes the source (kind, repository, workflow and
+ * conclusion), its tag pattern matches the whole tag, the tag carries a version of its scheme, and the
+ * branch, when known, is one of its branches. `typeId` narrows it to one type.
+ */
+export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: TagInput): TypeMatch {
+    const { tag, source, branch, typeId } = input
+
+    if (tag.length > MAX_TAG_LENGTH) {
+        return { ok: false, reason: 'invalid_tag', message: `is longer than ${MAX_TAG_LENGTH} characters` }
+    }
+
+    if (tag !== tag.trim()) {
+        // A tag is the release's identity: `v1.2.3 ` must not become a second release next to `v1.2.3`.
+        return { ok: false, reason: 'invalid_tag', message: 'has spaces at its start or end' }
+    }
+
+    if (tag === '' || hasUnsafeChars(tag)) {
+        return {
+            ok: false,
+            reason: 'invalid_tag',
+            message: 'is empty, or has control characters or broken Unicode'
+        }
+    }
+
+    const named = typeId === undefined ? releaseTypes : releaseTypes.filter((type) => type.id === typeId)
+
+    if (typeId !== undefined && named.length === 0) {
+        return { ok: false, reason: 'unknown_type', typeId }
+    }
+
+    const candidates = named.filter((type) => takesSource(type, source))
+
+    if (candidates.length === 0) {
+        return {
+            ok: false,
+            reason: 'source_not_accepted',
+            types: named.map((type) => ({
+                type: type.id,
+                sources: type.detection.sources.map(({ kind, source, workflow, conclusion }) => ({
+                    kind,
+                    ...(source && { source }),
+                    ...(workflow && { workflow }),
+                    ...(conclusion.length < 2 && { conclusion: conclusion[0] })
+                }))
+            }))
+        }
+    }
+
+    const broken: Array<{ type: string; part: TypePart; message: string }> = []
+    const matched: Array<{ type: ReleaseType; version: ReleaseVersion; branchAllowed: boolean }> = []
+    const unreadable: Array<{ type: string; scheme: string }> = []
+
+    for (const type of candidates) {
+        const pattern = checkPart('tag pattern', () => patternMatches(tag, type))
+
+        if (!pattern.ok) {
+            broken.push({ type: type.id, part: pattern.part, message: pattern.message })
+            continue
+        }
+
+        if (!pattern.value) {
+            continue
+        }
+
+        const version = checkPart('version format', () => parseVersion(tag, type.version))
+
+        if (!version.ok) {
+            broken.push({ type: type.id, part: version.part, message: version.message })
+            continue
+        }
+
+        if (!version.value) {
+            unreadable.push({ type: type.id, scheme: type.version.scheme })
+            continue
+        }
+
+        const { branches } = type.matching
+        const allowed = checkPart(
+            'branches',
+            () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
+        )
+
+        if (!allowed.ok) {
+            broken.push({ type: type.id, part: allowed.part, message: allowed.message })
+            continue
+        }
+
+        matched.push({ type, version: version.value, branchAllowed: allowed.value })
+    }
+
+    // A type that cannot be read might have been the one: refuse rather than hand the tag to another.
+    if (broken.length > 0) {
+        return { ok: false, reason: 'invalid_pattern', types: broken }
+    }
+
+    const matches = matched.filter((match) => match.branchAllowed)
+
+    if (matches.length === 1) {
+        const { type, version } = matches[0] as (typeof matches)[number]
+
+        return { ok: true, type, version }
+    }
+
+    if (matches.length > 1) {
+        return { ok: false, reason: 'ambiguous', types: matches.map((match) => match.type.id) }
+    }
+
+    if (matched.length > 0 && branch) {
+        return {
+            ok: false,
+            reason: 'branch_not_allowed',
+            branch,
+            types: matched.map(({ type }) => ({ type: type.id, branches: type.matching.branches }))
+        }
+    }
+
+    if (unreadable.length > 0) {
+        return { ok: false, reason: 'version_unreadable', types: unreadable }
+    }
+
+    return {
+        ok: false,
+        reason: 'no_match',
+        expected: candidates.map((type) => ({ type: type.id, pattern: type.matching.tagPattern.value }))
+    }
+}
+
+export type FieldValue = string | number | boolean | null | FieldValue[] | { [key: string]: FieldValue }
+
+export interface FieldIssue {
+    field: string
+    message: string
+}
+
+export interface ResolvedFields {
+    fields: Record<string, FieldValue>
+    /** Required fields with no value. */
+    missing: string[]
+    /** Values of the wrong type or shape: the announce is refused with these. */
+    issues: FieldIssue[]
+    /** Defaults that could not render: the field is left empty, the announce goes on. */
+    warnings: FieldIssue[]
+    /** Fields whose value the payload gave, rather than the stored value or a default. */
+    given: string[]
+}
+
+const MAX_TEXT = 2000
+const MAX_JSON = 16 * 1024
+const MAX_JSON_DEPTH = 64
+
+/** The value nests arrays or objects more than `max` levels deep; walked without recursion. */
+function deeperThan(value: unknown, max: number): boolean {
+    const stack: Array<[unknown, number]> = [[value, 0]]
+
+    while (stack.length > 0) {
+        const [item, depth] = stack.pop() as [unknown, number]
+
+        if (item !== null && typeof item === 'object') {
+            if (depth >= max) {
+                return true
+            }
+
+            for (const child of Object.values(item)) {
+                stack.push([child, depth + 1])
+            }
+        }
+    }
+
+    return false
+}
+
+/** Postgres jsonb refuses U+0000 and broken Unicode in any string or key. */
+const unsafeJson = (value: unknown): boolean =>
+    typeof value === 'string'
+        ? value.includes('\u0000') || LONE_SURROGATE.test(value)
+        : Array.isArray(value)
+          ? value.some(unsafeJson)
+          : value !== null &&
+            typeof value === 'object' &&
+            Object.entries(value).some(([key, item]) => unsafeJson(key) || unsafeJson(item))
+/**
+ * An image reference in the distribution grammar: an optional registry (any case, with a dot or a port,
+ * or localhost),
+ * lowercase path components joined by `.`, `_`, `__` or hyphens, then a tag, a digest, or a tag pinned by
+ * its digest. Matched with RE2, so its length cannot slow it down.
+ */
+const IMAGE_REF = (() => {
+    const host = '[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?'
+    const path = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*'
+    const digest = '@sha256:[a-f0-9]{64}'
+
+    // The first component is a registry only when it has a dot or a port, or is localhost.
+    const registry = `(?:(?:${host}(?:\\.${host})+|localhost)(?::[0-9]{1,5})?|${host}:[0-9]{1,5})`
+
+    return `(?:${registry}/)?${path}(?:/${path})*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:${digest})?|${digest})`
+})()
+
+/** `fields.key` or another dot path into the announce payload (03 §7.5: a path, not CEL). */
+function pick(payload: Record<string, unknown>, path: string): unknown {
+    let value: unknown = payload
+
+    for (const key of path.split('.')) {
+        if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) {
+            return undefined
+        }
+
+        value = (value as Record<string, unknown>)[key]
+    }
+
+    return value
+}
+
+type FieldDef = ReleaseType['fields'][number]
+
+/** The value as the field's type stores it, or a message saying what is wrong with it. */
+function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { message: string } {
+    switch (def.type) {
+        case 'text':
+            if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+                return { message: 'must be text' }
+            }
+
+            if (String(value).length > MAX_TEXT) {
+                return { message: `must be at most ${MAX_TEXT} characters` }
+            }
+
+            return hasUnsafeChars(String(value), true)
+                ? { message: 'must not contain control characters or broken Unicode' }
+                : { value: String(value) }
+        case 'url':
+            return typeof value === 'string' && isHttpsUrl(value)
+                ? { value }
+                : { message: 'must be an https:// URL' }
+        case 'number': {
+            // Decimal only: `Number` would also read 0x10, 0o7 and 0b11.
+            const number =
+                typeof value === 'string'
+                    ? /^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(value.trim())
+                        ? Number(value)
+                        : undefined
+                    : value
+
+            return typeof number === 'number' && Number.isFinite(number)
+                ? { value: number }
+                : { message: 'must be a number' }
+        }
+        case 'enum':
+            return typeof value === 'string' && (def.options ?? []).includes(value)
+                ? { value }
+                : { message: `must be one of ${(def.options ?? []).join(', ')}` }
+        case 'image_ref':
+            return typeof value === 'string' && value.length <= 512 && re2FullMatch(value, IMAGE_REF)
+                ? { value }
+                : { message: 'must be an image reference such as registry/name:tag, name@sha256:… or both' }
+        case 'json': {
+            // Before anything recursive (stringify, the checks below, canonicalJson later) walks it.
+            if (deeperThan(value, MAX_JSON_DEPTH)) {
+                return { message: `must be JSON nested at most ${MAX_JSON_DEPTH} levels deep` }
+            }
+
+            const text = JSON.stringify(value)
+
+            if (text === undefined || text.length > MAX_JSON) {
+                return { message: `must be JSON of at most ${MAX_JSON / 1024} KB` }
+            }
+
+            const json = JSON.parse(text) as FieldValue
+
+            return unsafeJson(json)
+                ? { message: 'must not contain the character U+0000 or broken Unicode' }
+                : { value: json }
+        }
+        case 'datetime': {
+            // Stored as one instant in one form, so the same time written another way is not a change.
+            const instant = typeof value === 'string' ? parseTimestamp(value) : undefined
+
+            return instant
+                ? { value: instant.toISOString() }
+                : { message: 'must be an RFC 3339 time with Z or an offset' }
+        }
+    }
+}
+
+const empty = (value: unknown) => value === undefined || value === null || value === ''
+
+/**
+ * The release's custom fields from the announce payload: each from its `from` path (default
+ * `fields.<key>`), else the value already stored for the same build (`stored`), else its default template
+ * rendered with the `release` namespace (before enrich). A field an announce leaves out keeps its value.
+ */
+export function resolveFields(
+    defs: readonly FieldDef[],
+    payload: Record<string, unknown>,
+    release: Record<string, unknown>,
+    stored: Readonly<Record<string, FieldValue>> = {}
+): ResolvedFields {
+    const out: ResolvedFields = { fields: {}, missing: [], issues: [], warnings: [], given: [] }
+
+    for (const def of defs) {
+        let value = pick(payload, def.from ?? `fields.${def.key}`)
+        const given = !empty(value)
+
+        if (given) {
+            out.given.push(def.key)
+        } else if (Object.hasOwn(stored, def.key) && !empty(stored[def.key])) {
+            // Accepted when it was announced: kept as it is, even if the type's rules have changed since.
+            out.fields[def.key] = stored[def.key] as FieldValue
+            continue
+        }
+
+        if (!given && def.default !== null) {
+            const rendered = render(
+                def.default,
+                { release },
+                { context: 'field.default', target: 'text', strict: false }
+            )
+
+            if (rendered.error) {
+                out.warnings.push({
+                    field: def.key,
+                    message: `default could not render: ${rendered.error.message}`
+                })
+            } else if (rendered.value !== '' && rendered.value !== null) {
+                value = rendered.value
+            }
+        }
+
+        if (empty(value)) {
+            if (def.required) {
+                out.missing.push(def.key)
+            }
+
+            continue
+        }
+
+        const result = coerce(def, value)
+
+        if (!('message' in result)) {
+            out.fields[def.key] = result.value
+        } else if (given) {
+            out.issues.push({ field: def.key, message: `${def.label} ${result.message}` })
+        } else {
+            // Only what the caller sent can refuse the announce; a default that does not fit is left out.
+            out.warnings.push({ field: def.key, message: `default ${result.message}` })
+
+            if (def.required) {
+                out.missing.push(def.key)
+            }
+        }
+    }
+
+    // A field the type does not have is ignored, and said so: a typo must not pass for a value.
+    // The keys of `fields` some definition reads: the first segment after `fields.` of each path, so
+    // `fields.docker.image` reads the key `docker`, and a key `docker.image` sent with a dot in it is read by
+    // nothing.
+    const read = new Set(
+        defs.flatMap((def) => {
+            const [root, first] = (def.from ?? `fields.${def.key}`).split('.')
+
+            return root === 'fields' && first !== undefined ? [first] : []
+        })
+    )
+    const sent = payload.fields
+
+    if (sent && typeof sent === 'object' && !Array.isArray(sent)) {
+        for (const key of Object.keys(sent)) {
+            if (!read.has(key)) {
+                out.warnings.push({
+                    field: key,
+                    message: `${key} is not a field of this release type and was ignored`
+                })
+            }
+        }
+    }
+
+    return out
+}

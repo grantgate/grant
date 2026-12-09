@@ -1,0 +1,822 @@
+// SPDX-License-Identifier: Apache-2.0
+// Release ingest (.plan/09 §7.1, .plan/10 §13–§14): a tag from a source becomes a release of the one type
+// that takes it, with its version and custom fields. A re-announce of the same tag changes nothing, updates
+// the release in place (status, link, a longer SHA, fields of a release still building), or makes a new
+// revision when it is a different build: another commit, or other fields of a release already built.
+
+import { canonicalJson, type ReleaseStatus, type ReleaseType } from '@grantgate/config-model'
+import type {
+    Clock,
+    IdGenerator,
+    NewJob,
+    NewReleaseEvent,
+    ReleaseChanges,
+    ReleaseRecord,
+    ReleaseRepository,
+    ReleaseWrite
+} from './ports.ts'
+import {
+    type FieldIssue,
+    type FieldValue,
+    hasUnsafeChars,
+    isHttpsUrl,
+    matchReleaseType,
+    resolveFields,
+    type TagSource,
+    type TypeMatch
+} from './release-type.ts'
+import { versionSortKey } from './release-version.ts'
+
+export interface AnnouncePorts {
+    releases: ReleaseRepository
+    clock: Clock
+    ids: IdGenerator
+}
+
+export interface AnnounceInput {
+    orgId: string
+    projectId: string
+    /** The published revision the release is read against. */
+    configRevisionId: string
+    releaseTypes: readonly ReleaseType[]
+    source: TagSource
+    tag: string
+    /** CLI `--type`: the tag must then match this type. */
+    typeId?: string
+    commitSha?: string | null
+    /** `refs/heads/<branch>`, `refs/tags/<tag>` or a branch name. */
+    ref?: string | null
+    url?: string | null
+    /** What the source says: a build in progress, done, or failed. */
+    status?: 'building' | 'ready' | 'failed'
+    /** The announce body, read by each field's `from` path. */
+    payload: Record<string, unknown>
+    /** `token:<id>`, `user:<id>` or `connection:<id>`. */
+    actor: string
+}
+
+export type AnnounceOutcome = 'created' | 'unchanged' | 'updated' | 'status_changed' | 'reannounced'
+
+export interface AnnounceError {
+    code:
+        | 'release.invalid_tag'
+        | 'release.invalid_ref'
+        | 'release.invalid_commit'
+        | 'release.invalid_url'
+        | 'release.invalid_attempt'
+        | 'release.unknown_type'
+        | 'release.source_not_accepted'
+        | 'release.no_matching_type'
+        | 'release.branch_not_allowed'
+        | 'release.ambiguous_type'
+        | 'release.version_unreadable'
+        | 'release.invalid_pattern'
+        | 'release.invalid_fields'
+        | 'release.missing_fields'
+        | 'release.reannounce_rejected'
+        | 'release.withdrawn'
+        | 'release.contended'
+    status: 409 | 422 | 503
+    message: string
+    hint?: string
+    details?: unknown
+}
+
+export type AnnounceResult =
+    | { ok: true; outcome: AnnounceOutcome; release: ReleaseRecord; warnings: FieldIssue[] }
+    | { ok: false; error: AnnounceError }
+
+/** A re-announce that loses a race reads the release again; past this, the caller retries later. */
+export const MAX_ANNOUNCE_ATTEMPTS = 5
+
+const COMMIT = /^[0-9a-f]{7,64}$/
+const MAX_REF = 255
+/** Fits the integer column; no CI re-runs a build anywhere near this often. */
+const MAX_ATTEMPT = 2_147_483_647
+
+const fail = (error: AnnounceError): AnnounceResult => ({ ok: false, error })
+const refuse = (error: AnnounceError) => ({ ok: false as const, error })
+
+/** The card for a status, if the status has one (`building` and `superseded`: none, 10 §13). */
+const cardEvent = (status: ReleaseStatus) =>
+    status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
+
+/** `ci_run from repository web, workflow build.yml, with conclusion failure`. */
+const describeSource = (source: TagSource) =>
+    [
+        source.kind,
+        source.source && `from repository ${source.source}`,
+        source.workflow && `workflow ${source.workflow}`,
+        source.conclusion && `with conclusion ${source.conclusion}`
+    ]
+        .filter(Boolean)
+        .join(', ')
+        .replace(', from', ' from')
+
+/** A field's stored value, read as data only: `constructor` must not find Object's own (03 D-03.31). */
+const stored = (fields: Readonly<Record<string, FieldValue>> | undefined, key: string): FieldValue =>
+    fields && Object.hasOwn(fields, key) ? (fields[key] as FieldValue) : null
+
+/** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
+function branchOf(ref: string | null, tag: string): string | null {
+    if (!ref || ref === tag || ref.startsWith('refs/tags/')) {
+        return null
+    }
+
+    // Any other ref (refs/pull/42/merge, refs/remotes/…) is kept whole: a type that lists branches takes it
+    // only if a glob names it, so a pull request build cannot pass for `main` (03 D-03.30).
+    return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
+}
+
+/** Two SHAs of one commit: a short SHA is a prefix of the full one. An unknown SHA is no evidence of another. */
+const sameCommit = (a: string | null, b: string | null) => !a || !b || a.startsWith(b) || b.startsWith(a)
+
+/** The SHA to keep: the longer of two that agree, else the one given. */
+const mergedCommit = (stored: string | null, given: string | null) =>
+    !given ? stored : stored && sameCommit(stored, given) && stored.length > given.length ? stored : given
+
+/** The job that renders a release's card; stores also queue it for releases a write supersedes or restores. */
+export const RELEASE_CARD_JOB = 'notify.card'
+
+function cardJob(ports: AnnouncePorts, release: { id: string; orgId: string }, now: Date): NewJob {
+    // No dedupe: one job per write that changed the release, each rendering the release as it is when it
+    // runs, so a change made while an earlier card job is running still reaches the card.
+    return {
+        id: ports.ids.next(),
+        orgId: release.orgId,
+        type: RELEASE_CARD_JOB,
+        payload: { releaseId: release.id },
+        runAt: now
+    }
+}
+
+function enrichJob(
+    ports: AnnouncePorts,
+    release: { id: string; orgId: string },
+    revision: number,
+    now: Date
+) {
+    return {
+        id: ports.ids.next(),
+        orgId: release.orgId,
+        type: 'release.enrich',
+        payload: { releaseId: release.id, revision },
+        runAt: now,
+        // One enrich per revision: a status change while it is pending or running adds nothing.
+        dedupeKey: `release.enrich:${release.id}:${revision}`,
+        onDuplicate: 'skip'
+    } satisfies NewJob
+}
+
+function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
+    const base = { status: 422 } as const
+    const kind = input.source.kind
+
+    switch (match.reason) {
+        case 'invalid_tag':
+            return {
+                ...base,
+                code: 'release.invalid_tag',
+                message: `The tag ${match.message}.`,
+                hint: 'Send the tag exactly as it is in the repository.'
+            }
+        case 'unknown_type':
+            return {
+                ...base,
+                code: 'release.unknown_type',
+                message: `There is no release type ${match.typeId} in this project.`,
+                hint: 'Use the id of a release type from the project settings, or leave the type out.',
+                details: { types: input.releaseTypes.map((type) => type.id) }
+            }
+        case 'source_not_accepted': {
+            const sent = describeSource(input.source)
+
+            return {
+                ...base,
+                code: 'release.source_not_accepted',
+                message: input.typeId
+                    ? `Release type ${input.typeId} does not take releases from ${sent}.`
+                    : `No release type in this project takes releases from ${sent}.`,
+                hint: match.types.some((type) => type.sources.length > 0)
+                    ? `They take: ${match.types
+                          .map(
+                              (type) =>
+                                  `${type.type} from ${type.sources.map(describeSource).join(' or ') || 'nothing'}`
+                          )
+                          .join(
+                              '; '
+                          )}. Send from one of these, or add this source to a release type's detection sources.`
+                    : "Add this source to a release type's detection sources.",
+                details: { sent: input.source, types: match.types }
+            }
+        }
+        case 'no_match':
+            return {
+                ...base,
+                code: 'release.no_matching_type',
+                message: input.typeId
+                    ? `${input.tag} does not match the tag pattern of release type ${input.typeId}.`
+                    : `${input.tag} does not match any release type that takes releases from ${kind}.`,
+                hint: `Expected a tag like ${match.expected.map((expected) => expected.pattern).join(' or ')}.`,
+                details: { expected: match.expected }
+            }
+        case 'branch_not_allowed':
+            return {
+                ...base,
+                code: 'release.branch_not_allowed',
+                message: `${input.tag} was built from ${match.branch}, a branch its release type does not take.`,
+                hint: `Build it from ${match.types.flatMap((type) => type.branches).join(' or ')}, or add the branch to the release type.`,
+                details: { branch: match.branch, types: match.types }
+            }
+        case 'version_unreadable':
+            return {
+                ...base,
+                code: 'release.version_unreadable',
+                message: `${input.tag} matches release type ${match.types.map((type) => type.type).join(', ')}, but has no ${match.types.map((type) => type.scheme).join(' or ')} version in it.`,
+                hint: "Put the version in the tag the way the release type's version scheme reads it, or change the scheme.",
+                details: { types: match.types }
+            }
+        case 'ambiguous':
+            return {
+                ...base,
+                code: 'release.ambiguous_type',
+                message: `${input.tag} matches more than one release type: ${match.types.join(', ')}.`,
+                hint: 'Make the tag patterns of these release types not overlap, or pass the type.',
+                details: { types: match.types }
+            }
+        case 'invalid_pattern':
+            return {
+                ...base,
+                code: 'release.invalid_pattern',
+                message: match.types
+                    .map(
+                        (type) =>
+                            `The ${type.part} of release type ${type.type} cannot be used: ${type.message}`
+                    )
+                    .join('; '),
+                hint: `Fix the ${[...new Set(match.types.map((type) => type.part))].join(' and ')} in the release type settings and publish.`,
+                details: { types: match.types }
+            }
+    }
+}
+
+export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput): Promise<AnnounceResult> {
+    const commitSha = input.commitSha?.trim().toLowerCase() || null
+    const url = input.url?.trim() || null
+    const ref = input.ref?.trim() || null
+
+    if (commitSha && !COMMIT.test(commitSha)) {
+        return fail({
+            code: 'release.invalid_commit',
+            status: 422,
+            message: `${commitSha} is not a commit SHA.`,
+            hint: 'Send the full or short hexadecimal SHA of the commit the release was built from.'
+        })
+    }
+
+    if (url && !isHttpsUrl(url)) {
+        return fail({
+            code: 'release.invalid_url',
+            status: 422,
+            message: 'The release URL must be an https:// URL.',
+            hint: 'Send the link to the release or build page, or leave it out.'
+        })
+    }
+
+    const runAttempt = input.source.attempt
+
+    if (
+        runAttempt !== undefined &&
+        !(Number.isInteger(runAttempt) && runAttempt >= 1 && runAttempt <= MAX_ATTEMPT)
+    ) {
+        return fail({
+            code: 'release.invalid_attempt',
+            status: 422,
+            message: `The run attempt must be a whole number from 1 to ${MAX_ATTEMPT}.`,
+            hint: "Send the CI run's attempt number (GITHUB_RUN_ATTEMPT on GitHub Actions), or leave it out."
+        })
+    }
+
+    if (ref && (ref.length > MAX_REF || hasUnsafeChars(ref))) {
+        return fail({
+            code: 'release.invalid_ref',
+            status: 422,
+            message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`,
+            hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
+        })
+    }
+
+    const match = matchReleaseType(input.releaseTypes, {
+        tag: input.tag,
+        source: input.source,
+        branch: branchOf(ref, input.tag),
+        typeId: input.typeId
+    })
+
+    if (!match.ok) {
+        return fail(matchError(input, match))
+    }
+
+    const { type, version } = match
+    const scope = { orgId: input.orgId }
+    const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
+
+    /**
+     * The fields and status this announce gives the release. For the same build, a field, link or ref the
+     * announce leaves out keeps what is stored, and defaults render from the stored values merged with
+     * the new ones, so an announce that adds nothing changes nothing.
+     */
+    function resolve(existing: ReleaseRecord | undefined):
+        | { ok: false; error: AnnounceError }
+        | {
+              ok: true
+              fields: Record<string, FieldValue>
+              given: string[]
+              status: ReleaseStatus
+              warnings: FieldIssue[]
+          } {
+        const same = existing && sameCommit(existing.commitSha, commitSha) ? existing : undefined
+        const commit = same ? mergedCommit(same.commitSha, commitSha) : commitSha
+        const storedRef = ref ?? same?.ref ?? null
+        const storedUrl = url ?? same?.url ?? null
+        const resolved = resolveFields(
+            type.fields,
+            input.payload,
+            {
+                tag: input.tag,
+                type: type.id,
+                version,
+                ...(commit && { commit: { sha: commit } }),
+                ...(storedRef && { ref: storedRef }),
+                ...(storedUrl && { url: storedUrl })
+            },
+            same?.fields
+        )
+
+        if (resolved.issues.length > 0) {
+            return refuse({
+                code: 'release.invalid_fields',
+                status: 422,
+                message: resolved.issues.map((issue) => issue.message).join('; '),
+                hint: 'Fix the field values and announce again.',
+                details: { issues: resolved.issues }
+            })
+        }
+
+        // Without a status, the build's own result decides (03 §7.2: a failure makes a failed release).
+        let status: ReleaseStatus =
+            input.status ?? (input.source.conclusion === 'failure' ? 'failed' : 'ready')
+
+        // Stored fields the type no longer lists stay with the build they came with.
+        const fields = same ? { ...same.fields, ...resolved.fields } : resolved.fields
+        // Only a release about to become ready needs its required fields: one that is not ready yet either
+        // waits as building (`readyOn: fields_complete`, until a re-announce fills them) or is refused. The
+        // same build already ready (or superseded), with no field the payload changes, is not becoming
+        // anything: a field the type has required since does not stop a link or SHA from reaching it
+        // (D-03.23). A changed field makes it a new build, which does need them.
+        const changed = resolved.given.some(
+            (key) => canonicalJson(stored(same?.fields, key)) !== canonicalJson(stored(fields, key))
+        )
+        // A superseded release whose rebuild is pending is not past anything: that build still needs them.
+        const alreadyPast =
+            (same?.status === 'ready' || (same?.status === 'superseded' && !same.buildPending)) && !changed
+        const warnings = [...resolved.warnings]
+
+        if (status === 'ready' && resolved.missing.length > 0 && !alreadyPast) {
+            if (type.lifecycle.readyOn !== 'fields_complete') {
+                return refuse({
+                    code: 'release.missing_fields',
+                    status: 422,
+                    message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
+                    hint: `Send them (${resolved.missing
+                        .map((key) => {
+                            // Where the value goes: `--field key=…`, or the body path the field's `from` reads.
+                            const from = type.fields.find((def) => def.key === key)?.from
+
+                            return from && from !== `fields.${key}`
+                                ? `${key} at ${from} in the announce body`
+                                : `--field ${key}=…`
+                        })
+                        .join(
+                            '; '
+                        )}), announce it as building first, or set the release type to become ready when its fields are complete.`,
+                    details: { missing: resolved.missing }
+                })
+            }
+
+            status = 'building'
+            warnings.push(
+                ...resolved.missing.map((field) => ({
+                    field,
+                    message: `${field} is required before the release can be ready: it stays building until an announce sends it`
+                }))
+            )
+        }
+
+        return { ok: true, fields, given: resolved.given, status, warnings }
+    }
+
+    for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
+        const now = ports.clock.now()
+        const existing = await ports.releases.findRelease(scope, input.projectId, type.id, input.tag)
+
+        if (existing?.status === 'withdrawn') {
+            return fail({
+                code: 'release.withdrawn',
+                status: 409,
+                message: `${input.tag} was withdrawn and cannot be announced again.`,
+                hint: 'Tag a new version instead.'
+            })
+        }
+
+        // What the caller asks for, before a missing field lowers ready to building: the checks below read
+        // the result the build reported, not what Grant would make of it.
+        const requested: ReleaseStatus =
+            input.status ?? (input.source.conclusion === 'failure' ? 'failed' : 'ready')
+        // A failure only the build's conclusion reports, not one the caller states.
+        const reported = requested === 'failed' && input.status === undefined
+
+        // Results set aside before their fields are read: they are not taken whatever they carry, so a field
+        // the type would refuse does not turn them into an error (03 D-03.30).
+        if (existing) {
+            const finished =
+                existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
+            // A failure only a build's conclusion reports, for another commit than the release's, never moves the
+            // release to that commit: it may be an older run's (the tag moved on, a webhook redelivered), and
+            // nothing in it says which is newer. A new commit's build starts with `building`, which does move it,
+            // and a stated `status: failed` still counts (03 D-03.29).
+            if (!sameCommit(existing.commitSha, commitSha) && reported) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
+                        }
+                    ]
+                }
+            }
+
+            // A result of an earlier attempt of the same commit than the one the release last heard from is
+            // older, whatever it says (03 D-03.32).
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                runAttempt !== undefined &&
+                existing.buildAttempt !== null &&
+                runAttempt < existing.buildAttempt
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `${requested} was ignored, with the fields and links it carries: it is for run attempt ${runAttempt}, and the build is at attempt ${existing.buildAttempt}`
+                        }
+                    ]
+                }
+            }
+
+            // A `building` for a build that already failed is a re-run only if it says so: a higher attempt, or
+            // a caller that states its results in order (the CLI, the API). A provider event without an attempt
+            // may be an in-progress event delivered late or again, which would leave the release building
+            // forever (03 D-03.32).
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                existing.status === 'failed' &&
+                requested === 'building' &&
+                (runAttempt !== undefined && existing.buildAttempt !== null
+                    ? runAttempt <= existing.buildAttempt
+                    : input.source.kind === 'ci_run' && runAttempt === undefined)
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `building was ignored, with the fields and links it carries: this build already failed${
+                                runAttempt === undefined
+                                    ? ', and the event does not say which run attempt it is for'
+                                    : ` at attempt ${existing.buildAttempt}`
+                            }. A re-run counts when it sends a higher run attempt`
+                        }
+                    ]
+                }
+            }
+
+            // A late result is older than the finished build, fields and links included: the whole announce is
+            // set aside, whatever it carries.
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                finished &&
+                (requested === 'building' || reported)
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `${requested} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
+                                requested === 'failed'
+                                    ? '. To mark the build failed, send status failed explicitly'
+                                    : ''
+                            }`
+                        }
+                    ]
+                }
+            }
+        }
+
+        const resolved = resolve(existing)
+
+        if (!resolved.ok) {
+            return fail(resolved.error)
+        }
+
+        const { fields, given, status, warnings } = resolved
+
+        if (!existing) {
+            const id = ports.ids.next()
+            const release = { id, orgId: input.orgId }
+            const result = await ports.releases.createRelease(
+                {
+                    ...release,
+                    projectId: input.projectId,
+                    releaseTypeId: type.id,
+                    tag: input.tag,
+                    version,
+                    versionSort: versionSortKey(version, now),
+                    commitSha,
+                    ref,
+                    url,
+                    status,
+                    source: input.source.kind,
+                    fields,
+                    revision: 1,
+                    configRevisionId: input.configRevisionId,
+                    announcedBy: input.actor,
+                    readyAt: status === 'ready' ? now : null,
+                    buildAttempt: runAttempt ?? null,
+                    createdAt: now
+                },
+                {
+                    events: [
+                        {
+                            type: status === 'failed' ? 'failed' : 'announced',
+                            payload: { status, revision: 1, source: input.source.kind },
+                            actor: input.actor
+                        }
+                    ],
+                    jobs: [
+                        ...(cardEvent(status) ? [cardJob(ports, release, now)] : []),
+                        ...(status !== 'failed' ? [enrichJob(ports, release, 1, now)] : [])
+                    ],
+                    supersede: supersedes(status),
+                    ...(supersedes(status) && { cardSeed: ports.ids.next() })
+                }
+            )
+
+            if (result.created) {
+                return { ok: true, outcome: 'created', release: result.release, warnings }
+            }
+
+            // Another announce created it first: decide again against that one.
+            continue
+        }
+
+        const sameFields = canonicalJson(existing.fields) === canonicalJson(fields)
+        // Another commit is another build; a value the payload changes is one too, unless the release is
+        // still building and the announce is filling it in. A default filled in for the first time (a field
+        // added to the type since) is not: it updates the release in place.
+        const changedByPayload = given.some(
+            (key) => canonicalJson(stored(existing.fields, key)) !== canonicalJson(stored(fields, key))
+        )
+        // A build still running takes new fields in place: a building release, or the pending rebuild of a
+        // superseded one.
+        const unfinished =
+            existing.status === 'building' || (existing.status === 'superseded' && existing.buildPending)
+        const rebuilt = !sameCommit(existing.commitSha, commitSha) || (changedByPayload && !unfinished)
+        // A result for a build that has already finished is late: a `building`, or a failure the build's own
+        // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
+        // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
+        // A superseded release stays superseded unless its build fails: a newer release took its place,
+        // and rebuilding or re-announcing the old one does not give it back. Once its type no longer
+        // supersedes, nothing holds that place: it takes the status the announce gives it, as a release that
+        // failed and is ready again does (03 D-03.32).
+        const next: ReleaseStatus =
+            existing.status === 'superseded' && status !== 'failed' && type.lifecycle.supersede
+                ? 'superseded'
+                : status
+        // The pending rebuild of a superseded release has finished: a restore may now make it ready.
+        const buildFinished =
+            !rebuilt && existing.status === 'superseded' && existing.buildPending && status === 'ready'
+        const commit = mergedCommit(existing.commitSha, commitSha)
+
+        if (rebuilt && type.lifecycle.reannounce === 'reject') {
+            return fail({
+                code: 'release.reannounce_rejected',
+                status: 409,
+                message: `${input.tag} was already announced with a different commit or fields.`,
+                hint: 'This release type does not take re-announcements: tag a new version.',
+                details: { commitSha: existing.commitSha }
+            })
+        }
+
+        const statusChanged = next !== existing.status
+        // A release that lost its place once keeps the time it was first ready: a restore compares it, and a
+        // newer release ready since then must still take its place (03 D-03.30).
+        const readyTime =
+            existing.supersededBy !== null && type.lifecycle.supersede ? (existing.readyAt ?? now) : now
+        // A release that becomes building or failed hands back whatever it superseded: those still point at
+        // it, whether it was ready, superseded, or restored to building earlier (the store finds none when
+        // nothing points at it).
+        const leftReady = (next === 'building' || next === 'failed') && (statusChanged || rebuilt)
+        const sameBuild = sameCommit(existing.commitSha, commitSha)
+        let set: ReleaseChanges
+        let events: NewReleaseEvent[]
+        let revision = existing.revision
+
+        if (rebuilt) {
+            revision += 1
+            set = {
+                status: next,
+                source: input.source.kind,
+                version,
+                versionSort: versionSortKey(version, existing.createdAt),
+                commitSha: commit,
+                // The same commit rebuilt with other fields keeps a link or ref the announce leaves out.
+                ref: ref ?? (sameBuild ? existing.ref : null),
+                url: url ?? (sameBuild ? existing.url : null),
+                fields,
+                revision,
+                configRevisionId: input.configRevisionId,
+                announcedBy: input.actor,
+                enrichedAt: null,
+                // A superseded release rebuilt keeps its place behind the newer one, and the time it was
+                // ready before (restore compares it, D-03.24); buildPending says whether the new build is done.
+                // One that lost its place keeps the time it was first ready through a rebuild too (D-03.30).
+                readyAt:
+                    next === 'ready'
+                        ? readyTime
+                        : next === 'superseded' ||
+                            (existing.supersededBy !== null && type.lifecycle.supersede)
+                          ? existing.readyAt
+                          : null,
+                buildPending: next === 'superseded' && status !== 'ready',
+                ...(existing.status === 'superseded' && next !== 'superseded' && { buildPending: false }),
+                // Another commit is another run; the same commit rebuilt keeps the attempt unless one is sent.
+                buildAttempt: runAttempt ?? (sameBuild ? existing.buildAttempt : null)
+            }
+            events = [
+                {
+                    type: 'reannounced',
+                    payload: { revision, previousCommitSha: existing.commitSha, status: next },
+                    actor: input.actor
+                },
+                ...(next === 'failed'
+                    ? [{ type: 'failed' as const, payload: { revision }, actor: input.actor }]
+                    : [])
+            ]
+        } else {
+            // The same build: keep what was stored, take what is new. An omitted URL or ref keeps the old one.
+            set = {
+                ...(statusChanged && {
+                    status: next,
+                    readyAt: next === 'ready' ? readyTime : existing.readyAt,
+                    ...(existing.status === 'superseded' && { buildPending: false })
+                }),
+                ...(buildFinished && { buildPending: false }),
+                ...(commit !== existing.commitSha && { commitSha: commit }),
+                ...(url && url !== existing.url && { url }),
+                ...(ref && ref !== existing.ref && { ref }),
+                ...(runAttempt !== undefined &&
+                    runAttempt !== existing.buildAttempt && { buildAttempt: runAttempt }),
+                // Fields come from the current release type: the release now reads against its revision.
+                ...(!sameFields && {
+                    fields,
+                    configRevisionId: input.configRevisionId,
+                    version,
+                    versionSort: versionSortKey(version, existing.createdAt)
+                })
+            }
+
+            const updated = Object.keys(set).filter(
+                (key) =>
+                    ![
+                        'status',
+                        'readyAt',
+                        'supersededBy',
+                        'buildPending',
+                        'buildAttempt',
+                        'configRevisionId',
+                        'version',
+                        'versionSort'
+                    ].includes(key)
+            )
+
+            if (!statusChanged && !buildFinished && updated.length === 0) {
+                // Same tag, commit, fields, link and status: nothing to do, no new card (10 §14).
+                return { ok: true, outcome: 'unchanged', release: existing, warnings }
+            }
+
+            events = [
+                ...(statusChanged
+                    ? [
+                          {
+                              type: next === 'failed' ? ('failed' as const) : ('announced' as const),
+                              payload: { from: existing.status, to: next, revision },
+                              actor: input.actor
+                          }
+                      ]
+                    : []),
+                ...(buildFinished
+                    ? [
+                          {
+                              type: 'announced' as const,
+                              payload: { status: next, revision, buildFinished: true },
+                              actor: input.actor
+                          }
+                      ]
+                    : []),
+                ...(updated.length > 0
+                    ? [{ type: 'fields_updated' as const, payload: { changed: updated }, actor: input.actor }]
+                    : [])
+            ]
+        }
+
+        // A release that was superseded once (supersededBy kept through a failure) and is ready again goes
+        // back behind a newer ready release, if one is there (03 D-03.26).
+        // Only while the type supersedes: with it off, the release simply stands, superseded by nothing.
+        const resupersede = next === 'ready' && existing.supersededBy !== null && type.lifecycle.supersede
+
+        if (next === 'ready' && existing.supersededBy !== null && !type.lifecycle.supersede) {
+            set = { ...set, supersededBy: null }
+        }
+
+        const supersede = supersedes(next) && (statusChanged || rebuilt)
+        const write: ReleaseWrite = {
+            events,
+            jobs: [
+                // A card for a status that has one, for leaving a status that had one (ready to building), and
+                // for a superseded release whose build or link changed.
+                ...(cardEvent(next) || statusChanged || next === 'superseded'
+                    ? [cardJob(ports, existing, now)]
+                    : []),
+                // A new revision is a new build to enrich; the same build is enriched if it never was,
+                // such as one first announced as failed.
+                ...(next !== 'failed' && (rebuilt || existing.enrichedAt === null)
+                    ? [enrichJob(ports, existing, revision, now)]
+                    : [])
+            ],
+            // Supersede when the release becomes ready or is rebuilt, not when a link or SHA is added to it:
+            // a late hotfix on an older line stays ready as it did when it was announced.
+            supersede,
+            resupersede,
+            restore: leftReady,
+            // With superseding off, a restore gives each release back; it hands none to a newer one.
+            restoreRepoints: type.lifecycle.supersede,
+            ...((supersede || leftReady) && { cardSeed: ports.ids.next() })
+        }
+        const result = await ports.releases.updateRelease(
+            scope,
+            {
+                id: existing.id,
+                expected: { rowVersion: existing.rowVersion },
+                set,
+                // Runs not started yet were for the build as it was: a new one, or one that failed, ends them.
+                expireOpenRuns: rebuilt
+                    ? 'release_changed'
+                    : next === 'failed' && statusChanged
+                      ? 'release_failed'
+                      : undefined,
+                now
+            },
+            write
+        )
+
+        if (result) {
+            return {
+                ok: true,
+                outcome: rebuilt ? 'reannounced' : statusChanged ? 'status_changed' : 'updated',
+                release: result,
+                warnings
+            }
+        }
+
+        // Someone else wrote the release since it was read: read it again and decide again.
+    }
+
+    return fail({
+        code: 'release.contended',
+        status: 503,
+        message: `${input.tag} is being announced by several requests at once.`,
+        hint: 'Retry in a few seconds.'
+    })
+}

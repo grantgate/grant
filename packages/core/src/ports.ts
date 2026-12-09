@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Port interfaces. Adapters live in apps/* and packages/db; core never imports them (09 §5.2).
 
-import type { RunEventType, RunStatus } from '@grantgate/config-model'
+import type {
+    ReleaseEventType,
+    ReleaseSourceKind,
+    ReleaseStatus,
+    RunEventType,
+    RunStatus
+} from '@grantgate/config-model'
+import type { FieldValue } from './release-type.ts'
+import type { ReleaseVersion } from './release-version.ts'
 
 export interface Clock {
     now(): Date
@@ -106,4 +114,179 @@ export interface RunTokens {
     issue(): Promise<{ token: string; hash: string }>
     /** Constant-time check of a presented token against a stored hash. */
     verify(token: string, hash: string): Promise<boolean>
+}
+
+// ── Jobs ──────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A job written in the same atomic group as the change that needs it (.plan/10 §11.1). */
+export interface NewJob {
+    id: string
+    orgId: string | null
+    type: string
+    payload: unknown
+    priority?: number
+    runAt: Date
+    dedupeKey?: string | null
+    maxAttempts?: number
+    /**
+     * What to do when an open job already has this dedupe key. `fail` (the default) aborts the whole
+     * atomic group, so a dispatch can never vanish silently; `skip` is for jobs where one pending copy is
+     * enough, such as refreshing a card.
+     */
+    onDuplicate?: 'fail' | 'skip'
+}
+
+// ── Releases ──────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The organization a repository call acts in (.plan/10 §17): every query filters on it, so an id from
+ * another organization is not found. The run and config repositories take it in Phase 1.
+ */
+export interface OrgScope {
+    readonly orgId: string
+}
+
+/** A release row (.plan/10 §8.1). */
+export interface ReleaseRecord {
+    id: string
+    orgId: string
+    projectId: string
+    releaseTypeId: string
+    tag: string
+    version: ReleaseVersion
+    versionSort: string
+    commitSha: string | null
+    ref: string | null
+    url: string | null
+    status: ReleaseStatus
+    source: ReleaseSourceKind
+    fields: Record<string, FieldValue>
+    revision: number
+    configRevisionId: string
+    /** `token:<id>`, `user:<id>` or `connection:<id>`. */
+    announcedBy: string
+    /**
+     * What supersedes it; kept when a superseded release fails, so a later ready announce knows it lost
+     * its place once (`ReleaseWrite.resupersede`).
+     */
+    supersededBy: string | null
+    enrichedAt: Date | null
+    readyAt: Date | null
+    createdAt: Date
+    updatedAt: Date
+    /** Goes up on every write to the row: an update that read an older one loses (re-announce races). */
+    rowVersion: number
+    /**
+     * A superseded release was rebuilt and the new build has not finished: a restore makes it `building`,
+     * not `ready`. Its `readyAt` stays when it was ready before it was superseded (03 D-03.24).
+     */
+    buildPending: boolean
+    /**
+     * The CI run attempt of the build's latest result (`TagSource.attempt`), when the source gave one: a
+     * result of an earlier attempt of the same commit is late (03 D-03.32).
+     */
+    buildAttempt: number | null
+}
+
+export type NewRelease = Omit<
+    ReleaseRecord,
+    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | 'buildAttempt'
+> & { buildAttempt?: number | null }
+
+export interface NewReleaseEvent {
+    type: ReleaseEventType
+    payload?: Record<string, unknown>
+    actor: string
+}
+
+/** The side effects of a release write; written only when the write itself wins. */
+export interface ReleaseWrite {
+    events: readonly NewReleaseEvent[]
+    jobs: readonly NewJob[]
+    /**
+     * The written release is `ready`: older `ready` releases of its type that no run ever deployed
+     * become `superseded` by it (03 §7.7, `lifecycle.supersede`), each with a `superseded` event and a
+     * card job (`RELEASE_CARD_JOB`).
+     */
+    supersede?: boolean
+    /**
+     * The written release left `ready` (failed, or back to building): the releases it superseded are
+     * ready again (building, if their own rebuild has not finished), each with a `restored` event and a
+     * card job, unless a newer ready release of their type now supersedes them instead. A release put back
+     * to building hands back what it superseded in turn, the same way, down the chain (03 D-03.32).
+     */
+    restore?: boolean
+    /**
+     * The written release becomes ready but was superseded before (its `supersededBy` is kept through a
+     * failure): if a newer ready release of its type is there and no run deployed it, it is superseded
+     * again by the lowest such, with a `superseded` event; otherwise `supersededBy` is cleared. Runs before
+     * `supersede`, which then only acts if the release is still ready.
+     */
+    resupersede?: boolean
+    /** With `restore`: may hand a restored release to a newer ready one (false when the type does not supersede). */
+    restoreRepoints?: boolean
+    /**
+     * Required with `supersede` or `restore`: an id from the IdGenerator. The card job for each release
+     * superseded or restored gets this id with its last 12 hex digits replaced by the id of the
+     * `release_event` the write gave that release, so the ids come from the port, never repeat, and replay
+     * the same in tests.
+     */
+    cardSeed?: string
+}
+
+/** Columns an update sets; undefined leaves a column as it is. */
+export interface ReleaseChanges {
+    status?: ReleaseStatus
+    source?: ReleaseSourceKind
+    version?: ReleaseVersion
+    versionSort?: string
+    commitSha?: string | null
+    ref?: string | null
+    url?: string | null
+    fields?: Record<string, FieldValue>
+    revision?: number
+    configRevisionId?: string
+    announcedBy?: string
+    enrichedAt?: null
+    readyAt?: Date | null
+    /** A superseded release that becomes something else is no longer superseded by anything. */
+    supersededBy?: null
+    buildPending?: boolean
+    buildAttempt?: number | null
+}
+
+export interface ReleaseUpdate {
+    id: string
+    /** The update loses unless the row is still as it was read: no other write since. */
+    expected: { rowVersion: number }
+    set: ReleaseChanges
+    /**
+     * Runs of this release that have not started (`UNSTARTED_RUN_STATUSES`) become `expired`, with this
+     * reason on their events: they were for a build that changed or failed (.plan/10 §14).
+     */
+    expireOpenRuns?: 'release_changed' | 'release_failed'
+    now: Date
+}
+
+export type CreateReleaseResult =
+    | { created: true; release: ReleaseRecord }
+    /** Another announce of the same project, type and tag won: decide again against it. */
+    | { created: false; existing: ReleaseRecord }
+
+/** The part of the release store that release ingest uses (packages/db implements it). */
+export interface ReleaseRepository {
+    findRelease(
+        scope: OrgScope,
+        projectId: string,
+        releaseTypeId: string,
+        tag: string
+    ): Promise<ReleaseRecord | undefined>
+    /** In the release's own organization. */
+    createRelease(release: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult>
+    /** The updated release, or undefined when it changed since it was read (or is not in the scope). */
+    updateRelease(
+        scope: OrgScope,
+        update: ReleaseUpdate,
+        write: ReleaseWrite
+    ): Promise<ReleaseRecord | undefined>
 }

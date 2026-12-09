@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: Apache-2.0
+// ReleaseStore on Postgres (.plan/10 §8, §14). Each write is a transaction that first takes an advisory lock
+// on the release's project and type, so two ready releases of one type cannot both miss each other when
+// deciding what they supersede; the row write's RETURNING decides whether any side effect runs.
+
+import {
+    type CreateReleaseResult,
+    type FieldValue,
+    type NewRelease,
+    type OrgScope,
+    RELEASE_CARD_JOB,
+    type ReleaseChanges,
+    type ReleaseRecord,
+    type ReleaseUpdate,
+    type ReleaseVersion,
+    type ReleaseWrite
+} from '@grantgate/core'
+import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
+import { isUuid } from './config-store.ts'
+import { insertJob, type PgDb, type Tx } from './pg-store.ts'
+import { release, releaseEvent } from './schema/pg.ts'
+import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
+import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
+
+type Row = typeof release.$inferSelect
+
+const toRecord = (row: Row): ReleaseRecord => {
+    const { opToken: _token, changesCount: _count, authors: _authors, ...rest } = row
+
+    return {
+        ...rest,
+        version: row.version as ReleaseVersion,
+        status: row.status as ReleaseRecord['status'],
+        source: row.source as ReleaseRecord['source'],
+        fields: row.fields as Record<string, FieldValue>
+    }
+}
+
+/** The release columns a change sets; undefined fields are left alone. */
+const changeColumns = (set: ReleaseChanges): Partial<typeof release.$inferInsert> =>
+    Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined))
+
+/** Serializes writes to one project and type for the rest of the transaction. */
+const lockType = (tx: Tx, projectId: string, releaseTypeId: string) =>
+    tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release:${projectId}:${releaseTypeId}`}, 0))`
+    )
+
+/**
+ * A card job for each event in `from` (id, release_id, org_id): one per release a write superseded or
+ * restored. Each job id is the write's seed (an IdGenerator id) with its last 12 hex digits replaced by the
+ * event's id, which never repeats.
+ */
+const cards = (from: SQL, seed: string, now: Date) => sql`
+    INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
+    SELECT (substr(${seed}, 1, 24) || lpad(to_hex(id), 12, '0'))::uuid, org_id, ${RELEASE_CARD_JOB},
+           jsonb_build_object('releaseId', release_id), 'pending', 0,
+           ${now}::timestamptz, 5, NULL, ${now}::timestamptz, ${now}::timestamptz
+    FROM ${from}`
+
+/**
+ * Holds the runs of the release's type that could still succeed (queued, running, or timed out and still
+ * taking a late result) until the transaction ends, so the "never deployed" checks below see every run
+ * that succeeds before they decide, and none succeeds in between.
+ */
+const lockRuns = (tx: Tx, releaseId: string) =>
+    tx.execute(sql`
+        SELECT run.id FROM run
+        JOIN release AS r ON run.release_id = r.id
+        JOIN release AS cur ON r.project_id = cur.project_id AND r.release_type_id = cur.release_type_id
+        WHERE cur.id = ${releaseId}::uuid AND run.status IN ('queued', 'running', 'timed_out')
+        FOR SHARE OF run`)
+
+async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: Date) {
+    const seed = cardSeedOf(write)
+
+    if (write.supersede || write.restore || write.resupersede) {
+        await lockRuns(tx, releaseId)
+    }
+
+    for (const event of write.events) {
+        await tx.execute(sql`
+            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+            SELECT org_id, id, ${event.type}, ${JSON.stringify(event.payload ?? {})}::jsonb, ${event.actor},
+                   ${now}::timestamptz
+            FROM release WHERE id = ${releaseId}::uuid`)
+    }
+
+    if (write.resupersede) {
+        // Ready again after it was superseded once: behind a newer ready release, if one is there and it was
+        // never deployed, else no longer superseded by anything (ReleaseWrite.resupersede).
+        // Only one ready after it first was: an older one ready before it would not have superseded it then.
+        const newer = sql.raw(newerReadyText('release', true))
+        const behind = sql`id = ${releaseId}::uuid AND status = 'ready' AND superseded_by IS NOT NULL
+            AND ${sql.raw(undeployedText('release'))} AND ${newer} IS NOT NULL`
+
+        await tx.execute(sql`
+            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+            SELECT org_id, id, 'superseded', jsonb_build_object('supersededBy', ${newer}), 'system', ${now}::timestamptz
+            FROM release WHERE ${behind}`)
+        await tx.execute(
+            sql`UPDATE release SET status = 'superseded', superseded_by = ${newer} WHERE ${behind}`
+        )
+        await tx.execute(
+            sql`UPDATE release SET superseded_by = NULL WHERE id = ${releaseId}::uuid AND status = 'ready'`
+        )
+    }
+
+    if (write.supersede) {
+        // Older ready releases of the same project and type that no run deployed (03 §7.7), by version and
+        // then by when they were announced.
+        await tx.execute(sql`
+            WITH superseded AS (
+                UPDATE release AS prev
+                SET status = 'superseded', superseded_by = cur.id, updated_at = ${now}::timestamptz,
+                    row_version = prev.row_version + 1
+                FROM release AS cur
+                WHERE cur.id = ${releaseId}::uuid AND cur.status = 'ready'
+                  AND prev.project_id = cur.project_id AND prev.release_type_id = cur.release_type_id
+                  AND prev.status = 'ready' AND prev.id <> cur.id
+                  AND ${releaseOlder('prev', 'cur')}
+                  AND NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = prev.id AND run.status = 'succeeded')
+                RETURNING prev.id, prev.org_id
+            ), events AS (
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'superseded', ${JSON.stringify({ supersededBy: releaseId })}::jsonb, 'system',
+                       ${now}::timestamptz
+                FROM superseded
+                RETURNING id, release_id, org_id
+            )
+            ${cards(sql`events`, seed as string, now)}`)
+    }
+
+    if (write.restore) {
+        // What it superseded is back, unless it was never deployed and a newer ready release of its type
+        // became ready after it did, which would have superseded it on its own (03 §7.7). A release put back
+        // to building hands back what it superseded in turn, so each level runs after the one above it and
+        // sees the releases that level made ready (03 D-03.32).
+        let gone: string[] = [releaseId]
+
+        while (gone.length > 0) {
+            const level = await tx.execute<{ id: string }>(sql`
+                WITH prev AS (
+                    SELECT p.id, p.ready_at, p.build_pending, p.superseded_by AS was,
+                           ${write.restoreRepoints === false ? sql`NULL::uuid` : sql.raw(newerReadyText('p', true))} AS newer,
+                           ${sql.raw(undeployedText('p'))} AS undeployed
+                    FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id
+                    WHERE cur.id IN (${sql.join(
+                        gone.map((id) => sql`${id}::uuid`),
+                        sql`, `
+                    )}) AND cur.status <> 'ready' AND p.status = 'superseded'
+                ), moved AS (
+                    UPDATE release
+                    SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded'
+                                      WHEN prev.build_pending THEN 'building' ELSE 'ready' END,
+                        -- A release handed to a newer one is still superseded: its pending rebuild stays pending.
+                        build_pending = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.build_pending
+                                             ELSE false END,
+                        -- Handed on: the newer one. Back to building: still what took its place (03 D-03.30).
+                        superseded_by = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.newer
+                                             WHEN prev.build_pending THEN release.superseded_by END,
+                        updated_at = ${now}::timestamptz,
+                        row_version = release.row_version + 1
+                    FROM prev WHERE release.id = prev.id
+                    RETURNING release.id, release.org_id, release.status, release.superseded_by, prev.was
+                ), events AS (
+                    INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                    SELECT org_id, id,
+                           CASE WHEN status = 'superseded' THEN 'superseded' ELSE 'restored' END,
+                           CASE WHEN status = 'superseded' THEN jsonb_build_object('supersededBy', superseded_by)
+                                ELSE jsonb_build_object('wasSupersededBy', was, 'status', status) END,
+                           'system', ${now}::timestamptz
+                    FROM moved
+                    RETURNING id, release_id, org_id
+                ), carded AS (
+                    ${cards(sql`events`, seed as string, now)}
+                )
+                SELECT id FROM moved WHERE status = 'building'`)
+
+            gone = level.rows.map((row) => row.id)
+        }
+    }
+
+    for (const item of write.jobs) {
+        await insertJob(tx, item)
+    }
+}
+
+/** Runs of the release that had not started become expired, each with a status_changed event (10 §14). */
+const expireRuns = (
+    tx: Tx,
+    releaseId: string,
+    reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
+    now: Date
+) =>
+    tx.execute(sql`
+        WITH before AS (
+            SELECT id, status FROM run
+            WHERE release_id = ${releaseId}::uuid AND status IN (${unstartedRunList})
+            FOR UPDATE
+        ), expired AS (
+            UPDATE run SET status = 'expired', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+                           version = run.version + 1
+            FROM before
+            WHERE run.id = before.id AND run.status IN (${unstartedRunList})
+            RETURNING run.id, run.org_id, before.status AS from_status
+        )
+        INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+        SELECT org_id, id, 'status_changed', from_status, 'expired',
+               jsonb_build_object('reason', ${reason}::text,
+                                  'releaseRevision', (SELECT revision FROM release WHERE id = ${releaseId}::uuid)),
+               'system',
+               ${now}::timestamptz
+        FROM expired`)
+
+export function createPgReleaseStore(db: PgDb): ReleaseStore {
+    // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
+    const getRelease = async (scope: OrgScope, id: string) => {
+        if (!isUuid(scope.orgId) || !isUuid(id)) {
+            return undefined
+        }
+
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
+            .limit(1)
+
+        return row && toRecord(row)
+    }
+
+    const findRelease = async (scope: OrgScope, projectId: string, releaseTypeId: string, tag: string) => {
+        if (!isUuid(scope.orgId) || !isUuid(projectId)) {
+            return undefined
+        }
+
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(
+                and(
+                    eq(release.orgId, scope.orgId),
+                    eq(release.projectId, projectId),
+                    eq(release.releaseTypeId, releaseTypeId),
+                    eq(release.tag, tag)
+                )
+            )
+            .limit(1)
+
+        return row && toRecord(row)
+    }
+
+    return {
+        getRelease,
+        findRelease,
+
+        async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
+            assertReleaseIds(input)
+            cardSeedOf(write)
+
+            const created = await db.transaction(async (tx) => {
+                await lockType(tx, input.projectId, input.releaseTypeId)
+
+                const inserted = await tx
+                    .insert(release)
+                    .values({ ...input, updatedAt: input.createdAt })
+                    .onConflictDoNothing()
+                    .returning({ id: release.id })
+
+                if (inserted.length === 0) {
+                    return false
+                }
+
+                await sideEffects(tx, input.id, write, input.createdAt)
+                return true
+            })
+
+            if (created) {
+                return { created: true, release: (await getRelease(input, input.id)) as ReleaseRecord }
+            }
+
+            const existing = await findRelease(input, input.projectId, input.releaseTypeId, input.tag)
+
+            if (!existing) {
+                throw new Error(
+                    `Release ${input.id} was not created, and no release has its tag ${input.tag}`
+                )
+            }
+
+            return { created: false, existing }
+        },
+
+        async updateRelease(
+            scope: OrgScope,
+            { id, expected, set, expireOpenRuns, now }: ReleaseUpdate,
+            write: ReleaseWrite
+        ) {
+            cardSeedOf(write)
+
+            if (!isUuid(scope.orgId) || !isUuid(id)) {
+                return undefined
+            }
+
+            const updated = await db.transaction(async (tx) => {
+                const [current] = await tx
+                    .select({ projectId: release.projectId, releaseTypeId: release.releaseTypeId })
+                    .from(release)
+                    .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
+
+                if (!current) {
+                    return false
+                }
+
+                await lockType(tx, current.projectId, current.releaseTypeId)
+
+                const rows = await tx
+                    .update(release)
+                    .set({
+                        ...changeColumns(set),
+                        updatedAt: now,
+                        rowVersion: sql`${release.rowVersion} + 1`
+                    })
+                    .where(
+                        and(
+                            eq(release.orgId, scope.orgId),
+                            eq(release.id, id),
+                            eq(release.rowVersion, expected.rowVersion)
+                        )
+                    )
+                    .returning({ id: release.id })
+
+                // Losing the race (0 rows) means no side effects at all.
+                if (rows.length === 0) {
+                    return false
+                }
+
+                if (expireOpenRuns) {
+                    await expireRuns(tx, id, expireOpenRuns, now)
+                }
+
+                await sideEffects(tx, id, write, now)
+                return true
+            })
+
+            return updated ? getRelease(scope, id) : undefined
+        },
+
+        async listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]> {
+            if (!isUuid(scope.orgId) || !isUuid(releaseId)) {
+                return []
+            }
+
+            const rows = await db
+                .select()
+                .from(releaseEvent)
+                .where(and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId)))
+                .orderBy(asc(releaseEvent.id))
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as ReleaseEventRow['type'],
+                payload: row.payload as Record<string, unknown>
+            }))
+        }
+    }
+}

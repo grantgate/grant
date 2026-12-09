@@ -39,9 +39,9 @@ export interface SqliteDriver {
     close(): Promise<void>
 }
 
-const iso = (date: Date) => date.toISOString()
+export const iso = (date: Date) => date.toISOString()
 const bool = (value: boolean) => (value ? 1 : 0)
-const isoOrNull = (date: Date | null) => (date ? iso(date) : null)
+export const isoOrNull = (date: Date | null) => (date ? iso(date) : null)
 const jsonOrNull = (value: unknown) => (value === null ? null : JSON.stringify(value))
 const parse = <T>(text: string | null): T | null => (text === null ? null : (JSON.parse(text) as T))
 const date = (text: string | null) => (text === null ? null : new Date(text))
@@ -100,7 +100,7 @@ const ownedBy = (runId: string, token: string) =>
 const dedupeSkip = sql`ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running') DO NOTHING`
 
 /** INSERT INTO job SELECT … WHERE condition. Conflicts fail the group unless the job asks to skip. */
-function jobIf(item: NewJob, condition: ReturnType<typeof sql>): Statement {
+export function jobIf(item: NewJob, condition: ReturnType<typeof sql>): Statement {
     const at = iso(item.runAt)
 
     return (db) =>

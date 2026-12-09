@@ -25,7 +25,7 @@ import {
 } from './store.ts'
 
 export type PgDb = NodePgDatabase & { $client: Pool }
-type Tx = Parameters<Parameters<PgDb['transaction']>[0]>[0]
+export type Tx = Parameters<Parameters<PgDb['transaction']>[0]>[0]
 
 const runColumns = {
     id: run.id,
@@ -39,7 +39,7 @@ const runColumns = {
 const dedupeSkip = sql`ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running') DO NOTHING`
 
 /** Inserts one job. Conflicts abort the transaction unless the job asks to skip a dedupe duplicate. */
-async function insertJob(tx: Tx, item: NewJob): Promise<number> {
+export async function insertJob(tx: Tx, item: NewJob): Promise<number> {
     const result = await tx.execute<Record<string, unknown>>(sql`
         INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key, created_at, updated_at)
         VALUES (${item.id}::uuid, ${item.orgId}::uuid, ${item.type}, ${JSON.stringify(item.payload)}::jsonb, 'pending',

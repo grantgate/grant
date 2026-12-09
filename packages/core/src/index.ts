@@ -2,6 +2,16 @@
 // Domain services: run engine, locks, rules, guards and release ingest (.plan/09, .plan/10).
 
 export {
+    type AnnounceError,
+    type AnnounceInput,
+    type AnnounceOutcome,
+    type AnnouncePorts,
+    type AnnounceResult,
+    announceRelease,
+    MAX_ANNOUNCE_ATTEMPTS,
+    RELEASE_CARD_JOB
+} from './announce.ts'
+export {
     CORRELATION_INTERVAL_MS,
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,
@@ -21,9 +31,19 @@ export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
 export type {
     Clock,
+    CreateReleaseResult,
     ExternalRunRef,
     IdGenerator,
+    NewJob,
+    NewRelease,
+    NewReleaseEvent,
     NewRunEvent,
+    OrgScope,
+    ReleaseChanges,
+    ReleaseRecord,
+    ReleaseRepository,
+    ReleaseUpdate,
+    ReleaseWrite,
     RunDetail,
     RunLink,
     RunPatch,
@@ -32,6 +52,18 @@ export type {
     RunTokens,
     RunTransition
 } from './ports.ts'
+export {
+    type FieldIssue,
+    type FieldValue,
+    MAX_TAG_LENGTH,
+    matchReleaseType,
+    type ResolvedFields,
+    resolveFields,
+    type TagInput,
+    type TagSource,
+    type TypeMatch
+} from './release-type.ts'
+export { parseVersion, type ReleaseVersion, VersionFormatError, versionSortKey } from './release-version.ts'
 export {
     type AuthenticatedRun,
     appendRunEventByCallback,

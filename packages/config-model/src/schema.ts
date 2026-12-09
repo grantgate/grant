@@ -3,6 +3,7 @@
 // typo never silently does nothing (D-03.10). Limits follow §16.
 
 import { z } from 'zod'
+import { parseCalverFormat } from './calver.ts'
 import {
     ACTION_STYLES,
     CARD_EVENTS,
@@ -225,8 +226,26 @@ const releaseType = z.strictObject({
     version: z
         .discriminatedUnion('scheme', [
             z.strictObject({ scheme: z.literal('semver') }),
-            z.strictObject({ scheme: z.literal('calver'), calverFormat: line(40, 1).default('YYYY.MM.DD') }),
-            z.strictObject({ scheme: z.literal('regex'), pattern }),
+            z.strictObject({
+                scheme: z.literal('calver'),
+                calverFormat: line(40, 1)
+                    .default('YYYY.MM.DD')
+                    .superRefine((value, ctx) => {
+                        const format = parseCalverFormat(value)
+
+                        if (!format.ok) {
+                            ctx.addIssue({ code: 'custom', message: `calverFormat ${format.message}` })
+                        }
+                    })
+            }),
+            z.strictObject({
+                scheme: z.literal('regex'),
+                // The version is read from a named group (03 §7.4): without one, no tag has a version.
+                pattern: pattern.refine((value) => /\(\?P?<(?:major|value)>/.test(value), {
+                    message:
+                        'The version pattern needs a named group `major` or `value`, such as (?P<major>\\d+)'
+                })
+            }),
             z.strictObject({ scheme: z.literal('none') })
         ])
         .default({ scheme: 'semver' }),
