@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
+import { Tokens } from './pages/tokens.tsx'
 
 vi.mock('./passkey.ts', () => ({
     signInWithPasskey: vi.fn(async () => {
@@ -31,7 +32,11 @@ const server = {
     setupRequired: false,
     metaStatus: 200,
     finished: 0,
-    signIns: [] as unknown[]
+    signIns: [] as unknown[],
+    created: [] as unknown[],
+    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+    tokens: [] as Array<Record<string, unknown>>,
+    createStatus: 201
 }
 
 const json = (status: number, body: unknown) =>
@@ -78,6 +83,51 @@ function respond(url: string, init?: RequestInit): Response {
             : json(429, { code: 'rate_limited', detail: 'Too many requests.' })
     }
 
+    if (url === '/api/v1/projects') {
+        return json(200, { items: server.projects })
+    }
+
+    if (url.startsWith('/api/v1/tokens?project=')) {
+        return json(200, { items: server.tokens })
+    }
+
+    if (url === '/api/v1/tokens' && init?.method === 'POST') {
+        if (server.createStatus !== 201) {
+            return json(server.createStatus, {
+                code: 'auth.forbidden',
+                detail: 'Only owners and admins of the organization can manage API tokens.'
+            })
+        }
+
+        const body = JSON.parse(String(init.body)) as { name: string; scopes: string[] }
+        const apiToken = {
+            id: `t-${server.tokens.length + 1}`,
+            kind: 'ci',
+            projectId: 'p-1',
+            name: body.name,
+            display: 'grant_ci_AbCd…wXyZ',
+            scopes: body.scopes,
+            expiresAt: '2027-03-09T10:00:00.000Z',
+            lastUsedAt: null,
+            lastUsedIp: null,
+            revokedAt: null,
+            createdAt: '2026-12-09T10:00:00.000Z'
+        }
+
+        server.tokens = [apiToken, ...server.tokens]
+        server.created.push(body)
+        return json(201, { token: `grant_ci_${'Q'.repeat(49)}`, apiToken })
+    }
+
+    const revoke = /^\/api\/v1\/tokens\/(.+)$/.exec(url)
+
+    if (revoke && init?.method === 'DELETE') {
+        server.tokens = server.tokens.map((token) =>
+            token.id === revoke[1] ? { ...token, revokedAt: '2026-12-09T11:00:00.000Z' } : token
+        )
+        return new Response(null, { status: 204 })
+    }
+
     return json(404, {})
 }
 
@@ -90,7 +140,8 @@ async function render(path: string) {
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login }),
-            createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
+            createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
@@ -128,7 +179,11 @@ beforeEach(() => {
         setupRequired: false,
         metaStatus: 200,
         finished: 0,
-        signIns: []
+        signIns: [],
+        created: [],
+        projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+        tokens: [],
+        createStatus: 201
     })
     vi.stubGlobal(
         'fetch',
@@ -234,5 +289,96 @@ describe('setting up', () => {
         expect(router.state.location.pathname).toBe('/')
         expect(window.sessionStorage.getItem('grant.setupToken')).toBeNull()
         expect(container.textContent).not.toContain('Finish setup')
+    })
+})
+
+describe('API tokens', () => {
+    const type = (input: Element | null, value: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+
+        setter?.call(input, value)
+        input?.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    async function createToken(name: string) {
+        await act(async () => type(container.querySelector('input[placeholder="release pipeline"]'), name))
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+    }
+
+    it('creates a token, shows it once, and lists it without it', async () => {
+        await render('/tokens')
+        await settle()
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await createToken('release pipeline')
+
+        expect(server.created).toEqual([
+            {
+                project: 'p-1',
+                name: 'release pipeline',
+                scopes: ['release.create', 'action.run'],
+                expiresInDays: 90
+            }
+        ])
+        expect(container.querySelector('[role="status"]')?.textContent).toContain(
+            `grant_ci_${'Q'.repeat(49)}`
+        )
+        expect(container.textContent).toContain('grant_ci_AbCd…wXyZ')
+
+        await act(async () => button('Done').click())
+        expect(container.textContent).not.toContain(`grant_ci_${'Q'.repeat(49)}`)
+    })
+
+    it('says why the server refused', async () => {
+        server.createStatus = 403
+        await render('/tokens')
+        await settle()
+        await createToken('ci')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/Only owners and admins/)
+        expect(container.querySelector('[role="status"]')).toBeNull()
+    })
+
+    it('revokes a token after asking', async () => {
+        server.tokens = [
+            {
+                id: 't-9',
+                kind: 'ci',
+                projectId: 'p-1',
+                name: 'old pipeline',
+                display: 'grant_ci_Old0…0000',
+                scopes: ['release.create'],
+                expiresAt: '2027-03-09T10:00:00.000Z',
+                lastUsedAt: null,
+                lastUsedIp: null,
+                revokedAt: null,
+                createdAt: '2026-12-01T10:00:00.000Z'
+            }
+        ]
+        const confirm = vi.fn()
+
+        Object.defineProperty(window, 'confirm', { value: confirm, configurable: true })
+
+        await render('/tokens')
+        await settle()
+
+        confirm.mockReturnValueOnce(false)
+        await act(async () => button('Revoke old pipeline').click())
+        await settle()
+        expect(server.tokens[0]?.revokedAt).toBeNull()
+
+        confirm.mockReturnValueOnce(true)
+        await act(async () => button('Revoke old pipeline').click())
+        await settle()
+        expect(container.textContent).toMatch(/revoked/)
+        expect(button('Revoke old pipeline')).toBeUndefined()
+    })
+
+    it('explains that a token needs a project', async () => {
+        server.projects = []
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toMatch(/no project yet/)
     })
 })

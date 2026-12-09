@@ -35,6 +35,34 @@ export interface Me {
     activeOrganizationId: string | null
 }
 
+export interface Project {
+    id: string
+    slug: string
+    name: string
+}
+
+export interface ApiTokenView {
+    id: string
+    kind: 'ci' | 'pat'
+    projectId: string | null
+    name: string
+    /** `grant_ci_7Hq2…a1B2` */
+    display: string
+    scopes: string[]
+    expiresAt: string
+    lastUsedAt: string | null
+    lastUsedIp: string | null
+    revokedAt: string | null
+    createdAt: string
+}
+
+export interface NewToken {
+    project: string
+    name: string
+    scopes: string[]
+    expiresInDays: number
+}
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
 /** The error a response carries: a problem from Grant, Better Auth's `{code, message}`, or the status alone. */
@@ -121,6 +149,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             return url
         },
         signOut: () => post<unknown>('/api/auth/sign-out', {}),
+        projects: () => call<{ items: Project[] }>(`${API_BASE_PATH}/projects`).then((body) => body.items),
+        tokens: (project: string) =>
+            call<{ items: ApiTokenView[] }>(
+                `${API_BASE_PATH}/tokens?project=${encodeURIComponent(project)}`
+            ).then((body) => body.items),
+        /** The token itself is in this answer only. */
+        createToken: (token: NewToken) =>
+            post<{ token: string; apiToken: ApiTokenView }>(`${API_BASE_PATH}/tokens`, token),
+        revokeToken: (id: string) =>
+            call<void>(`${API_BASE_PATH}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         passkeys: () => call<unknown[]>('/api/auth/passkey/list-user-passkeys'),
         passkeyRegisterOptions: () => call<unknown>('/api/auth/passkey/generate-register-options'),
         passkeyRegister: (response: unknown, name: string) =>

@@ -3,7 +3,7 @@
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { createAuth, createSetupTokens } from '@grantgate/auth'
+import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
 import { startSetup, uuidv7Generator } from '@grantgate/core'
 import { openPg, openSqlite, type Store } from '@grantgate/db'
@@ -115,6 +115,11 @@ const app = createApp({
         passkey: login.passkey,
         clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
         onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed'),
+        tokens: {
+            ports: { apiTokens: store, tokens: createApiTokens(), clock, ids },
+            projects: store,
+            onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+        },
         onActivationFailed: (error) =>
             log.warn({ err: error }, 'setup completed, but the new organization could not be made active')
     }

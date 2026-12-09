@@ -1,31 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Authentication wiring and RBAC (.plan/12). Roles and permissions are canonical (.plan/01 §19.2).
 
-export const ORG_ROLES = ['owner', 'admin', 'member'] as const
-export type OrgRole = (typeof ORG_ROLES)[number]
-
 // Project roles are part of the config document, so @grantgate/config-model owns them.
-export { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
-
-export const PERMISSIONS = [
-    'org.manage',
-    'org.connections.manage',
-    'org.guardrails.manage',
-    'project.create',
-    'project.configure',
-    'project.publish',
-    'project.access.manage',
-    'release.create',
-    'action.run',
-    'run.approve',
-    'run.cancel',
-    'run.takeover',
-    'audit.read',
-    'audit.export',
-    'secret.write',
-    'token.manage'
-] as const
-export type Permission = (typeof PERMISSIONS)[number]
+// Permissions live in @grantgate/config-model so core can name them too (token scopes).
+export {
+    CI_TOKEN_SCOPES,
+    type CiTokenScope,
+    PERMISSIONS,
+    type Permission,
+    PROJECT_ROLES,
+    type ProjectRole
+} from '@grantgate/config-model'
+export { API_TOKEN_PREFIXES, createApiTokens } from './api-token.ts'
 export {
     type Auth,
     type AuthConfig,
@@ -39,6 +25,7 @@ export {
     SESSION,
     sessionCookieName
 } from './better-auth.ts'
+export { ORG_ROLES, type OrgRole, permissionsOfOrgRole } from './rbac.ts'
 export {
     createRunToken,
     createRunTokens,

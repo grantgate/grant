@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Navigate } from '@tanstack/react-router'
+import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api } from './api.ts'
 import { Button, ErrorNote, Page } from './ui.tsx'
@@ -60,6 +60,14 @@ export function Home() {
                         <li key={organization.id}>{organization.name}</li>
                     ))}
                 </ul>
+            )}
+            {organizations.length > 0 && (
+                <p>
+                    <Link to="/tokens" className="underline">
+                        API tokens
+                    </Link>{' '}
+                    for your CI to announce releases.
+                </p>
             )}
             <p className="text-sm">
                 Server {meta.data.version} ({meta.data.edition}) · pre-alpha

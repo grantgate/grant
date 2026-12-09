@@ -92,3 +92,8 @@ export const newerReadyText = (a: string, readyAfter = false) => {
 /** No run of release `a` succeeded: it was never deployed. `a` is a table alias, never input. */
 export const undeployedText = (a: string) =>
     `NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${a}.id AND run.status = 'succeeded')`
+
+/** `api_token` rules both dialects enforce (.plan/10 §6.5): a person's token names the person, a CI one its project. */
+export const apiTokenKindCheck = sql`kind IN ('pat', 'ci')`
+export const apiTokenSourceCheck = sql`source IN ('manual', 'oidc_exchange')`
+export const apiTokenOwnerCheck = sql`(kind = 'pat') = (user_id IS NOT NULL) AND (kind <> 'ci' OR project_id IS NOT NULL)`

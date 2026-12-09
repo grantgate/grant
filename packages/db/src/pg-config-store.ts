@@ -2,7 +2,7 @@
 // ConfigStore on Postgres. Publishing is one transaction that locks the project row, so revision numbers
 // and the published pointer move together; the draft update's RETURNING decides whether this call won.
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
     isSlugClash,
@@ -58,6 +58,15 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         return row ? toRevision(row) : undefined
     }
 
+    const projectColumns = {
+        id: project.id,
+        orgId: project.orgId,
+        slug: project.slug,
+        name: project.name,
+        publishedRevisionId: project.publishedRevisionId,
+        revisionSeq: project.revisionSeq
+    }
+
     const getProject = async (id: string): Promise<ProjectRow | undefined> => {
         if (!isUuid(id)) {
             return undefined
@@ -97,6 +106,37 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         getProject,
+
+        async listProjects(orgId: string) {
+            if (!isUuid(orgId)) {
+                return []
+            }
+
+            return db
+                .select(projectColumns)
+                .from(project)
+                .where(eq(project.orgId, orgId))
+                .orderBy(asc(project.name), asc(project.id))
+        },
+
+        async findProject(orgId: string, ref: string) {
+            if (!isUuid(orgId)) {
+                return undefined
+            }
+
+            const [row] = await db
+                .select(projectColumns)
+                .from(project)
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        isUuid(ref) ? or(eq(project.id, ref), eq(project.slug, ref)) : eq(project.slug, ref)
+                    )
+                )
+                .limit(1)
+
+            return row
+        },
 
         async openDraft(input: OpenDraft) {
             if (!isUuid(input.projectId)) {

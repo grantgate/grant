@@ -183,6 +183,8 @@ export interface Auth {
      * null when the session ended.
      */
     setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
+    /** The user's role in the organization as Better Auth stores it (`owner`, or `admin,member`), or null. */
+    memberRole(userId: string, organizationId: string): Promise<string | null>
 }
 
 /**
@@ -514,6 +516,24 @@ export function createAuth(config: AuthConfig): Auth {
             const list = (await whileSignedIn(() => auth.api.listPasskeys({ headers }))) as unknown[] | null
 
             return list === null ? null : list.length
+        },
+
+        async memberRole(userId, organizationId) {
+            // Ids are UUIDs; Postgres would fail on anything else rather than find nothing.
+            if (!UUID.test(userId) || !UUID.test(organizationId)) {
+                return null
+            }
+
+            const context = await auth.$context
+            const member = await context.adapter.findOne<{ role: string }>({
+                model: 'member',
+                where: [
+                    { field: 'organizationId', value: organizationId },
+                    { field: 'userId', value: userId }
+                ]
+            })
+
+            return member?.role ?? null
         },
 
         async setActiveOrganization(headers, organizationId) {

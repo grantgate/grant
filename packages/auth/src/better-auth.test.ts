@@ -291,6 +291,10 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect(await auth.organizations(cookieHeader(b))).toEqual([
             { id: org.id, name: 'Acme', slug: `acme-${sequence}` }
         ])
+        const creator = (await sessionOf(b))?.user.id as string
+        expect(await auth.memberRole(creator, org.id)).toBe('owner')
+        expect(await auth.memberRole(crypto.randomUUID(), org.id)).toBeNull()
+        expect(await auth.memberRole(creator, 'not-a-uuid')).toBeNull()
 
         await b.fetch(`${APP}/api/auth/organization/set-active`, json({ organizationId: org.id }))
         expect((await sessionOf(b))?.session.activeOrganizationId).toBe(org.id)

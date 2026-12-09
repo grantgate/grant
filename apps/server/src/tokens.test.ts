@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: Apache-2.0
+// API tokens over HTTP (.plan/12 §7, D-12.27): the real SQLite store and token format, with Better Auth
+// replaced by a fake whose session is whatever the `__Host-grant_session` cookie names.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Auth } from '@grantgate/auth'
+import { createApiTokens } from '@grantgate/auth'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { Hono } from 'hono'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
+import { createApp } from './app.ts'
+
+const BASE = 'https://grant.test'
+let now = new Date('2026-12-09T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+
+interface Person {
+    id: string
+    active: string | null
+    roles: Record<string, string>
+}
+
+function fakeAuth(people: Map<string, Person>): Auth {
+    const personOf = (headers: Headers) => {
+        const id = /(?:^|; )__Host-grant_session=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1]
+
+        return id ? people.get(id) : undefined
+    }
+
+    return {
+        handler: async () => new Response(null, { status: 404 }),
+        async getSession(headers) {
+            const person = personOf(headers)
+
+            return {
+                session: person
+                    ? {
+                          user: {
+                              id: person.id,
+                              email: 'a@acme.test',
+                              name: 'A',
+                              emailVerified: true,
+                              isInstanceAdmin: false
+                          },
+                          session: {
+                              id: 's',
+                              createdAt: now,
+                              expiresAt: now,
+                              activeOrganizationId: person.active
+                          }
+                      }
+                    : null,
+                headers: new Headers()
+            }
+        },
+        async organizations(headers) {
+            const person = personOf(headers)
+
+            return person ? Object.keys(person.roles).map((id) => ({ id, name: id, slug: id })) : null
+        },
+        passkeyCount: async () => 1,
+        setActiveOrganization: async () => new Headers(),
+        memberRole: async (userId, organizationId) => people.get(userId)?.roles[organizationId] ?? null
+    }
+}
+
+describe('API tokens over HTTP', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    let events: Array<{ type: string; tokenId: string; orgId: string; actor: string }>
+    const org = ids.next()
+    const otherOrg = ids.next()
+    const project = ids.next()
+    const tokens = createApiTokens()
+
+    const person = (roles: Record<string, string>, active: string | null = org) => {
+        const id = ids.next()
+
+        people.set(id, { id, active, roles })
+        return { cookie: `__Host-grant_session=${id}`, origin: BASE }
+    }
+
+    beforeEach(async () => {
+        now = new Date('2026-12-09T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-tokens-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        events = []
+        await store.createProject({ id: project, orgId: org, slug: 'web', name: 'Web', now })
+        await store.createProject({ id: ids.next(), orgId: otherOrg, slug: 'theirs', name: 'Theirs', now })
+
+        app = createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                tokens: {
+                    ports: { apiTokens: store, tokens, clock, ids },
+                    projects: store,
+                    onEvent: (event) => events.push(event)
+                }
+            }
+        })
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    const create = (headers: Record<string, string>, body: unknown) =>
+        app.request(`${BASE}/api/v1/tokens`, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+        })
+
+    it('lets an owner create a CI token for a project, shown once, then listed without it', async () => {
+        const owner = person({ [org]: 'owner' })
+        const response = await create(owner, {
+            project: 'web',
+            name: 'release pipeline',
+            scopes: ['action.run', 'release.create']
+        })
+
+        expect(response.status).toBe(201)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        const { token, apiToken } = (await response.json()) as {
+            token: string
+            apiToken: { id: string; display: string }
+        }
+
+        expect(token).toMatch(/^grant_ci_[0-9A-Za-z]{49}$/)
+        expect(apiToken).toMatchObject({
+            kind: 'ci',
+            projectId: project,
+            name: 'release pipeline',
+            display: `${token.slice(0, 13)}…${token.slice(-4)}`,
+            scopes: ['action.run', 'release.create'],
+            expiresAt: '2027-03-09T10:00:00.000Z',
+            revokedAt: null
+        })
+        expect(events).toEqual([
+            {
+                type: 'token.created',
+                tokenId: apiToken.id,
+                orgId: org,
+                actor: expect.stringMatching(/^user:/)
+            }
+        ])
+
+        const listed = await app.request(`${BASE}/api/v1/tokens?project=${project}`, { headers: owner })
+        const body = await listed.text()
+
+        expect(JSON.parse(body)).toEqual({ items: [expect.objectContaining({ id: apiToken.id })] })
+        expect(body).not.toContain(token)
+        expect(body).not.toContain('hash')
+    })
+
+    it('lets admins in, and keeps members and other organizations out', async () => {
+        expect((await create(person({ [org]: 'admin' }), { project: 'web', name: 'ci' })).status).toBe(201)
+
+        const member = await create(person({ [org]: 'member' }), { project: 'web', name: 'ci' })
+        expect(member.status).toBe(403)
+        expect(await member.json()).toMatchObject({ code: 'auth.forbidden', permission: 'token.manage' })
+
+        // Another organization's project is not found from here, by slug or id.
+        const owner = person({ [org]: 'owner' })
+        expect((await create(owner, { project: 'theirs', name: 'ci' })).status).toBe(404)
+        expect((await app.request(`${BASE}/api/v1/tokens?project=theirs`, { headers: owner })).status).toBe(
+            404
+        )
+    })
+
+    it('says who must sign in or choose an organization', async () => {
+        expect((await create({ origin: BASE }, { project: 'web', name: 'ci' })).status).toBe(401)
+
+        const none = await create(person({}, null), { project: 'web', name: 'ci' })
+        expect(none.status).toBe(403)
+        expect(await none.json()).toMatchObject({
+            code: 'auth.no_organization',
+            detail: expect.stringMatching(/not in an organization/)
+        })
+
+        const several = await create(person({ [org]: 'owner', [otherOrg]: 'owner' }, null), {
+            project: 'web',
+            name: 'ci'
+        })
+        expect(await several.json()).toMatchObject({
+            code: 'auth.no_organization',
+            detail: expect.stringMatching(/choose one/)
+        })
+
+        // With one organization and none active, that one is used.
+        expect((await create(person({ [org]: 'owner' }, null), { project: 'web', name: 'ci' })).status).toBe(
+            201
+        )
+
+        // Active in an organization they have since left.
+        const left = await create(person({}, org), { project: 'web', name: 'ci' })
+        expect(await left.json()).toMatchObject({ code: 'auth.no_organization', title: 'Not a member' })
+    })
+
+    it('says which fields are wrong', async () => {
+        const owner = person({ [org]: 'owner' })
+        const shape = await create(owner, { project: 'web' })
+
+        expect(shape.status).toBe(422)
+        expect(await shape.json()).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ pointer: '/name' }]
+        })
+
+        const values = await create(owner, {
+            project: 'web',
+            name: ' ',
+            scopes: ['token.manage'],
+            expiresInDays: 400
+        })
+        expect(await values.json()).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ pointer: '/name' }, { pointer: '/scopes' }, { pointer: '/expiresInDays' }]
+        })
+    })
+
+    it('revokes a token once, only in its own organization', async () => {
+        const owner = person({ [org]: 'owner' })
+        const { apiToken } = (await (await create(owner, { project: 'web', name: 'ci' })).json()) as {
+            apiToken: { id: string }
+        }
+        const revoke = (headers: Record<string, string>) =>
+            app.request(`${BASE}/api/v1/tokens/${apiToken.id}`, { method: 'DELETE', headers })
+
+        expect((await revoke(person({ [otherOrg]: 'owner' }, otherOrg))).status).toBe(404)
+        expect((await revoke(person({ [org]: 'member' }))).status).toBe(403)
+        expect((await revoke(owner)).status).toBe(204)
+        expect((await revoke(owner)).status).toBe(404)
+        expect(events.map((event) => event.type)).toEqual(['token.created', 'token.revoked'])
+
+        const listed = (await (await app.request(`${BASE}/api/v1/tokens`, { headers: owner })).json()) as {
+            items: Array<{ revokedAt: string | null }>
+        }
+        expect(listed.items[0]?.revokedAt).toBe(now.toISOString())
+    })
+
+    it('lists the projects of the organization to anyone in it', async () => {
+        const response = await app.request(`${BASE}/api/v1/projects`, {
+            headers: person({ [org]: 'member' })
+        })
+
+        expect(await response.json()).toEqual({ items: [{ id: project, slug: 'web', name: 'Web' }] })
+        expect((await app.request(`${BASE}/api/v1/projects`)).status).toBe(401)
+    })
+
+    describe('requireApiToken', () => {
+        const route = (permission: 'release.create' | 'action.run') =>
+            new Hono<{ Variables: ApiTokenVariables }>()
+                .use(
+                    '*',
+                    requireApiToken({ apiTokens: store, tokens, clock }, permission, () => '198.51.100.7')
+                )
+                .post('/', (c) => c.json({ tokenId: c.get('apiToken').id }))
+
+        async function issued(scopes: string[] = ['release.create']) {
+            const owner = person({ [org]: 'owner' })
+
+            return (await (await create(owner, { project: 'web', name: 'ci', scopes })).json()) as {
+                token: string
+                apiToken: { id: string }
+            }
+        }
+
+        const call = (permission: 'release.create' | 'action.run', token?: string) =>
+            route(permission).request('/', {
+                method: 'POST',
+                headers: token ? { authorization: `Bearer ${token}` } : {},
+                body: 'not read'
+            })
+
+        it('lets a live token with the permission through and records its use', async () => {
+            const { token, apiToken } = await issued()
+            const response = await call('release.create', token)
+
+            expect(await response.json()).toEqual({ tokenId: apiToken.id })
+            expect(await store.listApiTokens({ orgId: org })).toMatchObject([
+                { lastUsedAt: now, lastUsedIp: '198.51.100.7' }
+            ])
+        })
+
+        it('refuses a missing, wrong, revoked or expired token, and one without the permission', async () => {
+            const { token, apiToken } = await issued()
+
+            for (const presented of [undefined, `grant_ci_${'0'.repeat(49)}`]) {
+                const response = await call('release.create', presented)
+
+                expect(response.status).toBe(401)
+                expect(response.headers.get('www-authenticate')).toBe('Bearer')
+            }
+
+            const scoped = await call('action.run', token)
+            expect(scoped.status).toBe(403)
+            expect(await scoped.json()).toMatchObject({ code: 'auth.forbidden', permission: 'action.run' })
+
+            now = new Date(now.getTime() + 90 * 24 * 60 * 60 * 1000)
+            expect((await call('release.create', token)).status).toBe(401)
+
+            now = new Date('2026-12-09T10:00:00Z')
+            await store.revokeApiToken({ orgId: org }, apiToken.id, now)
+            expect((await call('release.create', token)).status).toBe(401)
+        })
+
+        it('does not take personal tokens yet', async () => {
+            const { token, hash, prefix, last4 } = await tokens.issue('pat')
+
+            await store.createApiToken({
+                id: ids.next(),
+                orgId: org,
+                kind: 'pat',
+                projectId: null,
+                userId: ids.next(),
+                name: 'laptop',
+                prefix,
+                last4,
+                hash,
+                scopes: ['release.create'],
+                source: 'manual',
+                expiresAt: new Date(now.getTime() + 60_000),
+                createdBy: null,
+                createdAt: now
+            })
+            expect((await call('release.create', token)).status).toBe(401)
+        })
+    })
+})

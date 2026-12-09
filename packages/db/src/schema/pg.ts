@@ -20,6 +20,9 @@ import {
     uuid
 } from 'drizzle-orm/pg-core'
 import {
+    apiTokenKindCheck,
+    apiTokenOwnerCheck,
+    apiTokenSourceCheck,
     channelModeCheck,
     envHoldingPredicate,
     jobOpenPredicate,
@@ -351,3 +354,39 @@ export const instanceSetting = pgTable('instance_setting', {
     value: jsonb('value').notNull(),
     updatedAt: timestamp('updated_at', tz).notNull()
 })
+
+/**
+ * API tokens (.plan/10 §6.5, 12 §7): only the SHA-256 of a token is kept, as lowercase hex like
+ * run.callback_token_hash (D-10.26). No foreign key to the Better Auth tables: `user_id` and `created_by`
+ * are kept as ids.
+ */
+export const apiToken = pgTable(
+    'api_token',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        kind: text('kind').notNull(),
+        projectId: uuid('project_id').references(() => project.id, { onDelete: 'cascade' }),
+        userId: uuid('user_id'),
+        name: text('name').notNull(),
+        prefix: text('prefix').notNull(),
+        last4: text('last4').notNull(),
+        tokenHash: text('token_hash').notNull(),
+        scopes: jsonb('scopes').notNull(),
+        source: text('source').notNull().default('manual'),
+        expiresAt: timestamp('expires_at', tz).notNull(),
+        lastUsedAt: timestamp('last_used_at', tz),
+        lastUsedIp: text('last_used_ip'),
+        revokedAt: timestamp('revoked_at', tz),
+        createdBy: uuid('created_by'),
+        createdAt: timestamp('created_at', tz).notNull()
+    },
+    (t) => [
+        check('api_token_kind_check', apiTokenKindCheck),
+        check('api_token_source_check', apiTokenSourceCheck),
+        check('api_token_owner_check', apiTokenOwnerCheck),
+        uniqueIndex('api_token_hash').on(t.tokenHash),
+        index('api_token_org').on(t.orgId, t.kind).where(sql`revoked_at IS NULL`),
+        index('api_token_project').on(t.projectId)
+    ]
+)

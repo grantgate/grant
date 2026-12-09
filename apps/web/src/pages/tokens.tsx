@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+// A project's CI tokens (.plan/12 §7, D-12.27): create one for a pipeline, see when each was last used,
+// revoke one. A new token is shown once; Grant keeps only its hash.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type FormEvent, useState } from 'react'
+import { type ApiTokenView, api } from '../api.ts'
+import { Button, ErrorNote, Page } from '../ui.tsx'
+
+const LIFETIMES = [30, 90, 180, 365] as const
+
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
+
+function statusOf(token: ApiTokenView, now: number) {
+    if (token.revokedAt) {
+        return `revoked ${when(token.revokedAt)}`
+    }
+
+    return new Date(token.expiresAt).getTime() <= now ? 'expired' : `expires ${when(token.expiresAt)}`
+}
+
+export function Tokens() {
+    const queryClient = useQueryClient()
+    const [picked, setPicked] = useState<string | null>(null)
+    const [name, setName] = useState('')
+    const [runActions, setRunActions] = useState(false)
+    const [days, setDays] = useState<number>(90)
+    const [created, setCreated] = useState<{ token: string; name: string } | null>(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<unknown>(null)
+
+    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
+    const project = picked ?? projects.data?.[0]?.id ?? null
+    const tokens = useQuery({
+        queryKey: ['tokens', project],
+        queryFn: () => api.tokens(project as string),
+        enabled: project !== null
+    })
+
+    async function run(step: () => Promise<void>) {
+        setBusy(true)
+        setError(null)
+
+        try {
+            await step()
+        } catch (caught) {
+            setError(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    if (projects.isPending) {
+        return <Page title="API tokens">Loading projects…</Page>
+    }
+
+    if (projects.isError) {
+        return (
+            <Page title="API tokens">
+                <ErrorNote error={projects.error} />
+            </Page>
+        )
+    }
+
+    if (projects.data.length === 0) {
+        return (
+            <Page title="API tokens">
+                <p>
+                    This organization has no project yet. A CI token belongs to a project: create or import
+                    one first.
+                </p>
+            </Page>
+        )
+    }
+
+    const submit = (event: FormEvent) => {
+        event.preventDefault()
+        run(async () => {
+            const result = await api.createToken({
+                project: project as string,
+                name,
+                scopes: runActions ? ['release.create', 'action.run'] : ['release.create'],
+                expiresInDays: days
+            })
+
+            setCreated({ token: result.token, name: result.apiToken.name })
+            setName('')
+            await queryClient.invalidateQueries({ queryKey: ['tokens', project] })
+        })
+    }
+
+    return (
+        <Page title="API tokens">
+            <label className="block">
+                <span className="text-sm font-medium">Project</span>
+                <select
+                    className="mt-1 w-full rounded-md border px-3 py-2"
+                    value={project ?? ''}
+                    onChange={(event) => {
+                        setPicked(event.target.value)
+                        setCreated(null)
+                    }}
+                >
+                    {projects.data.map((each) => (
+                        <option key={each.id} value={each.id}>
+                            {each.name}
+                        </option>
+                    ))}
+                </select>
+            </label>
+
+            {created && (
+                <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+                    <p>
+                        Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot
+                        show it again.
+                    </p>
+                    <code className="mt-2 block break-all font-mono">{created.token}</code>
+                    <div className="mt-2 flex gap-2">
+                        <Button onClick={() => navigator.clipboard?.writeText(created.token)}>Copy</Button>
+                        <Button onClick={() => setCreated(null)}>Done</Button>
+                    </div>
+                </div>
+            )}
+
+            <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
+                <h2 className="font-semibold">New CI token</h2>
+                <label className="block">
+                    <span className="text-sm font-medium">Name</span>
+                    <input
+                        className="mt-1 w-full rounded-md border px-3 py-2"
+                        value={name}
+                        maxLength={100}
+                        required
+                        placeholder="release pipeline"
+                        onChange={(event) => setName(event.target.value)}
+                    />
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                    <input
+                        type="checkbox"
+                        checked={runActions}
+                        onChange={(event) => setRunActions(event.target.checked)}
+                    />
+                    Can also press buttons (action.run), not only announce releases
+                </label>
+                <label className="block">
+                    <span className="text-sm font-medium">Expires after</span>
+                    <select
+                        className="mt-1 w-full rounded-md border px-3 py-2"
+                        value={days}
+                        onChange={(event) => setDays(Number(event.target.value))}
+                    >
+                        {LIFETIMES.map((each) => (
+                            <option key={each} value={each}>
+                                {each} days
+                            </option>
+                        ))}
+                    </select>
+                </label>
+                <Button type="submit" disabled={busy}>
+                    Create token
+                </Button>
+            </form>
+
+            <ErrorNote error={error} />
+
+            {tokens.isError && <ErrorNote error={tokens.error} />}
+            {tokens.data && tokens.data.length === 0 && (
+                <p className="text-sm">No token for this project yet.</p>
+            )}
+            {tokens.data && tokens.data.length > 0 && (
+                <ul className="divide-y rounded-md border">
+                    {tokens.data.map((token) => (
+                        <li key={token.id} className="flex items-center justify-between gap-3 p-3 text-sm">
+                            <div>
+                                <p className="font-medium">{token.name}</p>
+                                <p className="font-mono">{token.display}</p>
+                                <p>
+                                    {token.scopes.join(', ')} · {statusOf(token, Date.now())} · last used{' '}
+                                    {when(token.lastUsedAt)}
+                                </p>
+                            </div>
+                            {!token.revokedAt && (
+                                <button
+                                    type="button"
+                                    className="rounded-md border px-3 py-1"
+                                    disabled={busy}
+                                    onClick={() => {
+                                        if (
+                                            window.confirm(
+                                                `Revoke ${token.name}? Pipelines using it stop working at once.`
+                                            )
+                                        ) {
+                                            run(async () => {
+                                                await api.revokeToken(token.id)
+                                                await queryClient.invalidateQueries({
+                                                    queryKey: ['tokens', project]
+                                                })
+                                            })
+                                        }
+                                    }}
+                                >
+                                    Revoke {token.name}
+                                </button>
+                            )}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </Page>
+    )
+}
