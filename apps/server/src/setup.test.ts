@@ -206,7 +206,10 @@ describe('setup over HTTP', () => {
         expect(ok.status).toBe(200)
         expect(await ok.json()).toEqual({ expiresAt: '2026-12-10T10:00:00.000Z' })
 
-        for (const headers of [bearer(`${token.slice(0, -1)}x`), bearer('grant_setup_nope'), {}]) {
+        // Another last character, whatever the random token ends with.
+        const wrong = `${token.slice(0, -1)}${token.endsWith('x') ? 'y' : 'x'}`
+
+        for (const headers of [bearer(wrong), bearer('grant_setup_nope'), {}]) {
             const refused = await app.request(`${BASE}/api/v1/setup`, { headers })
 
             expect(refused.status).toBe(401)
