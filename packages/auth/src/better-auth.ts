@@ -530,9 +530,10 @@ export function createAuth(config: AuthConfig): Auth {
             const context = await auth.$context
             const member = await context.adapter.findOne<{ role: string }>({
                 model: 'member',
+                // Stored lowercase; Postgres would match any case, SQLite and D1 would not (12 D-12.28).
                 where: [
-                    { field: 'organizationId', value: organizationId },
-                    { field: 'userId', value: userId }
+                    { field: 'organizationId', value: organizationId.toLowerCase() },
+                    { field: 'userId', value: userId.toLowerCase() }
                 ]
             })
 

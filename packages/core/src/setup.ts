@@ -4,7 +4,7 @@
 // take over a new instance just by reaching its URL first.
 
 import type { Clock, IdGenerator, SetupRepository, SetupTokenRecord, SetupTokens } from './ports.ts'
-import { hasUnsafeChars } from './release-type.ts'
+import { hasHiddenChars } from './release-type.ts'
 
 /** 24 hours from when the server started (12 §3.1). */
 export const SETUP_TOKEN_TTL_MS = 24 * 60 * 60 * 1000
@@ -126,10 +126,10 @@ export function organizationIssues(organization: { name: unknown; slug: unknown 
     const name = typeof organization.name === 'string' ? organization.name.trim() : ''
     const slug = typeof organization.slug === 'string' ? organization.slug : ''
 
-    if (name === '' || name.length > ORGANIZATION_NAME_MAX || hasUnsafeChars(name)) {
+    if (name === '' || name.length > ORGANIZATION_NAME_MAX || hasHiddenChars(name)) {
         issues.push({
             field: 'name',
-            message: `The name must be 1 to ${ORGANIZATION_NAME_MAX} characters, without control characters.`
+            message: `The name must be 1 to ${ORGANIZATION_NAME_MAX} characters, without control or invisible formatting characters.`
         })
     }
 

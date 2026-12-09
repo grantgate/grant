@@ -4,6 +4,7 @@
 
 import { CI_TOKEN_SCOPES, type CiTokenScope } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, Navigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { type ApiTokenView, api } from '../api.ts'
 import { Button, ErrorNote, Page } from '../ui.tsx'
@@ -28,11 +29,14 @@ export function Tokens() {
     const [name, setName] = useState('')
     const [runActions, setRunActions] = useState(false)
     const [days, setDays] = useState<number>(90)
-    const [created, setCreated] = useState<{ token: string; name: string } | null>(null)
+    // Kept with its project: shown only while that project is the one picked.
+    const [created, setCreated] = useState<{ token: string; name: string; project: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
 
-    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
+    const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+    const allowed = me.data?.workingOrganizationId != null && me.data.permissions.includes('token.manage')
+    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: allowed })
     const project = picked ?? projects.data?.[0]?.id ?? null
     const tokens = useInfiniteQuery({
         queryKey: ['tokens', project],
@@ -57,6 +61,47 @@ export function Tokens() {
         }
     }
 
+    if (me.isPending) {
+        return <Page title="API tokens">Loading…</Page>
+    }
+
+    if (me.isError) {
+        return (
+            <Page title="API tokens">
+                <ErrorNote error={me.error} />
+            </Page>
+        )
+    }
+
+    if (!me.data) {
+        return <Navigate to="/login" />
+    }
+
+    if (!me.data.workingOrganizationId) {
+        return (
+            <Page title="API tokens">
+                <p>
+                    Choose the organization to work in on the{' '}
+                    <Link to="/" className="underline">
+                        home page
+                    </Link>{' '}
+                    first.
+                </p>
+            </Page>
+        )
+    }
+
+    if (!allowed) {
+        return (
+            <Page title="API tokens">
+                <p>
+                    Only owners and admins of the organization can manage API tokens. Ask one of them for a
+                    token.
+                </p>
+            </Page>
+        )
+    }
+
     if (projects.isPending) {
         return <Page title="API tokens">Loading projects…</Page>
     }
@@ -73,8 +118,8 @@ export function Tokens() {
         return (
             <Page title="API tokens">
                 <p>
-                    This organization has no project yet. A CI token belongs to a project: create or import
-                    one first.
+                    This organization has no project yet, and a CI token belongs to a project. Grant cannot
+                    create or import projects from the dashboard yet: project import comes in a later release.
                 </p>
             </Page>
         )
@@ -90,7 +135,7 @@ export function Tokens() {
                 expiresInDays: days
             })
 
-            setCreated({ token: result.token, name: result.apiToken.name })
+            setCreated({ token: result.token, name: result.apiToken.name, project: project as string })
             setCopied(false)
             setName('')
             await queryClient.invalidateQueries({ queryKey: ['tokens', project] })
@@ -104,6 +149,8 @@ export function Tokens() {
                 <select
                     className="mt-1 w-full rounded-md border px-3 py-2"
                     value={project ?? ''}
+                    // Not while a token is being made for the one picked.
+                    disabled={busy}
                     onChange={(event) => {
                         setPicked(event.target.value)
                         setCreated(null)
@@ -117,7 +164,7 @@ export function Tokens() {
                 </select>
             </label>
 
-            {created && (
+            {created?.project === project && (
                 <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
                     <p>
                         Copy the token for {created.name} now. Grant keeps only a hash of it, so it cannot

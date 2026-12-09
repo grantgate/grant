@@ -151,8 +151,11 @@ export const PROJECTION_TABLES = [
 export interface ConfigStore {
     createProject(project: NewProject): Promise<void>
     getProject(id: string): Promise<ProjectRow | undefined>
-    /** The organization's projects, by name. */
-    listProjects(orgId: string): Promise<ProjectRow[]>
+    /**
+     * The organization's projects by slug, at most `limit`, after the slug `after`. Slugs compare byte by
+     * byte on every dialect, so pages are the same everywhere.
+     */
+    listProjects(orgId: string, page: { limit: number; after?: string }): Promise<ProjectRow[]>
     /** A project of the organization, by id or slug (09 D-09.7). */
     findProject(orgId: string, ref: string): Promise<ProjectRow | undefined>
     /** Opens the project's single draft (D-03.1), based on the published revision. */
@@ -177,16 +180,6 @@ export interface ConfigStore {
     readProjections(projectId: string): Promise<StoredProjections>
     /** Where a connection is used, to refuse deleting one that is still referenced. */
     connectionUsages(connectionId: string): Promise<{ projectId: string; path: string }[]>
-}
-
-/**
- * Projects by name without regard to case, then exactly, then by id: one order on every dialect (SQL
- * collations differ between SQLite and Postgres, and between Postgres installs).
- */
-export const byProjectName = (a: { name: string; id: string }, b: { name: string; id: string }) => {
-    const order = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0)
-
-    return order(a.name.toLowerCase(), b.name.toLowerCase()) || order(a.name, b.name) || order(a.id, b.id)
 }
 
 /** Ids are stored lowercase; Postgres compares uuids without case, so SQLite and D1 must too. */

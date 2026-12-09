@@ -228,9 +228,23 @@ describe('API tokens over HTTP', () => {
             201
         )
 
-        // Active in an organization they have since left.
+        // Active in an organization they have since left, with none or one left to work in.
         const left = await create(person({}, org), { project: 'web', name: 'ci' })
-        expect(await left.json()).toMatchObject({ code: 'auth.no_organization', title: 'Not a member' })
+        expect(await left.json()).toMatchObject({
+            code: 'auth.no_organization',
+            detail: expect.stringMatching(/not in an organization/)
+        })
+        const elsewhere = await create(person({ [otherOrg]: 'owner', [ids.next()]: 'owner' }, org), {
+            project: 'web',
+            name: 'ci'
+        })
+        expect(await elsewhere.json()).toMatchObject({
+            detail: expect.stringMatching(/no longer a member of the organization you chose/)
+        })
+        // With only one left, that one is used: here, another organization, where `web` is not found.
+        expect(
+            (await create(person({ [otherOrg]: 'owner' }, org), { project: 'web', name: 'ci' })).status
+        ).toBe(404)
     })
 
     it('says which fields are wrong', async () => {
@@ -280,7 +294,10 @@ describe('API tokens over HTTP', () => {
             headers: person({ [org]: 'member' })
         })
 
-        expect(await response.json()).toEqual({ items: [{ id: project, slug: 'web', name: 'Web' }] })
+        expect(await response.json()).toEqual({
+            items: [{ id: project, slug: 'web', name: 'Web' }],
+            nextCursor: null
+        })
         expect((await app.request(`${BASE}/api/v1/projects`)).status).toBe(401)
     })
 
@@ -443,7 +460,8 @@ describe('API tokens over HTTP', () => {
         expect(chosen.status).toBe(200)
         expect(chosen.headers.get('x-active-set')).toBe(otherOrg)
         expect(await (await app.request(`${BASE}/api/v1/projects`, { headers })).json()).toEqual({
-            items: [expect.objectContaining({ slug: 'theirs' })]
+            items: [expect.objectContaining({ slug: 'theirs' })],
+            nextCursor: null
         })
 
         expect((await choose(ids.next())).status).toBe(404)
@@ -451,5 +469,85 @@ describe('API tokens over HTTP', () => {
             (await app.request(`${BASE}/api/v1/me/active-org`, { method: 'POST', headers: { origin: BASE } }))
                 .status
         ).toBe(401)
+    })
+
+    it('pages projects by slug, and refuses a cursor it did not make', async () => {
+        const headers = person({ [org]: 'member' })
+
+        for (const slug of ['api', 'docs']) {
+            await store.createProject({ id: ids.next(), orgId: org, slug, name: slug, now })
+        }
+
+        const page = async (query: string) =>
+            (await (await app.request(`${BASE}/api/v1/projects?${query}`, { headers })).json()) as {
+                items: Array<{ slug: string }>
+                nextCursor: string | null
+            }
+        const first = await page('limit=2')
+        const second = await page(`limit=2&cursor=${first.nextCursor}`)
+
+        expect(first.items.map((item) => item.slug)).toEqual(['api', 'docs'])
+        expect(second).toMatchObject({ items: [{ slug: 'web' }], nextCursor: null })
+
+        const cursor = (parts: unknown) => Buffer.from(JSON.stringify(parts)).toString('base64url')
+        const owner = person({ [org]: 'owner' })
+
+        for (const bad of [
+            cursor(['-005000-01-01T00:00:00.000Z', project]),
+            cursor(['2026-12-09', project]),
+            cursor(['2026-12-09T10:00:00.000Z']),
+            cursor({ not: 'a list' })
+        ]) {
+            const response = await app.request(`${BASE}/api/v1/tokens?cursor=${bad}`, { headers: owner })
+
+            expect(response.status).toBe(422)
+            expect(await response.json()).toMatchObject({ errors: [{ pointer: '/cursor' }] })
+        }
+        expect(
+            (await app.request(`${BASE}/api/v1/projects?cursor=${cursor([42])}`, { headers })).status
+        ).toBe(422)
+    })
+
+    it('tells the dashboard which organization it works in and what the person may do there', async () => {
+        const me = async (headers: Record<string, string>) =>
+            (await (await app.request(`${BASE}/api/v1/me`, { headers })).json()) as {
+                workingOrganizationId: string | null
+                permissions: string[]
+            }
+
+        expect(await me(person({ [org]: 'owner' }))).toMatchObject({
+            workingOrganizationId: org,
+            permissions: expect.arrayContaining(['token.manage', 'release.create'])
+        })
+        expect(await me(person({ [org]: 'member' }))).toMatchObject({ permissions: ['project.create'] })
+        // The chosen one was left; the only one left is where they work.
+        expect(await me(person({ [otherOrg]: 'admin' }, org))).toMatchObject({
+            workingOrganizationId: otherOrg
+        })
+        expect(await me(person({ [org]: 'owner', [otherOrg]: 'owner' }, null))).toMatchObject({
+            workingOrganizationId: null,
+            permissions: []
+        })
+    })
+
+    it('takes an uppercase organization id, and refuses a large body', async () => {
+        const headers = {
+            ...person({ [org]: 'member', [otherOrg]: 'owner' }, null),
+            'content-type': 'application/json'
+        }
+        const chosen = await app.request(`${BASE}/api/v1/me/active-org`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ organizationId: otherOrg.toUpperCase() })
+        })
+
+        expect(await chosen.json()).toEqual({ activeOrganizationId: otherOrg })
+
+        const large = await app.request(`${BASE}/api/v1/me/active-org`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ organizationId: 'x'.repeat(2000) })
+        })
+        expect(large.status).toBe(413)
     })
 })

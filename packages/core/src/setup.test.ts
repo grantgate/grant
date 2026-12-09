@@ -214,6 +214,7 @@ describe('completeSetup', () => {
         [{ name: '', slug: 'acme' }, ['name']],
         [{ name: 'a'.repeat(101), slug: 'acme' }, ['name']],
         [{ name: 'Acme\u0000', slug: 'acme' }, ['name']],
+        [{ name: 'Acme\u202Eemca', slug: 'acme' }, ['name']],
         [{ name: 'Acme', slug: 'Acme' }, ['slug']],
         [{ name: 'Acme', slug: 'acme--x' }, ['slug']],
         [{ name: 'Acme', slug: '-acme' }, ['slug']],

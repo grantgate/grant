@@ -372,7 +372,7 @@ export interface ApiTokenRecord {
     lastUsedAt: Date | null
     lastUsedIp: string | null
     revokedAt: Date | null
-    /** The user who created it; null once that user is deleted. */
+    /** The user who created it. Kept as an id: nothing clears it when the user is deleted. */
     createdBy: string | null
     createdAt: Date
 }

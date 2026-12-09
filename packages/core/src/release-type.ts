@@ -17,6 +17,12 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * in text and jsonb), or broken Unicode. `lines` lets tab, line feed and carriage return through, for
  * text that may span lines.
  */
+/**
+ * Characters a name people read must not hold: any control (C0, DEL, C1) or format character (bidi
+ * overrides such as U+202E, zero-width joiners), which hide or reorder what is shown, or broken Unicode.
+ */
+export const hasHiddenChars = (text: string) => /[\p{Cc}\p{Cf}]/u.test(text) || LONE_SURROGATE.test(text)
+
 export function hasUnsafeChars(text: string, lines = false): boolean {
     for (let index = 0; index < text.length; index += 1) {
         const code = text.charCodeAt(index)

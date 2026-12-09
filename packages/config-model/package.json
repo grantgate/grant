@@ -4,6 +4,7 @@
     "description": "Project config document schema, validation, diff and canonical enums (03).",
     "license": "Apache-2.0",
     "type": "module",
+    "sideEffects": false,
     "repository": {
         "type": "git",
         "url": "git+https://github.com/grantgate/grant.git",

@@ -33,6 +33,10 @@ export interface Me {
     user: { id: string; email: string; name: string; isInstanceAdmin: boolean }
     organizations: Array<{ id: string; name: string; slug: string }>
     activeOrganizationId: string | null
+    /** The organization the dashboard works in, as the server decides it (09 D-09.7). */
+    workingOrganizationId: string | null
+    /** What the person may do there (12 §12.3). */
+    permissions: string[]
 }
 
 export interface Project {
@@ -149,7 +153,22 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             return url
         },
         signOut: () => post<unknown>('/api/auth/sign-out', {}),
-        projects: () => call<{ items: Project[] }>(`${API_BASE_PATH}/projects`).then((body) => body.items),
+        /** Every project of the organization, by slug, fetched a page at a time. */
+        async projects(): Promise<Project[]> {
+            const all: Project[] = []
+            let cursor: string | null = null
+
+            do {
+                const page: { items: Project[]; nextCursor: string | null } = await call(
+                    `${API_BASE_PATH}/projects?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`
+                )
+
+                all.push(...page.items)
+                cursor = page.nextCursor
+            } while (cursor)
+
+            return all
+        },
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(

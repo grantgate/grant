@@ -25,6 +25,25 @@ const notSignedIn = (c: Context) =>
     })
 
 /** The caller's access, or the response that refuses them. */
+/**
+ * The organization a session works in: the active one while the person is still a member of it, else their
+ * only one, else none (09 D-09.7). /me and every organization route decide the same way.
+ */
+export function workingOrganization(active: string | null, organizations: readonly { id: string }[]) {
+    const ids = organizations.map((organization) => organization.id)
+    const chosen = active?.toLowerCase()
+
+    if (chosen && ids.includes(chosen)) {
+        return chosen
+    }
+
+    return ids.length === 1 ? (ids[0] as string) : null
+}
+
+const noOrganization = (c: Context, detail: string) =>
+    problem(c, { status: 403, code: 'auth.no_organization', title: 'No organization to work in', detail })
+
+/** The caller's access, or the response that refuses them. */
 export async function orgAccess(
     c: Context,
     auth: OrgAuth
@@ -36,44 +55,40 @@ export async function orgAccess(
         return { ok: false, response: notSignedIn(c) }
     }
 
-    let orgId = session.session.activeOrganizationId
+    const organizations = await auth.organizations(c.req.raw.headers)
+
+    // Signed out in another tab since the session was read.
+    if (organizations === null) {
+        return { ok: false, response: notSignedIn(c) }
+    }
+
+    const active = session.session.activeOrganizationId
+    const orgId = workingOrganization(active, organizations)
 
     if (!orgId) {
-        const organizations = await auth.organizations(c.req.raw.headers)
-
-        if (organizations === null) {
-            return { ok: false, response: notSignedIn(c) }
+        return {
+            ok: false,
+            response: noOrganization(
+                c,
+                organizations.length === 0
+                    ? 'You are not in an organization yet. Ask an admin of your organization to invite you.'
+                    : active
+                      ? 'You are no longer a member of the organization you chose. Choose another one on the home page.'
+                      : 'You belong to several organizations: choose one on the home page first.'
+            )
         }
-
-        if (organizations.length !== 1) {
-            return {
-                ok: false,
-                response: problem(c, {
-                    status: 403,
-                    code: 'auth.no_organization',
-                    title: 'No organization chosen',
-                    detail:
-                        organizations.length === 0
-                            ? 'You are not in an organization yet. Ask an admin of your organization to invite you.'
-                            : 'You belong to several organizations: choose one on the home page first.'
-                })
-            }
-        }
-
-        orgId = (organizations[0] as { id: string }).id
     }
 
     const role = await auth.memberRole(session.user.id, orgId)
 
+    // Removed from it since the list was read.
     if (role === null) {
         return {
             ok: false,
-            response: problem(c, {
-                status: 403,
-                code: 'auth.no_organization',
-                title: 'Not a member',
-                detail: 'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
-            })
+            response: noOrganization(
+                c,
+                'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
+            )
         }
     }
 

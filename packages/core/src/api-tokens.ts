@@ -10,7 +10,7 @@ import type {
     Clock,
     IdGenerator
 } from './ports.ts'
-import { hasUnsafeChars } from './release-type.ts'
+import { hasHiddenChars } from './release-type.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -58,10 +58,10 @@ export async function issueCiToken(
     const scopes = [...new Set(input.scopes ?? ['release.create'])]
     const days = input.expiresInDays ?? API_TOKEN_DAYS.default
 
-    if (name === '' || name.length > API_TOKEN_NAME_MAX || hasUnsafeChars(name)) {
+    if (name === '' || name.length > API_TOKEN_NAME_MAX || hasHiddenChars(name)) {
         issues.push({
             field: 'name',
-            message: `The name must be 1 to ${API_TOKEN_NAME_MAX} characters, without control characters, such as "release pipeline".`
+            message: `The name must be 1 to ${API_TOKEN_NAME_MAX} characters, without control or invisible formatting characters, such as "release pipeline".`
         })
     }
 

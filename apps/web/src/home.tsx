@@ -47,9 +47,8 @@ export function Home() {
         return <Navigate to="/login" />
     }
 
-    const { user, organizations, activeOrganizationId } = me.data
-    // The organization the dashboard works in: the chosen one, or the only one (09 D-09.7).
-    const working = activeOrganizationId ?? (organizations.length === 1 ? organizations[0]?.id : null) ?? null
+    // The server decides where the dashboard works and what it may offer, as it does for every route.
+    const { user, organizations, workingOrganizationId: working, permissions } = me.data
 
     /** Forget every answer cached for the old user or organization, and ask again. */
     const act = async (step: () => Promise<unknown>) => {
@@ -91,7 +90,7 @@ export function Home() {
                     </ul>
                 </>
             )}
-            {working && (
+            {working && permissions.includes('token.manage') && (
                 <p>
                     <Link to="/tokens" className="underline">
                         API tokens

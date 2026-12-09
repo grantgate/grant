@@ -4,9 +4,8 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
-    byProjectName,
     type ConfigStore,
     isSlugClash,
     type NewProject,
@@ -190,13 +189,19 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
         getProject,
 
-        async listProjects(orgId: string) {
-            const rows = await db
+        async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
+            // SQLite compares text byte by byte (BINARY), as Postgres does with COLLATE "C".
+            return db
                 .select(projectColumns)
                 .from(project)
-                .where(eq(project.orgId, sameId(orgId)))
-
-            return rows.sort(byProjectName)
+                .where(
+                    and(
+                        eq(project.orgId, sameId(orgId)),
+                        after === undefined ? undefined : gt(project.slug, after)
+                    )
+                )
+                .orderBy(asc(project.slug))
+                .limit(limit)
         },
 
         async findProject(orgId: string, ref: string) {

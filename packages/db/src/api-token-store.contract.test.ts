@@ -231,14 +231,29 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
             name: 'Éclair',
             now: clock.now()
         })
-        // Not by byte (upper case first) or by a locale: one order everywhere.
-        expect((await store.listProjects(org)).map((row) => row.slug)).toEqual([
+        await store.createProject({
+            id: ids.next(),
+            orgId: org,
+            slug: 'web-2',
+            name: 'Web 2',
+            now: clock.now()
+        })
+        // By slug, byte by byte (`web` before `web-2`), on every dialect, a page at a time.
+        const slugs = (rows: Array<{ slug: string }>) => rows.map((row) => row.slug)
+
+        expect(slugs(await store.listProjects(org, { limit: 10 }))).toEqual([
             'app',
+            'eclair',
             'ui',
             'web',
-            'zeta',
-            'eclair'
+            'web-2',
+            'zeta'
         ])
-        expect(await store.listProjects(ids.next())).toEqual([])
+        expect(slugs(await store.listProjects(org, { limit: 2 }))).toEqual(['app', 'eclair'])
+        expect(slugs(await store.listProjects(org, { limit: 2, after: 'eclair' }))).toEqual(['ui', 'web'])
+        expect(slugs(await store.listProjects(org, { limit: 10, after: 'web-2' }))).toEqual(['zeta'])
+        expect(slugs(await store.listProjects(org.toUpperCase(), { limit: 10 }))).toHaveLength(6)
+        expect(await store.listProjects(ids.next(), { limit: 10 })).toEqual([])
+        expect(await store.listProjects('not-a-uuid', { limit: 10 })).toEqual([])
     })
 })

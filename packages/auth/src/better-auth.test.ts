@@ -293,6 +293,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         ])
         const creator = (await sessionOf(b))?.user.id as string
         expect(await auth.memberRole(creator, org.id)).toBe('owner')
+        expect(await auth.memberRole(creator.toUpperCase(), org.id.toUpperCase())).toBe('owner')
         expect(await auth.memberRole(crypto.randomUUID(), org.id)).toBeNull()
         expect(await auth.memberRole(creator, 'not-a-uuid')).toBeNull()
 

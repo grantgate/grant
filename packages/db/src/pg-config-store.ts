@@ -4,7 +4,6 @@
 
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
-    byProjectName,
     type ConfigStore,
     isSlugClash,
     isUuid,
@@ -108,14 +107,22 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
 
         getProject,
 
-        async listProjects(orgId: string) {
+        async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
             if (!isUuid(orgId)) {
                 return []
             }
 
-            const rows = await db.select(projectColumns).from(project).where(eq(project.orgId, orgId))
+            // Byte order, as SQLite's: the database's own collation varies between installs.
+            const slug = sql`${project.slug} COLLATE "C"`
 
-            return rows.sort(byProjectName)
+            return db
+                .select(projectColumns)
+                .from(project)
+                .where(
+                    and(eq(project.orgId, orgId), after === undefined ? undefined : sql`${slug} > ${after}`)
+                )
+                .orderBy(slug)
+                .limit(limit)
         },
 
         async findProject(orgId: string, ref: string) {
