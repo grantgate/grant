@@ -294,6 +294,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
         async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
             assertReleaseIds(input)
+            cardSeedOf(write)
 
             const token = crypto.randomUUID()
             const at = iso(input.createdAt)
@@ -349,6 +350,8 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             { id, expected, set, expireOpenRuns, now }: ReleaseUpdate,
             write: ReleaseWrite
         ) {
+            cardSeedOf(write)
+
             const token = crypto.randomUUID()
             const update: Statement = (db) =>
                 db

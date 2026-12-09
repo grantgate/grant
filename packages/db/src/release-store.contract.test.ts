@@ -541,11 +541,25 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         })
     })
 
-    it('refuses a write that supersedes or restores without a card seed', async () => {
-        await expect(
-            store.createRelease(release('web-v1.0.0'), { events: [], jobs: [], supersede: true })
-        ).rejects.toThrow(/cardSeed/)
-    })
+    scenario(
+        'refuses a write that supersedes or restores without a card seed, before anything else',
+        async () => {
+            const input = release('web-v1.0.0')
+
+            await create(input)
+            // The tag is taken, so nothing would be written: the write is still refused, on every dialect.
+            await expect(
+                store.createRelease(release('web-v1.0.0'), { events: [], jobs: [], supersede: true })
+            ).rejects.toThrow(/cardSeed/)
+            await expect(
+                store.updateRelease(
+                    scope,
+                    { id: input.id, expected: { rowVersion: 99 }, set: {}, now: clock.now() },
+                    { events: [], jobs: [], restore: true }
+                )
+            ).rejects.toThrow(/cardSeed/)
+        }
+    )
 
     scenario('keeps each organization to its own releases (10 §17)', async () => {
         const input = release('web-v1.0.0')

@@ -240,6 +240,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
 
         async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {
             assertReleaseIds(input)
+            cardSeedOf(write)
 
             const created = await db.transaction(async (tx) => {
                 await lockType(tx, input.projectId, input.releaseTypeId)
@@ -278,6 +279,8 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             { id, expected, set, expireOpenRuns, now }: ReleaseUpdate,
             write: ReleaseWrite
         ) {
+            cardSeedOf(write)
+
             if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return undefined
             }
