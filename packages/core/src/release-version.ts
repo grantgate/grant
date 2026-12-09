@@ -146,6 +146,14 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
     return found
 }
 
+/** Days in a month; setUTCFullYear takes the year as given (Date.UTC reads 0–99 as 1900–1999). */
+function daysIn(year: number, month: number): number {
+    const date = new Date(0)
+
+    date.setUTCFullYear(year, month, 0)
+    return date.getUTCDate()
+}
+
 /** The version a calver match reads, or undefined when its month or day does not exist. */
 function calverOf(found: Re2Match, tokens: readonly CalverToken[]): ReleaseVersion | undefined {
     const match = found.groups
@@ -169,11 +177,7 @@ function calverOf(found: Re2Match, tokens: readonly CalverToken[]): ReleaseVersi
     const [year, month, day] = [values.get('year'), values.get('month'), values.get('day')]
 
     // The day must exist in its month: 2026.02.31 is no date. Without a year, February may have 29.
-    if (
-        day !== undefined &&
-        month !== undefined &&
-        day > new Date(Date.UTC(year ?? 2000, month, 0)).getUTCDate()
-    ) {
+    if (day !== undefined && month !== undefined && day > daysIn(year ?? 2000, month)) {
         return undefined
     }
 

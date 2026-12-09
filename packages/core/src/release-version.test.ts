@@ -97,6 +97,10 @@ describe('parseVersion: calver', () => {
         expect(at('2026.12.09.0', 'YYYY.0M.0D.MICRO') > at('2026.12.08.1', 'YYYY.0M.0D.MICRO')).toBe(true)
         expect(at('2026.12.08.2', 'YYYY.0M.0D.MICRO') > at('2026.12.08.1', 'YYYY.0M.0D.MICRO')).toBe(true)
         expect(at('01.02.2027', 'DD.MM.YYYY') > at('31.12.2026', 'DD.MM.YYYY')).toBe(true)
+        // Year 0000 is a leap year in the proleptic Gregorian calendar, not 1900.
+        expect(parseVersion('0000.02.29', { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })).toMatchObject({
+            patch: 29
+        })
         expect(parseVersion('2028.02.29', { scheme: 'calver', calverFormat: 'YYYY.0M.0D' })).toMatchObject({
             patch: 29
         })
@@ -160,6 +164,7 @@ describe('parseVersion: calver', () => {
         ['a day that does not exist', '2026.12.32', 'YYYY.MM.DD'],
         ['the 31st of a 30-day month', '2026.04.31', 'YYYY.MM.DD'],
         ['the 29th of February outside a leap year', '2026.02.29', 'YYYY.MM.DD'],
+        ['the 29th of February in year 1900', '1900.02.29', 'YYYY.MM.DD'],
         ['the 30th of February without a year', '02.30', 'MM.DD'],
         ['no match', 'nightly', 'YYYY.MM.DD'],
         ['a dot read as any character', '2026x12x08', 'YYYY.MM.DD']

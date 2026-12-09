@@ -858,6 +858,36 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         }
     )
 
+    scenario('hands back what a release restored to building superseded when it fails', async () => {
+        await announceWeb('web-v1.0.0')
+        await announceWeb('web-v1.1.0')
+        await announceWeb('web-v2.0.0')
+        await announceWeb('web-v1.1.0', 'building', 'bbbbbbb1')
+        await announceWeb('web-v2.0.0', 'failed')
+        expect(await statusOfWeb('web-v1.1.0')).toBe('building')
+
+        await announceWeb('web-v1.1.0', 'failed', 'bbbbbbb1')
+        expect(await statusOfWeb('web-v1.0.0')).toBe('ready')
+    })
+
+    scenario(
+        'keeps the time a release was first ready through a rebuild after it lost its place',
+        async () => {
+            await announceWeb('web-v1.0.0')
+            await announceWeb('web-v2.0.0')
+            await announceWeb('web-v1.0.0', 'failed')
+            await announceWeb('web-v1.5.0')
+            await announceWeb('web-v1.0.0', 'building', 'bbbbbbb1')
+            expect(await announceWeb('web-v1.0.0', 'ready', 'bbbbbbb1')).toMatchObject({
+                release: { status: 'superseded' }
+            })
+
+            await announceWeb('web-v1.5.0', 'failed')
+            expect(await statusOfWeb('web-v1.0.0')).toBe('superseded')
+            expect(await statusOfWeb('web-v2.0.0')).toBe('ready')
+        }
+    )
+
     scenario('keeps a pending rebuild pending when a restore hands the release to a newer one', async () => {
         const old = release('web-v1.0.0')
         const current = release('web-v2.0.0')

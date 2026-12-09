@@ -626,6 +626,57 @@ describe('late results and cards', () => {
         expect(await setup().announce({ ref: 'refs/pull/42/merge' })).toMatchObject({ ok: true })
     })
 
+    it('makes a new building revision when a ready announce changes a field and a required one is missing', async () => {
+        const s = setup()
+        const both = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'size', label: 'Size' }],
+            lifecycle: { readyOn: 'fields_complete' }
+        })
+
+        await s.announce()
+        expect(
+            await s.announce({ releaseTypes: [both], payload: { fields: { artifact: 'app-2.aab' } } })
+        ).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, status: 'building', fields: { artifact: 'app-2.aab' } },
+            warnings: [{ field: 'size', message: expect.stringContaining('stays building') }]
+        })
+    })
+
+    it('sets a late result aside even when a field it carries would be refused', async () => {
+        const s = setup()
+        const sized = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'size', label: 'Size', type: 'number', required: false }]
+        })
+
+        await s.announce({ releaseTypes: [sized] })
+        expect(
+            await s.announce({
+                releaseTypes: [sized],
+                status: 'building',
+                payload: { fields: { size: 'abc' } }
+            })
+        ).toMatchObject({ ok: true, outcome: 'unchanged' })
+    })
+
+    it('reads a stored field named constructor as data, not as Object.prototype.constructor', async () => {
+        const s = setup()
+        const ctor = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact, { ...artifact, key: 'constructor', label: 'Constructor', required: false }]
+        })
+
+        await s.announce()
+        expect(
+            await s.announce({
+                releaseTypes: [ctor],
+                payload: { fields: { artifact: 'app.aab', constructor: 'x' } }
+            })
+        ).toMatchObject({ ok: true, outcome: 'reannounced', release: { fields: { constructor: 'x' } } })
+    })
+
     it('says where a missing field read from a path goes', async () => {
         const fromBody = releaseType('mobile', { fields: [{ ...artifact, from: 'build.artifact' }] })
 

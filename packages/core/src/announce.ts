@@ -110,6 +110,10 @@ const describeSource = (source: TagSource) =>
         .join(', ')
         .replace(', from', ' from')
 
+/** A field's stored value, read as data only: `constructor` must not find Object's own (03 D-03.31). */
+const stored = (fields: Readonly<Record<string, FieldValue>> | undefined, key: string): FieldValue =>
+    fields && Object.hasOwn(fields, key) ? (fields[key] as FieldValue) : null
+
 /** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
 function branchOf(ref: string | null, tag: string): string | null {
     if (!ref || ref === tag || ref.startsWith('refs/tags/')) {
@@ -352,7 +356,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // anything: a field the type has required since does not stop a link or SHA from reaching it
         // (D-03.23). A changed field makes it a new build, which does need them.
         const changed = resolved.given.some(
-            (key) => canonicalJson(same?.fields[key] ?? null) !== canonicalJson(fields[key] ?? null)
+            (key) => canonicalJson(stored(same?.fields, key)) !== canonicalJson(stored(fields, key))
         )
         // A superseded release whose rebuild is pending is not past anything: that build still needs them.
         const alreadyPast =
@@ -404,6 +408,61 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 message: `${input.tag} was withdrawn and cannot be announced again.`,
                 hint: 'Tag a new version instead.'
             })
+        }
+
+        // What the caller asks for, before a missing field lowers ready to building: the checks below read
+        // the result the build reported, not what Grant would make of it.
+        const requested: ReleaseStatus =
+            input.status ?? (input.source.conclusion === 'failure' ? 'failed' : 'ready')
+        // A failure only the build's conclusion reports, not one the caller states.
+        const reported = requested === 'failed' && input.status === undefined
+
+        // Results set aside before their fields are read: they are not taken whatever they carry, so a field
+        // the type would refuse does not turn them into an error (03 D-03.30).
+        if (existing) {
+            const finished =
+                existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
+            // A failure only a build's conclusion reports, for another commit than the release's, never moves the
+            // release to that commit: it may be an older run's (the tag moved on, a webhook redelivered), and
+            // nothing in it says which is newer. A new commit's build starts with `building`, which does move it,
+            // and a stated `status: failed` still counts (03 D-03.29).
+            if (!sameCommit(existing.commitSha, commitSha) && reported) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
+                        }
+                    ]
+                }
+            }
+
+            // A late result is older than the finished build, fields and links included: the whole announce is
+            // set aside, whatever it carries.
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                finished &&
+                (requested === 'building' || reported)
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `${requested} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
+                                requested === 'failed'
+                                    ? '. To mark the build failed, send status failed explicitly'
+                                    : ''
+                            }`
+                        }
+                    ]
+                }
+            }
         }
 
         const resolved = resolve(existing)
@@ -467,7 +526,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // still building and the announce is filling it in. A default filled in for the first time (a field
         // added to the type since) is not: it updates the release in place.
         const changedByPayload = given.some(
-            (key) => canonicalJson(existing.fields[key] ?? null) !== canonicalJson(fields[key] ?? null)
+            (key) => canonicalJson(stored(existing.fields, key)) !== canonicalJson(stored(fields, key))
         )
         // A build still running takes new fields in place: a building release, or the pending rebuild of a
         // superseded one.
@@ -477,52 +536,6 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // A result for a build that has already finished is late: a `building`, or a failure the build's own
         // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
-        const finished =
-            existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
-        // A failure only a build's conclusion reports, for another commit than the release's, never moves the
-        // release to that commit: it may be an older run's (the tag moved on, a webhook redelivered), and
-        // nothing in it says which is newer. A new commit's build starts with `building`, which does move it,
-        // and a stated `status: failed` still counts (03 D-03.29).
-        if (!sameCommit(existing.commitSha, commitSha) && status === 'failed' && input.status === undefined) {
-            return {
-                ok: true,
-                outcome: 'unchanged',
-                release: existing,
-                warnings: [
-                    ...warnings,
-                    {
-                        field: 'status',
-                        message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
-                    }
-                ]
-            }
-        }
-
-        // A late result is older than the finished build, fields and links included: the whole announce is
-        // set aside, whatever it carries.
-        if (
-            sameCommit(existing.commitSha, commitSha) &&
-            finished &&
-            (status === 'building' || (status === 'failed' && input.status === undefined))
-        ) {
-            return {
-                ok: true,
-                outcome: 'unchanged',
-                release: existing,
-                warnings: [
-                    ...warnings,
-                    {
-                        field: 'status',
-                        message: `${status} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
-                            status === 'failed'
-                                ? '. To mark the build failed, send status failed explicitly'
-                                : ''
-                        }`
-                    }
-                ]
-            }
-        }
-
         // A superseded release stays superseded unless its build fails: a newer release took its place,
         // and rebuilding or re-announcing the old one does not give it back.
         const next: ReleaseStatus =
@@ -547,12 +560,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // newer release ready since then must still take its place (03 D-03.30).
         const readyTime =
             existing.supersededBy !== null && type.lifecycle.supersede ? (existing.readyAt ?? now) : now
-        // A release that stops being ready, or stops being superseded because its build failed, hands back
-        // what it superseded: those still point at it.
-        const leftReady =
-            (existing.status === 'ready' || existing.status === 'superseded') &&
-            next !== 'ready' &&
-            next !== 'superseded'
+        // A release that becomes building or failed hands back whatever it superseded: those still point at
+        // it, whether it was ready, superseded, or restored to building earlier (the store finds none when
+        // nothing points at it).
+        const leftReady = (next === 'building' || next === 'failed') && (statusChanged || rebuilt)
         const sameBuild = sameCommit(existing.commitSha, commitSha)
         let set: ReleaseChanges
         let events: NewReleaseEvent[]
@@ -576,7 +587,14 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 enrichedAt: null,
                 // A superseded release rebuilt keeps its place behind the newer one, and the time it was
                 // ready before (restore compares it, D-03.24); buildPending says whether the new build is done.
-                readyAt: next === 'ready' ? readyTime : next === 'superseded' ? existing.readyAt : null,
+                // One that lost its place keeps the time it was first ready through a rebuild too (D-03.30).
+                readyAt:
+                    next === 'ready'
+                        ? readyTime
+                        : next === 'superseded' ||
+                            (existing.supersededBy !== null && type.lifecycle.supersede)
+                          ? existing.readyAt
+                          : null,
                 buildPending: next === 'superseded' && status !== 'ready',
                 ...(existing.status === 'superseded' && next !== 'superseded' && { buildPending: false })
             }
