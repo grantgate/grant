@@ -17,6 +17,9 @@ describe('grantBaseUrl', () => {
         expect(grantBaseUrl(' https://acme.test/grant/ ')).toBe('https://acme.test/grant')
         expect(grantBaseUrl('http://localhost:8080')).toBe('http://localhost:8080')
         expect(grantBaseUrl('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080')
+        // A bare ? or # passes as no query or fragment, and must not swallow the API path.
+        expect(grantBaseUrl('https://grant.acme.test/?')).toBe('https://grant.acme.test')
+        expect(grantBaseUrl('https://acme.test/grant#')).toBe('https://acme.test/grant')
     })
 
     it.each([
@@ -98,6 +101,45 @@ describe('announceRelease', () => {
             code: 'http_error',
             message: 'Grant answered HTTP 502.'
         })
+    })
+
+    it('refuses a token no header can carry, without printing it', async () => {
+        let called = false
+        const fetch: FetchLike = async () => {
+            called = true
+            return Response.json(announced)
+        }
+
+        for (const token of ['grant_ci_ab\ncd', 'grant_ci_ab cd', '']) {
+            const error = await announceRelease({ ...target, token }, { tag: 'v1.0.0' }, fetch).catch(
+                (caught) => caught
+            )
+
+            expect(error).toMatchObject({ code: 'usage', message: expect.stringContaining('Copy it again') })
+            expect(error.message).not.toContain('grant_ci_ab')
+        }
+
+        expect(called).toBe(false)
+    })
+
+    it('says where it could not reach Grant, and why, without the token', async () => {
+        const down: FetchLike = async () => {
+            throw new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND grant.acme.test') })
+        }
+
+        await expect(announceRelease(target, { tag: 'v1.0.0' }, down)).rejects.toMatchObject({
+            code: 'unreachable',
+            message:
+                'Could not reach Grant at https://grant.acme.test: getaddrinfo ENOTFOUND grant.acme.test. Check the Grant URL and that this machine can reach it.'
+        })
+
+        const leaky: FetchLike = async () => {
+            throw new Error(`bad header Bearer ${TOKEN}`)
+        }
+        const error = await announceRelease(target, { tag: 'v1.0.0' }, leaky).catch((caught) => caught)
+
+        expect(error.message).toContain('bad header Bearer …')
+        expect(error.message).not.toContain(TOKEN)
     })
 
     it('never sends the token to a URL it refuses', async () => {

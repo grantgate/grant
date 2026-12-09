@@ -3,9 +3,9 @@
 // `release.create` sends the tag, and the project's published release types decide what it becomes. The
 // token is checked before the body is read, and acts for its own project only.
 
-import type { ProjectConfig } from '@grantgate/config-model'
+import { type ProjectConfig, parseConfig, type ReleaseType, SCHEMA_VERSION } from '@grantgate/config-model'
 import { type AnnouncePorts, type ApiTokenPorts, announceRelease, type ReleaseRecord } from '@grantgate/core'
-import type { ConfigStore } from '@grantgate/db'
+import type { ConfigStore, RevisionRow } from '@grantgate/db'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -63,6 +63,24 @@ export const releaseView = (release: ReleaseRecord) => ({
     updatedAt: release.updatedAt.toISOString()
 })
 
+/**
+ * The release types of a published revision. One published at this schemaVersion was normalized when it
+ * was published; an older or newer one is migrated and read again on the way (03 §20), never cast.
+ */
+function releaseTypesOf(
+    published: Pick<RevisionRow, 'document' | 'schemaVersion'>
+): { ok: true; types: ReleaseType[] } | { ok: false; message: string } {
+    if (published.schemaVersion === SCHEMA_VERSION) {
+        return { ok: true, types: (published.document as ProjectConfig).releaseTypes }
+    }
+
+    const { config, issues } = parseConfig(published.document)
+
+    return config
+        ? { ok: true, types: config.releaseTypes }
+        : { ok: false, message: issues.map((issue) => issue.message).join('; ') }
+}
+
 export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: ApiTokenVariables }> {
     const app = new Hono<{ Variables: ApiTokenVariables }>()
     const limit = options.limit ?? rateLimit({ ...ANNOUNCE_RATE, clock: options.releases.clock })
@@ -83,7 +101,7 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                         status: 429,
                         code: 'rate_limited',
                         title: 'Too many announcements',
-                        detail: `This token announced more than ${ANNOUNCE_RATE.max} releases in a minute. Wait a minute, then try again.`
+                        detail: `This token announced more than ${limit.max} releases in a minute. Wait a minute, then try again.`
                     },
                     { 'retry-after': '60' }
                 )
@@ -130,12 +148,24 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 })
             }
 
+            const releaseTypes = releaseTypesOf(published)
+
+            if (!releaseTypes.ok) {
+                return problem(c, {
+                    status: 409,
+                    code: 'config.unreadable',
+                    title: 'Published configuration unreadable',
+                    detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${releaseTypes.message}`,
+                    hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
+                })
+            }
+
             const { tag, type, commit, ref, url, status, attempt } = body.value
             const result = await announceRelease(options.releases, {
                 orgId: token.orgId,
                 projectId: project.id,
                 configRevisionId: published.id,
-                releaseTypes: (published.document as ProjectConfig).releaseTypes,
+                releaseTypes: releaseTypes.types,
                 source: { kind: 'api', ...(attempt !== undefined && { attempt }) },
                 tag,
                 ...(type !== undefined && { typeId: type }),

@@ -87,7 +87,8 @@ export function grantBaseUrl(raw: string | undefined): string {
         )
     }
 
-    return url.href.replace(/\/+$/, '')
+    // Not `href`: a bare `?` or `#` passes the checks above, and the API path would land inside it.
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, '')
 }
 
 export async function announceRelease(

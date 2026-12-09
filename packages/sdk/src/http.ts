@@ -6,6 +6,9 @@ export const API_BASE_PATH = '/api/v1'
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
 
+/** What a token can be: printable ASCII without spaces, as a header value needs. */
+const TOKEN = /^[\x21-\x7e]+$/
+
 export class GrantApiError extends Error {
     readonly status: number
     readonly code: string
@@ -25,15 +28,43 @@ export async function postJson(
     body: unknown,
     fetch: FetchLike
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-            authorization: `Bearer ${token}`,
-            'content-type': 'application/json',
-            accept: 'application/json'
-        },
-        body: JSON.stringify(body)
-    })
+    // Checked here, not left to fetch: its error for a bad header value quotes the header, token and all.
+    if (!TOKEN.test(token)) {
+        throw new GrantApiError(
+            0,
+            'usage',
+            'The token has a space, line break or other character no token has. Copy it again without them.'
+        )
+    }
+
+    const where = new URL(url).origin
+    let response: Response
+
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers: {
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                accept: 'application/json'
+            },
+            body: JSON.stringify(body)
+        })
+    } catch (error) {
+        // Node's `fetch failed` names nothing: the cause (DNS, refused, TLS) does. The token is never in it,
+        // and is taken out in case a runtime ever puts it there.
+        const cause = (error as { cause?: { message?: unknown } }).cause?.message
+        const reason = String(typeof cause === 'string' ? cause : (error as Error).message).replaceAll(
+            token,
+            '…'
+        )
+
+        throw new GrantApiError(
+            0,
+            'unreachable',
+            `Could not reach Grant at ${where}: ${reason}. Check the Grant URL and that this machine can reach it.`
+        )
+    }
     const text = await response.text()
     let parsed: Record<string, unknown> = {}
 

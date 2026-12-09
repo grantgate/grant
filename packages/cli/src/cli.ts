@@ -35,6 +35,13 @@ const isBusy = (error: unknown) =>
 const isContended = (error: unknown) =>
     error instanceof GrantApiError && error.status === 503 && error.code === 'release.contended'
 
+/** Each command's own options: one taken by another command is refused, not dropped. */
+const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', readonly string[]> = {
+    'run finish': ['status', 'note', 'link'],
+    'run event': ['note', 'link'],
+    'release announce': ['project', 'tag', 'type', 'commit', 'ref', 'status', 'url', 'attempt', 'field']
+}
+
 const ANNOUNCE_STATUSES: readonly AnnounceStatus[] = ['building', 'ready', 'failed']
 
 const usage = (version: string) => `grant ${version}
@@ -52,8 +59,9 @@ Commands:
                    [--ref <ref>] [--status building|ready|failed] [--url <url>]
                    [--attempt <n>] [--field <key>=<value>]...
                      Announce a release. Reads GRANT_URL, GRANT_TOKEN (a project CI token)
-                     and GRANT_PROJECT. On GitHub Actions, the tag (on a tag push), commit,
-                     ref, run attempt and run URL come from the run unless given.
+                     and GRANT_PROJECT. On GitHub Actions, the run URL comes from the run,
+                     and on the push of a tag so do the tag, its commit and its ref.
+                     Elsewhere, pass --commit so Grant knows which build it is.
 
 Commands planned for Phase 1: project export, project import.
 
@@ -96,7 +104,8 @@ type Options = Record<string, string | string[] | boolean | undefined>
 function announcementOf(values: Options, env: Record<string, string | undefined>): ReleaseAnnouncement {
     const option = (name: string) => values[name] as string | undefined
     const github = env.GITHUB_ACTIONS === 'true'
-    const tag = option('tag') ?? (github && env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined)
+    const pushedTag = github && env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined
+    const tag = option('tag') ?? pushedTag
 
     if (!tag) {
         usageError('release announce needs --tag (on GitHub Actions, a tag push gives it).')
@@ -108,18 +117,24 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
         usageError('--status must be building, ready or failed.')
     }
 
-    const attemptText = option('attempt') ?? (github ? env.GITHUB_RUN_ATTEMPT : undefined)
+    // Only when asked for: GITHUB_RUN_ATTEMPT counts re-runs of one workflow run, but Grant compares it with
+    // every announce of the commit, so another workflow's first attempt would read as an older result.
+    const attemptText = option('attempt')
 
     if (attemptText !== undefined && !/^[1-9]\d{0,9}$/.test(attemptText)) {
         usageError(`--attempt must be a whole number from 1, not "${attemptText}".`)
     }
 
+    // Grant takes only https links; a plain-http server's run page is left out rather than refused.
     const runUrl =
-        github && env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
-            ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+        github && env.GITHUB_SERVER_URL?.startsWith('https://') && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+            ? `${env.GITHUB_SERVER_URL.replace(/\/+$/, '')}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
             : undefined
-    const commit = option('commit') ?? (github ? env.GITHUB_SHA : undefined)
-    const ref = option('ref') ?? (github ? env.GITHUB_REF : undefined)
+    // The run's commit and ref are the tag's only when the run is the push of that tag: a scheduled or
+    // workflow_run build of another tag runs on another commit, and sending it would make a new build.
+    const fromRun = pushedTag !== undefined && pushedTag === tag
+    const commit = option('commit') ?? (fromRun ? env.GITHUB_SHA : undefined)
+    const ref = option('ref') ?? (fromRun ? env.GITHUB_REF : undefined)
     const url = option('url') ?? runUrl
     const fields = parseFields(values.field as string[] | undefined)
 
@@ -146,7 +161,10 @@ const OUTCOMES: Record<AnnouncedRelease['outcome'], string> = {
 function describeAnnounced({ outcome, release }: AnnouncedRelease): string {
     const revision = outcome === 'reannounced' ? ` as revision ${release.revision}` : ''
 
-    return `Grant ${OUTCOMES[outcome]} ${release.tag} (${release.type} ${release.version}, ${release.status})${revision}.`
+    // An outcome a newer Grant added is shown as it is.
+    const did = (OUTCOMES as Record<string, string | undefined>)[outcome] ?? outcome
+
+    return `Grant ${did} ${release.tag} (${release.type} ${release.version}, ${release.status})${revision}.`
 }
 
 async function announce(
@@ -259,6 +277,17 @@ export async function runCli(
 
     if (command !== 'run finish' && command !== 'run event' && command !== 'release announce') {
         io.err(`Unknown command: ${command}. Run "grant --help".`)
+        return 2
+    }
+
+    const foreign = Object.keys(values).filter(
+        (name) => name !== 'version' && name !== 'help' && !COMMAND_OPTIONS[command].includes(name)
+    )
+
+    if (foreign.length > 0) {
+        io.err(
+            `${command} does not take ${foreign.map((name) => `--${name}`).join(', ')}. Run "grant --help".`
+        )
         return 2
     }
 

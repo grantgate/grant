@@ -155,7 +155,10 @@ describe('grant run finish', () => {
             throw new TypeError('fetch failed')
         })
 
-        expect(result).toMatchObject({ code: 1, err: 'fetch failed' })
+        expect(result).toMatchObject({
+            code: 1,
+            err: 'Could not reach Grant at https://grant.example.com: fetch failed. Check the Grant URL and that this machine can reach it.'
+        })
         expect(JSON.stringify(result)).not.toContain(TOKEN)
     })
 })
@@ -234,8 +237,7 @@ describe('grant release announce', () => {
                     tag: 'v1.2.3',
                     commit: 'a'.repeat(40),
                     ref: 'refs/tags/v1.2.3',
-                    url: 'https://github.com/acme/web/actions/runs/42',
-                    attempt: 2
+                    url: 'https://github.com/acme/web/actions/runs/42'
                 }
             }
         ])
@@ -286,6 +288,62 @@ describe('grant release announce', () => {
                 fields: { image: 'registry.example.com/web:2.0.0', notes: 'a=b' }
             }
         })
+    })
+
+    it("takes the run's commit and ref only for the tag the run pushed", async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const fetch = answering(201, announced('created'), seen)
+
+        await cli(['release', 'announce', '--tag', 'v1.2.3'], fetch, github)
+        await cli(['release', 'announce', '--tag', 'v1.0.0'], fetch, github)
+        await cli(['release', 'announce', '--tag', 'v1.0.0'], fetch, { ...github, GITHUB_REF_TYPE: 'branch' })
+
+        expect(seen.map((call) => call.body)).toEqual([
+            {
+                tag: 'v1.2.3',
+                commit: 'a'.repeat(40),
+                ref: 'refs/tags/v1.2.3',
+                url: 'https://github.com/acme/web/actions/runs/42'
+            },
+            { tag: 'v1.0.0', url: 'https://github.com/acme/web/actions/runs/42' },
+            { tag: 'v1.0.0', url: 'https://github.com/acme/web/actions/runs/42' }
+        ])
+    })
+
+    it('leaves out a run page Grant would refuse, and an attempt nobody asked for', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const result = await cli(['release', 'announce'], answering(201, announced('created'), seen), {
+            ...github,
+            GITHUB_SERVER_URL: 'http://git.internal',
+            GITHUB_RUN_ATTEMPT: ''
+        })
+
+        expect(result.code).toBe(0)
+        expect(seen[0]?.body).toEqual({ tag: 'v1.2.3', commit: 'a'.repeat(40), ref: 'refs/tags/v1.2.3' })
+    })
+
+    it("refuses another command's options instead of dropping them", async () => {
+        const never: FetchLike = async () => {
+            throw new Error('must not be called')
+        }
+
+        expect(
+            await cli(['release', 'announce', '--tag', 'v1', '--link', 'docs=https://x.test'], never, env)
+        ).toMatchObject({ code: 2, err: 'release announce does not take --link. Run "grant --help".' })
+        expect(
+            await cli(['run', 'finish', '--status', 'success', '--tag', 'v1', '--field', 'a=b'], never)
+        ).toMatchObject({ code: 2, err: 'run finish does not take --tag, --field. Run "grant --help".' })
+        expect((await cli(['run', 'event', '--note', 'n', '--status', 'success'], never)).code).toBe(2)
+    })
+
+    it('shows an outcome a newer Grant added as it is', async () => {
+        const result = await cli(
+            ['release', 'announce', '--tag', 'v1.2.3'],
+            answering(200, announced('ignored')),
+            env
+        )
+
+        expect(result.out).toBe('Grant ignored v1.2.3 (web 1.2.3, ready).')
     })
 
     it('reads nothing from the run outside GitHub Actions', async () => {

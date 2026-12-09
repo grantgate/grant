@@ -147,7 +147,7 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         return { token: issued.token, id }
     }
 
-    function build(limit?: ReturnType<typeof rateLimit>) {
+    function build(limit?: ReturnType<typeof rateLimit>, getPublished?: Store['getPublished']) {
         return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -169,7 +169,13 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                 passkey: false,
                 tokens: {
                     ports: { apiTokens: store, tokens, clock, ids },
-                    projects: store,
+                    projects: getPublished
+                        ? {
+                              findProject: (orgId, ref) => store.findProject(orgId, ref),
+                              listProjects: (orgId, page) => store.listProjects(orgId, page),
+                              getPublished
+                          }
+                        : store,
                     releases: { releases: store, clock, ids },
                     ...(limit && { announceLimit: limit })
                 }
@@ -349,8 +355,38 @@ describe('POST /api/v1/projects/{project}/releases', () => {
 
         expect(refused.status).toBe(429)
         expect(refused.headers.get('retry-after')).toBe('60')
-        expect(await refused.json()).toMatchObject({ code: 'rate_limited' })
+        expect(await refused.json()).toMatchObject({
+            code: 'rate_limited',
+            detail: expect.stringContaining('more than 2 releases in a minute')
+        })
         expect((await announce(other.token, { tag: 'v1.0.2' }, 'web', limited)).status).toBe(201)
+    })
+
+    it('reads a configuration published at another schemaVersion, and says when it cannot', async () => {
+        const { token } = await issue()
+        const at = (schemaVersion: number, documentVersion: number) =>
+            build(undefined, async (id) => {
+                const row = await store.getPublished(id)
+
+                return (
+                    row && {
+                        ...row,
+                        schemaVersion,
+                        document: { ...(row.document as object), schemaVersion: documentVersion }
+                    }
+                )
+            })
+
+        // Stored under another version, readable once migrated: read the way publish would.
+        expect((await announce(token, { tag: 'v5.0.0' }, 'web', at(0, SCHEMA_VERSION))).status).toBe(201)
+
+        const newer = await announce(token, { tag: 'v5.0.1' }, 'web', at(99, 99))
+
+        expect(newer.status).toBe(409)
+        expect(await newer.json()).toMatchObject({
+            code: 'config.unreadable',
+            detail: expect.stringContaining('newer than this server supports')
+        })
     })
 
     it('takes an announce from the grant CLI, end to end', async () => {
