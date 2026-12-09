@@ -30,6 +30,10 @@ import {
 import type { SqliteDriver, Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
+
+/** The revision's editors with `id` added once. */
+const withEditor = (id: string) =>
+    sql`CASE WHEN EXISTS (SELECT 1 FROM json_each(editors) WHERE value = ${id}) THEN editors ELSE json_insert(editors, '$[#]', ${id}) END`
 const json = (value: unknown) => JSON.stringify(value)
 
 type RevisionRecord = typeof configRevision.$inferSelect
@@ -47,6 +51,7 @@ const toRevision = (row: RevisionRecord): RevisionRow => ({
     changeSummary: row.changeSummary ? JSON.parse(row.changeSummary) : null,
     requiresApproval: row.requiresApproval,
     authorId: row.authorId,
+    editors: JSON.parse(row.editors) as string[],
     publishedBy: row.publishedBy,
     publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
 })
@@ -225,9 +230,9 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 (db) =>
                     db.run(sql`
                         INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
-                                                     draft_version, author_id, created_at, updated_at)
+                                                     draft_version, author_id, editors, created_at, updated_at)
                         SELECT ${input.id}, ${input.orgId}, ${input.projectId}, 'draft', ${input.schemaVersion}, ${json(input.document)},
-                               published_revision_id, 1, ${input.authorId}, ${at}, ${at}
+                               published_revision_id, 1, ${input.authorId}, ${json([input.authorId])}, ${at}, ${at}
                         FROM project WHERE id = ${input.projectId} AND published_revision_id IS ${input.baseRevisionId}
                         ON CONFLICT DO NOTHING`)
             ])
@@ -251,7 +256,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
-        async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
+        async saveDraft({ id, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -260,6 +265,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             document: json(document),
                             schemaVersion,
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            editors: withEditor(editorId),
                             updatedAt: iso(now)
                         })
                         .where(
@@ -285,7 +291,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1
         },
 
-        async requestApproval(id, expectedVersion, summary, now) {
+        async requestApproval(id, expectedVersion, summary, now, submittedBy) {
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -294,6 +300,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             status: 'pending_approval',
                             requiresApproval: true,
                             changeSummary: json(summary),
+                            editors: withEditor(submittedBy),
                             updatedAt: iso(now)
                         })
                         .where(

@@ -35,6 +35,8 @@ export interface RevisionRow {
     changeSummary: ChangeSummary | null
     requiresApproval: boolean
     authorId: string | null
+    /** Who opened, saved or submitted it, in that order: none of them may approve it (12 §17.3). */
+    editors: string[]
     publishedBy: string | null
     publishedAt: Date | null
 }
@@ -99,6 +101,8 @@ export interface SaveDraft {
     schemaVersion: number
     /** The `draftVersion` the editor started from: the save fails if someone saved in between (HTTP 412). */
     expectedVersion: number
+    /** Who saves it: added to the revision's editors. */
+    editorId: string
     now: Date
 }
 
@@ -164,7 +168,13 @@ export interface ConfigStore {
     saveDraft(save: SaveDraft): Promise<RevisionRow | undefined>
     discardDraft(id: string, now: Date): Promise<boolean>
     /** draft → pending_approval when publishing needs approval (12). Edits are refused until it is decided. */
-    requestApproval(id: string, expectedVersion: number, summary: ChangeSummary, now: Date): Promise<boolean>
+    requestApproval(
+        id: string,
+        expectedVersion: number,
+        summary: ChangeSummary,
+        now: Date,
+        submittedBy: string
+    ): Promise<boolean>
     /** pending_approval → draft, so the author can keep editing. */
     rejectApproval(id: string, now: Date): Promise<boolean>
     /**

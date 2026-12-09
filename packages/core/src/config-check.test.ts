@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { describe, expect, it } from 'vitest'
+import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
+
+const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
+const context = {
+    connections: new Map([
+        [
+            GITHUB,
+            { kind: 'github', capabilities: ['scm', 'executor'], executorKinds: ['github.workflow_dispatch'] }
+        ]
+    ]),
+    guardrails: DEFAULT_GUARDRAILS
+}
+
+/** Releases come from CI, and a GitHub workflow ships them. */
+function documentOf(change: (document: Record<string, any>) => void = () => {}) {
+    const document: Record<string, any> = {
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: 'web', name: 'Web' },
+        environments: [
+            { id: 'staging', name: 'Staging' },
+            {
+                id: 'production',
+                name: 'Production',
+                protected: true,
+                policies: { approvals: { required: 1 } }
+            }
+        ],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                fields: [{ key: 'image', label: 'Image', type: 'text', default: '{{ release.tag }}' }]
+            }
+        ],
+        actions: [
+            {
+                id: 'deploy',
+                label: 'Deploy',
+                availability: { releaseTypes: ['web'], environments: ['staging'] },
+                executor: {
+                    connection: GITHUB,
+                    kind: 'github.workflow_dispatch',
+                    config: { workflow: 'deploy.yml' }
+                },
+                mapping: { tag: '{{ release.tag }}', nested: { env: ['{{ environment.id }}'] } }
+            }
+        ],
+        rules: [
+            {
+                id: 'hotfix',
+                name: 'Hotfix',
+                when: "release.tag.startsWith('v')",
+                // biome-ignore lint/suspicious/noThenProperty: a rule's outcome is named `then` (03 §9)
+                then: { warn: ['deploy'] },
+                reason: 'Check {{ release.tag }} first'
+            }
+        ]
+    }
+
+    change(document)
+    return document
+}
+
+const codes = (issues: Array<{ code: string; path: string }>) =>
+    issues.map((issue) => `${issue.code} ${issue.path}`)
+
+describe('checkConfig', () => {
+    it('passes a document every check accepts, normalized', () => {
+        const checked = checkConfig(documentOf(), context)
+
+        expect(checked.errors).toEqual([])
+        expect(checked.config?.releaseTypes[0]?.lifecycle).toEqual({
+            supersede: true,
+            readyOn: 'announce',
+            reannounce: 'update'
+        })
+    })
+
+    it('stops at the shape when the document cannot be read', () => {
+        const checked = checkConfig({ schemaVersion: SCHEMA_VERSION, project: { slug: 'web' } }, context)
+
+        expect(checked.config).toBeUndefined()
+        expect(checked.errors.length).toBeGreaterThan(0)
+    })
+
+    it('reports each CEL condition and template at its path, in the context it runs in', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.rules[0].when = 'release.tag ==='
+                // Rules never see who is looking (07 D-07.3).
+                document.rules[0].reason = 'Ask {{ actor.email }}'
+                document.actions[0].mapping.nested.env = ['{{ secrets.TOKEN }}']
+                document.actions[0].availability.visibleWhen = 'inputs.x == 1'
+                document.releaseTypes[0].fields[0].default = '{{ environment.id }}'
+            }),
+            context
+        )
+
+        expect(codes(checked.errors)).toEqual(
+            expect.arrayContaining([
+                expect.stringMatching(/^EXP-\d+ rules\[hotfix\]\.when$/),
+                'TPL-110 rules[hotfix].reason',
+                'TPL-120 actions[deploy].mapping.nested.env[0]',
+                expect.stringMatching(/^EXP-\d+ actions\[deploy\]\.availability\.visibleWhen$/),
+                'TPL-110 releaseTypes[web].fields[image].default'
+            ])
+        )
+        expect(checked.errors).toHaveLength(5)
+    })
+
+    it('checks card templates against the actions and environments of the document', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.cards = [{ event: 'release.ready', blocks: [] }]
+            }),
+            context
+        )
+
+        expect(codes(checked.errors)).toEqual(['CARD-101 cards[release.ready@*:*].blocks'])
+    })
+
+    it('refuses connections the organization does not have, and placeholders left unbound', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.sources = [
+                    {
+                        id: 'repo',
+                        connection: '0193f2c4-0000-7000-8000-0000000000ff',
+                        kind: 'github',
+                        repo: 'acme/web'
+                    }
+                ]
+                document.channels = [{ id: 'releases', kind: 'webhook', target: '${RELEASES_URL}' }]
+            }),
+            context
+        )
+
+        expect(codes(checked.errors)).toEqual(
+            expect.arrayContaining(['CFG-200 sources[repo].connection', 'CFG-604 channels[releases].target'])
+        )
+    })
+})
+
+describe('preparePublish', () => {
+    const approval = { ...context, requireApprovalForProtectedScope: true }
+
+    it('publishes a change outside protected environments without approval', () => {
+        const relabeled = documentOf((document) => {
+            document.actions[0].label = 'Deploy to staging'
+        })
+
+        expect(preparePublish(relabeled, documentOf(), approval)).toMatchObject({
+            ok: true,
+            requiresApproval: false,
+            summary: { changed: 1, touchesProtected: false }
+        })
+    })
+
+    it('counts a first publish that brings in a protected environment as touching it (12 §17.1)', () => {
+        expect(preparePublish(documentOf(), undefined, approval)).toMatchObject({
+            ok: true,
+            requiresApproval: true,
+            summary: { touchesProtected: true }
+        })
+
+        const unprotected = documentOf((document) => {
+            document.environments[1] = { id: 'production', name: 'Production' }
+        })
+        expect(preparePublish(unprotected, undefined, approval)).toMatchObject({
+            ok: true,
+            requiresApproval: false
+        })
+    })
+
+    it('asks for approval when the change reaches a protected environment, if the organization wants that', () => {
+        const toProduction = documentOf((document) => {
+            document.actions[0].availability.environments = ['staging', 'production']
+        })
+
+        expect(preparePublish(toProduction, documentOf(), approval)).toMatchObject({
+            ok: true,
+            requiresApproval: true,
+            summary: { touchesProtected: true }
+        })
+        expect(
+            preparePublish(toProduction, documentOf(), {
+                ...approval,
+                requireApprovalForProtectedScope: false
+            })
+        ).toMatchObject({ ok: true, requiresApproval: false })
+        // Nothing changed: nothing to approve, even with production in it.
+        expect(preparePublish(toProduction, toProduction, approval)).toMatchObject({
+            ok: true,
+            requiresApproval: false,
+            summary: { added: 0, removed: 0, changed: 0 }
+        })
+    })
+
+    it('stops on errors and says which', () => {
+        const prepared = preparePublish(
+            documentOf((document) => {
+                document.rules[0].when = 'release.tag ==='
+            }),
+            undefined,
+            approval
+        )
+
+        expect(prepared).toMatchObject({
+            ok: false,
+            errors: [expect.objectContaining({ path: 'rules[hotfix].when' })]
+        })
+    })
+})

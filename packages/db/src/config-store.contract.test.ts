@@ -175,9 +175,21 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             document: { v: 2 },
             schemaVersion: 1,
             expectedVersion: 1,
+            editorId: 'bob',
             now: clock.now()
         })
-        expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 } })
+        // Everyone who touched it, once each: the opener first (12 §17.3).
+        expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 }, editors: ['alice', 'bob'] })
+        expect(
+            await store.saveDraft({
+                id: draft.id,
+                document: { v: 3 },
+                schemaVersion: 1,
+                expectedVersion: 2,
+                editorId: 'bob',
+                now: clock.now()
+            })
+        ).toMatchObject({ draftVersion: 3, editors: ['alice', 'bob'] })
 
         // An editor still on version 1 loses (HTTP 412) and the winner's document stays.
         expect(
@@ -186,10 +198,14 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 document: { v: 'old' },
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'carol',
                 now: clock.now()
             })
         ).toBeUndefined()
-        expect((await store.getRevision(draft.id))?.document).toEqual({ v: 2 })
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            document: { v: 3 },
+            editors: ['alice', 'bob']
+        })
     })
 
     it('lets only one of many simultaneous editors open the draft', async () => {
@@ -276,6 +292,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             document: doc(),
             schemaVersion: 1,
             expectedVersion: 1,
+            editorId: 'alice',
             now: clock.now()
         })
 
@@ -323,13 +340,15 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         const draft = draftOf(opened)
         const summary = { added: 1, removed: 0, changed: 0, touchesProtected: true }
 
-        expect(await store.requestApproval(draft.id, 1, summary, clock.now())).toBe(true)
+        expect(await store.requestApproval(draft.id, 1, summary, clock.now(), 'dave')).toBe(true)
+        expect((await store.getRevision(draft.id))?.editors).toEqual(['alice', 'dave'])
         expect(
             await store.saveDraft({
                 id: draft.id,
                 document: {},
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'alice',
                 now: clock.now()
             })
         ).toBeUndefined()
@@ -341,7 +360,8 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.rejectApproval(draft.id, clock.now())).toBe(true)
         expect(await store.getRevision(draft.id)).toMatchObject({ status: 'draft', draftVersion: 2 })
 
-        expect(await store.requestApproval(draft.id, 2, summary, clock.now())).toBe(true)
+        expect(await store.requestApproval(draft.id, 2, summary, clock.now(), 'dave')).toBe(true)
+        expect((await store.getRevision(draft.id))?.editors).toEqual(['alice', 'dave'])
         expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
             published: true,
             number: 1
@@ -483,6 +503,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 document: {},
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'alice',
                 now: clock.now()
             })
         ).toBeUndefined()

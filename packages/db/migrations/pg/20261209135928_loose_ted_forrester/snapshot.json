@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "0e008e85-327c-4cbb-8df2-e1c5034c83da",
+  "prevIds": [
+    "6427d0fc-4f73-419f-b7cd-120a54d8119b"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "config_revision",
+        "editors"
+      ],
+      "writes": [
+        "s|col|public.config_revision.editors",
+        "n|col|public.config_revision.editors",
+        "e|col|public.config_revision.editors"
+      ],
+      "reads": [
+        "n|tbl|public.config_revision",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "config_revision",
+        "name": "editors",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

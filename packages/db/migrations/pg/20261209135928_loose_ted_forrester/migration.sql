@@ -1,0 +1,1 @@
+ALTER TABLE "config_revision" ADD COLUMN "editors" jsonb DEFAULT '[]' NOT NULL;

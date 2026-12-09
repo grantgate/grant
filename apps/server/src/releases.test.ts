@@ -178,7 +178,6 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                     projects: getPublished
                         ? {
                               findProject: (orgId, ref) => store.findProject(orgId, ref),
-                              listProjects: (orgId, page) => store.listProjects(orgId, page),
                               getPublished
                           }
                         : store,
