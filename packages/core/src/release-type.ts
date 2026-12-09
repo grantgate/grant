@@ -269,6 +269,29 @@ export interface ResolvedFields {
 
 const MAX_TEXT = 2000
 const MAX_JSON = 16 * 1024
+const MAX_JSON_DEPTH = 64
+
+/** The value nests arrays or objects more than `max` levels deep; walked without recursion. */
+function deeperThan(value: unknown, max: number): boolean {
+    const stack: Array<[unknown, number]> = [[value, 0]]
+
+    while (stack.length > 0) {
+        const [item, depth] = stack.pop() as [unknown, number]
+
+        if (item !== null && typeof item === 'object') {
+            if (depth >= max) {
+                return true
+            }
+
+            for (const child of Object.values(item)) {
+                stack.push([child, depth + 1])
+            }
+        }
+    }
+
+    return false
+}
+
 /** Postgres jsonb refuses U+0000 and broken Unicode in any string or key. */
 const unsafeJson = (value: unknown): boolean =>
     typeof value === 'string'
@@ -353,6 +376,11 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 ? { value }
                 : { message: 'must be an image reference such as registry/name:tag, name@sha256:… or both' }
         case 'json': {
+            // Before anything recursive (stringify, the checks below, canonicalJson later) walks it.
+            if (deeperThan(value, MAX_JSON_DEPTH)) {
+                return { message: `must be JSON nested at most ${MAX_JSON_DEPTH} levels deep` }
+            }
+
             const text = JSON.stringify(value)
 
             if (text === undefined || text.length > MAX_JSON) {
@@ -365,10 +393,14 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 ? { message: 'must not contain the character U+0000 or broken Unicode' }
                 : { value: json }
         }
-        case 'datetime':
-            return typeof value === 'string' && parseTimestamp(value)
-                ? { value }
+        case 'datetime': {
+            // Stored as one instant in one form, so the same time written another way is not a change.
+            const instant = typeof value === 'string' ? parseTimestamp(value) : undefined
+
+            return instant
+                ? { value: instant.toISOString() }
                 : { message: 'must be an RFC 3339 time with Z or an offset' }
+        }
     }
 }
 
@@ -441,13 +473,21 @@ export function resolveFields(
     }
 
     // A field the type does not have is ignored, and said so: a typo must not pass for a value.
-    const read = defs.map((def) => def.from ?? `fields.${def.key}`)
+    // The keys of `fields` some definition reads: the first segment after `fields.` of each path, so
+    // `fields.docker.image` reads the key `docker`, and a key `docker.image` sent with a dot in it is read by
+    // nothing.
+    const read = new Set(
+        defs.flatMap((def) => {
+            const [root, first] = (def.from ?? `fields.${def.key}`).split('.')
+
+            return root === 'fields' && first !== undefined ? [first] : []
+        })
+    )
     const sent = payload.fields
 
     if (sent && typeof sent === 'object' && !Array.isArray(sent)) {
         for (const key of Object.keys(sent)) {
-            // `fields.docker.image` reads `docker` too.
-            if (!read.some((path) => path === `fields.${key}` || path.startsWith(`fields.${key}.`))) {
+            if (!read.has(key)) {
                 out.warnings.push({
                     field: key,
                     message: `${key} is not a field of this release type and was ignored`

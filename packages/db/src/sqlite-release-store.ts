@@ -189,7 +189,9 @@ function restoreIf(releaseId: string, now: Date, token: string, repoints: boolea
         (db) =>
             db.run(sql`
                 UPDATE release SET status = CASE WHEN build_pending = 1 THEN 'building' ELSE 'ready' END,
-                                   build_pending = 0, superseded_by = NULL, updated_at = ${at},
+                                   -- Back to building, it still remembers what took its place (03 D-03.30).
+                                   superseded_by = CASE WHEN build_pending = 1 THEN superseded_by END,
+                                   build_pending = 0, updated_at = ${at},
                                    row_version = row_version + 1,
                                    op_token = ${token}
                 WHERE id IN (${supersededByIt(false)})`)

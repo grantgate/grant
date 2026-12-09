@@ -384,6 +384,36 @@ describe('resolveFields', () => {
         ).toHaveLength(1)
     })
 
+    it('refuses JSON nested deeper than 64 levels with an issue, not a crash', () => {
+        let deep: unknown = []
+
+        for (let level = 0; level < 6000; level += 1) {
+            deep = [deep]
+        }
+
+        expect(resolveFields([field({ type: 'json' })], { fields: { artifact: deep } }, {}).issues).toEqual([
+            { field: 'artifact', message: 'Artifact must be JSON nested at most 64 levels deep' }
+        ])
+    })
+
+    it('stores a time as one instant in one form', () => {
+        const at = (text: string) =>
+            resolveFields([field({ type: 'datetime' })], { fields: { artifact: text } }, {}).fields.artifact
+
+        expect(at('2026-12-08T17:00:00+07:00')).toBe('2026-12-08T10:00:00.000Z')
+        expect(at('2026-12-08T10:00:00Z')).toBe(at('2026-12-08T10:00:00.000Z'))
+    })
+
+    it('warns about a key with a dot in it that no path reads', () => {
+        expect(
+            resolveFields(
+                [field({ from: 'fields.docker.image' })],
+                { fields: { 'docker.image': 'reg/app:1' } },
+                {}
+            ).warnings
+        ).toEqual([expect.objectContaining({ field: 'docker.image' })])
+    })
+
     it('stores numbers as numbers', () => {
         expect(resolveFields([field({ type: 'number' })], { fields: { artifact: '42' } }, {}).fields).toEqual(
             { artifact: 42 }

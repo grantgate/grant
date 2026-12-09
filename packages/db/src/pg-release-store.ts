@@ -147,7 +147,9 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                     -- A release handed to a newer one is still superseded: its pending rebuild stays pending.
                     build_pending = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.build_pending
                                          ELSE false END,
-                    superseded_by = CASE WHEN prev.undeployed THEN prev.newer END,
+                    -- Handed on: the newer one. Back to building: still what took its place (03 D-03.30).
+                    superseded_by = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.newer
+                                         WHEN prev.build_pending THEN release.superseded_by END,
                     updated_at = ${now}::timestamptz,
                     row_version = release.row_version + 1
                 FROM prev WHERE release.id = prev.id

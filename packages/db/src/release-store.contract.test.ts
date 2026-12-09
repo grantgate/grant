@@ -472,9 +472,11 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             { events: [], jobs: [] }
         )
         await fail(current.id)
+        // Building again, but it remembers what took its place, so its ready announce can go back behind it.
         expect(await store.getRelease(scope, old.id)).toMatchObject({
             status: 'building',
-            supersededBy: null
+            supersededBy: current.id,
+            buildPending: false
         })
     })
 
@@ -784,6 +786,75 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
                 ok: true,
                 release: { status: 'ready', supersededBy: null }
             })
+        }
+    )
+
+    /** Announces a web release through core, the way the API will, on the clock moved a second on. */
+    const announceWeb = (
+        tag: string,
+        status: 'ready' | 'failed' | 'building' = 'ready',
+        commitSha = '9f2c1ab4e'
+    ) => {
+        clock.advance(1000)
+
+        return announceRelease(
+            { releases: store, clock, ids },
+            {
+                orgId: org,
+                projectId: project,
+                configRevisionId: configRevision,
+                releaseTypes: [
+                    {
+                        id: 'web',
+                        name: 'Web',
+                        detection: { sources: [{ kind: 'api', conclusion: ['success'] }] },
+                        matching: {
+                            tagPattern: { syntax: 'glob', value: 'web-v*' },
+                            branches: [],
+                            paths: []
+                        },
+                        version: { scheme: 'semver' },
+                        fields: [],
+                        lifecycle: { supersede: true, readyOn: 'announce', reannounce: 'update' }
+                    } as unknown as ReleaseType
+                ],
+                source: { kind: 'api' },
+                tag,
+                commitSha,
+                status,
+                payload: {},
+                actor: 'token:ci'
+            }
+        )
+    }
+    const statusOfWeb = async (tag: string) => (await store.findRelease(scope, project, 'web', tag))?.status
+
+    scenario('does not give an old release back its place through a fail-and-ready cycle', async () => {
+        await announceWeb('web-v1.0.0')
+        await announceWeb('web-v2.0.0')
+        await announceWeb('web-v1.5.0')
+        await announceWeb('web-v1.0.0', 'failed')
+        expect(await announceWeb('web-v1.0.0')).toMatchObject({ release: { status: 'superseded' } })
+
+        await announceWeb('web-v1.5.0', 'failed')
+        expect(await statusOfWeb('web-v1.0.0')).toBe('superseded')
+        expect(await statusOfWeb('web-v2.0.0')).toBe('ready')
+    })
+
+    scenario(
+        'does not give a release back its place through a pending rebuild restored to building',
+        async () => {
+            await announceWeb('web-v1.0.0')
+            await announceWeb('web-v2.0.0')
+            await announceWeb('web-v1.0.0', 'building', 'bbbbbbb1')
+            await announceWeb('web-v2.0.0', 'failed')
+            expect(await statusOfWeb('web-v1.0.0')).toBe('building')
+
+            await announceWeb('web-v2.0.0')
+            expect(await announceWeb('web-v1.0.0', 'ready', 'bbbbbbb1')).toMatchObject({
+                release: { status: 'superseded' }
+            })
+            expect(await statusOfWeb('web-v2.0.0')).toBe('ready')
         }
     )
 

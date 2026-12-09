@@ -112,17 +112,13 @@ const describeSource = (source: TagSource) =>
 
 /** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
 function branchOf(ref: string | null, tag: string): string | null {
-    if (!ref || ref === tag) {
+    if (!ref || ref === tag || ref.startsWith('refs/tags/')) {
         return null
     }
 
-    // refs/tags/…, refs/pull/… and the like name no branch.
-
-    return ref.startsWith('refs/heads/')
-        ? ref.slice('refs/heads/'.length)
-        : ref.startsWith('refs/')
-          ? null
-          : ref
+    // Any other ref (refs/pull/42/merge, refs/remotes/…) is kept whole: a type that lists branches takes it
+    // only if a glob names it, so a pull request build cannot pass for `main` (03 D-03.30).
+    return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
 }
 
 /** Two SHAs of one commit: a short SHA is a prefix of the full one. An unknown SHA is no evidence of another. */
@@ -369,7 +365,18 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     code: 'release.missing_fields',
                     status: 422,
                     message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
-                    hint: `Send them, for example --field ${resolved.missing[0]}=…, announce it as building first, or set the release type to become ready when its fields are complete.`,
+                    hint: `Send them (${resolved.missing
+                        .map((key) => {
+                            // Where the value goes: `--field key=…`, or the body path the field's `from` reads.
+                            const from = type.fields.find((def) => def.key === key)?.from
+
+                            return from && from !== `fields.${key}`
+                                ? `${key} at ${from} in the announce body`
+                                : `--field ${key}=…`
+                        })
+                        .join(
+                            '; '
+                        )}), announce it as building first, or set the release type to become ready when its fields are complete.`,
                     details: { missing: resolved.missing }
                 })
             }
@@ -491,26 +498,35 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             }
         }
 
-        const late =
-            !rebuilt &&
+        // A late result is older than the finished build, fields and links included: the whole announce is
+        // set aside, whatever it carries.
+        if (
+            sameCommit(existing.commitSha, commitSha) &&
             finished &&
             (status === 'building' || (status === 'failed' && input.status === undefined))
-        if (late) {
-            warnings.push({
-                field: 'status',
-                message: `${status} was ignored: this build is already ${existing.status}, so the result is an older one${
-                    status === 'failed' ? '. To mark the build failed, send status failed explicitly' : ''
-                }`
-            })
+        ) {
+            return {
+                ok: true,
+                outcome: 'unchanged',
+                release: existing,
+                warnings: [
+                    ...warnings,
+                    {
+                        field: 'status',
+                        message: `${status} was ignored, with the fields and links it carries: this build is already ${existing.status}, so the result is an older one${
+                            status === 'failed'
+                                ? '. To mark the build failed, send status failed explicitly'
+                                : ''
+                        }`
+                    }
+                ]
+            }
         }
 
         // A superseded release stays superseded unless its build fails: a newer release took its place,
         // and rebuilding or re-announcing the old one does not give it back.
-        const next: ReleaseStatus = late
-            ? existing.status
-            : existing.status === 'superseded' && status !== 'failed'
-              ? 'superseded'
-              : status
+        const next: ReleaseStatus =
+            existing.status === 'superseded' && status !== 'failed' ? 'superseded' : status
         // The pending rebuild of a superseded release has finished: a restore may now make it ready.
         const buildFinished =
             !rebuilt && existing.status === 'superseded' && existing.buildPending && status === 'ready'
@@ -527,6 +543,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         }
 
         const statusChanged = next !== existing.status
+        // A release that lost its place once keeps the time it was first ready: a restore compares it, and a
+        // newer release ready since then must still take its place (03 D-03.30).
+        const readyTime =
+            existing.supersededBy !== null && type.lifecycle.supersede ? (existing.readyAt ?? now) : now
         // A release that stops being ready, or stops being superseded because its build failed, hands back
         // what it superseded: those still point at it.
         const leftReady =
@@ -556,7 +576,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 enrichedAt: null,
                 // A superseded release rebuilt keeps its place behind the newer one, and the time it was
                 // ready before (restore compares it, D-03.24); buildPending says whether the new build is done.
-                readyAt: next === 'ready' ? now : next === 'superseded' ? existing.readyAt : null,
+                readyAt: next === 'ready' ? readyTime : next === 'superseded' ? existing.readyAt : null,
                 buildPending: next === 'superseded' && status !== 'ready',
                 ...(existing.status === 'superseded' && next !== 'superseded' && { buildPending: false })
             }
@@ -575,7 +595,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             set = {
                 ...(statusChanged && {
                     status: next,
-                    readyAt: next === 'ready' ? now : existing.readyAt,
+                    readyAt: next === 'ready' ? readyTime : existing.readyAt,
                     ...(existing.status === 'superseded' && { buildPending: false })
                 }),
                 ...(buildFinished && { buildPending: false }),

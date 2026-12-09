@@ -577,6 +577,66 @@ describe('late results and cards', () => {
         ).toMatchObject({ outcome: 'reannounced', release: { status: 'failed' } })
     })
 
+    it('sets aside a late result whole, fields and links it carries included', async () => {
+        const s = setup()
+        const failures = releaseType('mobile', {
+            pattern: 'mobile-v*',
+            fields: [artifact],
+            detection: { sources: [{ kind: 'api', conclusion: ['success', 'failure'] }] }
+        })
+
+        await s.announce({ releaseTypes: [failures], url: 'https://ci.example.com/attempts/2' })
+        expect(
+            await s.announce({
+                releaseTypes: [failures],
+                url: 'https://ci.example.com/attempts/1',
+                payload: { fields: { artifact: 'draft.aab' } },
+                source: { kind: 'api', conclusion: 'failure' }
+            })
+        ).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'ready', revision: 1, url: 'https://ci.example.com/attempts/2' },
+            warnings: [
+                { field: 'status', message: expect.stringContaining('with the fields and links it carries') }
+            ]
+        })
+        expect(
+            await s.announce({
+                releaseTypes: [failures],
+                status: 'building',
+                payload: { fields: { artifact: 'draft.aab' } }
+            })
+        ).toMatchObject({
+            outcome: 'unchanged',
+            release: { status: 'ready', fields: { artifact: 'app.aab' } }
+        })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('reads a pull request or remote ref as no branch a type with branches takes', async () => {
+        const main = [releaseType('mobile', { branches: ['main'] })]
+
+        for (const ref of ['refs/pull/42/merge', 'refs/remotes/origin/feature-x']) {
+            expect(await setup().announce({ ref, releaseTypes: main })).toMatchObject({
+                ok: false,
+                error: { code: 'release.branch_not_allowed' }
+            })
+        }
+
+        expect(await setup().announce({ ref: 'refs/pull/42/merge' })).toMatchObject({ ok: true })
+    })
+
+    it('says where a missing field read from a path goes', async () => {
+        const fromBody = releaseType('mobile', { fields: [{ ...artifact, from: 'build.artifact' }] })
+
+        expect(await setup().announce({ releaseTypes: [fromBody], payload: {} })).toMatchObject({
+            error: {
+                code: 'release.missing_fields',
+                hint: expect.stringContaining('artifact at build.artifact in the announce body')
+            }
+        })
+    })
+
     it('refreshes the card of a ready release that a rebuild sends back to building', async () => {
         const s = setup()
 
@@ -841,6 +901,15 @@ describe('a superseded release announced again', () => {
             outcome: 'reannounced',
             release: { status: 'failed', supersededBy: 'newer' }
         })
+    })
+
+    it('keeps the time it was first ready when it is ready again after losing its place', async () => {
+        const s = await superseded()
+        const firstReady = new Date('2026-12-01T00:00:00Z')
+
+        s.stored().readyAt = firstReady
+        await s.announce({ status: 'failed' })
+        expect(await s.announce()).toMatchObject({ release: { status: 'ready', readyAt: firstReady } })
     })
 
     it('stands on its own when the type has stopped superseding', async () => {
