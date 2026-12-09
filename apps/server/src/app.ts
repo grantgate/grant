@@ -3,7 +3,7 @@
 
 import { type Auth, sessionCookieName } from '@grantgate/auth'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
-import type { ApiTokenPorts, CallbackPorts, IdGenerator, SetupPorts } from '@grantgate/core'
+import type { AnnouncePorts, ApiTokenPorts, CallbackPorts, IdGenerator, SetupPorts } from '@grantgate/core'
 import type { ConfigStore } from '@grantgate/db'
 import { Hono } from 'hono'
 import type { ClientIp } from './client-ip.ts'
@@ -12,6 +12,7 @@ import { meRoutes } from './me.ts'
 import { problem } from './problem.ts'
 import { projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
+import { releaseRoutes } from './releases.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
 import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
@@ -34,8 +35,11 @@ export interface AppOptions {
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
-            projects: Pick<ConfigStore, 'findProject' | 'listProjects'>
+            projects: Pick<ConfigStore, 'findProject' | 'listProjects' | 'getPublished'>
             onEvent?: TokenRouteOptions['onEvent']
+            /** Announcing releases with a CI token (09 §7.1); absent in tests that need none of it. */
+            releases?: AnnouncePorts
+            announceLimit?: RateLimit
         }
     }
 }
@@ -111,6 +115,19 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
 
         if (identity.tokens) {
             app.route('/api/v1/projects', projectRoutes(identity.auth, identity.tokens.projects))
+
+            if (identity.tokens.releases) {
+                app.route(
+                    '/api/v1/projects',
+                    releaseRoutes({
+                        tokens: identity.tokens.ports,
+                        projects: identity.tokens.projects,
+                        releases: identity.tokens.releases,
+                        clientIp,
+                        limit: identity.tokens.announceLimit
+                    })
+                )
+            }
             app.route(
                 '/api/v1/tokens',
                 tokenRoutes({

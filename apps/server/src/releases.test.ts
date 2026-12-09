@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: Apache-2.0
+// Announcing releases over HTTP (.plan/09 §7.1, §13.4): the real SQLite store, token format and announce use
+// case, against a project whose configuration is published the way the config pipeline publishes it.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Auth } from '@grantgate/auth'
+import { createApiTokens } from '@grantgate/auth'
+import { runCli } from '@grantgate/cli'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { rateLimit } from './rate-limit.ts'
+import { ANNOUNCE_BODY_LIMIT } from './releases.ts'
+
+const BASE = 'https://grant.test'
+let now = new Date('2026-12-09T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
+const SHA = 'a'.repeat(40)
+
+/** A project whose `web` releases come from CI, and whose `app` releases only from tag pushes. */
+function documentOf(slug: string) {
+    return {
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug, name: slug },
+        sources: [{ id: 'repo', connection: GITHUB, kind: 'github', repo: 'acme/web' }],
+        environments: [{ id: 'production', name: 'Production' }],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                fields: [
+                    { key: 'image', label: 'Image', type: 'text' },
+                    { key: 'artifact', label: 'Artifact', type: 'url', from: 'artifact.url' }
+                ]
+            },
+            {
+                id: 'app',
+                name: 'App',
+                detection: { sources: [{ kind: 'scm_tag', source: 'repo' }] },
+                matching: { tagPattern: { value: 'app-v*' } }
+            }
+        ],
+        actions: [
+            {
+                id: 'deploy',
+                label: 'Deploy',
+                availability: { releaseTypes: ['web'], environments: ['production'] },
+                executor: {
+                    connection: GITHUB,
+                    kind: 'github.workflow_dispatch',
+                    config: { workflow: 'deploy.yml' }
+                },
+                mapping: { tag: '{{ release.tag }}' }
+            }
+        ]
+    }
+}
+
+async function publish(store: Store, orgId: string, projectId: string, slug: string) {
+    const { config, issues } = parseConfig(documentOf(slug))
+
+    if (!config) {
+        throw new Error(JSON.stringify(issues))
+    }
+
+    const opened = await store.openDraft({
+        id: ids.next(),
+        orgId,
+        projectId,
+        document: config,
+        baseRevisionId: null,
+        schemaVersion: SCHEMA_VERSION,
+        authorId: 'alice',
+        now
+    })
+
+    if (!opened.created) {
+        throw new Error('expected a new draft')
+    }
+
+    const result = await store.publish({
+        id: opened.draft.id,
+        expectedVersion: opened.draft.draftVersion,
+        document: config,
+        documentHash: await documentHash(config),
+        schemaVersion: SCHEMA_VERSION,
+        changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+        projections: projectConfig(config),
+        project: { slug, name: slug, icon: null, color: null, description: null },
+        publishedBy: 'alice',
+        now
+    })
+
+    if (!result.published) {
+        throw new Error(`publish failed: ${result.reason}`)
+    }
+}
+
+describe('POST /api/v1/projects/{project}/releases', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    const org = ids.next()
+    const project = ids.next()
+    const unpublished = ids.next()
+    const tokens = createApiTokens()
+
+    async function issue(
+        projectId = project,
+        scopes: Array<'release.create' | 'action.run'> = ['release.create']
+    ) {
+        const issued = await tokens.issue('ci')
+        const id = ids.next()
+
+        await store.createApiToken({
+            id,
+            orgId: org,
+            kind: 'ci',
+            projectId,
+            userId: null,
+            name: 'ci',
+            prefix: issued.prefix,
+            last4: issued.last4,
+            scopes,
+            source: 'manual',
+            expiresAt: new Date(now.getTime() + 86_400_000),
+            createdBy: null,
+            createdAt: now,
+            hash: issued.hash
+        })
+
+        return { token: issued.token, id }
+    }
+
+    function build(limit?: ReturnType<typeof rateLimit>) {
+        return createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                // No session in these tests: a CI token is all an announce takes.
+                auth: { handler: async () => new Response(null, { status: 404 }) } as unknown as Auth,
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                tokens: {
+                    ports: { apiTokens: store, tokens, clock, ids },
+                    projects: store,
+                    releases: { releases: store, clock, ids },
+                    ...(limit && { announceLimit: limit })
+                }
+            }
+        })
+    }
+
+    beforeEach(async () => {
+        now = new Date('2026-12-09T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-releases-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        await store.createProject({ id: project, orgId: org, slug: 'web', name: 'web', now })
+        await store.createProject({ id: unpublished, orgId: org, slug: 'draft', name: 'draft', now })
+        await publish(store, org, project, 'web')
+        app = build()
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    const announce = (token: string | undefined, body: unknown, ref = 'web', target = app) =>
+        target.request(`${BASE}/api/v1/projects/${ref}/releases`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                ...(token && { authorization: `Bearer ${token}` })
+            },
+            body: typeof body === 'string' ? body : JSON.stringify(body)
+        })
+
+    it('announces a release, and answers the same announce again without changing it', async () => {
+        const { token, id } = await issue()
+        const body = {
+            tag: 'v1.2.3',
+            commit: SHA.toUpperCase(),
+            ref: 'refs/heads/main',
+            url: 'https://ci.acme.test/runs/1',
+            attempt: 1,
+            fields: { image: 'registry.acme.test/web:1.2.3' },
+            artifact: { url: 'https://cdn.acme.test/web-1.2.3.tgz' }
+        }
+        const created = await announce(token, body)
+
+        expect(created.status).toBe(201)
+        const first = (await created.json()) as { outcome: string; release: { id: string } }
+        expect(first).toEqual({
+            outcome: 'created',
+            release: {
+                id: expect.any(String),
+                projectId: project,
+                type: 'web',
+                tag: 'v1.2.3',
+                version: '1.2.3',
+                commitSha: SHA,
+                ref: 'refs/heads/main',
+                url: 'https://ci.acme.test/runs/1',
+                status: 'ready',
+                revision: 1,
+                fields: {
+                    image: 'registry.acme.test/web:1.2.3',
+                    artifact: 'https://cdn.acme.test/web-1.2.3.tgz'
+                },
+                readyAt: now.toISOString(),
+                createdAt: now.toISOString(),
+                updatedAt: now.toISOString()
+            },
+            warnings: []
+        })
+
+        const again = await announce(token, body)
+
+        expect(again.status).toBe(200)
+        expect(await again.json()).toMatchObject({ outcome: 'unchanged', release: { id: first.release.id } })
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v1.2.3')).toMatchObject({
+            announcedBy: `token:${id}`,
+            source: 'api',
+            buildAttempt: 1
+        })
+    })
+
+    it('moves a building release to ready, and says which fields it ignored', async () => {
+        const { token } = await issue()
+
+        expect((await announce(token, { tag: 'v2.0.0', status: 'building' })).status).toBe(201)
+
+        const ready = await announce(token, { tag: 'v2.0.0', fields: { imag: 'typo' } })
+
+        expect(ready.status).toBe(200)
+        expect(await ready.json()).toMatchObject({
+            outcome: 'status_changed',
+            release: { status: 'ready' },
+            warnings: [{ field: 'imag', message: 'imag is not a field of this release type and was ignored' }]
+        })
+    })
+
+    it('explains why a tag does not become a release', async () => {
+        const { token } = await issue()
+        const cases: Array<[unknown, number, string]> = [
+            [{ tag: 'nightly' }, 422, 'release.no_matching_type'],
+            [{ tag: 'v1.0.0', type: 'docs' }, 422, 'release.unknown_type'],
+            [{ tag: 'app-v1.0.0', type: 'app' }, 422, 'release.source_not_accepted'],
+            [{ tag: 'v1.0.0', commit: 'not-a-sha' }, 422, 'release.invalid_commit'],
+            [{ tag: 'v1.0.0', attempt: 0 }, 422, 'release.invalid_attempt']
+        ]
+
+        for (const [body, status, code] of cases) {
+            const response = await announce(token, body)
+
+            expect(response.status, code).toBe(status)
+            expect(response.headers.get('content-type')).toBe('application/problem+json')
+            expect(await response.json()).toMatchObject({ code, detail: expect.any(String) })
+        }
+
+        const unmatched = (await (await announce(token, { tag: 'nightly' })).json()) as Record<
+            string,
+            unknown
+        >
+        expect(unmatched).toMatchObject({
+            hint: 'Expected a tag like v*.',
+            details: { expected: [{ type: 'web', pattern: 'v*' }] }
+        })
+    })
+
+    it('refuses a body of the wrong shape, with a pointer to each problem', async () => {
+        const { token } = await issue()
+        const response = await announce(token, { status: 'shipped', attempt: '2', fields: [] })
+
+        expect(response.status).toBe(422)
+        const problem = (await response.json()) as { code: string; errors: Array<{ pointer: string }> }
+        expect(problem.code).toBe('validation.failed')
+        expect(problem.errors.map((issue) => issue.pointer).sort()).toEqual([
+            '/attempt',
+            '/fields',
+            '/status',
+            '/tag'
+        ])
+        expect((await announce(token, '{not json')).status).toBe(422)
+    })
+
+    it('says to publish first when the project has no published configuration', async () => {
+        const { token } = await issue(unpublished)
+        const response = await announce(token, { tag: 'v1.0.0' }, 'draft')
+
+        expect(response.status).toBe(409)
+        expect(await response.json()).toMatchObject({
+            code: 'project.not_published',
+            hint: 'Publish the project configuration in Grant, then announce again.'
+        })
+    })
+
+    it('checks the token before the body, and keeps it to its own project and scope', async () => {
+        const { token } = await issue()
+
+        expect((await announce(undefined, '{not json')).status).toBe(401)
+        expect((await announce('grant_ci_nope', '{not json')).status).toBe(401)
+        expect((await announce(token, { tag: 'v1.0.0' }, 'draft')).status).toBe(404)
+
+        const scoped = await issue(project, ['action.run'])
+        const response = await announce(scoped.token, '{not json')
+
+        expect(response.status).toBe(403)
+        expect(await response.json()).toMatchObject({ code: 'auth.forbidden', permission: 'release.create' })
+    })
+
+    it('limits each token to its rate, and answers when to try again', async () => {
+        const limited = build(rateLimit({ max: 2, windowMs: 60_000, clock }))
+        const { token } = await issue()
+        const other = await issue()
+
+        for (const tag of ['v1.0.0', 'v1.0.1']) {
+            expect((await announce(token, { tag }, 'web', limited)).status).toBe(201)
+        }
+
+        const refused = await announce(token, { tag: 'v1.0.2' }, 'web', limited)
+
+        expect(refused.status).toBe(429)
+        expect(refused.headers.get('retry-after')).toBe('60')
+        expect(await refused.json()).toMatchObject({ code: 'rate_limited' })
+        expect((await announce(other.token, { tag: 'v1.0.2' }, 'web', limited)).status).toBe(201)
+    })
+
+    it('takes an announce from the grant CLI, end to end', async () => {
+        const { token } = await issue()
+        const lines: string[] = []
+        const code = await runCli(
+            ['release', 'announce', '--tag', 'v3.0.0', '--status', 'building', '--field', 'image=web:3.0.0'],
+            { GRANT_URL: BASE, GRANT_TOKEN: token, GRANT_PROJECT: 'web' },
+            {
+                out: (line) => lines.push(line),
+                err: (line) => lines.push(line),
+                // The CLI's HTTP goes straight into the app instead of the network.
+                fetch: async (url, init) => app.request(url, init)
+            },
+            '0.0.0'
+        )
+
+        expect({ code, lines }).toEqual({ code: 0, lines: ['Grant announced v3.0.0 (web 3.0.0, building).'] })
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')).toMatchObject({
+            status: 'building',
+            fields: { image: 'web:3.0.0' }
+        })
+    })
+
+    it('refuses a body over the limit', async () => {
+        const { token } = await issue()
+        const response = await announce(token, { tag: 'v1.0.0', padding: 'x'.repeat(ANNOUNCE_BODY_LIMIT) })
+
+        expect(response.status).toBe(413)
+        expect(await response.json()).toMatchObject({ code: 'request.too_large' })
+    })
+})
