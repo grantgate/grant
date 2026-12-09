@@ -21,12 +21,14 @@ CREATE TABLE "release" (
 	"op_token" text,
 	"row_version" integer DEFAULT 1 NOT NULL,
 	"build_pending" boolean DEFAULT false NOT NULL,
+	"build_attempt" integer,
 	"enriched_at" timestamp with time zone,
 	"ready_at" timestamp with time zone,
 	"created_at" timestamp with time zone NOT NULL,
 	"updated_at" timestamp with time zone NOT NULL,
 	CONSTRAINT "release_status_check" CHECK (status IN ('building', 'ready', 'failed', 'superseded', 'withdrawn')),
-	CONSTRAINT "release_source_check" CHECK (source IN ('api', 'scm_tag', 'scm_release', 'ci_run', 'manual'))
+	CONSTRAINT "release_source_check" CHECK (source IN ('api', 'scm_tag', 'scm_release', 'ci_run', 'manual')),
+	CONSTRAINT "release_build_attempt_positive" CHECK (build_attempt IS NULL OR build_attempt >= 1)
 );
 --> statement-breakpoint
 CREATE TABLE "release_event" (

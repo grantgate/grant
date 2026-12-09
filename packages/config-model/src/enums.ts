@@ -71,7 +71,10 @@ export const RELEASE_EVENT_TYPES = [
     'enriched',
     'failed',
     'superseded',
-    /** A release that had been superseded is ready again: the release that superseded it left ready. */
+    /**
+     * A release that had been superseded is back: the release that superseded it left ready. It is ready
+     * again, or building when its own rebuild has not finished; the payload's `status` says which.
+     */
     'restored',
     'withdrawn',
     'fields_updated'

@@ -25,6 +25,9 @@ import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore }
 
 type Row = typeof release.$inferSelect
 
+/** Levels restoreRest runs after the group before it gives up: far more than releases ever chain. */
+const MAX_RESTORE_FOLLOW_UPS = 100
+
 const toRecord = (row: Row): ReleaseRecord => ({
     id: row.id,
     orgId: row.orgId,
@@ -48,7 +51,8 @@ const toRecord = (row: Row): ReleaseRecord => ({
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt),
     rowVersion: row.rowVersion,
-    buildPending: row.buildPending
+    buildPending: row.buildPending,
+    buildAttempt: row.buildAttempt
 })
 
 /** The release columns a change sets; undefined fields are left alone. */
@@ -68,7 +72,8 @@ function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert
         enrichedAt: set.enrichedAt === undefined ? undefined : null,
         readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt),
         supersededBy: set.supersededBy,
-        buildPending: set.buildPending
+        buildPending: set.buildPending,
+        buildAttempt: set.buildAttempt
     }
 
     return Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
@@ -155,26 +160,40 @@ const newerReady = (prev: string) => sql.raw(newerReadyText(prev, true))
 const undeployed = (prev: string) => sql.raw(undeployedText(prev))
 
 /**
- * The written release left ready: what it superseded is ready again, unless it was never deployed and a
- * newer ready release of its type is there, which supersedes it instead (03 §7.7).
+ * Releases whose place this write gives back: the written release once it is not ready, and each release
+ * the restore put back to building (it keeps `superseded_by`), which hands back what it superseded in turn
+ * (03 D-03.32). Only inside this write's own group: the written release still carries its token.
  */
-function restoreIf(releaseId: string, now: Date, token: string, repoints: boolean): Statement[] {
+const goneText = (releaseId: string, token: string) => sql`
+    SELECT gone.id FROM release AS gone, release AS cur
+    WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status <> 'ready'
+      AND (gone.id = cur.id
+           OR (gone.op_token = ${token} AND gone.status = 'building' AND gone.superseded_by IS NOT NULL))`
+
+/**
+ * One level of a restore: what the releases that left their place (`goneText`) superseded is back, unless
+ * it was never deployed and a newer ready release of its type is there, which supersedes it instead
+ * (03 §7.7). Run once per level, each after the one above, so a level sees what the last made ready.
+ */
+function restoreLevel(releaseId: string, now: Date, token: string, repoints: boolean): Statement[] {
     const at = iso(now)
     // Handed to a newer one instead of restored; never while the type does not supersede.
     const handed = repoints
         ? sql`(${undeployed('prev')} AND ${newerReady('prev')} IS NOT NULL)`
         : sql`(1 = 0)`
     const supersededByIt = (repoint: boolean) => sql`
-        SELECT prev.id FROM release AS prev, release AS cur
-        WHERE cur.id = ${releaseId} AND cur.op_token = ${token} AND cur.status <> 'ready'
-          AND prev.superseded_by = cur.id AND prev.status = 'superseded'
+        SELECT prev.id FROM release AS prev
+        WHERE prev.status = 'superseded' AND prev.superseded_by IN (${goneText(releaseId, token)})
           AND ${repoint ? sql`` : sql`NOT`} ${handed}`
 
     return [
         (db) =>
             db.run(sql`
                 INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
-                SELECT org_id, id, 'restored', ${JSON.stringify({ wasSupersededBy: releaseId })}, 'system', ${at}
+                SELECT org_id, id, 'restored',
+                       json_object('wasSupersededBy', superseded_by,
+                                   'status', CASE WHEN build_pending = 1 THEN 'building' ELSE 'ready' END),
+                       'system', ${at}
                 FROM release WHERE id IN (${supersededByIt(false)})`),
         (db) =>
             db.run(sql`
@@ -198,6 +217,10 @@ function restoreIf(releaseId: string, now: Date, token: string, repoints: boolea
     ]
 }
 
+/** `levels` levels of a restore: one per release that could be put back to building, plus the first. */
+const restoreIf = (releaseId: string, now: Date, token: string, repoints: boolean, levels: number) =>
+    Array.from({ length: levels }, () => restoreLevel(releaseId, now, token, repoints)).flat()
+
 /**
  * A card job for each other release this write superseded or restored: they carry its token now, and their
  * cards must stop or start offering actions. Only releases of the written one's project and type can. Each
@@ -217,7 +240,9 @@ function cardsIf(releaseId: string, seed: string, now: Date, token: string): Sta
               ON other.project_id = cur.project_id AND other.release_type_id = cur.release_type_id
             JOIN release_event AS ev
               ON ev.id = (SELECT max(latest.id) FROM release_event AS latest WHERE latest.release_id = other.id)
-            WHERE cur.id = ${releaseId} AND other.op_token = ${token} AND other.id <> cur.id`)
+            WHERE cur.id = ${releaseId} AND other.op_token = ${token} AND other.id <> cur.id
+              -- A follow-up group of the same write (restoreRest) carded the earlier ones already.
+              AND NOT EXISTS (SELECT 1 FROM job WHERE job.id = substr(${seed}, 1, 24) || printf('%012x', ev.id))`)
 }
 
 /**
@@ -226,19 +251,20 @@ function cardsIf(releaseId: string, seed: string, now: Date, token: string): Sta
  */
 function resupersedeIf(releaseId: string, now: Date, token: string): Statement[] {
     const at = iso(now)
+    // Only one ready after it first was: an older one ready before it would not have superseded it then.
+    const newer = sql.raw(newerReadyText('release', true))
     const behind = sql`id = ${releaseId} AND op_token = ${token} AND status = 'ready' AND superseded_by IS NOT NULL
-        AND ${sql.raw(undeployedText('release'))} AND ${sql.raw(newerReadyText('release'))} IS NOT NULL`
+        AND ${sql.raw(undeployedText('release'))} AND ${newer} IS NOT NULL`
 
     return [
         (db) =>
             db.run(sql`
                 INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
-                SELECT org_id, id, 'superseded', json_object('supersededBy', ${sql.raw(newerReadyText('release'))}),
-                       'system', ${at}
+                SELECT org_id, id, 'superseded', json_object('supersededBy', ${newer}), 'system', ${at}
                 FROM release WHERE ${behind}`),
         (db) =>
             db.run(sql`
-                UPDATE release SET status = 'superseded', superseded_by = ${sql.raw(newerReadyText('release'))}
+                UPDATE release SET status = 'superseded', superseded_by = ${newer}
                 WHERE ${behind}`),
         (db) =>
             db.run(sql`
@@ -247,14 +273,22 @@ function resupersedeIf(releaseId: string, now: Date, token: string): Statement[]
     ]
 }
 
-function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
+function sideEffects(
+    releaseId: string,
+    write: ReleaseWrite,
+    now: Date,
+    token: string,
+    restoreLevels: number
+): Statement[] {
     const seed = cardSeedOf(write)
 
     return [
         ...eventsIf(releaseId, write.events, now, token),
         ...(write.resupersede ? resupersedeIf(releaseId, now, token) : []),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
-        ...(write.restore ? restoreIf(releaseId, now, token, write.restoreRepoints !== false) : []),
+        ...(write.restore
+            ? restoreIf(releaseId, now, token, write.restoreRepoints !== false, restoreLevels)
+            : []),
         ...(seed ? [cardsIf(releaseId, seed, now, token)] : []),
         ...write.jobs.map((item) => jobIf(item, ownedBy(releaseId, token)))
     ]
@@ -290,6 +324,47 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
         return row && toRecord(row)
     }
 
+    /** Superseded releases of `id`'s type whose rebuild is pending: how deep a restore can go. */
+    const pendingRebuilds = async (id: string) => {
+        const [row] = await db.all<{ count: number }>(sql`
+            SELECT count(*) AS count FROM release AS p, release AS cur
+            WHERE cur.id = ${id} AND p.project_id = cur.project_id AND p.release_type_id = cur.release_type_id
+              AND p.status = 'superseded' AND p.build_pending = 1`)
+
+        return Number(row?.count ?? 0)
+    }
+
+    /**
+     * A release became pending after `pendingRebuilds` counted, so the group ran a level short: run the
+     * levels left, each a group of its own under the same token, until nothing the write gave back is
+     * still superseded by a release that left its place.
+     */
+    const restoreRest = async (id: string, write: ReleaseWrite, now: Date, token: string) => {
+        const seed = cardSeedOf(write) as string
+
+        for (let level = 0; ; level += 1) {
+            const [left] = await db.all(sql`
+                SELECT 1 FROM release AS prev
+                WHERE prev.status = 'superseded' AND prev.superseded_by IN (${goneText(id, token)})
+                LIMIT 1`)
+
+            if (!left) {
+                return
+            }
+
+            if (level >= MAX_RESTORE_FOLLOW_UPS) {
+                throw new Error(
+                    `Restoring the releases release ${id} superseded did not finish after ${level} more levels`
+                )
+            }
+
+            await driver.atomic([
+                ...restoreLevel(id, now, token, write.restoreRepoints !== false),
+                cardsIf(id, seed, now, token)
+            ])
+        }
+    }
+
     return {
         getRelease,
         findRelease,
@@ -322,6 +397,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                         announcedBy: input.announcedBy,
                         opToken: token,
                         readyAt: isoOrNull(input.readyAt),
+                        buildAttempt: input.buildAttempt ?? null,
                         createdAt: at,
                         updatedAt: at
                     })
@@ -329,7 +405,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
             const [inserted] = await driver.atomic([
                 insert,
-                ...sideEffects(input.id, write, input.createdAt, token)
+                ...sideEffects(input.id, write, input.createdAt, token, 1)
             ])
 
             if (inserted === 1) {
@@ -372,11 +448,18 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                         )
                     )
 
+            // One restore level for each release that a restore could put back to building, so the whole chain
+            // goes in this one group (03 D-03.32); restoreRest finishes it if one became pending since.
+            const levels = write.restore ? (await pendingRebuilds(id)) + 1 : 1
             const [updated] = await driver.atomic([
                 update,
                 ...(expireOpenRuns ? expireRunsIf(id, expireOpenRuns, now, token) : []),
-                ...sideEffects(id, write, now, token)
+                ...sideEffects(id, write, now, token, levels)
             ])
+
+            if (updated === 1 && write.restore) {
+                await restoreRest(id, write, now, token)
+            }
 
             return updated === 1 ? getRelease(scope, id) : undefined
         },

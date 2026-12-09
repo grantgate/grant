@@ -89,7 +89,8 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
     if (write.resupersede) {
         // Ready again after it was superseded once: behind a newer ready release, if one is there and it was
         // never deployed, else no longer superseded by anything (ReleaseWrite.resupersede).
-        const newer = sql.raw(newerReadyText('release'))
+        // Only one ready after it first was: an older one ready before it would not have superseded it then.
+        const newer = sql.raw(newerReadyText('release', true))
         const behind = sql`id = ${releaseId}::uuid AND status = 'ready' AND superseded_by IS NOT NULL
             AND ${sql.raw(undeployedText('release'))} AND ${newer} IS NOT NULL`
 
@@ -131,40 +132,53 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
     }
 
     if (write.restore) {
-        // What it superseded is ready again, unless it was never deployed and a newer ready release of its
-        // type became ready after it did, which would have superseded it on its own (03 §7.7).
-        await tx.execute(sql`
-            WITH prev AS (
-                SELECT p.id, p.ready_at, p.build_pending,
-                       ${write.restoreRepoints === false ? sql`NULL::uuid` : sql.raw(newerReadyText('p', true))} AS newer,
-                       ${sql.raw(undeployedText('p'))} AS undeployed
-                FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id
-                WHERE cur.id = ${releaseId}::uuid AND cur.status <> 'ready' AND p.status = 'superseded'
-            ), moved AS (
-                UPDATE release
-                SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded'
-                                  WHEN prev.build_pending THEN 'building' ELSE 'ready' END,
-                    -- A release handed to a newer one is still superseded: its pending rebuild stays pending.
-                    build_pending = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.build_pending
-                                         ELSE false END,
-                    -- Handed on: the newer one. Back to building: still what took its place (03 D-03.30).
-                    superseded_by = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.newer
-                                         WHEN prev.build_pending THEN release.superseded_by END,
-                    updated_at = ${now}::timestamptz,
-                    row_version = release.row_version + 1
-                FROM prev WHERE release.id = prev.id
-                RETURNING release.id, release.org_id, release.status, release.superseded_by
-            ), events AS (
-                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
-                SELECT org_id, id,
-                       CASE WHEN status = 'superseded' THEN 'superseded' ELSE 'restored' END,
-                       CASE WHEN status = 'superseded' THEN jsonb_build_object('supersededBy', superseded_by)
-                            ELSE jsonb_build_object('wasSupersededBy', ${releaseId}::text) END,
-                       'system', ${now}::timestamptz
-                FROM moved
-                RETURNING id, release_id, org_id
-            )
-            ${cards(sql`events`, seed as string, now)}`)
+        // What it superseded is back, unless it was never deployed and a newer ready release of its type
+        // became ready after it did, which would have superseded it on its own (03 §7.7). A release put back
+        // to building hands back what it superseded in turn, so each level runs after the one above it and
+        // sees the releases that level made ready (03 D-03.32).
+        let gone: string[] = [releaseId]
+
+        while (gone.length > 0) {
+            const level = await tx.execute<{ id: string }>(sql`
+                WITH prev AS (
+                    SELECT p.id, p.ready_at, p.build_pending, p.superseded_by AS was,
+                           ${write.restoreRepoints === false ? sql`NULL::uuid` : sql.raw(newerReadyText('p', true))} AS newer,
+                           ${sql.raw(undeployedText('p'))} AS undeployed
+                    FROM release AS p JOIN release AS cur ON p.superseded_by = cur.id
+                    WHERE cur.id IN (${sql.join(
+                        gone.map((id) => sql`${id}::uuid`),
+                        sql`, `
+                    )}) AND cur.status <> 'ready' AND p.status = 'superseded'
+                ), moved AS (
+                    UPDATE release
+                    SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded'
+                                      WHEN prev.build_pending THEN 'building' ELSE 'ready' END,
+                        -- A release handed to a newer one is still superseded: its pending rebuild stays pending.
+                        build_pending = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.build_pending
+                                             ELSE false END,
+                        -- Handed on: the newer one. Back to building: still what took its place (03 D-03.30).
+                        superseded_by = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.newer
+                                             WHEN prev.build_pending THEN release.superseded_by END,
+                        updated_at = ${now}::timestamptz,
+                        row_version = release.row_version + 1
+                    FROM prev WHERE release.id = prev.id
+                    RETURNING release.id, release.org_id, release.status, release.superseded_by, prev.was
+                ), events AS (
+                    INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                    SELECT org_id, id,
+                           CASE WHEN status = 'superseded' THEN 'superseded' ELSE 'restored' END,
+                           CASE WHEN status = 'superseded' THEN jsonb_build_object('supersededBy', superseded_by)
+                                ELSE jsonb_build_object('wasSupersededBy', was, 'status', status) END,
+                           'system', ${now}::timestamptz
+                    FROM moved
+                    RETURNING id, release_id, org_id
+                ), carded AS (
+                    ${cards(sql`events`, seed as string, now)}
+                )
+                SELECT id FROM moved WHERE status = 'building'`)
+
+            gone = level.rows.map((row) => row.id)
+        }
     }
 
     for (const item of write.jobs) {

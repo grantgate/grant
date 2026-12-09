@@ -11,6 +11,11 @@ import {
 } from '@grantgate/config-model'
 import { type Re2Match, re2Find, re2GroupNames, re2Groups } from '@grantgate/expression'
 
+/** The type's version settings cannot be used as they are: the announce reports the type, not a bug. */
+export class VersionFormatError extends Error {
+    override name = 'VersionFormatError'
+}
+
 export type VersionSpec = ReleaseType['version']
 
 /** release.version (.plan/10 §8.1). */
@@ -59,8 +64,9 @@ function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }
     const end = start + raw.length
 
     // SemVer has no leading zeros (`1.02.3`, `rc.01`), which would sort apart from their value;
-    // version_sort writes a numeric identifier's length in two digits; and a fourth number (`1.2.3.4`)
-    // means this is not semver at all, rather than 1.2.3 with the rest dropped.
+    // version_sort writes a numeric identifier's length in two digits; a fourth number (`1.2.3.4`)
+    // means this is not semver at all, rather than 1.2.3 with the rest dropped; and a `-` or `+` with
+    // nothing after it (`1.2.3-`, `1.2.3-rc+`) is an empty prerelease or build, as `rc.` is.
     if (
         numbers.some((value) => value === undefined) ||
         [major, minor, patch].some((number) => /^0\d/.test(number as string)) ||
@@ -68,7 +74,8 @@ function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }
         hasEmpty(parts(prerelease)) ||
         hasEmpty(parts(build)) ||
         parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier)) ||
-        /^\.?[0-9]/.test(tag.slice(end))
+        /^\.?[0-9]/.test(tag.slice(end)) ||
+        /^[-+](?![0-9A-Za-z-])/.test(tag.slice(end))
     ) {
         return undefined
     }
@@ -117,7 +124,7 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
 
     if (!parsed.ok) {
         // Publish refuses such a format; one published before that rule cannot be read either.
-        throw new Error(`calverFormat ${parsed.message}`)
+        throw new VersionFormatError(`calverFormat ${parsed.message}`)
     }
 
     const tokens = parsed.parts.flatMap((part) => ('token' in part ? [part.token] : []))
@@ -198,7 +205,9 @@ function regex(tag: string, pattern: string): ReleaseVersion | undefined {
 
     if (!names.includes('major') && !names.includes('value')) {
         // Publish checks the text of the pattern; RE2 is the one that knows which groups it really has.
-        throw new Error('version pattern has no named group major or value, such as (?P<major>\\d+)')
+        throw new VersionFormatError(
+            'version pattern has no named group major or value, such as (?P<major>\\d+)'
+        )
     }
 
     const groups = re2Groups(tag, pattern)

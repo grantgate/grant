@@ -63,7 +63,7 @@ export {
     type TagSource,
     type TypeMatch
 } from './release-type.ts'
-export { parseVersion, type ReleaseVersion, versionSortKey } from './release-version.ts'
+export { parseVersion, type ReleaseVersion, VersionFormatError, versionSortKey } from './release-version.ts'
 export {
     type AuthenticatedRun,
     appendRunEventByCallback,

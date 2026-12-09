@@ -63,6 +63,7 @@ export interface AnnounceError {
         | 'release.invalid_ref'
         | 'release.invalid_commit'
         | 'release.invalid_url'
+        | 'release.invalid_attempt'
         | 'release.unknown_type'
         | 'release.source_not_accepted'
         | 'release.no_matching_type'
@@ -90,6 +91,8 @@ export const MAX_ANNOUNCE_ATTEMPTS = 5
 
 const COMMIT = /^[0-9a-f]{7,64}$/
 const MAX_REF = 255
+/** Fits the integer column; no CI re-runs a build anywhere near this often. */
+const MAX_ATTEMPT = 2_147_483_647
 
 const fail = (error: AnnounceError): AnnounceResult => ({ ok: false, error })
 const refuse = (error: AnnounceError) => ({ ok: false as const, error })
@@ -211,7 +214,9 @@ function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }
             return {
                 ...base,
                 code: 'release.no_matching_type',
-                message: `${input.tag} does not match any release type that takes releases from ${kind}.`,
+                message: input.typeId
+                    ? `${input.tag} does not match the tag pattern of release type ${input.typeId}.`
+                    : `${input.tag} does not match any release type that takes releases from ${kind}.`,
                 hint: `Expected a tag like ${match.expected.map((expected) => expected.pattern).join(' or ')}.`,
                 details: { expected: match.expected }
             }
@@ -275,6 +280,20 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             status: 422,
             message: 'The release URL must be an https:// URL.',
             hint: 'Send the link to the release or build page, or leave it out.'
+        })
+    }
+
+    const runAttempt = input.source.attempt
+
+    if (
+        runAttempt !== undefined &&
+        !(Number.isInteger(runAttempt) && runAttempt >= 1 && runAttempt <= MAX_ATTEMPT)
+    ) {
+        return fail({
+            code: 'release.invalid_attempt',
+            status: 422,
+            message: `The run attempt must be a whole number from 1 to ${MAX_ATTEMPT}.`,
+            hint: "Send the CI run's attempt number (GITHUB_RUN_ATTEMPT on GitHub Actions), or leave it out."
         })
     }
 
@@ -440,6 +459,56 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 }
             }
 
+            // A result of an earlier attempt of the same commit than the one the release last heard from is
+            // older, whatever it says (03 D-03.32).
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                runAttempt !== undefined &&
+                existing.buildAttempt !== null &&
+                runAttempt < existing.buildAttempt
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `${requested} was ignored, with the fields and links it carries: it is for run attempt ${runAttempt}, and the build is at attempt ${existing.buildAttempt}`
+                        }
+                    ]
+                }
+            }
+
+            // A `building` for a build that already failed is a re-run only if it says so: a higher attempt, or
+            // a caller that states its results in order (the CLI, the API). A provider event without an attempt
+            // may be an in-progress event delivered late or again, which would leave the release building
+            // forever (03 D-03.32).
+            if (
+                sameCommit(existing.commitSha, commitSha) &&
+                existing.status === 'failed' &&
+                requested === 'building' &&
+                (runAttempt !== undefined && existing.buildAttempt !== null
+                    ? runAttempt <= existing.buildAttempt
+                    : input.source.kind === 'ci_run' && runAttempt === undefined)
+            ) {
+                return {
+                    ok: true,
+                    outcome: 'unchanged',
+                    release: existing,
+                    warnings: [
+                        {
+                            field: 'status',
+                            message: `building was ignored, with the fields and links it carries: this build already failed${
+                                runAttempt === undefined
+                                    ? ', and the event does not say which run attempt it is for'
+                                    : ` at attempt ${existing.buildAttempt}`
+                            }. A re-run counts when it sends a higher run attempt`
+                        }
+                    ]
+                }
+            }
+
             // A late result is older than the finished build, fields and links included: the whole announce is
             // set aside, whatever it carries.
             if (
@@ -494,6 +563,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     configRevisionId: input.configRevisionId,
                     announcedBy: input.actor,
                     readyAt: status === 'ready' ? now : null,
+                    buildAttempt: runAttempt ?? null,
                     createdAt: now
                 },
                 {
@@ -537,9 +607,13 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
         // A superseded release stays superseded unless its build fails: a newer release took its place,
-        // and rebuilding or re-announcing the old one does not give it back.
+        // and rebuilding or re-announcing the old one does not give it back. Once its type no longer
+        // supersedes, nothing holds that place: it takes the status the announce gives it, as a release that
+        // failed and is ready again does (03 D-03.32).
         const next: ReleaseStatus =
-            existing.status === 'superseded' && status !== 'failed' ? 'superseded' : status
+            existing.status === 'superseded' && status !== 'failed' && type.lifecycle.supersede
+                ? 'superseded'
+                : status
         // The pending rebuild of a superseded release has finished: a restore may now make it ready.
         const buildFinished =
             !rebuilt && existing.status === 'superseded' && existing.buildPending && status === 'ready'
@@ -596,7 +670,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                           ? existing.readyAt
                           : null,
                 buildPending: next === 'superseded' && status !== 'ready',
-                ...(existing.status === 'superseded' && next !== 'superseded' && { buildPending: false })
+                ...(existing.status === 'superseded' && next !== 'superseded' && { buildPending: false }),
+                // Another commit is another run; the same commit rebuilt keeps the attempt unless one is sent.
+                buildAttempt: runAttempt ?? (sameBuild ? existing.buildAttempt : null)
             }
             events = [
                 {
@@ -620,6 +696,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ...(commit !== existing.commitSha && { commitSha: commit }),
                 ...(url && url !== existing.url && { url }),
                 ...(ref && ref !== existing.ref && { ref }),
+                ...(runAttempt !== undefined &&
+                    runAttempt !== existing.buildAttempt && { buildAttempt: runAttempt }),
                 // Fields come from the current release type: the release now reads against its revision.
                 ...(!sameFields && {
                     fields,
@@ -636,6 +714,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                         'readyAt',
                         'supersededBy',
                         'buildPending',
+                        'buildAttempt',
                         'configRevisionId',
                         'version',
                         'versionSort'

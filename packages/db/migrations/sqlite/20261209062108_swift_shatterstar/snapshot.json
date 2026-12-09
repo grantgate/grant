@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "7f844cbf-73fd-4722-9139-6fcd7e578a11",
+  "id": "af42ebcf-0ed1-4e1b-ab10-3eb0120a2c40",
   "prevIds": [
     "e233c2fe-7e16-4dff-bd4b-02cb9748902a"
   ],
@@ -1201,6 +1201,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "false",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "release",
+      "name": "build_attempt",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
       "generated": null,
       "entityType": "columns"
     },
@@ -3664,6 +3674,12 @@
       "table": "release",
       "name": "release_build_pending_bool",
       "value": "build_pending IN (0, 1)",
+      "entityType": "checks"
+    },
+    {
+      "table": "release",
+      "name": "release_build_attempt_positive",
+      "value": "build_attempt IS NULL OR build_attempt >= 1",
       "entityType": "checks"
     },
     {

@@ -306,6 +306,8 @@ export const release = sqliteTable(
         rowVersion: integer('row_version').notNull().default(1),
         // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
         buildPending: integer('build_pending', { mode: 'boolean' }).notNull().default(false),
+        // The CI run attempt of the build's latest result, when its source gave one (D-03.32).
+        buildAttempt: integer('build_attempt'),
         enrichedAt: text('enriched_at'),
         readyAt: text('ready_at'),
         createdAt: text('created_at').notNull(),
@@ -318,6 +320,7 @@ export const release = sqliteTable(
         check('release_fields_json', sql`json_valid(fields)`),
         check('release_authors_json', sql`json_valid(authors)`),
         check('release_build_pending_bool', sql`build_pending IN (0, 1)`),
+        check('release_build_attempt_positive', sql`build_attempt IS NULL OR build_attempt >= 1`),
         uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
         index('release_recent').on(t.projectId, t.createdAt),
         index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort),

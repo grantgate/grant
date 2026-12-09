@@ -21,6 +21,7 @@ CREATE TABLE `release` (
 	`op_token` text,
 	`row_version` integer DEFAULT 1 NOT NULL,
 	`build_pending` integer DEFAULT false NOT NULL,
+	`build_attempt` integer,
 	`enriched_at` text,
 	`ready_at` text,
 	`created_at` text NOT NULL,
@@ -31,7 +32,8 @@ CREATE TABLE `release` (
 	CONSTRAINT "release_version_json" CHECK(json_valid(version)),
 	CONSTRAINT "release_fields_json" CHECK(json_valid(fields)),
 	CONSTRAINT "release_authors_json" CHECK(json_valid(authors)),
-	CONSTRAINT "release_build_pending_bool" CHECK(build_pending IN (0, 1))
+	CONSTRAINT "release_build_pending_bool" CHECK(build_pending IN (0, 1)),
+	CONSTRAINT "release_build_attempt_positive" CHECK(build_attempt IS NULL OR build_attempt >= 1)
 );
 --> statement-breakpoint
 CREATE TABLE `release_event` (

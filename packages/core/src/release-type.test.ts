@@ -209,6 +209,22 @@ describe('matchReleaseType', () => {
         expect(
             match([releaseType('web', { branches: ['release/['] })], 'web-v1.0.0', { branch: 'main' })
         ).toMatchObject({ reason: 'invalid_pattern', types: [{ type: 'web', part: 'branches' }] })
+        // A version pattern RE2 compiles but that has no group to read the version from.
+        expect(
+            match(
+                [releaseType('groups', { pattern: 'g*', version: { scheme: 'regex', pattern: '(\\d+)' } })],
+                'g1'
+            )
+        ).toMatchObject({
+            reason: 'invalid_pattern',
+            types: [{ type: 'groups', part: 'version format', message: expect.stringMatching(/named group/) }]
+        })
+    })
+
+    it('throws a bug on rather than blaming the settings for it', () => {
+        const broken = { ...web, matching: undefined } as unknown as ReleaseType
+
+        expect(() => match([broken], 'web-v1.0.0')).toThrow(TypeError)
     })
 })
 

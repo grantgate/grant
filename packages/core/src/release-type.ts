@@ -3,8 +3,8 @@
 // Pure: no I/O. Tag patterns go through RE2 (D-07.1); field defaults through the template engine (07).
 
 import type { ReleaseSourceKind, ReleaseType } from '@grantgate/config-model'
-import { globMatches, parseTimestamp, re2FullMatch, render } from '@grantgate/expression'
-import { parseVersion, type ReleaseVersion } from './release-version.ts'
+import { ExpressionError, globMatches, parseTimestamp, re2FullMatch, render } from '@grantgate/expression'
+import { parseVersion, type ReleaseVersion, VersionFormatError } from './release-version.ts'
 
 /** Tags longer than this are refused before any pattern runs on them. */
 export const MAX_TAG_LENGTH = 255
@@ -42,6 +42,11 @@ export interface TagSource {
     workflow?: string
     /** How the provider says the build ended; only event sources (ci_run) have one. */
     conclusion?: 'success' | 'failure'
+    /**
+     * The CI run's attempt: 1 for its first run, one more for each re-run of the same commit (GitHub's
+     * `run_attempt`), when the source knows it. Tells a re-run from a late result (03 D-03.32).
+     */
+    attempt?: number
 }
 
 export interface TagInput {
@@ -101,15 +106,23 @@ const takesSource = (type: ReleaseType, source: TagSource) =>
 /** The part of a release type that could not be used, for the error that sends the user to it. */
 export type TypePart = 'tag pattern' | 'version format' | 'branches'
 
-/** Runs one step on a part of the type, turning its error into a report of that part. */
-function attempt<T>(
+/**
+ * Runs one step on a part of the type, turning an error the settings cause (a pattern RE2 refuses, a
+ * version format that cannot be used) into a report of that part. Any other error is a bug, not the
+ * user's to fix: it is thrown on.
+ */
+function checkPart<T>(
     part: TypePart,
     step: () => T
 ): { ok: true; value: T } | { ok: false; part: TypePart; message: string } {
     try {
         return { ok: true, value: step() }
     } catch (error) {
-        return { ok: false, part, message: error instanceof Error ? error.message : String(error) }
+        if (error instanceof ExpressionError || error instanceof VersionFormatError) {
+            return { ok: false, part, message: error.message }
+        }
+
+        throw error
     }
 }
 
@@ -174,7 +187,7 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
     const unreadable: Array<{ type: string; scheme: string }> = []
 
     for (const type of candidates) {
-        const pattern = attempt('tag pattern', () => patternMatches(tag, type))
+        const pattern = checkPart('tag pattern', () => patternMatches(tag, type))
 
         if (!pattern.ok) {
             broken.push({ type: type.id, part: pattern.part, message: pattern.message })
@@ -185,7 +198,7 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
             continue
         }
 
-        const version = attempt('version format', () => parseVersion(tag, type.version))
+        const version = checkPart('version format', () => parseVersion(tag, type.version))
 
         if (!version.ok) {
             broken.push({ type: type.id, part: version.part, message: version.message })
@@ -198,7 +211,7 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
         }
 
         const { branches } = type.matching
-        const allowed = attempt(
+        const allowed = checkPart(
             'branches',
             () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
         )

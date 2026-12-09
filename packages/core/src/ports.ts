@@ -181,12 +181,17 @@ export interface ReleaseRecord {
      * not `ready`. Its `readyAt` stays when it was ready before it was superseded (03 D-03.24).
      */
     buildPending: boolean
+    /**
+     * The CI run attempt of the build's latest result (`TagSource.attempt`), when the source gave one: a
+     * result of an earlier attempt of the same commit is late (03 D-03.32).
+     */
+    buildAttempt: number | null
 }
 
 export type NewRelease = Omit<
     ReleaseRecord,
-    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending'
->
+    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | 'buildAttempt'
+> & { buildAttempt?: number | null }
 
 export interface NewReleaseEvent {
     type: ReleaseEventType
@@ -207,7 +212,8 @@ export interface ReleaseWrite {
     /**
      * The written release left `ready` (failed, or back to building): the releases it superseded are
      * ready again (building, if their own rebuild has not finished), each with a `restored` event and a
-     * card job, unless a newer ready release of their type now supersedes them instead.
+     * card job, unless a newer ready release of their type now supersedes them instead. A release put back
+     * to building hands back what it superseded in turn, the same way, down the chain (03 D-03.32).
      */
     restore?: boolean
     /**
@@ -246,6 +252,7 @@ export interface ReleaseChanges {
     /** A superseded release that becomes something else is no longer superseded by anything. */
     supersededBy?: null
     buildPending?: boolean
+    buildAttempt?: number | null
 }
 
 export interface ReleaseUpdate {

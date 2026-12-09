@@ -303,6 +303,8 @@ export const release = pgTable(
         rowVersion: integer('row_version').notNull().default(1),
         // A superseded release rebuilt, its new build not finished: a restore makes it building (D-03.24).
         buildPending: boolean('build_pending').notNull().default(false),
+        // The CI run attempt of the build's latest result, when its source gave one (D-03.32).
+        buildAttempt: integer('build_attempt'),
         enrichedAt: timestamp('enriched_at', tz),
         readyAt: timestamp('ready_at', tz),
         createdAt: timestamp('created_at', tz).notNull(),
@@ -311,6 +313,7 @@ export const release = pgTable(
     (t) => [
         check('release_status_check', releaseStatusCheck),
         check('release_source_check', releaseSourceCheck),
+        check('release_build_attempt_positive', sql`build_attempt IS NULL OR build_attempt >= 1`),
         uniqueIndex('release_project_type_tag').on(t.projectId, t.releaseTypeId, t.tag),
         index('release_recent').on(t.projectId, t.createdAt.desc()),
         index('release_by_version').on(t.projectId, t.releaseTypeId, t.status, t.versionSort.desc()),

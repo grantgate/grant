@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "c722ec93-d177-4257-8ee5-4b87c571c57f",
+  "id": "1134484e-c073-4402-b88d-77a7cf0bc0bd",
   "prevIds": [
     "380148ee-e16b-4c9e-92b3-77710e355f6b"
   ],
@@ -617,6 +617,22 @@
       "row": {
         "schema": "public",
         "table": "release",
+        "name": "build_attempt",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
         "name": "enriched_at",
         "type": "timestamp with time zone",
         "typeSchema": null,
@@ -1104,6 +1120,16 @@
         "table": "release",
         "name": "release_source_check",
         "value": "source IN ('api', 'scm_tag', 'scm_release', 'ci_run', 'manual')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
+        "name": "release_build_attempt_positive",
+        "value": "build_attempt IS NULL OR build_attempt >= 1",
         "entityType": "checks"
       }
     },

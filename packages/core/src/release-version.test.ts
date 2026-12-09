@@ -49,7 +49,11 @@ describe('parseVersion: semver', () => {
         'v1.02.3',
         'v1.2.3-rc.01',
         'v1.2.3-rc.',
-        'v1.2.3+build..7'
+        'v1.2.3+build..7',
+        'v1.2.3-',
+        'v1.2.3+',
+        'v1.2.3-rc+',
+        'v1.2.3-_x'
     ])('finds no semver in %s', (tag) => {
         expect(parseVersion(tag, semver)).toBeUndefined()
     })

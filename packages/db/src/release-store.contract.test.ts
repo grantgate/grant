@@ -137,6 +137,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             release: {
                 ...input,
                 supersededBy: null,
+                buildAttempt: null,
                 enrichedAt: null,
                 updatedAt: input.createdAt,
                 rowVersion: 1,
@@ -263,7 +264,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         expect((await store.listReleaseEvents(scope, old.id)).at(-1)).toMatchObject({
             type: 'restored',
             actor: 'system',
-            payload: { wasSupersededBy: current.id }
+            payload: { wasSupersededBy: current.id, status: 'ready' }
         })
     })
 
@@ -869,6 +870,52 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         await announceWeb('web-v1.1.0', 'failed', 'bbbbbbb1')
         expect(await statusOfWeb('web-v1.0.0')).toBe('ready')
     })
+
+    scenario(
+        'gives back, down the chain, what each release restored to building superseded (03 D-03.32)',
+        async () => {
+            await announceWeb('web-v0.9.0')
+            await announceWeb('web-v1.0.0')
+            await announceWeb('web-v1.1.0')
+            await announceWeb('web-v1.0.0', 'building', 'aaaaaaa1')
+            await announceWeb('web-v1.2.0')
+            await announceWeb('web-v1.1.0', 'building', 'bbbbbbb1')
+            expect(await statusOfWeb('web-v0.9.0')).toBe('superseded')
+
+            await announceWeb('web-v1.2.0', 'failed')
+            expect(await statusOfWeb('web-v1.1.0')).toBe('building')
+            expect(await statusOfWeb('web-v1.0.0')).toBe('building')
+            expect(await statusOfWeb('web-v0.9.0')).toBe('ready')
+
+            const old = await store.findRelease(scope, project, 'web', 'web-v0.9.0')
+            const rebuilt = await store.findRelease(scope, project, 'web', 'web-v1.0.0')
+
+            expect((await store.listReleaseEvents(scope, old?.id as string)).at(-1)).toMatchObject({
+                type: 'restored',
+                payload: { wasSupersededBy: rebuilt?.id, status: 'ready' }
+            })
+            expect((await store.listReleaseEvents(scope, rebuilt?.id as string)).at(-1)).toMatchObject({
+                type: 'restored',
+                payload: { status: 'building' }
+            })
+        }
+    )
+
+    scenario(
+        'does not put a release behind one that was ready before it, when it is ready again',
+        async () => {
+            await announceWeb('web-v1.2.0')
+            await announceWeb('web-v1.0.0')
+            await announceWeb('web-v1.1.0')
+            expect(await statusOfWeb('web-v1.0.0')).toBe('superseded')
+
+            await announceWeb('web-v1.0.0', 'failed')
+            await announceWeb('web-v1.1.0', 'failed')
+            await announceWeb('web-v1.0.0')
+            // 1.2.0 was ready before 1.0.0 first was, so it never took 1.0.0's place: as a restore would leave it.
+            expect(await statusOfWeb('web-v1.0.0')).toBe('ready')
+        }
+    )
 
     scenario(
         'keeps the time a release was first ready through a rebuild after it lost its place',
