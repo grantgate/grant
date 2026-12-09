@@ -64,6 +64,10 @@ export type RunEventType = (typeof RUN_EVENT_TYPES)[number]
 export const RELEASE_STATUSES = ['building', 'ready', 'failed', 'superseded', 'withdrawn'] as const
 export type ReleaseStatus = (typeof RELEASE_STATUSES)[number]
 
+/** What an announce may say about its build (03 §7.7): the other statuses are Grant's own to give. */
+export const ANNOUNCE_STATUSES = ['building', 'ready', 'failed'] as const satisfies readonly ReleaseStatus[]
+export type AnnounceStatus = (typeof ANNOUNCE_STATUSES)[number]
+
 /** What a release_event records (.plan/10 §8.2). */
 export const RELEASE_EVENT_TYPES = [
     'announced',

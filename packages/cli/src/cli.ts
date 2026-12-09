@@ -2,11 +2,15 @@
 // The `grant` command line, as a function so it can be tested without a process (.plan/02, 09 §13).
 
 import { parseArgs } from 'node:util'
+import { ANNOUNCE_STATUSES, type AnnounceStatus } from '@grantgate/config-model/enums'
 import {
+    type AnnouncedRelease,
     API_BASE_PATH,
+    announceRelease,
     type FetchLike,
     GrantApiError,
     parseGrantContext,
+    type ReleaseAnnouncement,
     type RunLink,
     reportRunEvent,
     reportRunFinish,
@@ -27,6 +31,36 @@ export const FINISH_ATTEMPTS = 4
 const isBusy = (error: unknown) =>
     error instanceof GrantApiError && error.status === 503 && error.code === 'run.busy'
 
+/** Announces another request is writing the same release: sending it again is safe (09 D-09.25). */
+const isContended = (error: unknown) =>
+    error instanceof GrantApiError && error.status === 503 && error.code === 'release.contended'
+
+/** Each command's own options: one taken by another command is refused, not dropped. */
+const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', readonly string[]> = {
+    'run finish': ['status', 'note', 'link'],
+    'run event': ['note', 'link'],
+    'release announce': [
+        'project',
+        'tag',
+        'type',
+        'commit',
+        'ref',
+        'status',
+        'url',
+        'attempt',
+        'field',
+        'set'
+    ]
+}
+
+/** Core's limit for a run attempt: it fits the database's integer column. */
+const MAX_ATTEMPT = 2_147_483_647
+
+/** The body keys `release announce` has options for: `--set` leaves them to those. */
+const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'fields']
+/** Keys that would reach an object's prototype rather than become data. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const usage = (version: string) => `grant ${version}
 
 Usage: grant <command> [options]
@@ -38,10 +72,222 @@ Commands:
                      or succeeded, failed, cancelled.
   run event [--note <text>] [--link <label>=<url>]...
                      Add a note or links to a run while it runs. Reads GRANT_CONTEXT.
+  release announce --tag <tag> [--project <id|slug>] [--type <id>] [--commit <sha>]
+                   [--ref <ref>] [--status building|ready|failed] [--url <url>]
+                   [--attempt <n>] [--field <key>=<value>]... [--set <path>=<value>]...
+                     --set puts a value elsewhere in the body, for a field read from there.
+                     Announce a release. Reads GRANT_URL, GRANT_TOKEN (a project CI token)
+                     and GRANT_PROJECT. On GitHub Actions, on the push of a tag, the tag,
+                     its commit, its ref and the run URL come from the run.
+                     Elsewhere, pass --commit so Grant knows which build it is.
 
-Commands planned for Phase 1: release announce, project export, project import.
+Commands planned for Phase 1: project export, project import.
 
 API base path: ${API_BASE_PATH}`
+
+function usageError(message: string): never {
+    throw new GrantApiError(0, 'usage', message)
+}
+
+/** `key=value` pairs; a key given twice is a mistake, not an override. */
+function parseFields(values: string[] | undefined): Record<string, string> | undefined {
+    if (!values || values.length === 0) {
+        return undefined
+    }
+
+    const fields: Record<string, string> = {}
+
+    for (const value of values) {
+        const at = value.indexOf('=')
+
+        if (at <= 0) {
+            usageError(`--field takes <key>=<value>, not "${value}".`)
+        }
+
+        const key = value.slice(0, at)
+
+        if (UNSAFE_KEYS.has(key)) {
+            usageError(`--field ${key} cannot be a field key.`)
+        }
+
+        if (Object.hasOwn(fields, key)) {
+            usageError(`--field ${key} is given twice.`)
+        }
+
+        fields[key] = value.slice(at + 1)
+    }
+
+    return fields
+}
+
+/**
+ * `--set path=value`: a value anywhere else in the body, for a field whose `from` reads it there
+ * (`--set artifact.url=https://…`). Each path is set once, and none sits inside another.
+ */
+function parseSets(values: string[] | undefined): Record<string, unknown> {
+    const body: Record<string, unknown> = {}
+
+    for (const value of values ?? []) {
+        const at = value.indexOf('=')
+        const path = at > 0 ? value.slice(0, at).split('.') : []
+
+        if (path.length === 0 || path.some((segment) => segment === '')) {
+            usageError(`--set takes <path>=<value>, such as artifact.url=https://…, not "${value}".`)
+        }
+
+        const [first] = path as [string, ...string[]]
+
+        if (OWN_KEYS.includes(first)) {
+            usageError(
+                first === 'fields'
+                    ? `Set fields with --field <key>=<value>, not --set ${value.slice(0, at)}.`
+                    : `Set ${first} with --${first}, not --set.`
+            )
+        }
+
+        const unsafe = path.find((segment) => UNSAFE_KEYS.has(segment))
+
+        if (unsafe) {
+            usageError(`--set cannot use ${unsafe} in a path.`)
+        }
+
+        let node = body
+
+        for (const [index, segment] of path.entries()) {
+            const last = index === path.length - 1
+            const existing = node[segment]
+
+            if (last ? existing !== undefined : existing !== undefined && typeof existing !== 'object') {
+                usageError(`--set ${path.slice(0, index + 1).join('.')} is given twice.`)
+            }
+
+            if (last) {
+                node[segment] = value.slice(at + 1)
+            } else {
+                node[segment] ??= {}
+                node = node[segment] as Record<string, unknown>
+            }
+        }
+    }
+
+    return body
+}
+
+type Options = Record<string, string | string[] | boolean | undefined>
+
+/** What `release announce` sends: its options, else what GitHub Actions says about the run. */
+function announcementOf(values: Options, env: Record<string, string | undefined>): ReleaseAnnouncement {
+    const option = (name: string) => values[name] as string | undefined
+    const github = env.GITHUB_ACTIONS === 'true'
+    const pushedTag = github && env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined
+    const tag = option('tag') ?? pushedTag
+
+    if (!tag) {
+        usageError('release announce needs --tag (on GitHub Actions, a tag push gives it).')
+    }
+
+    const status = option('status')
+
+    if (status !== undefined && !ANNOUNCE_STATUSES.includes(status as AnnounceStatus)) {
+        usageError('--status must be building, ready or failed.')
+    }
+
+    // Only when asked for: GITHUB_RUN_ATTEMPT counts re-runs of one workflow run, but Grant compares it with
+    // every announce of the commit, so another workflow's first attempt would read as an older result.
+    const attemptText = option('attempt')
+
+    if (
+        attemptText !== undefined &&
+        !(/^[1-9]\d{0,9}$/.test(attemptText) && Number(attemptText) <= MAX_ATTEMPT)
+    ) {
+        usageError(`--attempt must be a whole number from 1 to ${MAX_ATTEMPT}, not "${attemptText}".`)
+    }
+
+    // Grant takes only https links; a plain-http server's run page is left out rather than refused.
+    const runUrl =
+        github && env.GITHUB_SERVER_URL?.startsWith('https://') && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+            ? `${env.GITHUB_SERVER_URL.replace(/\/+$/, '')}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+            : undefined
+    // The run's commit and ref are the tag's only when the run is the push of that tag: a scheduled or
+    // workflow_run build of another tag runs on another commit, and sending it would make a new build.
+    const fromRun = pushedTag !== undefined && pushedTag === tag
+    const commit = option('commit') ?? (fromRun ? env.GITHUB_SHA : undefined)
+    const ref = option('ref') ?? (fromRun ? env.GITHUB_REF : undefined)
+    // Like the commit: this run's page is the release's build only when this run pushed its tag.
+    const url = option('url') ?? (fromRun ? runUrl : undefined)
+    const fields = parseFields(values.field as string[] | undefined)
+
+    return {
+        ...parseSets(values.set as string[] | undefined),
+        tag,
+        ...(option('type') !== undefined && { type: option('type') }),
+        ...(commit && { commit }),
+        ...(ref && { ref }),
+        ...(url && { url }),
+        ...(status !== undefined && { status: status as AnnounceStatus }),
+        ...(attemptText !== undefined && { attempt: Number(attemptText) }),
+        ...(fields && { fields })
+    }
+}
+
+const OUTCOMES: Record<AnnouncedRelease['outcome'], string> = {
+    created: 'announced',
+    unchanged: 'already had',
+    updated: 'updated',
+    status_changed: 'updated',
+    reannounced: 're-announced'
+}
+
+function describeAnnounced({ outcome, release }: AnnouncedRelease): string {
+    const revision = outcome === 'reannounced' ? ` as revision ${release.revision}` : ''
+
+    // An outcome a newer Grant added is shown as it is.
+    const did = (OUTCOMES as Record<string, string | undefined>)[outcome] ?? outcome
+
+    return `Grant ${did} ${release.tag} (${release.type} ${release.version}, ${release.status})${revision}.`
+}
+
+async function announce(
+    values: Options,
+    env: Record<string, string | undefined>,
+    io: CliIo,
+    sleep: (ms: number) => Promise<void>
+): Promise<number> {
+    const announcement = announcementOf(values, env)
+    const project = (values.project as string | undefined) ?? env.GRANT_PROJECT
+
+    if (!project) {
+        usageError('release announce needs --project, or GRANT_PROJECT: the id or slug of the project.')
+    }
+
+    if (!env.GRANT_TOKEN) {
+        usageError(
+            'GRANT_TOKEN is not set. Create a CI token for the project in Grant, under API tokens, and pass it as env GRANT_TOKEN.'
+        )
+    }
+
+    const target = { baseUrl: env.GRANT_URL ?? '', token: env.GRANT_TOKEN, project }
+    let announced: AnnouncedRelease | undefined
+
+    for (let attempt = 1; !announced; attempt++) {
+        try {
+            announced = await announceRelease(target, announcement, io.fetch)
+        } catch (error) {
+            if (!isContended(error) || attempt >= FINISH_ATTEMPTS) {
+                throw error
+            }
+
+            await sleep(1000 * attempt)
+        }
+    }
+
+    for (const warning of announced.warnings) {
+        io.err(`Warning: ${warning.message}.`)
+    }
+
+    io.out(describeAnnounced(announced))
+    return 0
+}
 
 function parseLinks(values: string[] | undefined): RunLink[] | undefined {
     if (!values || values.length === 0) {
@@ -76,7 +322,16 @@ export async function runCli(
                 help: { type: 'boolean', short: 'h' },
                 status: { type: 'string' },
                 note: { type: 'string' },
-                link: { type: 'string', multiple: true }
+                link: { type: 'string', multiple: true },
+                project: { type: 'string' },
+                tag: { type: 'string' },
+                type: { type: 'string' },
+                commit: { type: 'string' },
+                ref: { type: 'string' },
+                url: { type: 'string' },
+                attempt: { type: 'string' },
+                field: { type: 'string', multiple: true },
+                set: { type: 'string', multiple: true }
             }
         })
     }
@@ -101,9 +356,31 @@ export async function runCli(
         return 0
     }
 
-    if (command !== 'run finish' && command !== 'run event') {
+    if (command !== 'run finish' && command !== 'run event' && command !== 'release announce') {
         io.err(`Unknown command: ${command}. Run "grant --help".`)
         return 2
+    }
+
+    const foreign = Object.keys(values).filter(
+        (name) => name !== 'version' && name !== 'help' && !COMMAND_OPTIONS[command].includes(name)
+    )
+
+    if (foreign.length > 0) {
+        io.err(
+            `${command} does not take ${foreign.map((name) => `--${name}`).join(', ')}. Run "grant --help".`
+        )
+        return 2
+    }
+
+    const sleep = io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+
+    if (command === 'release announce') {
+        try {
+            return await announce(values, env, io, sleep)
+        } catch (error) {
+            io.err(error instanceof Error ? error.message : String(error))
+            return error instanceof GrantApiError && error.code === 'usage' ? 2 : 1
+        }
     }
 
     try {
@@ -122,8 +399,6 @@ export async function runCli(
                 return 2
             }
 
-            const sleep =
-                io.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
             let run: Awaited<ReturnType<typeof reportRunFinish>> | undefined
 
             // Nothing is recorded on a busy answer, so sending the same result again is safe.

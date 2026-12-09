@@ -2,6 +2,10 @@
 // Reporting a run's result from inside the workflow, with the GRANT_CONTEXT the executor passed in
 // (.plan/09 §7.5, 11 §17.5). The run token is sent only to the context's callback URL and never printed.
 
+import { type FetchLike, GrantApiError, postJson } from './http.ts'
+
+export { type FetchLike, GrantApiError }
+
 export interface GrantContext {
     v: 1
     runId: string
@@ -15,20 +19,6 @@ export type RunResultStatus = 'succeeded' | 'failed' | 'cancelled'
 export interface RunLink {
     label: string
     url: string
-}
-
-export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
-
-export class GrantApiError extends Error {
-    readonly status: number
-    readonly code: string
-
-    constructor(status: number, code: string, message: string) {
-        super(message)
-        this.name = 'GrantApiError'
-        this.status = status
-        this.code = code
-    }
 }
 
 const fail = (message: string): never => {
@@ -94,46 +84,29 @@ export function toRunResultStatus(value: string): RunResultStatus | undefined {
     return JOB_STATUSES[value.trim().toLowerCase()]
 }
 
+/** The run token and callback URL come from GRANT_CONTEXT, which the user passes on, not writes. */
+const CONTEXT_SOURCE = {
+    tokenCode: 'grant_context.invalid',
+    tokenFix: 'Pass the grant_context input to this step unchanged.',
+    url: "GRANT_CONTEXT's callbackUrl"
+}
+
 async function post(context: GrantContext, path: 'finish' | 'events', body: unknown, fetch: FetchLike) {
-    const response = await fetch(`${context.callbackUrl.replace(/\/+$/, '')}/${path}`, {
-        method: 'POST',
-        headers: {
-            authorization: `Bearer ${context.token}`,
-            'content-type': 'application/json',
-            accept: 'application/json'
-        },
-        body: JSON.stringify(body)
-    })
-    const text = await response.text()
-    let parsed: Record<string, unknown> = {}
-
-    try {
-        parsed = JSON.parse(text) as Record<string, unknown>
-    } catch {
-        // Not JSON: a proxy answered. Reported below with the status.
-    }
-
-    if (!response.ok) {
-        const detail =
-            typeof parsed.detail === 'string' ? parsed.detail : `Grant answered HTTP ${response.status}.`
-        const code = typeof parsed.code === 'string' ? parsed.code : 'http_error'
-        const errors = Array.isArray(parsed.errors)
-            ? ` ${(parsed.errors as Array<{ pointer?: string; message?: string }>)
-                  .map((issue) => `${issue.pointer}: ${issue.message}`)
-                  .join('; ')}`
-            : ''
-
-        throw new GrantApiError(response.status, code, `${detail}${errors}`)
-    }
-
+    const { status, body: parsed } = await postJson(
+        `${context.callbackUrl.replace(/\/+$/, '')}/${path}`,
+        context.token,
+        body,
+        fetch,
+        CONTEXT_SOURCE
+    )
     const run = parsed.run as { id?: unknown; number?: unknown; status?: unknown } | undefined
 
     if (typeof run?.number !== 'number' || typeof run.status !== 'string') {
         // A proxy or a sign-in page answered instead of Grant.
         throw new GrantApiError(
-            response.status,
+            status,
             'unexpected_response',
-            `${context.callbackUrl} answered HTTP ${response.status} but not as Grant does. Check that GRANT_CONTEXT's callbackUrl reaches Grant directly.`
+            `${context.callbackUrl} answered HTTP ${status} but not as Grant does. Check that GRANT_CONTEXT's callbackUrl reaches Grant directly.`
         )
     }
 

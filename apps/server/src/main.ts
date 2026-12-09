@@ -125,7 +125,8 @@ const app = createApp({
                     log.warn({ err: error }, 'could not record when an API token was used')
             },
             projects: store,
-            onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+            onEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+            releases: { releases: store, clock, ids }
         },
         onActivationFailed: (error) =>
             log.warn({ err: error }, 'setup completed, but the new organization could not be made active')

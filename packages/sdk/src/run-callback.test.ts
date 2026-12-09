@@ -92,4 +92,35 @@ describe('reportRunFinish', () => {
             message: expect.stringContaining('not as Grant does')
         })
     })
+
+    it('blames GRANT_CONTEXT, not the user, for a run token or URL it cannot use', async () => {
+        const context = parseGrantContext(
+            JSON.stringify({
+                v: 1,
+                runId: 'r1',
+                runUrl: 'https://grant.acme.test/runs/r1',
+                callbackUrl: 'https://grant.acme.test/api/v1/runs/r1',
+                token: 'grant_run_ab cd'
+            })
+        )
+        const never = async (): Promise<Response> => {
+            throw new Error('must not be called')
+        }
+
+        await expect(reportRunFinish(context, { status: 'succeeded' }, never)).rejects.toMatchObject({
+            code: 'grant_context.invalid',
+            message: expect.stringContaining('Pass the grant_context input to this step unchanged.')
+        })
+
+        const down = async (): Promise<Response> => {
+            throw new TypeError('fetch failed', { cause: new Error('connect ECONNREFUSED') })
+        }
+
+        await expect(
+            reportRunFinish({ ...context, token: 'grant_run_ok' }, { status: 'succeeded' }, down)
+        ).rejects.toMatchObject({
+            code: 'unreachable',
+            message: expect.stringContaining("Check GRANT_CONTEXT's callbackUrl")
+        })
+    })
 })

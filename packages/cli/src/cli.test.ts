@@ -155,7 +155,10 @@ describe('grant run finish', () => {
             throw new TypeError('fetch failed')
         })
 
-        expect(result).toMatchObject({ code: 1, err: 'fetch failed' })
+        expect(result).toMatchObject({
+            code: 1,
+            err: "Could not get an answer from Grant at https://grant.example.com: fetch failed. Check GRANT_CONTEXT's callbackUrl and that this machine can reach it."
+        })
         expect(JSON.stringify(result)).not.toContain(TOKEN)
     })
 })
@@ -190,5 +193,323 @@ describe('grant run event', () => {
             url: 'https://grant.example.com/api/v1/runs/r1/events',
             body: { note: 'Halfway' }
         })
+    })
+})
+
+describe('grant release announce', () => {
+    const CI_TOKEN = 'grant_ci_supersecret'
+    const env = { GRANT_URL: 'https://grant.example.com', GRANT_TOKEN: CI_TOKEN, GRANT_PROJECT: 'web' }
+    const github = {
+        ...env,
+        GITHUB_ACTIONS: 'true',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v1.2.3',
+        GITHUB_REF: 'refs/tags/v1.2.3',
+        GITHUB_SHA: 'a'.repeat(40),
+        GITHUB_RUN_ATTEMPT: '2',
+        GITHUB_SERVER_URL: 'https://github.com',
+        GITHUB_REPOSITORY: 'acme/web',
+        GITHUB_RUN_ID: '42'
+    }
+    const announced = (outcome: string, release: Record<string, unknown> = {}, warnings: unknown[] = []) => ({
+        outcome,
+        release: {
+            id: 'r1',
+            tag: 'v1.2.3',
+            type: 'web',
+            version: '1.2.3',
+            status: 'ready',
+            revision: 1,
+            ...release
+        },
+        warnings
+    })
+
+    it('announces with what GitHub Actions says about the run', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const result = await cli(['release', 'announce'], answering(201, announced('created'), seen), github)
+
+        expect(result).toMatchObject({ code: 0, out: 'Grant announced v1.2.3 (web 1.2.3, ready).' })
+        expect(seen).toEqual([
+            {
+                url: 'https://grant.example.com/api/v1/projects/web/releases',
+                body: {
+                    tag: 'v1.2.3',
+                    commit: 'a'.repeat(40),
+                    ref: 'refs/tags/v1.2.3',
+                    url: 'https://github.com/acme/web/actions/runs/42'
+                }
+            }
+        ])
+    })
+
+    it('takes its options over the run, and fields as key=value', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const result = await cli(
+            [
+                'release',
+                'announce',
+                '--project',
+                'shop',
+                '--tag',
+                'v2.0.0',
+                '--type',
+                'web',
+                '--commit',
+                'b'.repeat(7),
+                '--ref',
+                'main',
+                '--status',
+                'building',
+                '--url',
+                'https://ci.example.com/1',
+                '--attempt',
+                '3',
+                '--field',
+                'image=registry.example.com/web:2.0.0',
+                '--field',
+                'notes=a=b'
+            ],
+            answering(201, announced('created', { status: 'building' }), seen),
+            github
+        )
+
+        expect(result.code).toBe(0)
+        expect(seen[0]).toEqual({
+            url: 'https://grant.example.com/api/v1/projects/shop/releases',
+            body: {
+                tag: 'v2.0.0',
+                type: 'web',
+                commit: 'b'.repeat(7),
+                ref: 'main',
+                url: 'https://ci.example.com/1',
+                status: 'building',
+                attempt: 3,
+                fields: { image: 'registry.example.com/web:2.0.0', notes: 'a=b' }
+            }
+        })
+    })
+
+    it("takes the run's commit and ref only for the tag the run pushed", async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const fetch = answering(201, announced('created'), seen)
+
+        await cli(['release', 'announce', '--tag', 'v1.2.3'], fetch, github)
+        await cli(['release', 'announce', '--tag', 'v1.0.0'], fetch, github)
+        await cli(['release', 'announce', '--tag', 'v1.0.0'], fetch, { ...github, GITHUB_REF_TYPE: 'branch' })
+
+        expect(seen.map((call) => call.body)).toEqual([
+            {
+                tag: 'v1.2.3',
+                commit: 'a'.repeat(40),
+                ref: 'refs/tags/v1.2.3',
+                url: 'https://github.com/acme/web/actions/runs/42'
+            },
+            // Another tag's build ran elsewhere: neither its commit nor this run's page is the tag's.
+            { tag: 'v1.0.0' },
+            { tag: 'v1.0.0' }
+        ])
+    })
+
+    it('leaves out a run page Grant would refuse, and an attempt nobody asked for', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const result = await cli(['release', 'announce'], answering(201, announced('created'), seen), {
+            ...github,
+            GITHUB_SERVER_URL: 'http://git.internal',
+            GITHUB_RUN_ATTEMPT: ''
+        })
+
+        expect(result.code).toBe(0)
+        expect(seen[0]?.body).toEqual({ tag: 'v1.2.3', commit: 'a'.repeat(40), ref: 'refs/tags/v1.2.3' })
+    })
+
+    it("refuses another command's options instead of dropping them", async () => {
+        const never: FetchLike = async () => {
+            throw new Error('must not be called')
+        }
+
+        expect(
+            await cli(['release', 'announce', '--tag', 'v1', '--link', 'docs=https://x.test'], never, env)
+        ).toMatchObject({ code: 2, err: 'release announce does not take --link. Run "grant --help".' })
+        expect(
+            await cli(['run', 'finish', '--status', 'success', '--tag', 'v1', '--field', 'a=b'], never)
+        ).toMatchObject({ code: 2, err: 'run finish does not take --tag, --field. Run "grant --help".' })
+        expect((await cli(['run', 'event', '--note', 'n', '--status', 'success'], never)).code).toBe(2)
+    })
+
+    it('shows an outcome a newer Grant added as it is', async () => {
+        const result = await cli(
+            ['release', 'announce', '--tag', 'v1.2.3'],
+            answering(200, announced('ignored')),
+            env
+        )
+
+        expect(result.out).toBe('Grant ignored v1.2.3 (web 1.2.3, ready).')
+    })
+
+    it('puts --set values where a field reads them, and keeps the options their own keys', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const never: FetchLike = async () => {
+            throw new Error('must not be called')
+        }
+        const result = await cli(
+            [
+                'release',
+                'announce',
+                '--tag',
+                'v1',
+                '--set',
+                'artifact.url=https://cdn.example.com/a.tgz',
+                '--set',
+                'artifact.size=12',
+                '--set',
+                'notes=a=b'
+            ],
+            answering(201, announced('created'), seen),
+            env
+        )
+
+        expect(result.code).toBe(0)
+        expect(seen[0]?.body).toEqual({
+            artifact: { url: 'https://cdn.example.com/a.tgz', size: '12' },
+            notes: 'a=b',
+            tag: 'v1'
+        })
+
+        const refused: Array<[string[], string]> = [
+            [['--set', 'tag=v2'], 'Set tag with --tag, not --set.'],
+            [['--set', 'fields.image=x'], 'Set fields with --field <key>=<value>, not --set fields.image.'],
+            [['--set', 'a..b=x'], '--set takes <path>=<value>'],
+            [['--set', '=x'], '--set takes <path>=<value>'],
+            [['--set', 'a.__proto__.b=x'], '--set cannot use __proto__ in a path.'],
+            [['--set', 'a=1', '--set', 'a=2'], '--set a is given twice.'],
+            [['--set', 'a=1', '--set', 'a.b=2'], '--set a is given twice.'],
+            [['--set', 'a.b=1', '--set', 'a=2'], '--set a is given twice.'],
+            [['--field', '__proto__=x'], '--field __proto__ cannot be a field key.'],
+            [['--attempt', '2147483648'], '--attempt must be a whole number from 1 to 2147483647']
+        ]
+
+        for (const [args, message] of refused) {
+            expect(
+                await cli(['release', 'announce', '--tag', 'v1', ...args], never, env),
+                message
+            ).toMatchObject({
+                code: 2,
+                err: expect.stringContaining(message)
+            })
+        }
+
+        expect(
+            (
+                await cli(
+                    ['release', 'announce', '--tag', 'v1', '--attempt', '2147483647'],
+                    answering(201, announced('created'), seen),
+                    env
+                )
+            ).code
+        ).toBe(0)
+    })
+
+    it('reads nothing from the run outside GitHub Actions', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const { GITHUB_ACTIONS: _, ...elsewhere } = github
+
+        expect((await cli(['release', 'announce'], answering(201, {}, seen), elsewhere)).code).toBe(2)
+        expect(seen).toEqual([])
+        await cli(
+            ['release', 'announce', '--tag', 'v1.2.3'],
+            answering(201, announced('created'), seen),
+            elsewhere
+        )
+        expect(seen[0]?.body).toEqual({ tag: 'v1.2.3' })
+    })
+
+    it('says what is missing or wrong before it sends anything', async () => {
+        const never: FetchLike = async () => {
+            throw new Error('must not be called')
+        }
+        const cases: Array<[string[], Record<string, string>, string]> = [
+            [['release', 'announce'], env, 'needs --tag'],
+            [['release', 'announce', '--tag', 'v1'], { ...env, GRANT_PROJECT: '' }, 'needs --project'],
+            [['release', 'announce', '--tag', 'v1'], { ...env, GRANT_TOKEN: '' }, 'GRANT_TOKEN is not set'],
+            [
+                ['release', 'announce', '--tag', 'v1'],
+                { ...env, GRANT_URL: 'http://grant.example.com' },
+                'https://'
+            ],
+            [['release', 'announce', '--tag', 'v1', '--status', 'shipped'], env, '--status must be'],
+            [['release', 'announce', '--tag', 'v1', '--attempt', '0'], env, '--attempt must be'],
+            [['release', 'announce', '--tag', 'v1', '--attempt', '1.5'], env, '--attempt must be'],
+            [['release', 'announce', '--tag', 'v1', '--field', 'image'], env, '--field takes <key>=<value>'],
+            [['release', 'announce', '--tag', 'v1', '--field', 'a=1', '--field', 'a=2'], env, 'given twice']
+        ]
+
+        for (const [args, environment, message] of cases) {
+            const result = await cli(args, never, environment)
+
+            expect(result, message).toMatchObject({ code: 2, err: expect.stringContaining(message) })
+            expect(result.err).not.toContain(CI_TOKEN)
+        }
+    })
+
+    it("prints Grant's warnings, and what it did to a release it already had", async () => {
+        const warned = await cli(
+            ['release', 'announce', '--tag', 'v1.2.3'],
+            answering(
+                200,
+                announced('reannounced', { revision: 2 }, [{ field: 'imag', message: 'imag is not a field' }])
+            ),
+            env
+        )
+
+        expect(warned).toEqual({
+            code: 0,
+            out: 'Grant re-announced v1.2.3 (web 1.2.3, ready) as revision 2.',
+            err: 'Warning: imag is not a field.'
+        })
+        expect(
+            (
+                await cli(
+                    ['release', 'announce', '--tag', 'v1.2.3'],
+                    answering(200, announced('unchanged')),
+                    env
+                )
+            ).out
+        ).toBe('Grant already had v1.2.3 (web 1.2.3, ready).')
+    })
+
+    it('fails the step when Grant refuses, saying why and how to fix it', async () => {
+        const result = await cli(
+            ['release', 'announce', '--tag', 'nightly'],
+            answering(422, {
+                code: 'release.no_matching_type',
+                detail: 'nightly does not match any release type that takes releases from api.',
+                hint: 'Expected a tag like v*.'
+            }),
+            env
+        )
+
+        expect(result).toMatchObject({
+            code: 1,
+            err: 'nightly does not match any release type that takes releases from api. Expected a tag like v*.'
+        })
+    })
+
+    it('sends the announcement again while another request is writing the release', async () => {
+        slept.length = 0
+        let calls = 0
+        const fetch: FetchLike = async () => {
+            calls += 1
+            return calls < 3
+                ? Response.json({ code: 'release.contended', detail: 'busy' }, { status: 503 })
+                : Response.json(announced('created'), { status: 201 })
+        }
+
+        expect((await cli(['release', 'announce', '--tag', 'v1.2.3'], fetch, env)).code).toBe(0)
+        expect(slept).toEqual([1000, 2000])
+
+        const busy: FetchLike = async () =>
+            Response.json({ code: 'release.contended', detail: 'busy' }, { status: 503 })
+        expect((await cli(['release', 'announce', '--tag', 'v1.2.3'], busy, env)).code).toBe(1)
     })
 })
