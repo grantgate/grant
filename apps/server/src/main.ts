@@ -15,6 +15,7 @@ import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom } from './login.ts'
+import { announceSetup } from './setup-link.ts'
 
 let config: Config
 
@@ -89,14 +90,15 @@ if (login.providers.length === 0) {
     )
 }
 
-const started = await startSetup(setup, config.GRANT_SETUP_TOKEN)
-
-if (started.state === 'pending') {
-    // Printed once per start; only the hash is stored. The fragment never reaches a server or proxy log.
-    log.info(
-        { expiresAt: started.expiresAt.toISOString() },
-        `Grant is not set up yet. Open ${new URL('/setup', config.GRANT_BASE_URL).href}#token=${started.token} to create the first organization.`
+try {
+    announceSetup(
+        await startSetup(setup, config.GRANT_SETUP_TOKEN),
+        { baseUrl: config.GRANT_BASE_URL, preset: config.GRANT_SETUP_TOKEN !== undefined },
+        { warn: (fields, message) => log.warn(fields, message), write: (text) => process.stdout.write(text) }
     )
+} catch (error) {
+    log.fatal({ err: error }, 'cannot prepare first-run setup')
+    process.exit(1)
 }
 
 const app = createApp({

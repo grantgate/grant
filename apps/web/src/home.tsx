@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate } from '@tanstack/react-router'
+import { useState } from 'react'
 import { api } from './api.ts'
 import { Button, ErrorNote, Page } from './ui.tsx'
 
 export function Home() {
     const queryClient = useQueryClient()
+    const [signOutError, setSignOutError] = useState<unknown>(null)
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: meta.data?.setupRequired === false })
 
@@ -64,12 +66,19 @@ export function Home() {
             </p>
             <Button
                 onClick={async () => {
-                    await api.signOut()
-                    await queryClient.invalidateQueries({ queryKey: ['me'] })
+                    setSignOutError(null)
+
+                    try {
+                        await api.signOut()
+                        await queryClient.resetQueries({ queryKey: ['me'] })
+                    } catch (caught) {
+                        setSignOutError(caught)
+                    }
                 }}
             >
                 Sign out
             </Button>
+            <ErrorNote error={signOutError} />
         </Page>
     )
 }

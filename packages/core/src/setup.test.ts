@@ -2,7 +2,13 @@
 // First-run setup (.plan/12 §3.1, D-12.24) against an in-memory repository.
 
 import { describe, expect, it } from 'vitest'
-import type { CompleteSetupWrite, SetupState, SetupTokenRecord, SetupTokens } from './ports.ts'
+import {
+    type CompleteSetupWrite,
+    MAX_SETUP_TOKENS,
+    type SetupState,
+    type SetupTokenRecord,
+    type SetupTokens
+} from './ports.ts'
 import { checkSetupToken, completeSetup, SETUP_TOKEN_TTL_MS, startSetup } from './setup.ts'
 
 const PRESET = `grant_setup_${'p'.repeat(49)}`
@@ -24,7 +30,7 @@ function fakeTokens(): SetupTokens {
 
 function setup() {
     let now = new Date('2026-12-09T10:00:00Z')
-    let state: { completed: boolean; token: SetupTokenRecord | null } = { completed: false, token: null }
+    let state: { completed: boolean; tokens: SetupTokenRecord[] } = { completed: false, tokens: [] }
     const writes: CompleteSetupWrite[] = []
     const slugs = new Set<string>()
     let id = 0
@@ -34,25 +40,25 @@ function setup() {
         tokens: fakeTokens(),
         setup: {
             async getSetupState(): Promise<SetupState> {
-                return state.completed ? { completed: true } : { completed: false, token: state.token }
+                return state.completed
+                    ? { completed: true }
+                    : {
+                          completed: false,
+                          tokens: state.tokens.filter((token) => token.expiresAt.getTime() > now.getTime())
+                      }
             },
             async saveSetupToken(token: SetupTokenRecord) {
                 if (state.completed) {
                     return false
                 }
 
-                state.token = token
+                state.tokens = [token, ...state.tokens].slice(0, MAX_SETUP_TOKENS)
                 return true
             },
             async completeSetup(write: CompleteSetupWrite) {
-                const token = state.token
+                const token = state.tokens.find((stored) => stored.hash === write.tokenHash)
 
-                if (
-                    state.completed ||
-                    !token ||
-                    token.hash !== write.tokenHash ||
-                    token.expiresAt.getTime() <= write.now.getTime()
-                ) {
+                if (state.completed || !token || token.expiresAt.getTime() <= write.now.getTime()) {
                     return 'invalid_token' as const
                 }
 
@@ -60,7 +66,7 @@ function setup() {
                     return 'slug_taken' as const
                 }
 
-                state = { completed: true, token: null }
+                state = { completed: true, tokens: [] }
                 writes.push(write)
                 return 'completed' as const
             }
@@ -103,25 +109,37 @@ describe('startSetup', () => {
         expect(started.expiresAt.getTime() - s.ports.clock.now().getTime()).toBe(SETUP_TOKEN_TTL_MS)
         expect(await s.ports.setup.getSetupState()).toEqual({
             completed: false,
-            token: {
-                hash: `hash:${started.token}`,
-                createdAt: s.ports.clock.now(),
-                expiresAt: started.expiresAt
-            }
+            tokens: [
+                {
+                    hash: `hash:${started.token}`,
+                    createdAt: s.ports.clock.now(),
+                    expiresAt: started.expiresAt
+                }
+            ]
         })
     })
 
-    it('replaces the token on every start, so one from an older log stops working', async () => {
+    it('keeps the token of every start, so each replica logs a link that works until it expires', async () => {
         const s = setup()
         const first = await pending(s)
+
+        s.advance(1000)
         const second = await pending(s)
 
         expect(second.token).not.toBe(first.token)
         expect(await checkSetupToken(s.ports, first.token)).toMatchObject({
-            ok: false,
-            error: { code: 'setup.invalid_token' }
+            ok: true,
+            expiresAt: first.expiresAt
         })
+        expect(await checkSetupToken(s.ports, second.token)).toMatchObject({
+            ok: true,
+            expiresAt: second.expiresAt
+        })
+        // The first expires a second before the second does.
+        s.advance(SETUP_TOKEN_TTL_MS - 1000)
+        expect(await checkSetupToken(s.ports, first.token)).toMatchObject({ ok: false })
         expect(await checkSetupToken(s.ports, second.token)).toMatchObject({ ok: true })
+        expect(await s.finish(second.token)).toMatchObject({ ok: true })
     })
 
     it('uses a preset token, and refuses one that is not a setup token', async () => {

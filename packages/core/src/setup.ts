@@ -3,7 +3,7 @@
 // lets the first person who signs in become instance admin and owner of the first organization. Nobody can
 // take over a new instance just by reaching its URL first.
 
-import type { Clock, IdGenerator, SetupRepository, SetupTokens } from './ports.ts'
+import type { Clock, IdGenerator, SetupRepository, SetupTokenRecord, SetupTokens } from './ports.ts'
 import { hasUnsafeChars } from './release-type.ts'
 
 /** 24 hours from when the server started (12 §3.1). */
@@ -39,9 +39,9 @@ export type StartSetupResult =
     | { state: 'pending'; token: string; expiresAt: Date }
 
 /**
- * At server start, while setup has not completed: a new token replaces any earlier one, so a token from an
- * old log stops working on restart. `preset` (GRANT_SETUP_TOKEN) is used instead of a random one, for
- * automation.
+ * At server start, while setup has not completed: a new token joins those of other replicas, so each
+ * replica's link works until it expires (D-12.24). `preset` (GRANT_SETUP_TOKEN) is used instead of a random
+ * one, for automation; every replica then stores the same one.
  */
 export async function startSetup(ports: SetupPorts, preset?: string): Promise<StartSetupResult> {
     const state = await ports.setup.getSetupState()
@@ -80,8 +80,8 @@ const completedError: SetupError = {
 const invalidTokenError: SetupError = {
     code: 'setup.invalid_token',
     status: 401,
-    message: 'The setup token is not valid: it is mistyped, expired, or from before the server restarted.',
-    hint: 'Open the setup URL from the latest server log. Restarting the server prints a new one.'
+    message: 'The setup token is not valid: it is mistyped or expired.',
+    hint: 'Open a setup URL from the server log of the last 24 hours. Restarting the server prints a new one.'
 }
 
 /** The token can finish setup now. Says the same for a wrong, an expired and a replaced token. */
@@ -95,15 +95,20 @@ export async function checkSetupToken(
         return { ok: false, error: completedError }
     }
 
-    const stored = state.token
-    // Verify even without a stored token, so the answer takes as long either way.
-    const matches = await ports.tokens.verify(token, stored?.hash ?? '')
+    const now = ports.clock.now().getTime()
+    let found: SetupTokenRecord | undefined
 
-    if (!stored || !matches || stored.expiresAt.getTime() <= ports.clock.now().getTime()) {
-        return { ok: false, error: invalidTokenError }
+    // Every stored token is checked, matching or not, and once with none stored: the time taken does not
+    // say which one matched or whether any is stored.
+    for (const stored of state.tokens.length > 0 ? state.tokens : [undefined]) {
+        const matches = await ports.tokens.verify(token, stored?.hash ?? '')
+
+        if (stored && matches && stored.expiresAt.getTime() > now) {
+            found = stored
+        }
     }
 
-    return { ok: true, expiresAt: stored.expiresAt }
+    return found ? { ok: true, expiresAt: found.expiresAt } : { ok: false, error: invalidTokenError }
 }
 
 export interface CompleteSetupInput {

@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// SetupRepository on Postgres (.plan/10 §11.5, 12 D-12.24). Finishing setup is one transaction that first
-// deletes the matching unexpired token: only the call whose delete returns the row writes anything else.
+// SetupRepository on Postgres (.plan/10 §11.5, 12 D-12.24). Each token is an `instance_setting` row
+// `setup_token:<hash>`. Saving a token and finishing setup take one advisory lock, so they never interleave;
+// finishing checks the token first, then writes everything in the same transaction.
 
-import type { CompleteSetupResult, CompleteSetupWrite, SetupRepository, SetupState } from '@grantgate/core'
+import {
+    type CompleteSetupResult,
+    type CompleteSetupWrite,
+    MAX_SETUP_TOKENS,
+    type SetupRepository,
+    type SetupState
+} from '@grantgate/core'
 import { sql } from 'drizzle-orm'
-import type { PgDb } from './pg-store.ts'
+import type { PgDb, Tx } from './pg-store.ts'
 
 interface StoredToken {
     hash: string
@@ -12,32 +19,34 @@ interface StoredToken {
     expiresAt: string
 }
 
-/** Rolled back on purpose: the URL name was taken after the token was claimed. */
+const PREFIX = 'setup_token:'
+const isToken = sql.raw(`starts_with(key, '${PREFIX}')`)
+
+/** Rolled back on purpose: the URL name was taken, so the token stays for another try. */
 class SlugTaken extends Error {}
+
+const lock = (tx: Tx) =>
+    tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('instance_setting:setup', 0))`)
 
 export function createPgSetupStore(db: PgDb): SetupRepository {
     return {
         async getSetupState(): Promise<SetupState> {
-            const { rows } = await db.execute<{ key: string; value: unknown }>(sql`
-                SELECT key, value FROM instance_setting WHERE key IN ('setup_token', 'setup_completed')`)
-            const settings = new Map(rows.map((row) => [row.key, row.value]))
+            const { rows } = await db.execute<{ key: string; value: StoredToken }>(sql`
+                SELECT key, value FROM instance_setting WHERE key = 'setup_completed' OR ${isToken}`)
 
-            if (settings.has('setup_completed')) {
+            if (rows.some((row) => row.key === 'setup_completed')) {
                 return { completed: true }
             }
 
-            const token = settings.get('setup_token') as StoredToken | undefined
+            const tokens = rows
+                .map(({ value }) => ({
+                    hash: value.hash,
+                    createdAt: new Date(value.createdAt),
+                    expiresAt: new Date(value.expiresAt)
+                }))
+                .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
 
-            return {
-                completed: false,
-                token: token
-                    ? {
-                          hash: token.hash,
-                          createdAt: new Date(token.createdAt),
-                          expiresAt: new Date(token.expiresAt)
-                      }
-                    : null
-            }
+            return { completed: false, tokens }
         },
 
         async saveSetupToken(token) {
@@ -48,17 +57,23 @@ export function createPgSetupStore(db: PgDb): SetupRepository {
             }
 
             return db.transaction(async (tx) => {
-                // Serializes with completeSetup: a token is never saved after setup completed.
-                await tx.execute(
-                    sql`SELECT pg_advisory_xact_lock(hashtextextended('instance_setting:setup', 0))`
-                )
+                await lock(tx)
 
                 const { rows } = await tx.execute<{ key: string }>(sql`
                     INSERT INTO instance_setting (key, value, updated_at)
-                    SELECT 'setup_token', ${JSON.stringify(value)}::jsonb, ${token.createdAt}::timestamptz
+                    SELECT ${PREFIX + token.hash}, ${JSON.stringify(value)}::jsonb, ${token.createdAt}::timestamptz
                     WHERE NOT EXISTS (SELECT 1 FROM instance_setting WHERE key = 'setup_completed')
                     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
                     RETURNING key`)
+
+                await tx.execute(sql`
+                    DELETE FROM instance_setting
+                    WHERE ${isToken} AND (value ->> 'expiresAt')::timestamptz <= ${token.createdAt}::timestamptz`)
+                await tx.execute(sql`
+                    DELETE FROM instance_setting
+                    WHERE ${isToken} AND key NOT IN (
+                        SELECT key FROM instance_setting WHERE ${isToken}
+                        ORDER BY (value ->> 'createdAt')::timestamptz DESC, key LIMIT ${MAX_SETUP_TOKENS})`)
 
                 return rows.length === 1
             })
@@ -74,18 +89,15 @@ export function createPgSetupStore(db: PgDb): SetupRepository {
 
             try {
                 return await db.transaction(async (tx) => {
-                    await tx.execute(
-                        sql`SELECT pg_advisory_xact_lock(hashtextextended('instance_setting:setup', 0))`
-                    )
+                    await lock(tx)
 
-                    const claimed = await tx.execute<{ key: string }>(sql`
-                        DELETE FROM instance_setting
-                        WHERE key = 'setup_token' AND value ->> 'hash' = ${write.tokenHash}
+                    const valid = await tx.execute<{ key: string }>(sql`
+                        SELECT key FROM instance_setting
+                        WHERE key = ${PREFIX + write.tokenHash}
                           AND (value ->> 'expiresAt')::timestamptz > ${write.now}::timestamptz
-                          AND NOT EXISTS (SELECT 1 FROM instance_setting WHERE key = 'setup_completed')
-                        RETURNING key`)
+                          AND NOT EXISTS (SELECT 1 FROM instance_setting WHERE key = 'setup_completed')`)
 
-                    if (claimed.rows.length === 0) {
+                    if (valid.rows.length === 0) {
                         return 'invalid_token' as const
                     }
 
@@ -110,6 +122,7 @@ export function createPgSetupStore(db: PgDb): SetupRepository {
                     await tx.execute(sql`
                         INSERT INTO instance_setting (key, value, updated_at)
                         VALUES ('setup_completed', ${JSON.stringify(completed)}::jsonb, ${write.now}::timestamptz)`)
+                    await tx.execute(sql`DELETE FROM instance_setting WHERE ${isToken}`)
 
                     return 'completed' as const
                 })

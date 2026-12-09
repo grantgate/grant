@@ -15,6 +15,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
 import type { ClientIp } from './client-ip.ts'
+import { passHeaders } from './headers.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
 
@@ -123,7 +124,7 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
             }
 
             const { session, headers } = await options.auth.getSession(c.req.raw.headers)
-            const refreshed = Object.fromEntries(headers.entries())
+            passHeaders(c, headers)
 
             if (!session) {
                 const checked = await checkSetupToken(options.ports, token)
@@ -161,11 +162,11 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
             })
 
             if (!result.ok) {
-                return fail(c, result.error, refreshed)
+                return fail(c, result.error)
             }
 
             options.onCompleted?.({ userId: session.user.id, organizationId: result.organizationId })
-            return c.json({ organization: { id: result.organizationId } }, 201, refreshed)
+            return c.json({ organization: { id: result.organizationId } }, 201)
         }
     )
 

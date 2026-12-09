@@ -25,9 +25,11 @@ pnpm dev                     # server on :8080, dashboard on Vite's port with /a
 pnpm check                   # lint, SPDX headers, types, package boundaries, tests
 ```
 
-Sign-in needs at least one provider: set the `GRANT_AUTH_*` variables in `.env.local` (see `.env.example`). On its
-first start the server logs a one-time setup link (`/setup#token=grant_setup_…`); open it, sign in, add a passkey
-and name your organization to become the instance admin.
+Open the dashboard at http://localhost:5173 (`GRANT_BASE_URL`); it proxies `/api` to the server. Sign-in needs at
+least one provider: set the `GRANT_AUTH_*` variables in `.env.local` (see `.env.example`) and register
+`http://localhost:5173/api/auth/callback/<id>` with it. On its first start the server prints a one-time setup link
+(`/setup#token=grant_setup_…`) on standard output; open it, sign in, add a passkey and name your organization to
+become the instance admin.
 
 ## Repository layout
 

@@ -21,6 +21,9 @@ services:
             GRANT_AUTH_OIDC_CLIENT_ID: ${GRANT_AUTH_OIDC_CLIENT_ID:-}
             GRANT_AUTH_OIDC_CLIENT_SECRET: ${GRANT_AUTH_OIDC_CLIENT_SECRET:-}
             GRANT_AUTH_OIDC_NAME: ${GRANT_AUTH_OIDC_NAME:-}
+            GRANT_AUTH_PASSKEY: ${GRANT_AUTH_PASSKEY:-true}
+            GRANT_SETUP_TOKEN: ${GRANT_SETUP_TOKEN:-}
+            GRANT_TRUST_PROXY: ${GRANT_TRUST_PROXY:-false}
         volumes: [grant-data:/data]
 
     grant-postgres:
@@ -40,6 +43,9 @@ services:
             GRANT_AUTH_OIDC_CLIENT_ID: ${GRANT_AUTH_OIDC_CLIENT_ID:-}
             GRANT_AUTH_OIDC_CLIENT_SECRET: ${GRANT_AUTH_OIDC_CLIENT_SECRET:-}
             GRANT_AUTH_OIDC_NAME: ${GRANT_AUTH_OIDC_NAME:-}
+            GRANT_AUTH_PASSKEY: ${GRANT_AUTH_PASSKEY:-true}
+            GRANT_SETUP_TOKEN: ${GRANT_SETUP_TOKEN:-}
+            GRANT_TRUST_PROXY: ${GRANT_TRUST_PROXY:-false}
         depends_on:
             postgres: { condition: service_healthy }
 

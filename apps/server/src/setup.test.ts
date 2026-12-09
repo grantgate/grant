@@ -54,7 +54,15 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
                   }
                 : null
 
-            return { session, headers: new Headers({ 'x-session-refreshed': '1' }) }
+            const sent = new Headers({ 'x-session-refreshed': '1' })
+
+            // Better Auth ends a session with one removal per cookie it set.
+            if (!user) {
+                sent.append('set-cookie', 'grant_session=; Max-Age=0; Path=/')
+                sent.append('set-cookie', 'grant.dont_remember=; Max-Age=0; Path=/')
+            }
+
+            return { session, headers: sent }
         },
         organizations: async () => organizations() as never,
         passkeyCount: async (headers) => userOf(headers)?.passkeys ?? 0
@@ -269,6 +277,11 @@ describe('setup over HTTP', () => {
 
         expect(me.status).toBe(401)
         expect(await me.json()).toMatchObject({ code: 'auth.unauthenticated' })
+        expect(me.headers.getSetCookie()).toEqual([
+            'grant_session=; Max-Age=0; Path=/',
+            'grant.dont_remember=; Max-Age=0; Path=/'
+        ])
+        expect(me.headers.get('x-session-refreshed')).toBe('1')
 
         const response = await app.request(`${BASE}/api/auth/get-session`)
         expect(await response.text()).toBe('auth')

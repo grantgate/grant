@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Environment configuration. The full GRANT_* reference lives in the docs (09 §16).
 
+import { createSetupTokens } from '@grantgate/auth'
 import { parseEgressAllowPrivate } from '@grantgate/connector-sdk'
 import { z } from 'zod'
 
@@ -84,40 +85,60 @@ const pairs = [
 ] as const
 const oidc = ['GRANT_AUTH_OIDC_ISSUER', 'GRANT_AUTH_OIDC_CLIENT_ID', 'GRANT_AUTH_OIDC_CLIENT_SECRET'] as const
 
-const checked = schema.superRefine((config, context) => {
+const set = (env: NodeJS.ProcessEnv, key: string) => Boolean(env[key]?.trim())
+
+/**
+ * Checked on the raw environment, apart from the schema, so they are reported together with every other
+ * problem (a schema refinement would not run while another variable is invalid).
+ */
+function providerIssues(env: NodeJS.ProcessEnv): string[] {
+    const issues: string[] = []
+
     for (const [id, secret] of pairs) {
-        if (Boolean(config[id]) !== Boolean(config[secret])) {
-            context.addIssue({
-                code: 'custom',
-                path: [config[id] ? secret : id],
-                message: `is required when ${config[id] ? id : secret} is set`
-            })
+        if (set(env, id) !== set(env, secret)) {
+            const [missing, given] = set(env, id) ? [secret, id] : [id, secret]
+
+            issues.push(`${missing}: is required when ${given} is set`)
         }
     }
 
-    const given = oidc.filter((key) => config[key])
+    const given = oidc.filter((key) => set(env, key))
 
     if (given.length > 0 && given.length < oidc.length) {
-        for (const key of oidc.filter((name) => !config[name])) {
-            context.addIssue({
-                code: 'custom',
-                path: [key],
-                message: `is required when ${given.join(', ')} is set`
-            })
+        for (const key of oidc.filter((name) => !set(env, name))) {
+            issues.push(`${key}: is required when ${given.join(', ')} is set`)
         }
     }
-})
+
+    // Checked here rather than at setup, so a bad preset stops the start with the other problems (12 §3.1).
+    if (
+        set(env, 'GRANT_SETUP_TOKEN') &&
+        !createSetupTokens().isWellFormed(env.GRANT_SETUP_TOKEN?.trim() ?? '')
+    ) {
+        issues.push(
+            'GRANT_SETUP_TOKEN: is not a setup token: it must be grant_setup_ followed by 49 letters and digits with a correct checksum. Leave it unset to have one generated'
+        )
+    }
+
+    return issues
+}
 
 export type Config = z.infer<typeof schema>
 
 /** Fails fast with every problem listed, so a misconfigured instance never half-starts. */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
-    const parsed = checked.safeParse(env)
+    const parsed = schema.safeParse(env)
+    const problems = [
+        ...(parsed.success
+            ? []
+            : parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)),
+        ...providerIssues(env)
+    ]
 
-    if (!parsed.success) {
-        const problems = parsed.error.issues.map((issue) => `  ${issue.path.join('.')}: ${issue.message}`)
-
-        throw new Error(`Grant cannot start, the configuration is invalid:\n${problems.join('\n')}`)
+    if (!parsed.success || problems.length > 0) {
+        throw new Error(
+            `Grant cannot start, the configuration is invalid:\n${problems.map((problem) => `  ${problem}`).join('\n')}`
+        )
     }
 
     return parsed.data

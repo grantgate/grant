@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { randomBytes } from 'node:crypto'
+import { createSetupTokens } from '@grantgate/auth'
 import { describe, expect, it } from 'vitest'
 import { loadConfig } from './config.ts'
 
@@ -63,5 +64,24 @@ describe('loadConfig', () => {
         expect(() => loadConfig({ ...base(), GRANT_TRUST_PROXY: 'true' })).toThrow(
             /GRANT_TRUST_PROXY: must be false/
         )
+    })
+
+    it('reports a missing provider half together with every other problem', () => {
+        expect(() =>
+            loadConfig({ GRANT_BASE_URL: 'https://grant.example.com', GRANT_AUTH_GOOGLE_CLIENT_SECRET: 's' })
+        ).toThrow(/GRANT_MASTER_KEY: is required[\s\S]*GRANT_AUTH_GOOGLE_CLIENT_ID: is required/)
+    })
+
+    it('refuses a GRANT_SETUP_TOKEN that is not a setup token, before anything starts', async () => {
+        const { token } = await createSetupTokens().issue()
+
+        expect(loadConfig({ ...base(), GRANT_SETUP_TOKEN: token }).GRANT_SETUP_TOKEN).toBe(token)
+        expect(() => loadConfig({ ...base(), GRANT_SETUP_TOKEN: 'grant_setup_short' })).toThrow(
+            /GRANT_SETUP_TOKEN: is not a setup token/
+        )
+        // A typo in the last character breaks the checksum.
+        const typo = `${token.slice(0, -1)}${token.endsWith('0') ? '1' : '0'}`
+
+        expect(() => loadConfig({ ...base(), GRANT_SETUP_TOKEN: typo })).toThrow(/GRANT_SETUP_TOKEN/)
     })
 })

@@ -58,6 +58,7 @@ export type {
     SetupTokenRecord,
     SetupTokens
 } from './ports.ts'
+export { MAX_SETUP_TOKENS } from './ports.ts'
 export {
     type FieldIssue,
     type FieldValue,

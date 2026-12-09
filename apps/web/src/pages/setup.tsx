@@ -7,6 +7,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { api } from '../api.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
+import { CHECK_ONCE, needsFreshSignIn, setupStep } from '../setup-step.ts'
 import { forgetSetupToken, slugify, takeSetupToken } from '../setup-token.ts'
 import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
 
@@ -29,7 +30,7 @@ export function Setup() {
         queryKey: ['setup', token],
         queryFn: () => api.checkSetup(token as string),
         enabled: Boolean(token) && meta.data?.setupRequired === true,
-        retry: false
+        ...CHECK_ONCE
     })
     const me = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: check.isSuccess })
     const passkeys = useQuery({
@@ -51,109 +52,131 @@ export function Setup() {
         }
     }
 
-    if (meta.isPending) {
-        return <Page title="Set up Grant">Connecting to the server…</Page>
-    }
+    const providers = meta.data?.auth?.providers ?? []
+    const signIn = (
+        <ProviderButtons
+            providers={providers}
+            busy={busy}
+            onPick={(provider) =>
+                run(async () => {
+                    window.location.assign(await api.signInUrl(provider, '/setup'))
+                })
+            }
+        />
+    )
 
-    if (meta.isError) {
-        return (
-            <Page title="Set up Grant">
-                <ErrorNote error={meta.error} />
-            </Page>
-        )
-    }
-
-    if (!meta.data.setupRequired) {
-        return (
-            <Page title="Grant is set up">
-                <p>This instance already has an admin.</p>
-                <Button onClick={() => navigate({ to: '/login' })}>Sign in</Button>
-            </Page>
-        )
-    }
-
-    if (!token) {
-        return (
-            <Page title="Set up Grant">
-                <p>
-                    Open the setup link printed in the server log when Grant started. It looks like{' '}
-                    <code>/setup#token=grant_setup_…</code>.
-                </p>
-            </Page>
-        )
-    }
-
-    if (check.isError) {
-        return (
-            <Page title="Set up Grant">
-                <ErrorNote error={check.error} />
-            </Page>
-        )
-    }
-
-    if (check.isPending || me.isPending) {
-        return <Page title="Set up Grant">Checking the setup link…</Page>
-    }
-
-    if (!me.data) {
-        return (
-            <Page title="Set up Grant">
-                <p>
-                    Sign in. The account you use becomes the instance admin and owner of the first
-                    organization.
-                </p>
-                <ProviderButtons
-                    providers={meta.data.auth?.providers ?? []}
-                    busy={busy}
-                    onPick={(provider) =>
-                        run(async () => {
-                            window.location.assign(await api.signInUrl(provider, '/setup'))
-                        })
-                    }
-                />
-                <ErrorNote error={error} />
-            </Page>
-        )
-    }
-
-    if (meta.data.auth?.passkey && passkeys.data?.length === 0) {
-        return (
-            <Page title="Add a passkey">
-                <p>
-                    Signed in as {me.data.user.email}. The instance admin needs a passkey too, so a lost
-                    provider account cannot lock everyone out.
-                </p>
-                <Button
-                    disabled={busy}
-                    onClick={() =>
-                        run(async () => {
-                            await registerPasskey(api, passkeyName(navigator.userAgent))
-                            await queryClient.invalidateQueries({ queryKey: ['passkeys'] })
-                        })
-                    }
-                >
-                    Add a passkey on this device
-                </Button>
-                <ErrorNote error={error} />
-            </Page>
-        )
+    switch (setupStep({ meta, token, check, me, passkeys })) {
+        case 'connecting':
+            return <Page title="Set up Grant">Connecting to the server…</Page>
+        case 'server-error':
+            return (
+                <Page title="Set up Grant">
+                    <ErrorNote error={meta.error ?? me.error} />
+                </Page>
+            )
+        case 'already-set-up':
+            return (
+                <Page title="Grant is set up">
+                    <p>This instance already has an admin.</p>
+                    <Button onClick={() => navigate({ to: '/login' })}>Sign in</Button>
+                </Page>
+            )
+        case 'no-token':
+            return (
+                <Page title="Set up Grant">
+                    <p>
+                        Open the setup link the server printed when it started. It looks like{' '}
+                        <code>/setup#token=grant_setup_…</code>.
+                    </p>
+                </Page>
+            )
+        case 'token-error':
+            return (
+                <Page title="Set up Grant">
+                    <ErrorNote error={check.error} />
+                </Page>
+            )
+        case 'checking':
+            return <Page title="Set up Grant">Checking the setup link…</Page>
+        case 'sign-in':
+            return (
+                <Page title="Set up Grant">
+                    <p>
+                        Sign in. The account you use becomes the instance admin and owner of the first
+                        organization.
+                    </p>
+                    {signIn}
+                    <ErrorNote error={error} />
+                </Page>
+            )
+        case 'passkeys-loading':
+            return <Page title="Set up Grant">Checking your passkeys…</Page>
+        case 'passkeys-error':
+            return (
+                <Page title="Set up Grant">
+                    <ErrorNote error={passkeys.error} />
+                    <Button disabled={passkeys.isFetching} onClick={() => passkeys.refetch()}>
+                        Try again
+                    </Button>
+                </Page>
+            )
+        case 'add-passkey':
+            return (
+                <Page title="Add a passkey">
+                    <p>
+                        Signed in as {me.data?.user.email}. The instance admin needs a passkey too, so a lost
+                        provider account cannot lock everyone out.
+                    </p>
+                    <Button
+                        disabled={busy}
+                        onClick={() =>
+                            run(async () => {
+                                await registerPasskey(api, passkeyName(navigator.userAgent))
+                                await queryClient.invalidateQueries({ queryKey: ['passkeys'] })
+                            })
+                        }
+                    >
+                        Add a passkey on this device
+                    </Button>
+                    {needsFreshSignIn(error) ? (
+                        <>
+                            <ErrorNote
+                                error={
+                                    new Error(
+                                        'You signed in more than 5 minutes ago, so a passkey cannot be added yet. Sign in again, then add it.'
+                                    )
+                                }
+                            />
+                            {signIn}
+                        </>
+                    ) : (
+                        <ErrorNote error={error} />
+                    )}
+                </Page>
+            )
+        case 'name-organization':
+            break
     }
 
     const submit = (event: FormEvent) => {
         event.preventDefault()
         run(async () => {
-            const { organization } = await api.finishSetup(token, { name, slug })
+            // The organization step shows only with a token (setupStep).
+            const { organization } = await api.finishSetup(token as string, { name, slug })
 
             await api.setActiveOrganization(organization.id)
             forgetSetupToken(window.sessionStorage)
-            await queryClient.invalidateQueries()
+            // Not the token check: it is done, and the server limits how often it is asked.
+            queryClient.removeQueries({ queryKey: ['setup'] })
+            await queryClient.resetQueries({ queryKey: ['meta'] })
+            await queryClient.resetQueries({ queryKey: ['me'] })
             await navigate({ to: '/' })
         })
     }
 
     return (
         <Page title="Name your organization">
-            <p>Signed in as {me.data.user.email}.</p>
+            <p>Signed in as {me.data?.user.email}.</p>
             <form onSubmit={submit} className="space-y-4">
                 <label className="block">
                     <span className="text-sm font-medium">Organization name</span>

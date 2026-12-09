@@ -2,7 +2,7 @@
 // SetupRepository contract (.plan/10 §11.5, 12 D-12.24): the same scenarios on SQLite, D1 and Postgres.
 // Setup happens once per instance, so every scenario gets a database of its own.
 
-import type { SetupTokenRecord } from '@grantgate/core'
+import { MAX_SETUP_TOKENS, type SetupTokenRecord } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
 import { clock, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
@@ -60,11 +60,48 @@ describe.each(harnesses)('SetupRepository on %s', (_name, make) => {
             memberId: ids.next()
         })
 
-    scenario('starts with no token, then keeps only the latest one', async (store) => {
-        expect(await store.getSetupState()).toEqual({ completed: false, token: null })
+    scenario('keeps the token of each start, newest first, one row per hash', async (store) => {
+        expect(await store.getSetupState()).toEqual({ completed: false, tokens: [] })
         expect(await store.saveSetupToken(token('first'))).toBe(true)
+        clock.advance(1000)
         expect(await store.saveSetupToken(token('second', 12))).toBe(true)
-        expect(await store.getSetupState()).toEqual({ completed: false, token: token('second', 12) })
+        // Replicas started with the same GRANT_SETUP_TOKEN store one row.
+        clock.advance(1000)
+        expect(await store.saveSetupToken(token('second', 12))).toBe(true)
+
+        const state = await store.getSetupState()
+
+        expect(state).toEqual({ completed: false, tokens: [token('second', 12), expect.anything()] })
+        expect(state.completed === false && state.tokens[1]?.hash).toBe('first')
+    })
+
+    scenario('drops expired tokens, and the oldest beyond the limit', async (store) => {
+        await store.saveSetupToken(token('short', 1))
+
+        for (let index = 0; index < MAX_SETUP_TOKENS + 2; index += 1) {
+            clock.advance(HOUR / 10)
+            await store.saveSetupToken(token(`hash-${index}`))
+        }
+
+        const state = await store.getSetupState()
+        const hashes = state.completed ? [] : state.tokens.map((stored) => stored.hash)
+
+        expect(hashes).toHaveLength(MAX_SETUP_TOKENS)
+        expect(hashes[0]).toBe(`hash-${MAX_SETUP_TOKENS + 1}`)
+        expect(hashes).not.toContain('short')
+        expect(hashes).not.toContain('hash-0')
+        expect(hashes).not.toContain('hash-1')
+    })
+
+    scenario('finishes with any token that has not expired, and removes them all', async (store) => {
+        const owner = await user(store)
+
+        await store.saveSetupToken(token('old'))
+        clock.advance(1000)
+        await store.saveSetupToken(token('new'))
+        expect(await finish(store, owner, 'old')).toBe('completed')
+        expect(await store.getSetupState()).toEqual({ completed: true })
+        expect(await finish(store, owner, 'new', 'other')).toBe('invalid_token')
     })
 
     scenario('makes the user owner and instance admin, and uses the token up', async (store) => {
@@ -115,8 +152,12 @@ describe.each(harnesses)('SetupRepository on %s', (_name, make) => {
             .values({ id: ids.next(), name: 'Taken', slug: 'acme', createdAt: clock.now() })
         await store.saveSetupToken(token('hash-1'))
         expect(await finish(store, owner, 'hash-1', 'acme')).toBe('slug_taken')
-        expect(await store.getSetupState()).toMatchObject({ completed: false, token: { hash: 'hash-1' } })
+        expect(await store.getSetupState()).toMatchObject({ completed: false, tokens: [{ hash: 'hash-1' }] })
+        // A wrong token is never blamed on the URL name, taken or not.
+        expect(await finish(store, owner, 'wrong-hash', 'acme')).toBe('invalid_token')
         expect(await finish(store, owner, 'hash-1', 'acme-2')).toBe('completed')
+        // Nor is a used one.
+        expect(await finish(store, owner, 'hash-1', 'acme')).toBe('invalid_token')
     })
 
     scenario('lets one of two setups with the same token win', async (store) => {
