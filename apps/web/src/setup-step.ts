@@ -98,3 +98,22 @@ export const CHECK_ONCE = {
     refetchOnMount: false,
     refetchOnReconnect: false
 } as const
+
+/**
+ * Why this page cannot add a passkey, if it cannot: browsers allow passkeys only in a secure context (https,
+ * or http on localhost) and on a host name, never an IP address.
+ */
+export function passkeyBlocker({ secure, hostname }: { secure: boolean; hostname: string }): string | null {
+    const host = hostname.replace(/^\[|\]$/g, '')
+    const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
+
+    if (ip) {
+        return `Passkeys need a host name, and Grant is open at the address ${host}. Open Grant at its host name, or have the server admin set GRANT_AUTH_PASSKEY=false and restart it.`
+    }
+
+    if (!secure) {
+        return 'Passkeys need https (or localhost). Open Grant over https, or have the server admin set GRANT_AUTH_PASSKEY=false and restart it.'
+    }
+
+    return null
+}

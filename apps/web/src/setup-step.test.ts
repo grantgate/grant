@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api.ts'
-import { CHECK_ONCE, needsFreshSignIn, setupStep } from './setup-step.ts'
+import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from './setup-step.ts'
 
 const done = <T>(data: T) => ({ isPending: false, isError: false, data })
 const loading = { isPending: true, isError: false }
@@ -62,5 +62,23 @@ describe('CHECK_ONCE', () => {
             refetchOnMount: false,
             refetchOnReconnect: false
         })
+    })
+})
+
+describe('passkeyBlocker', () => {
+    it.each([
+        [true, 'grant.example.com', null],
+        [true, 'localhost', null],
+        [false, 'grant.internal', /need https/],
+        [true, '10.0.0.5', /need a host name/],
+        [true, '[2001:db8::1]', /need a host name/]
+    ])('secure %s at %s', (secure, hostname, blocked) => {
+        const found = passkeyBlocker({ secure, hostname })
+
+        if (blocked) {
+            expect(found).toMatch(blocked)
+        } else {
+            expect(found).toBeNull()
+        }
     })
 })

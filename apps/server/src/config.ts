@@ -40,12 +40,12 @@ const schema = z.object({
     GRANT_AUTH_PASSKEY: z.stringbool().default(true),
     // Preset first-run token for automation; generated and logged once when unset (12 §3.1).
     GRANT_SETUP_TOKEN: optional,
-    // `false`, or how many proxies in front of Grant add to X-Forwarded-For (09 §16.1).
+    // `false` (or 0, or empty), or how many proxies in front of Grant add to X-Forwarded-For (09 §16.1).
     GRANT_TRUST_PROXY: z
         .string()
         .default('false')
         .transform((value, context) => {
-            if (value === 'false') {
+            if (['', '0', 'false'].includes(value.trim())) {
                 return 0
             }
 
@@ -54,7 +54,8 @@ const schema = z.object({
             if (!Number.isInteger(hops) || hops < 1 || hops > 10) {
                 context.addIssue({
                     code: 'custom',
-                    message: 'must be false or the number of proxies in front of Grant, from 1 to 10'
+                    message:
+                        'must be false (or 0) or the number of proxies in front of Grant, from 1 to 10; a list of proxy addresses is not supported yet'
                 })
                 return z.NEVER
             }

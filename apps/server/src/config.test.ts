@@ -61,6 +61,9 @@ describe('loadConfig', () => {
     it('reads GRANT_TRUST_PROXY as false or a number of proxies', () => {
         expect(loadConfig(base()).GRANT_TRUST_PROXY).toBe(0)
         expect(loadConfig({ ...base(), GRANT_TRUST_PROXY: '2' }).GRANT_TRUST_PROXY).toBe(2)
+        expect(loadConfig({ ...base(), GRANT_TRUST_PROXY: '0' }).GRANT_TRUST_PROXY).toBe(0)
+        expect(loadConfig({ ...base(), GRANT_TRUST_PROXY: '' }).GRANT_TRUST_PROXY).toBe(0)
+        expect(() => loadConfig({ ...base(), GRANT_TRUST_PROXY: '10.0.0.0/8' })).toThrow(/not supported yet/)
         expect(() => loadConfig({ ...base(), GRANT_TRUST_PROXY: 'true' })).toThrow(
             /GRANT_TRUST_PROXY: must be false/
         )

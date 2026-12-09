@@ -20,14 +20,26 @@ const clock = { now: () => new Date('2026-12-09T10:00:00Z') }
 interface FakeUser {
     id: string
     passkeys: number
+    signedOut?: boolean
 }
 
 function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unknown[]>) {
     const handled: Array<{ path: string; clientIp: string | null }> = []
     const userOf = (headers: Headers) => {
-        const id = /(?:^|; )session=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1]
+        const id = /(?:^|; )__Host-grant_session=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1]
+        const user = id ? users.get(id) : undefined
 
-        return id ? users.get(id) : undefined
+        return user && !user.signedOut ? user : undefined
+    }
+    const activated: string[] = []
+    const control = { failActivation: false, endAfterSessionRead: false }
+    /** Signs the user out in another tab, right after the request read the session. */
+    const endIfAsked = (headers: Headers) => {
+        const user = userOf(headers)
+
+        if (user && control.endAfterSessionRead) {
+            user.signedOut = true
+        }
     }
     const auth: Auth = {
         async handler(request, clientIp) {
@@ -64,11 +76,27 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
 
             return { session, headers: sent }
         },
-        organizations: async () => organizations() as never,
-        passkeyCount: async (headers) => userOf(headers)?.passkeys ?? 0
+        organizations: async (headers) => {
+            endIfAsked(headers)
+            return userOf(headers) ? (organizations() as never) : null
+        },
+        passkeyCount: async (headers) => {
+            const user = userOf(headers)
+
+            endIfAsked(headers)
+            return userOf(headers) ? (user as FakeUser).passkeys : null
+        },
+        async setActiveOrganization(headers, organizationId) {
+            if (control.failActivation) {
+                throw new Error('database unavailable')
+            }
+
+            activated.push(organizationId)
+            return userOf(headers) ? new Headers() : null
+        }
     }
 
-    return { auth, handled }
+    return { auth, handled, activated, control }
 }
 
 describe('setup over HTTP', () => {
@@ -77,6 +105,9 @@ describe('setup over HTTP', () => {
     let token: string
     let users: Map<string, FakeUser>
     let handled: Array<{ path: string; clientIp: string | null }>
+    let activated: string[]
+    let control: { failActivation: boolean; endAfterSessionRead: boolean }
+    let activationFailures: unknown[]
     let completed: Array<{ userId: string; organizationId: string }>
     let app: ReturnType<typeof createApp>
     const ids = uuidv7Generator(clock)
@@ -117,6 +148,9 @@ describe('setup over HTTP', () => {
         })
 
         handled = fake.handled
+        activated = fake.activated
+        control = fake.control
+        activationFailures = []
         app = createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -127,7 +161,8 @@ describe('setup over HTTP', () => {
                 passkey: true,
                 clientIp: () => '198.51.100.7',
                 setupLimit: rateLimit({ max: 100, windowMs: 60_000, clock }),
-                onSetupCompleted: (event) => completed.push(event)
+                onSetupCompleted: (event) => completed.push(event),
+                onActivationFailed: (error) => activationFailures.push(error)
             }
         })
     })
@@ -149,7 +184,7 @@ describe('setup over HTTP', () => {
                 ...bearer(token),
                 'content-type': 'application/json',
                 origin: BASE,
-                ...(userId && { cookie: `session=${userId}` }),
+                ...(userId && { cookie: `__Host-grant_session=${userId}` }),
                 ...headers
             },
             body: JSON.stringify({ organization })
@@ -187,8 +222,12 @@ describe('setup over HTTP', () => {
         expect(response.headers.get('x-session-refreshed')).toBe('1')
         const { organization } = (await response.json()) as { organization: { id: string } }
         expect(completed).toEqual([{ userId: owner, organizationId: organization.id }])
+        // The new organization is the session's active one, set by the server.
+        expect(activated).toEqual([organization.id])
 
-        const me = await app.request(`${BASE}/api/v1/me`, { headers: { cookie: `session=${owner}` } })
+        const me = await app.request(`${BASE}/api/v1/me`, {
+            headers: { cookie: `__Host-grant_session=${owner}` }
+        })
         expect(await me.json()).toMatchObject({
             user: { id: owner },
             organizations: [{ id: organization.id, name: 'Acme', slug: 'acme' }]
@@ -321,5 +360,60 @@ describe('setup over HTTP', () => {
             body: '{}'
         })
         expect(crossSite.status).toBe(403)
+    })
+
+    it('checks the token before reading the body, signed in or not', async () => {
+        const owner = await user()
+        const response = await app.request(`${BASE}/api/v1/setup`, {
+            method: 'POST',
+            headers: {
+                ...bearer('grant_setup_nope'),
+                origin: BASE,
+                cookie: `__Host-grant_session=${owner}`,
+                'content-type': 'application/json'
+            },
+            body: 'not json'
+        })
+
+        expect(response.status).toBe(401)
+        expect(await response.json()).toMatchObject({ code: 'setup.invalid_token' })
+    })
+
+    it('finishes setup even when the organization cannot be made active', async () => {
+        control.failActivation = true
+        const response = await finish(await user())
+
+        expect(response.status).toBe(201)
+        expect(activationFailures).toEqual([new Error('database unavailable')])
+        expect(await (await app.request(`${BASE}/api/v1/meta`)).json()).toMatchObject({
+            setupRequired: false
+        })
+    })
+
+    it('asks to sign in when the session ends during the request, rather than failing', async () => {
+        control.endAfterSessionRead = true
+        const response = await finish(await user())
+
+        expect(response.status).toBe(401)
+        expect(await response.json()).toMatchObject({ code: 'auth.unauthenticated' })
+        expect(completed).toEqual([])
+
+        const me = await app.request(`${BASE}/api/v1/me`, {
+            headers: { cookie: `__Host-grant_session=${await user()}` }
+        })
+        expect(me.status).toBe(401)
+        expect(await me.json()).toMatchObject({ code: 'auth.unauthenticated' })
+    })
+
+    it('guards only requests that carry the session cookie', async () => {
+        // A load balancer's affinity cookie, no Origin: a script, not a signed-in browser.
+        const response = await app.request(`${BASE}/api/v1/setup`, {
+            method: 'POST',
+            headers: { ...bearer(token), cookie: 'lb_affinity=abc', 'content-type': 'application/json' },
+            body: JSON.stringify({ organization: { name: 'Acme', slug: 'acme' } })
+        })
+
+        expect(response.status).toBe(401)
+        expect(await response.json()).toMatchObject({ code: 'auth.unauthenticated' })
     })
 })

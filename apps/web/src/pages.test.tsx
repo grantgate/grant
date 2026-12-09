@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
+import { Setup } from './pages/setup.tsx'
 
 vi.mock('./passkey.ts', () => ({
     signInWithPasskey: vi.fn(async () => {
@@ -24,19 +25,45 @@ vi.mock('./passkey.ts', () => ({
     passkeyName: () => 'Test'
 }))
 
-const server = { signedIn: false, signOut: 200 }
+const server = {
+    signedIn: false,
+    signOut: 200,
+    setupRequired: false,
+    metaStatus: 200,
+    finished: 0,
+    signIns: [] as unknown[]
+}
 
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
-function respond(url: string): Response {
+function respond(url: string, init?: RequestInit): Response {
     if (url === '/api/v1/meta') {
-        return json(200, {
-            version: 't',
-            edition: 'node',
-            setupRequired: false,
-            auth: { providers: [], passkey: true }
-        })
+        return server.metaStatus === 200
+            ? json(200, {
+                  version: 't',
+                  edition: 'node',
+                  setupRequired: server.setupRequired,
+                  auth: { providers: [{ id: 'oidc', name: 'Acme SSO' }], passkey: !server.setupRequired }
+              })
+            : json(server.metaStatus, { detail: 'The server is restarting.' })
+    }
+
+    if (url === '/api/v1/setup' && init?.method === 'POST') {
+        server.finished += 1
+        server.setupRequired = false
+        // The dashboard reloads its settings next, and that fails this time.
+        server.metaStatus = 503
+        return json(201, { organization: { id: 'org-1' } })
+    }
+
+    if (url === '/api/v1/setup') {
+        return json(200, { expiresAt: '2026-12-10T10:00:00.000Z' })
+    }
+
+    if (url === '/api/auth/sign-in/social') {
+        server.signIns.push(JSON.parse(String(init?.body)))
+        return json(200, { url: 'https://idp.test/authorize' })
     }
 
     if (url === '/api/v1/me') {
@@ -62,7 +89,8 @@ async function render(path: string) {
     const router = createRouter({
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
-            createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
+            createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
@@ -94,11 +122,17 @@ const button = (label: string) =>
     ) as HTMLButtonElement
 
 beforeEach(() => {
-    server.signedIn = false
-    server.signOut = 200
+    Object.assign(server, {
+        signedIn: false,
+        signOut: 200,
+        setupRequired: false,
+        metaStatus: 200,
+        finished: 0,
+        signIns: []
+    })
     vi.stubGlobal(
         'fetch',
-        vi.fn(async (url: string) => respond(url))
+        vi.fn(async (url: string, init?: RequestInit) => respond(url, init))
     )
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     container = document.createElement('div')
@@ -138,5 +172,67 @@ describe('signing out', () => {
         await settle()
 
         expect(container.querySelector('[role="alert"]')?.textContent).toContain('Too many requests.')
+    })
+})
+
+describe('setting up', () => {
+    beforeEach(() => {
+        server.setupRequired = true
+        window.sessionStorage.setItem('grant.setupToken', 'grant_setup_x')
+    })
+
+    afterEach(() => {
+        window.sessionStorage.clear()
+        window.history.replaceState(null, '', '/')
+    })
+
+    it('shows why the provider refused, back on the setup page', async () => {
+        window.history.replaceState(null, '', '/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await render('/setup?error=AUTH_EMAIL_UNVERIFIED')
+        await settle()
+
+        expect(container.textContent).toContain('Continue with Acme SSO')
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/has not verified your email/)
+    })
+
+    it('asks the provider to come back to setup, whether sign-in works or not', async () => {
+        const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+
+        await render('/setup')
+        await settle()
+        await act(async () => button('Continue with Acme SSO').click())
+        await settle()
+
+        expect(server.signIns).toEqual([
+            { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/setup' }
+        ])
+        expect(assign).toHaveBeenCalledWith('https://idp.test/authorize')
+        assign.mockRestore()
+    })
+
+    it('moves on once setup is done, even when reloading settings then fails', async () => {
+        server.signedIn = true
+        const router = await render('/setup')
+
+        await settle()
+        const [name, slug] = container.querySelectorAll('input')
+        const type = (input: HTMLInputElement | undefined, value: string) => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+
+            setter?.call(input, value)
+            input?.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+
+        await act(async () => {
+            type(name, 'Acme')
+            type(slug, 'acme')
+        })
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(server.finished).toBe(1)
+        expect(router.state.location.pathname).toBe('/')
+        expect(window.sessionStorage.getItem('grant.setupToken')).toBeNull()
+        expect(container.textContent).not.toContain('Finish setup')
     })
 })

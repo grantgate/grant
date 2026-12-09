@@ -7,8 +7,9 @@ import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { api } from '../api.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
-import { CHECK_ONCE, needsFreshSignIn, setupStep } from '../setup-step.ts'
+import { CHECK_ONCE, needsFreshSignIn, passkeyBlocker, setupStep } from '../setup-step.ts'
 import { forgetSetupToken, slugify, takeSetupToken } from '../setup-token.ts'
+import { signInErrorText } from '../sign-in-errors.ts'
 import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
 
 export function Setup() {
@@ -24,6 +25,12 @@ export function Setup() {
     const [name, setName] = useState('')
     const [slug, setSlug] = useState('')
     const [slugEdited, setSlugEdited] = useState(false)
+    // A provider that refused sign-in sends the browser back here with `?error=` (12 §4.3).
+    const [signInError] = useState(() => {
+        const code = new URLSearchParams(window.location.search).get('error')
+
+        return code ? new Error(signInErrorText(code)) : null
+    })
 
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const check = useQuery({
@@ -59,11 +66,13 @@ export function Setup() {
             busy={busy}
             onPick={(provider) =>
                 run(async () => {
-                    window.location.assign(await api.signInUrl(provider, '/setup'))
+                    window.location.assign(await api.signInUrl(provider, '/setup', '/setup'))
                 })
             }
         />
     )
+
+    const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
     switch (setupStep({ meta, token, check, me, passkeys })) {
         case 'connecting':
@@ -106,7 +115,7 @@ export function Setup() {
                         organization.
                     </p>
                     {signIn}
-                    <ErrorNote error={error} />
+                    <ErrorNote error={error ?? signInError} />
                 </Page>
             )
         case 'passkeys-loading':
@@ -121,6 +130,14 @@ export function Setup() {
                 </Page>
             )
         case 'add-passkey':
+            if (blocked) {
+                return (
+                    <Page title="Passkeys cannot work here">
+                        <ErrorNote error={new Error(blocked)} />
+                    </Page>
+                )
+            }
+
             return (
                 <Page title="Add a passkey">
                     <p>
@@ -161,12 +178,12 @@ export function Setup() {
     const submit = (event: FormEvent) => {
         event.preventDefault()
         run(async () => {
-            // The organization step shows only with a token (setupStep).
-            const { organization } = await api.finishSetup(token as string, { name, slug })
-
-            await api.setActiveOrganization(organization.id)
+            // The organization step shows only with a token (setupStep). The server also makes the new
+            // organization the active one, so once this answers, setup is done.
+            await api.finishSetup(token as string, { name, slug })
             forgetSetupToken(window.sessionStorage)
-            // Not the token check: it is done, and the server limits how often it is asked.
+            // Not the token check: it is done, and the server limits how often it is asked. Refetching
+            // never throws, so nothing here can leave the form up for a second, refused, try.
             queryClient.removeQueries({ queryKey: ['setup'] })
             await queryClient.resetQueries({ queryKey: ['meta'] })
             await queryClient.resetQueries({ queryKey: ['me'] })

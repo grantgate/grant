@@ -81,7 +81,7 @@ const invalidTokenError: SetupError = {
     code: 'setup.invalid_token',
     status: 401,
     message: 'The setup token is not valid: it is mistyped or expired.',
-    hint: 'Open a setup URL from the server log of the last 24 hours. Restarting the server prints a new one.'
+    hint: 'Open the setup link the server printed on standard output in the last 24 hours, or, if GRANT_SETUP_TOKEN is set, put its value after #token= in the link. Without GRANT_SETUP_TOKEN, restarting the server prints a new link.'
 }
 
 /** The token can finish setup now. Says the same for a wrong, an expired and a replaced token. */

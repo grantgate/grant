@@ -13,7 +13,10 @@ export function meRoutes(auth: Pick<Auth, 'getSession' | 'organizations'>): Hono
         const { session, headers } = await auth.getSession(c.req.raw.headers)
         passHeaders(c, headers)
 
-        if (!session) {
+        const organizations = session ? await auth.organizations(c.req.raw.headers) : null
+
+        // No session, or it ended since it was read (signed out in another tab).
+        if (!session || !organizations) {
             return problem(c, {
                 status: 401,
                 code: 'auth.unauthenticated',
@@ -32,7 +35,7 @@ export function meRoutes(auth: Pick<Auth, 'getSession' | 'organizations'>): Hono
                     name: user.name,
                     isInstanceAdmin: user.isInstanceAdmin
                 },
-                organizations: await auth.organizations(c.req.raw.headers),
+                organizations,
                 activeOrganizationId: session.session.activeOrganizationId
             },
             200

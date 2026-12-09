@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // HTTP routes. Composition of adapters into core ports happens in main.ts (09 §5.1).
 
-import type { Auth } from '@grantgate/auth'
+import { type Auth, sessionCookieName } from '@grantgate/auth'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import type { CallbackPorts, IdGenerator, SetupPorts } from '@grantgate/core'
 import { Hono } from 'hono'
@@ -27,6 +27,7 @@ export interface AppOptions {
         clientIp?: ClientIp
         setupLimit?: RateLimit
         onSetupCompleted?: (event: { userId: string; organizationId: string }) => void
+        onActivationFailed?: (error: unknown) => void
     }
 }
 
@@ -35,6 +36,10 @@ const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hono {
     const app = new Hono()
     const origin = new URL(baseUrl).origin
+    const sessionCookie = `${sessionCookieName(baseUrl)}=`
+    /** The request carries Grant's session cookie; other cookies (a load balancer's, say) sign nobody in. */
+    const signedIn = (cookie: string | undefined) =>
+        (cookie ?? '').split(';').some((pair) => pair.trim().startsWith(sessionCookie))
 
     app.get('/healthz', (c) => c.json({ ok: true }))
 
@@ -61,7 +66,11 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).
     // Better Auth checks its own routes; this covers Grant's.
     app.use('/api/v1/*', async (c, next) => {
-        if (UNSAFE.has(c.req.method) && c.req.header('cookie') && c.req.header('origin') !== origin) {
+        if (
+            UNSAFE.has(c.req.method) &&
+            signedIn(c.req.header('cookie')) &&
+            c.req.header('origin') !== origin
+        ) {
             return problem(c, {
                 status: 403,
                 code: 'auth.forbidden',
@@ -85,7 +94,8 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                 passkey: identity.passkey,
                 clientIp,
                 limit: identity.setupLimit,
-                onCompleted: identity.onSetupCompleted
+                onCompleted: identity.onSetupCompleted,
+                onActivationFailed: identity.onActivationFailed
             })
         )
         app.route('/api/v1/me', meRoutes(identity.auth))

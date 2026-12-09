@@ -64,11 +64,14 @@ describe('createApi', () => {
     it('starts sign-in for every provider on the social route', async () => {
         const { api, calls } = recording(() => json(200, { url: 'https://idp.test/authorize' }))
 
-        expect(await api.signInUrl({ id: 'oidc', name: 'SSO' }, '/setup')).toBe('https://idp.test/authorize')
+        expect(await api.signInUrl({ id: 'oidc', name: 'SSO' }, '/')).toBe('https://idp.test/authorize')
+        // From setup, a provider error comes back to setup, where the token still is.
+        await api.signInUrl({ id: 'oidc', name: 'SSO' }, '/setup', '/setup')
         expect(calls.map((call) => [call.url, JSON.parse(call.init.body as string)])).toEqual([
+            ['/api/auth/sign-in/social', { provider: 'oidc', callbackURL: '/', errorCallbackURL: '/login' }],
             [
                 '/api/auth/sign-in/social',
-                { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/login' }
+                { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/setup' }
             ]
         ])
     })

@@ -342,8 +342,9 @@ export const releaseEvent = pgTable(
 )
 
 /**
- * Instance-wide settings (.plan/10 §11.5): `setup_token` (the hash of the one setup token that works) and
- * `setup_completed` (12 D-12.24).
+ * Instance-wide settings (.plan/10 §11.5). While setup is pending, one `setup_token:<hash>` row per token a
+ * server start issued (several valid at once, at most MAX_SETUP_TOKENS); once it completes, `setup_completed`
+ * and no token rows (12 D-12.24, D-12.25).
  */
 export const instanceSetting = pgTable('instance_setting', {
     key: text('key').primaryKey(),

@@ -11,10 +11,11 @@ import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
 import { createApp } from './app.ts'
+import { betterAuthLog } from './auth-log.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
 import { deriveSubkey } from './keys.ts'
-import { loginFrom } from './login.ts'
+import { loginFrom, passkeyProblem } from './login.ts'
 import { announceSetup } from './setup-link.ts'
 
 let config: Config
@@ -76,13 +77,16 @@ const auth = createAuth({
     canCreateOrganization: (user) => user.isInstanceAdmin,
     clock,
     ids,
-    log: (level, message, ...details) =>
-        log[level === 'success' ? 'info' : level](
-            { details: details.length > 0 ? details : undefined },
-            message
-        )
+    log: betterAuthLog(log)
 })
 const setup = { setup: store, tokens: createSetupTokens(), clock, ids }
+
+const passkeyIssue = login.passkey ? passkeyProblem(config.GRANT_BASE_URL) : undefined
+
+if (passkeyIssue) {
+    // Setup asks for a passkey, so it cannot finish until this is fixed.
+    log.warn(passkeyIssue)
+}
 
 if (login.providers.length === 0) {
     log.warn(
@@ -110,7 +114,9 @@ const app = createApp({
         providers: login.providers,
         passkey: login.passkey,
         clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
-        onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed')
+        onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed'),
+        onActivationFailed: (error) =>
+            log.warn({ err: error }, 'setup completed, but the new organization could not be made active')
     }
 })
 

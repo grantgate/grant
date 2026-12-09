@@ -102,20 +102,25 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 { organization },
                 { authorization: `Bearer ${token}` }
             ),
-        /** Where to send the browser to sign in with `provider`, coming back to `callbackURL`. */
-        async signInUrl(provider: LoginProvider, callbackURL: string): Promise<string> {
+        /**
+         * Where to send the browser to sign in with `provider`: back to `callbackURL`, or on a provider
+         * error to `errorCallbackURL` with `?error=`.
+         */
+        async signInUrl(
+            provider: LoginProvider,
+            callbackURL: string,
+            errorCallbackURL = '/login'
+        ): Promise<string> {
             // GitHub, Google and generic OIDC all sign in here; Better Auth answers with the provider's URL.
             const { url } = await post<{ url: string }>('/api/auth/sign-in/social', {
                 provider: provider.id,
                 callbackURL,
-                errorCallbackURL: '/login'
+                errorCallbackURL
             })
 
             return url
         },
         signOut: () => post<unknown>('/api/auth/sign-out', {}),
-        setActiveOrganization: (organizationId: string) =>
-            post<unknown>('/api/auth/organization/set-active', { organizationId }),
         passkeys: () => call<unknown[]>('/api/auth/passkey/list-user-passkeys'),
         passkeyRegisterOptions: () => call<unknown>('/api/auth/passkey/generate-register-options'),
         passkeyRegister: (response: unknown, name: string) =>

@@ -34,13 +34,15 @@ const TITLES: Record<SetupError['code'], string> = {
 
 export interface SetupRouteOptions {
     ports: SetupPorts & { ids: IdGenerator }
-    auth: Pick<Auth, 'getSession' | 'passkeyCount'>
+    auth: Pick<Auth, 'getSession' | 'passkeyCount' | 'setActiveOrganization'>
     /** GRANT_AUTH_PASSKEY: setup asks for a passkey first (D-12.24). */
     passkey: boolean
     clientIp: ClientIp
     limit?: RateLimit
     /** Where `setup.completed` goes until the audit log exists (D-12.24). */
     onCompleted?: (event: { userId: string; organizationId: string }) => void
+    /** Setup completed, but the new organization could not be made the session's active one. */
+    onActivationFailed?: (error: unknown) => void
 }
 
 const fail = (c: Context, error: SetupError, headers: Record<string, string> = {}) =>
@@ -83,6 +85,13 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
         await next()
     })
 
+    const signInFirst = (c: Context) =>
+        problem(c, {
+            status: 401,
+            code: 'auth.unauthenticated',
+            title: 'Sign in first',
+            detail: 'Sign in, then finish setup: the person who signs in becomes the instance admin.'
+        })
     const tokenOf = (c: Context) => BEARER.exec(c.req.header('authorization') ?? '')?.[1]
     const missingToken = (c: Context) =>
         fail(c, {
@@ -123,21 +132,18 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 return missingToken(c)
             }
 
+            // The token is verified before anything else, the body included (13: verify before reading).
+            const checked = await checkSetupToken(options.ports, token)
+
+            if (!checked.ok) {
+                return fail(c, checked.error)
+            }
+
             const { session, headers } = await options.auth.getSession(c.req.raw.headers)
             passHeaders(c, headers)
 
             if (!session) {
-                const checked = await checkSetupToken(options.ports, token)
-
-                // A bad token says so first; a good one needs someone signed in to own the organization.
-                return checked.ok
-                    ? problem(c, {
-                          status: 401,
-                          code: 'auth.unauthenticated',
-                          title: 'Sign in first',
-                          detail: 'Sign in, then finish setup: the person who signs in becomes the instance admin.'
-                      })
-                    : fail(c, checked.error)
+                return signInFirst(c)
             }
 
             const parsed = await readBody(c, body)
@@ -152,12 +158,17 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 })
             }
 
-            const passkeyMissing =
-                options.passkey && (await options.auth.passkeyCount(c.req.raw.headers)) === 0
+            const passkeys = options.passkey ? await options.auth.passkeyCount(c.req.raw.headers) : 1
+
+            // Signed out in another tab since the session was read.
+            if (passkeys === null) {
+                return signInFirst(c)
+            }
+
             const result = await completeSetup(options.ports, {
                 token,
                 userId: session.user.id,
-                passkeyMissing,
+                passkeyMissing: passkeys === 0,
                 organization: parsed.value.organization
             })
 
@@ -166,6 +177,21 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
             }
 
             options.onCompleted?.({ userId: session.user.id, organizationId: result.organizationId })
+
+            // Setup is done whatever happens here: the dashboard works without an active organization.
+            try {
+                const activated = await options.auth.setActiveOrganization(
+                    c.req.raw.headers,
+                    result.organizationId
+                )
+
+                if (activated) {
+                    passHeaders(c, activated)
+                }
+            } catch (error) {
+                options.onActivationFailed?.(error)
+            }
+
             return c.json({ organization: { id: result.organizationId } }, 201)
         }
     )

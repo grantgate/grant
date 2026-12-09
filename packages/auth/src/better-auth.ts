@@ -37,6 +37,8 @@ export interface AuthConfig {
     github?: { clientId: string; clientSecret: string }
     google?: { clientId: string; clientSecret: string }
     oidc?: OidcProvider[]
+    /** Passkey sign-in and registration (GRANT_AUTH_PASSKEY); off removes the routes. Default on. */
+    passkey?: boolean
     /** Who may create organizations (instance setting, 12 §3.2); nobody unless given. */
     canCreateOrganization?: (user: {
         id: string
@@ -169,10 +171,18 @@ export interface Auth {
      * session cookie, or the cookie's removal when the session ended.
      */
     getSession(headers: Headers): Promise<{ session: AuthSession | null; headers: Headers }>
-    /** The organizations the signed-in user is a member of, oldest first. */
-    organizations(headers: Headers): Promise<Array<{ id: string; name: string; slug: string }>>
-    /** How many passkeys the signed-in user has registered. */
-    passkeyCount(headers: Headers): Promise<number>
+    /**
+     * The organizations the signed-in user is a member of, oldest first; null when the session ended since
+     * it was read (signed out in another tab).
+     */
+    organizations(headers: Headers): Promise<Array<{ id: string; name: string; slug: string }> | null>
+    /** How many passkeys the signed-in user has registered (0 with passkeys off); null when the session ended. */
+    passkeyCount(headers: Headers): Promise<number | null>
+    /**
+     * Makes `organizationId` the session's active organization. The headers carry any cookie to send back;
+     * null when the session ended.
+     */
+    setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
 }
 
 /**
@@ -304,7 +314,9 @@ export function createAuth(config: AuthConfig): Auth {
         },
         plugins: [
             organization({
-                teams: { enabled: true },
+                // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
+                // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
+                teams: { enabled: true, defaultTeam: { enabled: false } },
                 allowUserToCreateOrganization: async (user) =>
                     config.canCreateOrganization
                         ? config.canCreateOrganization({
@@ -336,13 +348,17 @@ export function createAuth(config: AuthConfig): Auth {
                     requireIdTokenVerification: true
                 }))
             }),
-            passkey({
-                rpID: url.hostname,
-                rpName: 'Grant',
-                origin: url.origin,
-                authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
-                schema: { passkey: { modelName: 'auth_passkey' } }
-            })
+            ...(config.passkey === false
+                ? []
+                : [
+                      passkey({
+                          rpID: url.hostname,
+                          rpName: 'Grant',
+                          origin: url.origin,
+                          authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+                          schema: { passkey: { modelName: 'auth_passkey' } }
+                      })
+                  ])
         ]
     })
 
@@ -356,6 +372,19 @@ export function createAuth(config: AuthConfig): Auth {
     async function end(found: FoundSession) {
         const context = await auth.$context
         await context.internalAdapter.deleteSession(found.session.token)
+    }
+
+    /** The call's result, or null when Better Auth finds the session gone (it ended since it was read). */
+    async function whileSignedIn<T>(call: () => Promise<T>): Promise<T | null> {
+        try {
+            return await call()
+        } catch (error) {
+            if (error instanceof APIError && error.status === 'UNAUTHORIZED') {
+                return null
+            }
+
+            throw error
+        }
     }
 
     const toSession = ({ user, session }: FoundSession): AuthSession => ({
@@ -460,12 +489,16 @@ export function createAuth(config: AuthConfig): Auth {
         },
 
         async organizations(headers) {
-            const list = (await auth.api.listOrganizations({ headers })) as Array<{
+            const list = (await whileSignedIn(() => auth.api.listOrganizations({ headers }))) as Array<{
                 id: string
                 name: string
                 slug: string
                 createdAt: Date | string
-            }>
+            }> | null
+
+            if (!list) {
+                return null
+            }
 
             return list
                 .map(({ id, name, slug, createdAt }) => ({ id, name, slug, createdAt: new Date(createdAt) }))
@@ -474,9 +507,21 @@ export function createAuth(config: AuthConfig): Auth {
         },
 
         async passkeyCount(headers) {
-            const list = (await auth.api.listPasskeys({ headers })) as unknown[]
+            if (config.passkey === false) {
+                return 0
+            }
 
-            return list.length
+            const list = (await whileSignedIn(() => auth.api.listPasskeys({ headers }))) as unknown[] | null
+
+            return list === null ? null : list.length
+        },
+
+        async setActiveOrganization(headers, organizationId) {
+            const result = (await whileSignedIn(() =>
+                auth.api.setActiveOrganization({ headers, body: { organizationId }, returnHeaders: true })
+            )) as { headers: Headers } | null
+
+            return result ? result.headers : null
         }
     }
 }

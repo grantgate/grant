@@ -349,6 +349,66 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect(askedToCreate.at(-1)).toEqual({ id, isInstanceAdmin: true })
     })
 
+    it('gives no organization a team by itself, and sets the active organization for Grant', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const created = await b.fetch(
+            `${APP}/api/auth/organization/create`,
+            json({ name: 'Teams', slug: `teams-${sequence}` })
+        )
+        const { id } = (await created.json()) as { id: string }
+
+        const teams = await b.fetch(`${APP}/api/auth/organization/list-teams?organizationId=${id}`)
+        expect(await teams.json()).toEqual([])
+
+        expect(await auth.setActiveOrganization(cookieHeader(b), id)).toBeInstanceOf(Headers)
+        expect((await sessionOf(b))?.session.activeOrganizationId).toBe(id)
+    })
+
+    it('answers null, not an error, once the session has ended', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const headers = cookieHeader(b)
+
+        await b.fetch(`${APP}/api/auth/sign-out`, json({}))
+        expect(await auth.organizations(headers)).toBeNull()
+        expect(await auth.passkeyCount(headers)).toBeNull()
+        expect(await auth.setActiveOrganization(headers, crypto.randomUUID())).toBeNull()
+    })
+
+    it('removes the passkey routes when passkeys are off', async () => {
+        const off = createAuth({
+            database: store.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            oidc: [
+                {
+                    id: 'corp',
+                    discoveryUrl: idp.discoveryUrl,
+                    clientId: idp.clientId,
+                    clientSecret: idp.clientSecret
+                }
+            ],
+            passkey: false,
+            rateLimit: false,
+            log: () => {}
+        })
+        const b = new Browser(
+            { [APP]: (request) => off.handler(request, CLIENT), [idp.issuer]: idp.handle },
+            APP
+        )
+        idp.login(person())
+        const started = await b.fetch(
+            `${APP}/api/auth/sign-in/social`,
+            json({ provider: 'corp', callbackURL: '/projects', errorCallbackURL: '/login' })
+        )
+        await b.navigate(((await started.json()) as { url: string }).url)
+
+        expect((await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)).status).toBe(404)
+        expect((await b.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)).status).toBe(404)
+        expect(await off.passkeyCount(cookieHeader(b))).toBe(0)
+    })
+
     it('refuses state-changing requests from another origin', async () => {
         const b = browser()
         await signIn(b, person())
