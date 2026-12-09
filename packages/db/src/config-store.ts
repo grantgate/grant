@@ -37,8 +37,17 @@ export interface RevisionRow {
     authorId: string | null
     /** Who opened, saved or submitted it, in that order: none of them may approve it (12 §17.3). */
     editors: string[]
+    /** Why it came back from approval, until it is submitted again (12 §17.2). */
+    rejection: RevisionRejection | null
     publishedBy: string | null
     publishedAt: Date | null
+}
+
+export interface RevisionRejection {
+    reason: string
+    /** The user who rejected it. */
+    by: string
+    at: Date
 }
 
 export interface OpenDraft {
@@ -177,7 +186,13 @@ export interface ConfigStore {
         submittedBy: string
     ): Promise<boolean>
     /** pending_approval → draft, so the author can keep editing. */
-    rejectApproval(id: string, now: Date): Promise<boolean>
+    /** Only at `expectedVersion`; the revision returns to draft with the rejection, saved until it is submitted again. */
+    rejectApproval(
+        id: string,
+        expectedVersion: number,
+        rejection: { reason: string; by: string },
+        now: Date
+    ): Promise<boolean>
     /**
      * Publishes a draft or an approved pending revision in one atomic group: numbers it, supersedes the
      * previous revision, moves the project pointer and rebuilds every projection.

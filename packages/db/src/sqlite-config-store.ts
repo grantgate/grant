@@ -31,6 +31,12 @@ import type { SqliteDriver, Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
 
+const rejectionOf = ({ reason, by, at }: { reason: string; by: string; at: string }) => ({
+    reason,
+    by,
+    at: new Date(at)
+})
+
 /** The revision's editors with `id` added once. */
 const withEditor = (id: string) =>
     sql`CASE WHEN EXISTS (SELECT 1 FROM json_each(editors) WHERE value = ${id}) THEN editors ELSE json_insert(editors, '$[#]', ${id}) END`
@@ -52,6 +58,7 @@ const toRevision = (row: RevisionRecord): RevisionRow => ({
     requiresApproval: row.requiresApproval,
     authorId: row.authorId,
     editors: JSON.parse(row.editors) as string[],
+    rejection: row.rejection ? rejectionOf(JSON.parse(row.rejection)) : null,
     publishedBy: row.publishedBy,
     publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
 })
@@ -261,7 +268,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
-        async saveDraft({ id, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
+        async saveDraft({ id: given, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -285,7 +293,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1 ? getRevision(id) : undefined
         },
 
-        async discardDraft(id, expectedVersion, now) {
+        async discardDraft(given, expectedVersion, now) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -302,7 +311,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1
         },
 
-        async requestApproval(id, expectedVersion, summary, now, submittedBy) {
+        async requestApproval(given, expectedVersion, summary, now, submittedBy) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -312,6 +322,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             requiresApproval: true,
                             changeSummary: json(summary),
                             editors: withEditor(submittedBy),
+                            rejection: null,
                             updatedAt: iso(now)
                         })
                         .where(
@@ -325,7 +336,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1
         },
 
-        async rejectApproval(id, now) {
+        async rejectApproval(given, expectedVersion, rejection, now) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -333,14 +345,25 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         .set({
                             status: 'draft',
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            rejection: json({ ...rejection, at: iso(now) }),
+                            changeSummary: null,
+                            requiresApproval: false,
                             updatedAt: iso(now)
                         })
-                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'pending_approval')))
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'pending_approval'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
             ])
             return changes === 1
         },
 
-        async publish(input: PublishRevision): Promise<PublishResult> {
+        async publish(given: PublishRevision): Promise<PublishResult> {
+            // Ids compare without case, as on Postgres, in every statement below.
+            const input = { ...given, id: sameId(given.id) }
             const revision = await getRevision(input.id)
 
             if (!revision) {

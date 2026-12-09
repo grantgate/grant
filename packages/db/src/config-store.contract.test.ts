@@ -357,12 +357,31 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             existing: { id: draft.id, status: 'pending_approval', requiresApproval: true }
         })
 
-        expect(await store.rejectApproval(draft.id, clock.now())).toBe(true)
-        expect(await store.getRevision(draft.id)).toMatchObject({ status: 'draft', draftVersion: 2 })
+        // Only the version the rejecter reviewed; the reason stays with the draft, the old summary does not.
+        expect(await store.rejectApproval(draft.id, 2, { reason: 'No', by: 'erin' }, clock.now())).toBe(false)
+        expect(
+            await store.rejectApproval(
+                draft.id.toUpperCase(),
+                1,
+                { reason: 'Two approvals', by: 'erin' },
+                clock.now()
+            )
+        ).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            status: 'draft',
+            draftVersion: 2,
+            rejection: { reason: 'Two approvals', by: 'erin', at: clock.now() },
+            changeSummary: null,
+            requiresApproval: false
+        })
 
         expect(await store.requestApproval(draft.id, 2, summary, clock.now(), 'dave')).toBe(true)
-        expect((await store.getRevision(draft.id))?.editors).toEqual(['alice', 'dave'])
-        expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            editors: ['alice', 'dave'],
+            rejection: null
+        })
+        // Ids in capitals reach the same revision on every dialect.
+        expect(await store.publish(await publishInput(draft.id.toUpperCase(), 2, doc()))).toEqual({
             published: true,
             number: 1
         })
@@ -521,7 +540,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             })
         ).toBeUndefined()
         expect(await store.discardDraft('abc', 1, clock.now())).toBe(false)
-        expect(await store.rejectApproval('abc', clock.now())).toBe(false)
+        expect(await store.rejectApproval('abc', 1, { reason: 'x', by: 'erin' }, clock.now())).toBe(false)
         expect(await store.publish(await publishInput('abc', 1, doc()))).toEqual({
             published: false,
             reason: 'not_found'

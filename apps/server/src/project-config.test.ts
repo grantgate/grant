@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
@@ -80,7 +80,12 @@ describe('projects and their configuration over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
-        app = createApp({
+        app = build()
+    })
+
+    /** The app, with some store methods replaced to reach answers only a race produces. */
+    function build(overrides: Partial<Store> = {}) {
+        return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
             identity: {
@@ -98,10 +103,18 @@ describe('projects and their configuration over HTTP', () => {
                 },
                 providers: [],
                 passkey: false,
-                projects: { store, clock, ids, onConfigEvent: (event) => events.push(event) }
+                projects: {
+                    store: new Proxy(store, {
+                        get: (target, key) =>
+                            key in overrides ? overrides[key as keyof Store] : target[key as keyof Store]
+                    }),
+                    clock,
+                    ids,
+                    onConfigEvent: (event) => events.push(event)
+                }
             }
         })
-    })
+    }
 
     afterEach(async () => {
         await store.close()
@@ -126,9 +139,21 @@ describe('projects and their configuration over HTTP', () => {
 
     type Who = { headers: Record<string, string> }
 
-    /** Writes the draft from scratch, or over the ETag given. */
-    const write = (who: Who, document: unknown, etag?: string | null, ref = 'web') =>
-        call(who, 'PUT', `/${ref}/config/draft`, { document }, etag ? { 'if-match': etag } : {})
+    /** Writes the draft over the ETag given, or opens one on the published revision named (none by default). */
+    const write = (
+        who: Who,
+        document: unknown,
+        etag?: string | null,
+        ref = 'web',
+        base: string | null = null
+    ) =>
+        call(
+            who,
+            'PUT',
+            `/${ref}/config/draft`,
+            etag ? { document } : { document, baseRevisionId: base },
+            etag ? { 'if-match': etag } : {}
+        )
 
     /** The ETag of the open draft, as the caller reads it. */
     const tagOf = async (who: Who) =>
@@ -276,7 +301,7 @@ describe('projects and their configuration over HTTP', () => {
                     })
                 ).status
             ).toBe(204)
-            expect(events).toMatchObject([{ type: 'config.draft_discarded' }])
+            expect(events).toMatchObject([{ type: 'config.revision.discarded' }])
             expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
         })
 
@@ -365,7 +390,7 @@ describe('projects and their configuration over HTTP', () => {
             const published = await publish(owner, await tagOf(owner))
             expect(published.status).toBe(200)
             expect(await published.json()).toMatchObject({ status: 'published', number: 1 })
-            expect(events.map((event) => event.type)).toEqual(['config.published'])
+            expect(events.map((event) => event.type)).toEqual(['config.revision.published'])
 
             const served = await call(person('member'), 'GET', '/web/config')
             expect(await served.json()).toMatchObject({
@@ -459,7 +484,13 @@ describe('projects and their configuration over HTTP', () => {
             expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({
                 publishedBy: admin.id
             })
-            expect(events.map((event) => event.type)).toEqual(['config.submitted', 'config.approved'])
+            expect(events.map((event) => event.type)).toEqual([
+                'config.revision.submitted',
+                'config.revision.approved',
+                'config.revision.published'
+            ])
+            expect(events[0]).toMatchObject({ summary: { touchesProtected: true } })
+            expect(events[2]).toMatchObject({ number: 1, actor: `user:${admin.id}` })
         })
 
         it('approves only the version the approver reviewed, not one resubmitted since', async () => {
@@ -527,14 +558,169 @@ describe('projects and their configuration over HTTP', () => {
             })
             expect(rejected.status).toBe(200)
             expect(events.at(-1)).toMatchObject({
-                type: 'config.rejected',
+                type: 'config.revision.changes_requested',
                 reason: 'Production needs two approvals'
             })
             expect(await (await call(owner, 'GET', '/web/config/draft')).json()).toMatchObject({
                 status: 'draft',
-                draftVersion: 2
+                draftVersion: 2,
+                rejection: { reason: 'Production needs two approvals', by: admin.id, at: now.toISOString() },
+                changeSummary: null
             })
-            expect((await decide(admin, revisionId, 'approve', etag)).status).toBe(404)
+
+            // Submitted again, it no longer carries the old answer.
+            await publish(owner, await tagOf(owner))
+            expect(await (await call(owner, 'GET', '/web/config/draft')).json()).toMatchObject({
+                status: 'pending_approval',
+                rejection: null
+            })
+            // The ETag the rejecter used names a version that is gone.
+            expect((await decide(admin, revisionId, 'approve', etag)).status).toBe(412)
+        })
+    })
+    describe('what only a race or a stale read produces', () => {
+        it('opens a draft only on the published revision the writer read', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const unsaid = await call(owner, 'PUT', '/web/config/draft', { document: documentOf() })
+            expect(unsaid.status).toBe(422)
+            expect(await unsaid.json()).toMatchObject({
+                errors: [expect.objectContaining({ pointer: '/baseRevisionId' })]
+            })
+
+            await write(owner, documentOf())
+            await publish(owner, await tagOf(owner))
+            const { revisionId } = (await (await call(owner, 'GET', '/web/config')).json()) as {
+                revisionId: string
+            }
+
+            // Read before revision 1 was published: writing it now would undo revision 1 unseen.
+            const stale = await write(owner, documentOf(), undefined, 'web', null)
+            expect(stale.status).toBe(409)
+            expect(await stale.json()).toMatchObject({ code: 'config.rebase_required' })
+
+            expect(
+                (await write(owner, documentOf(), undefined, 'web', revisionId.toUpperCase())).status
+            ).toBe(201)
+        })
+
+        it('refuses a draft nested deeper than any document, without overflowing', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            for (const depth of [40, 100_000]) {
+                // Sent as text: building it with JSON.stringify would overflow here first.
+                const refused = await app.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                    method: 'PUT',
+                    headers: { ...owner.headers, 'content-type': 'application/json' },
+                    body: `{"baseRevisionId":null,"document":{"a":${'['.repeat(depth)}${']'.repeat(depth)}}}`
+                })
+
+                expect(refused.status, String(depth)).toBe(422)
+                expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('levels deep') })
+            }
+        })
+
+        it('answers a draft opened or published by someone else in between', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const existing = (await (await write(owner, documentOf())).json()) as { id: string }
+            const row = await store.getRevision(existing.id)
+            await call(owner, 'DELETE', '/web/config/draft', undefined, { 'if-match': `"${existing.id}.1"` })
+
+            const opened = build({
+                openDraft: async () => ({ created: false, reason: 'open', existing: row as never })
+            })
+            const blind = await opened.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                method: 'PUT',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ document: {}, baseRevisionId: null })
+            })
+            expect(blind.status).toBe(428)
+            expect(blind.headers.get('etag')).toBe(`"${existing.id}.1"`)
+
+            const published = build({
+                openDraft: async () => ({ created: false, reason: 'rebase', publishedRevisionId: null })
+            })
+            const rebased = await published.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                method: 'PUT',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ document: {}, baseRevisionId: null })
+            })
+            expect(await rebased.json()).toMatchObject({ code: 'config.rebase_required' })
+        })
+
+        it('says the draft is waiting for approval when a submit wins the race', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const etag = (await write(owner, documentOf())).headers.get('etag') as string
+            const draft = (await store.getOpenRevision(
+                (
+                    await store.findProject(org, 'web')
+                )?.id as string
+            )) as RevisionRow
+            let reads = 0
+            const racing = build({
+                // The route reads the draft, then someone submits it before the save lands.
+                getOpenRevision: async () =>
+                    reads++ === 0 ? draft : { ...draft, status: 'pending_approval' },
+                saveDraft: async () => undefined,
+                discardDraft: async () => false
+            })
+            const send = (method: string) =>
+                racing.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                    method,
+                    headers: { ...owner.headers, 'content-type': 'application/json', 'if-match': etag },
+                    ...(method === 'PUT' && { body: JSON.stringify({ document: {} }) })
+                })
+
+            expect(await (await send('PUT')).json()).toMatchObject({ code: 'config.pending_approval' })
+            reads = 0
+            expect(await (await send('DELETE')).json()).toMatchObject({ code: 'config.pending_approval' })
+        })
+
+        it('answers a publish that lost to another publish, and an approval whose slug was taken since', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            await write(owner, documentOf())
+
+            const lost = build({ publish: async () => ({ published: false, reason: 'rebase' }) })
+            const refused = await lost.request(`${BASE}/api/v1/projects/web/config/publish`, {
+                method: 'POST',
+                headers: {
+                    ...owner.headers,
+                    'content-type': 'application/json',
+                    'if-match': await tagOf(owner)
+                },
+                body: JSON.stringify({ acknowledgeWarnings: true })
+            })
+            expect(await refused.json()).toMatchObject({ code: 'config.rebase_required' })
+
+            await call(owner, 'DELETE', '/web/config/draft', undefined, { 'if-match': await tagOf(owner) })
+            const { revisionId, etag } = await submit(owner, withProduction('shop'))
+            await create(owner, 'shop')
+
+            const taken = await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
+            expect(taken.status).toBe(409)
+            expect(await taken.json()).toMatchObject({ code: 'project.slug_taken' })
+        })
+
+        it('refuses a body that is not JSON, or too large', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const garbled = await app.request(`${BASE}/api/v1/projects/web/config/validate`, {
+                method: 'POST',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body: '{not json'
+            })
+            expect(garbled.status).toBe(422)
+
+            const huge = await call(owner, 'POST', '', { slug: 'big', name: 'x'.repeat(5000) })
+            expect(huge.status).toBe(413)
+            expect(await huge.json()).toMatchObject({ code: 'request.too_large' })
         })
     })
 })

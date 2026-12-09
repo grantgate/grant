@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "0e008e85-327c-4cbb-8df2-e1c5034c83da",
+  "id": "479076f4-a67e-430a-95cd-43d96439defd",
   "prevIds": [
     "6427d0fc-4f73-419f-b7cd-120a54d8119b"
   ],
@@ -24,6 +24,24 @@
         "n|tbl|public.config_revision",
         "n|sch|public"
       ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "config_revision",
+        "rejection"
+      ],
+      "writes": [
+        "s|col|public.config_revision.rejection",
+        "n|col|public.config_revision.rejection",
+        "e|col|public.config_revision.rejection"
+      ],
+      "reads": [
+        "n|tbl|public.config_revision",
+        "n|sch|public"
+      ]
     }
   ],
   "deltas": [
@@ -38,6 +56,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "config_revision",
+        "name": "rejection",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
         "generated": null,
         "identity": null,
         "entityType": "columns"

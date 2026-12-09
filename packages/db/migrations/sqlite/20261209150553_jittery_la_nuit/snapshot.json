@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "6811204e-efb4-4033-8be8-98d415df49c7",
+  "id": "2ab2b40c-9cc0-4c6d-bfbc-1561cfb5e181",
   "prevIds": [
     "bfe12105-9e23-4fd5-a059-21298fa4a7c8"
   ],
@@ -419,6 +419,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "'[]'",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "config_revision",
+      "name": "rejection",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
       "generated": null,
       "entityType": "columns"
     },
@@ -3955,6 +3965,12 @@
       "table": "config_revision",
       "name": "config_revision_editors_json",
       "value": "json_valid(editors) AND json_type(editors) = 'array'",
+      "entityType": "checks"
+    },
+    {
+      "table": "config_revision",
+      "name": "config_revision_rejection_json",
+      "value": "rejection IS NULL OR json_valid(rejection)",
       "entityType": "checks"
     },
     {

@@ -4,7 +4,14 @@
 // change touches a protected environment (12 §17). Project roles arrive in Phase 2: until then the
 // organization role decides (owners and admins configure and publish).
 
-import { documentHash, type Permission, projectConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import {
+    type ChangeSummary,
+    documentHash,
+    LIMITS,
+    type Permission,
+    projectConfig,
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
 import {
     type Clock,
     DEFAULT_GUARDRAILS,
@@ -20,18 +27,23 @@ import { readBody, readJson } from './body.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 
+/** 12 §18; `config.revision.discarded` is Grant's own addition (12 D-12.30). */
 export type ConfigEvent = {
     type:
-        | 'config.draft_discarded'
-        | 'config.published'
-        | 'config.submitted'
-        | 'config.approved'
-        | 'config.rejected'
+        | 'config.revision.discarded'
+        | 'config.revision.submitted'
+        | 'config.revision.approved'
+        | 'config.revision.changes_requested'
+        | 'config.revision.published'
     projectId: string
     orgId: string
     revisionId: string
     actor: string
+    /** Published: the revision's number. */
     number?: number
+    /** Submitted and published: what the change touches. */
+    summary?: ChangeSummary
+    /** Changes requested: the comment. */
     reason?: string
 }
 
@@ -65,7 +77,14 @@ const CHECK_CONTEXT = {
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope
 }
 
-const draftBody = z.strictObject({ document: z.record(z.string(), z.unknown()) })
+const draftBody = z.strictObject({
+    document: z.record(z.string(), z.unknown()),
+    /**
+     * Opening a draft: the published revision the document was built from (`revisionId` of GET …/config),
+     * or null when the project has none. A later publish would otherwise undo it unseen (03 §19.2).
+     */
+    baseRevisionId: z.string().max(100).nullable().optional()
+})
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
 const MAX_SCHEMA_VERSION = 2_147_483_647
@@ -94,33 +113,38 @@ function readIfMatch(c: Context): { id: string; version: number } | null | undef
     return match ? { id: (match[1] as string).toLowerCase(), version: Number(match[2]) } : null
 }
 
-/** True when a draft document has a string anywhere, a key included, that the database cannot store. */
-function unstorable(document: unknown): boolean {
-    const pending: unknown[] = [document]
+/** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
+function unstorable(document: unknown): 'character' | 'depth' | undefined {
+    const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }]
 
     while (pending.length > 0) {
-        const value = pending.pop()
+        const { value, depth } = pending.pop() as { value: unknown; depth: number }
+
+        // Deeper than LIMITS.depth is refused at publish anyway (CFG-407); deeper still overflows the stack.
+        if (depth > LIMITS.depth) {
+            return 'depth'
+        }
 
         if (typeof value === 'string') {
             if (UNSTORABLE.test(value)) {
-                return true
+                return 'character'
             }
         } else if (Array.isArray(value)) {
             for (const item of value) {
-                pending.push(item)
+                pending.push({ value: item, depth: depth + 1 })
             }
         } else if (value !== null && typeof value === 'object') {
             for (const [key, item] of Object.entries(value)) {
                 if (UNSTORABLE.test(key)) {
-                    return true
+                    return 'character'
                 }
 
-                pending.push(item)
+                pending.push({ value: item, depth: depth + 1 })
             }
         }
     }
 
-    return false
+    return undefined
 }
 
 const draftView = (revision: RevisionRow) => ({
@@ -130,6 +154,7 @@ const draftView = (revision: RevisionRow) => ({
     baseRevisionId: revision.baseRevisionId,
     editors: revision.editors,
     changeSummary: revision.changeSummary,
+    rejection: revision.rejection && { ...revision.rejection, at: revision.rejection.at.toISOString() },
     document: revision.document
 })
 
@@ -220,6 +245,30 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current ? { etag: etagOf(current) } : {}
         )
 
+    const rebaseRequired = (c: Context) =>
+        problem(c, {
+            status: 409,
+            code: 'config.rebase_required',
+            title: 'Published since you read it',
+            detail: 'Another revision was published after the document was read, so writing or publishing it would undo that one unseen.',
+            hint: 'Read GET …/config again, reapply your change, and write it as a new draft.'
+        })
+
+    /** A write that lost a race: the revision moved on, or was submitted for approval meanwhile. */
+    async function lostRace(c: Context, projectId: string) {
+        const now = await store.getOpenRevision(projectId)
+
+        return now?.status === 'pending_approval' ? pendingApproval(c) : conflict(c, now)
+    }
+
+    const pendingApproval = (c: Context) =>
+        problem(c, {
+            status: 409,
+            code: 'config.pending_approval',
+            title: 'Waiting for approval',
+            detail: 'The revision was submitted for approval and cannot change until someone who can publish approves or rejects it.'
+        })
+
     const badIfMatch = (c: Context) =>
         problem(c, {
             status: 400,
@@ -288,7 +337,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         revision: RevisionRow,
         prepared: Extract<PreparedPublish, { ok: true }>,
         actor: { orgId: string; userId: string },
-        type: 'config.published' | 'config.approved'
+        approved: boolean
     ) {
         const { config } = prepared
         const result = await store.publish({
@@ -311,13 +360,22 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         })
 
         if (result.published) {
-            options.onEvent?.({
-                type,
+            const event = {
                 projectId: project.id,
                 orgId: actor.orgId,
                 revisionId: revision.id,
-                actor: `user:${actor.userId}`,
-                number: result.number
+                actor: `user:${actor.userId}`
+            }
+
+            if (approved) {
+                options.onEvent?.({ type: 'config.revision.approved', ...event })
+            }
+
+            options.onEvent?.({
+                type: 'config.revision.published',
+                ...event,
+                number: result.number,
+                summary: prepared.summary
             })
             return c.json({ status: 'published', revisionId: revision.id, number: result.number })
         }
@@ -331,13 +389,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     detail: `Another project in this organization is ${config.project.slug}. Change project.slug in the draft.`
                 })
             case 'rebase':
-                return problem(c, {
-                    status: 409,
-                    code: 'config.rebase_required',
-                    title: 'Published since the draft began',
-                    detail: 'Another revision was published after this draft was opened, so publishing it would undo that one.',
-                    hint: 'Discard the draft and write it again from the published configuration.'
-                })
+                return rebaseRequired(c)
             default:
                 return conflict(c, await store.getOpenRevision(project.id))
         }
@@ -412,12 +464,17 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const { project, access } = found
         const { document } = body.value
 
-        if (unstorable(document)) {
+        const cannot = unstorable(document)
+
+        if (cannot) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'The draft cannot be stored',
-                detail: 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
+                detail:
+                    cannot === 'depth'
+                        ? `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
+                        : 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
             })
         }
 
@@ -449,14 +506,30 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 now
             })
 
-            return saved
-                ? c.json(draftView(saved), 200, { etag: etagOf(saved) })
-                : conflict(c, await store.getOpenRevision(project.id))
+            return saved ? c.json(draftView(saved), 200, { etag: etagOf(saved) }) : lostRace(c, project.id)
         }
 
         if (tag !== undefined) {
             // The draft the caller edited is gone.
             return conflict(c, undefined)
+        }
+
+        const base = body.value.baseRevisionId
+
+        if (base === undefined) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Say what the draft starts from',
+                detail: 'Opening a draft needs "baseRevisionId": the revisionId GET …/config answered, or null when nothing is published.',
+                errors: [
+                    { pointer: '/baseRevisionId', code: 'required', message: 'Required to open a draft' }
+                ]
+            })
+        }
+
+        if ((base?.toLowerCase() ?? null) !== project.publishedRevisionId) {
+            return rebaseRequired(c)
         }
 
         const opened = await store.openDraft({
@@ -480,7 +553,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // Someone published in between: the caller reads the configuration again.
-        return conflict(c, undefined)
+        return rebaseRequired(c)
     })
 
     app.delete('/:project/config/draft', async (c) => {
@@ -513,11 +586,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         if (!(await store.discardDraft(draft.id, draft.draftVersion, options.clock.now()))) {
-            return conflict(c, await store.getOpenRevision(found.project.id))
+            return lostRace(c, found.project.id)
         }
 
         options.onEvent?.({
-            type: 'config.draft_discarded',
+            type: 'config.revision.discarded',
             projectId: found.project.id,
             orgId: found.access.orgId,
             revisionId: draft.id,
@@ -638,15 +711,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
 
             if (!submitted) {
-                return conflict(c, await store.getOpenRevision(project.id))
+                return lostRace(c, project.id)
             }
 
             options.onEvent?.({
-                type: 'config.submitted',
+                type: 'config.revision.submitted',
                 projectId: project.id,
                 orgId: access.orgId,
                 revisionId: draft.id,
-                actor: `user:${userId}`
+                actor: `user:${userId}`,
+                summary: prepared.summary
             })
             return c.json(
                 {
@@ -660,14 +734,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
         }
 
-        return publishRevision(
-            c,
-            project,
-            draft,
-            prepared,
-            { orgId: access.orgId, userId },
-            'config.published'
-        )
+        return publishRevision(c, project, draft, prepared, { orgId: access.orgId, userId }, false)
     })
 
     /** A revision waiting for approval, for someone who may decide on it. */
@@ -746,14 +813,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return warningsToAcknowledge(c, prepared, 'approve')
         }
 
-        return publishRevision(
-            c,
-            project,
-            revision,
-            prepared,
-            { orgId: access.orgId, userId },
-            'config.approved'
-        )
+        return publishRevision(c, project, revision, prepared, { orgId: access.orgId, userId }, true)
     })
 
     const rejectLimit = bodyLimit({
@@ -794,12 +854,19 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const { project, access, revision } = found
 
-        if (!(await store.rejectApproval(revision.id, options.clock.now()))) {
+        const rejected = await store.rejectApproval(
+            revision.id,
+            revision.draftVersion,
+            { reason: body.value.reason, by: access.session.user.id },
+            options.clock.now()
+        )
+
+        if (!rejected) {
             return conflict(c, await store.getOpenRevision(project.id))
         }
 
         options.onEvent?.({
-            type: 'config.rejected',
+            type: 'config.revision.changes_requested',
             projectId: project.id,
             orgId: access.orgId,
             revisionId: revision.id,

@@ -43,6 +43,7 @@ const toRevision = (row: RevisionRecord): RevisionRow => ({
     requiresApproval: row.requiresApproval,
     authorId: row.authorId,
     editors: row.editors,
+    rejection: row.rejection ? { ...row.rejection, at: new Date(row.rejection.at) } : null,
     publishedBy: row.publishedBy,
     publishedAt: row.publishedAt
 })
@@ -242,6 +243,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     requiresApproval: true,
                     changeSummary: summary,
                     editors: withEditor(submittedBy),
+                    rejection: null,
                     updatedAt: now
                 })
                 .where(
@@ -255,7 +257,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return rows.length === 1
         },
 
-        async rejectApproval(id, now) {
+        async rejectApproval(id, expectedVersion, rejection, now) {
             if (!isUuid(id)) {
                 return false
             }
@@ -265,9 +267,18 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .set({
                     status: 'draft',
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
+                    rejection: { ...rejection, at: now.toISOString() },
+                    changeSummary: null,
+                    requiresApproval: false,
                     updatedAt: now
                 })
-                .where(and(eq(configRevision.id, id), eq(configRevision.status, 'pending_approval')))
+                .where(
+                    and(
+                        eq(configRevision.id, id),
+                        eq(configRevision.status, 'pending_approval'),
+                        eq(configRevision.draftVersion, expectedVersion)
+                    )
+                )
                 .returning({ id: configRevision.id })
             return rows.length === 1
         },
