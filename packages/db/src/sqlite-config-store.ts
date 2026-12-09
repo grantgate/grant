@@ -290,7 +290,16 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         )
             ])
 
-            return changes === 1 ? getRevision(id) : undefined
+            if (changes !== 1) {
+                return undefined
+            }
+
+            // Read after the write, not in it: a save that lands in between must not pass for this one.
+            const saved = (await getRevision(id)) as RevisionRow
+
+            return saved.draftVersion === expectedVersion + 1
+                ? saved
+                : { ...saved, document, schemaVersion, draftVersion: expectedVersion + 1 }
         },
 
         async discardDraft(given, expectedVersion, now) {
@@ -345,7 +354,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         .set({
                             status: 'draft',
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
-                            rejection: json({ ...rejection, at: iso(now) }),
+                            rejection: rejection && json({ ...rejection, at: iso(now) }),
                             changeSummary: null,
                             requiresApproval: false,
                             updatedAt: iso(now)
@@ -404,7 +413,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             number = (SELECT revision_seq + 1 FROM project WHERE id = ${projectId}),
                             document = ${json(input.document)}, document_hash = ${input.documentHash},
                             schema_version = ${input.schemaVersion}, change_summary = ${json(input.changeSummary)},
-                            op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, updated_at = ${at}
+                            op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, rejection = NULL,
+                            updated_at = ${at}
                         WHERE id = ${input.id} AND project_id = ${projectId}
                           AND status IN ('draft', 'pending_approval') AND draft_version = ${input.expectedVersion}
                           AND base_revision_id IS (SELECT published_revision_id FROM project WHERE id = ${projectId})`),

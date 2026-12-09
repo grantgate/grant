@@ -27,10 +27,11 @@ import { readBody, readJson } from './body.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 
-/** 12 §18; `config.revision.discarded` is Grant's own addition (12 D-12.30). */
+/** 12 §18; `config.revision.discarded` and `config.revision.withdrawn` are Grant's own additions (12 D-12.30). */
 export type ConfigEvent = {
     type:
         | 'config.revision.discarded'
+        | 'config.revision.withdrawn'
         | 'config.revision.submitted'
         | 'config.revision.approved'
         | 'config.revision.changes_requested'
@@ -83,7 +84,7 @@ const draftBody = z.strictObject({
      * Opening a draft: the published revision the document was built from (`revisionId` of GET …/config),
      * or null when the project has none. A later publish would otherwise undo it unseen (03 §19.2).
      */
-    baseRevisionId: z.string().max(100).nullable().optional()
+    baseRevisionId: z.string().min(1).max(100).nullable().optional()
 })
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
@@ -91,7 +92,15 @@ const MAX_SCHEMA_VERSION = 2_147_483_647
 /** A string Postgres `jsonb` cannot hold: U+0000, or half of a surrogate pair. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: U+0000 is what it looks for
 const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-const rejectBody = z.strictObject({ reason: z.string().trim().min(1).max(2000) })
+const rejectBody = z.strictObject({
+    reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(2000)
+        .refine((reason) => !UNSTORABLE.test(reason), 'The reason has U+0000 or half of a surrogate pair')
+        .optional()
+})
 
 /**
  * The ETag of a revision: its id and version. A new draft starts again at version 1, so the version alone
@@ -108,9 +117,17 @@ function readIfMatch(c: Context): { id: string; version: number } | null | undef
         return undefined
     }
 
-    const match = /^(?:W\/)?"([0-9a-f-]{36})\.(\d{1,9})"$/i.exec(header.trim())
+    // Strong comparison only (RFC 9110 §13.1.1): exactly the ETag Grant gave, no `W/`, no `*`.
+    const match = /^"([0-9a-f-]{36})\.(0|[1-9]\d{0,8})"$/i.exec(header.trim())
 
     return match ? { id: (match[1] as string).toLowerCase(), version: Number(match[2]) } : null
+}
+
+/** A body nothing in which is required: none at all reads as `{}`. */
+async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
+    const text = await c.req.text()
+
+    return readJson(text.trim() === '' ? '{}' : text, schema)
 }
 
 /** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
@@ -120,8 +137,9 @@ function unstorable(document: unknown): 'character' | 'depth' | undefined {
     while (pending.length > 0) {
         const { value, depth } = pending.pop() as { value: unknown; depth: number }
 
-        // Deeper than LIMITS.depth is refused at publish anyway (CFG-407); deeper still overflows the stack.
-        if (depth > LIMITS.depth) {
+        // An object or list deeper than LIMITS.depth is refused at publish anyway (CFG-407), as parseConfig
+        // counts it; deeper still overflows the stack.
+        if (depth > LIMITS.depth && value !== null && typeof value === 'object') {
             return 'depth'
         }
 
@@ -274,7 +292,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             status: 400,
             code: 'validation.failed',
             title: 'If-Match not understood',
-            detail: 'Send If-Match with the ETag Grant answered for the draft, such as "0193….3".'
+            detail: 'Send If-Match with exactly the ETag Grant answered for the revision, such as "0193….3": not a weak (W/) one, and not *, which would act on an edit nobody read.'
         })
 
     /**
@@ -386,10 +404,21 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     status: 409,
                     code: 'project.slug_taken',
                     title: 'Slug taken',
-                    detail: `Another project in this organization is ${config.project.slug}. Change project.slug in the draft.`
+                    detail: `Another project in this organization is ${config.project.slug}.`,
+                    hint: approved
+                        ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
+                        : 'Change project.slug in the draft.'
                 })
             case 'rebase':
-                return rebaseRequired(c)
+                return approved
+                    ? problem(c, {
+                          status: 409,
+                          code: 'config.rebase_required',
+                          title: 'Published since it was submitted',
+                          detail: 'Another revision was published after this one was written, so approving it would undo that one unseen.',
+                          hint: 'Reject it with that reason, so its author writes it again from the published configuration.'
+                      })
+                    : rebaseRequired(c)
             default:
                 return conflict(c, await store.getOpenRevision(project.id))
         }
@@ -607,8 +636,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // No body checks the draft; a body brings its own document.
-        const text = await c.req.text()
-        const body = text.trim() === '' ? { ok: true as const, value: {} } : readJson(text, validateBody)
+        const body = await readOptional(c, validateBody)
 
         if (!body.ok) {
             return problem(c, {
@@ -652,7 +680,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return found.response
         }
 
-        const body = await readBody(c, publishBody)
+        const body = await readOptional(c, publishBody)
 
         if (!body.ok) {
             return problem(c, {
@@ -738,8 +766,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     /** A revision waiting for approval, for someone who may decide on it. */
-    async function pendingFor(c: Context) {
-        const found = await projectFor(c, 'project.publish')
+    async function pendingFor(c: Context, permission: Permission = 'project.publish') {
+        const found = await projectFor(c, permission)
 
         if (!found.ok) {
             return found
@@ -779,7 +807,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
-        const body = await readBody(c, publishBody)
+        const body = await readOptional(c, publishBody)
 
         if (!body.ok) {
             return problem(c, {
@@ -817,21 +845,33 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     const rejectLimit = bodyLimit({
-        maxSize: 8 * 1024,
+        // 2,000 characters, each up to 12 bytes when a client escapes it as a `\uXXXX` pair.
+        maxSize: 24 * 1024,
         onError: (c) =>
             problem(c, {
                 status: 413,
                 code: 'request.too_large',
                 title: 'Body too large',
-                detail: 'A rejection can be at most 8 KB: say what to change in up to 2,000 characters.'
+                detail: 'A rejection can be at most 24 KB: say what to change in up to 2,000 characters.'
             })
     })
 
+    // Someone who can publish sends it back with a reason; someone who wrote it may withdraw it instead.
     app.post('/:project/config/revisions/:revisionId/reject', rejectLimit, async (c) => {
-        const found = await pendingFor(c)
+        const found = await pendingFor(c, 'project.configure')
 
         if (!found.ok) {
             return found.response
+        }
+
+        const withdrawn = found.revision.editors.includes(found.access.session.user.id)
+
+        if (!withdrawn && !found.access.permissions.has('project.publish')) {
+            return forbidden(
+                c,
+                'project.publish',
+                'Only someone who can publish, or who wrote the revision, can send it back.'
+            )
         }
 
         const refused = precondition(c, found.revision)
@@ -840,24 +880,28 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
-        const body = await readBody(c, rejectBody)
+        const body = await readOptional(c, rejectBody)
 
-        if (!body.ok) {
+        if (!body.ok || (!withdrawn && body.value.reason === undefined)) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'A reason is needed',
-                detail: 'Say what to change: {"reason": "…"} (up to 2,000 characters).',
-                errors: body.issues
+                detail: 'Say what to change: {"reason": "…"} (up to 2,000 characters, without U+0000).',
+                errors: body.ok
+                    ? [{ pointer: '/reason', code: 'required', message: 'Required to reject' }]
+                    : body.issues
             })
         }
 
         const { project, access, revision } = found
+        const { reason } = body.value
 
+        // A withdrawal is not a review: the draft carries no rejection, and the event says what happened.
         const rejected = await store.rejectApproval(
             revision.id,
             revision.draftVersion,
-            { reason: body.value.reason, by: access.session.user.id },
+            withdrawn ? null : { reason: reason as string, by: access.session.user.id },
             options.clock.now()
         )
 
@@ -866,14 +910,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         options.onEvent?.({
-            type: 'config.revision.changes_requested',
+            type: withdrawn ? 'config.revision.withdrawn' : 'config.revision.changes_requested',
             projectId: project.id,
             orgId: access.orgId,
             revisionId: revision.id,
             actor: `user:${access.session.user.id}`,
-            reason: body.value.reason
+            ...(reason !== undefined && { reason })
         })
-        return c.json({ status: 'draft', revisionId: revision.id })
+        return c.json({ status: 'draft', revisionId: revision.id, withdrawn })
     })
 
     return app

@@ -118,6 +118,15 @@ describe('summarizeChanges', () => {
         expect(summary((d) => (d.secrets = [{ name: 'DEPLOY_TOKEN' }])).touchesProtected).toBe(true)
         expect(summary((d) => d.actions.reverse()).touchesProtected).toBe(true)
 
+        // What protected environments and sensitive actions read without naming it by id.
+        expect(summary((d) => (d.project.timezone = 'Pacific/Kiritimati')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.variables = [{ key: 'FREEZE', value: 'off' }])).touchesProtected).toBe(true)
+        expect(summary((d) => (d.releaseTypes[0].matching.tagPattern.value = 'x*')).touchesProtected).toBe(
+            true
+        )
+        // Moving staging before production by its order field, as a new array position would.
+        expect(summary((d) => (d.environments[0].order = 5)).touchesProtected).toBe(true)
+
         // Rules have no order field: a new order is the only change, and it decides which rule wins.
         const twoRules = (d: Record<string, any>) =>
             d.rules.push({
@@ -133,6 +142,29 @@ describe('summarizeChanges', () => {
             d.rules.reverse()
         })
         expect(summarizeChanges(diffConfig(ruled, reordered), ruled, reordered).touchesProtected).toBe(true)
+
+        // A list inside an action that reaches only staging is that action's business.
+        const notify = (d: Record<string, any>) =>
+            d.actions.push({
+                id: 'notify',
+                label: 'Notify',
+                availability: { releaseTypes: ['image'], environments: ['staging'] },
+                executor: { kind: 'manual.checklist' },
+                result: { mode: 'manual' },
+                inputs: [
+                    { key: 'a', label: 'A', type: 'text' },
+                    { key: 'b', label: 'B', type: 'text' }
+                ]
+            })
+        const withNotify = parsed(web, notify)
+        const reversed = parsed(web, (d) => {
+            notify(d)
+            d.actions.at(-1).inputs.reverse()
+        })
+        expect(summarizeChanges(diffConfig(withNotify, reversed), withNotify, reversed)).toMatchObject({
+            changed: expect.any(Number),
+            touchesProtected: false
+        })
 
         // Nothing protected: delivery is nobody's guard.
         const open = (d: Record<string, any>) => {

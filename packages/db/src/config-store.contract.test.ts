@@ -380,11 +380,29 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             editors: ['alice', 'dave'],
             rejection: null
         })
-        // Ids in capitals reach the same revision on every dialect.
-        expect(await store.publish(await publishInput(draft.id.toUpperCase(), 2, doc()))).toEqual({
+
+        // Withdrawn by its author: back to draft with no rejection to show.
+        expect(await store.rejectApproval(draft.id, 2, null, clock.now())).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            status: 'draft',
+            draftVersion: 3,
+            rejection: null
+        })
+        expect(await store.rejectApproval(draft.id, 3, { reason: 'Later', by: 'erin' }, clock.now())).toBe(
+            false
+        )
+        expect(await store.requestApproval(draft.id, 3, summary, clock.now(), 'dave')).toBe(true)
+        expect(await store.rejectApproval(draft.id, 3, { reason: 'Stale', by: 'erin' }, clock.now())).toBe(
+            true
+        )
+
+        // Ids in capitals reach the same revision on every dialect; published straight from the draft it came
+        // back as, it no longer carries that rejection.
+        expect(await store.publish(await publishInput(draft.id.toUpperCase(), 4, doc()))).toEqual({
             published: true,
             number: 1
         })
+        expect((await store.getRevision(draft.id))?.rejection).toBeNull()
     })
 
     it('lets a discarded draft make way for a new one', async () => {

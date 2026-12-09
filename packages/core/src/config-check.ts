@@ -57,6 +57,8 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     context: ContextId
     /** A template, rendered for this target; absent for a CEL condition. */
     target?: Target
+    /** Whether `secrets.*` may appear (D-18: only HTTP headers and auth). */
+    secrets?: boolean
 }> {
     for (const [t, type] of config.releaseTypes.entries()) {
         for (const [f, field] of type.fields.entries()) {
@@ -120,6 +122,17 @@ function* expressionsOf(config: ProjectConfig): Generator<{
 
         yield* mappingTemplates(action.mapping, at('mapping'))
 
+        // Which fields take which target, and which may hold secrets, comes from the connector (CFG-502).
+        // Until then every string is checked as text, and only an HTTP request may read secrets.
+        for (const leaf of stringLeaves(action.executor.config, at('executor', 'config'))) {
+            yield {
+                ...leaf,
+                context: 'executor.config',
+                target: 'text',
+                secrets: action.executor.kind === 'http.request'
+            }
+        }
+
         for (const [status, title] of Object.entries(action.result.titles)) {
             if (typeof title === 'string') {
                 yield {
@@ -151,27 +164,35 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     }
 }
 
+/** Every string in a JSON tree, with where it is. */
+function* stringLeaves(node: unknown, pointer: Segment[]): Generator<{ pointer: Segment[]; source: string }> {
+    if (typeof node === 'string') {
+        yield { pointer, source: node }
+    } else if (Array.isArray(node)) {
+        for (const [index, item] of node.entries()) {
+            yield* stringLeaves(item, [...pointer, index])
+        }
+    } else if (node !== null && typeof node === 'object') {
+        for (const [key, value] of Object.entries(node)) {
+            yield* stringLeaves(value, [...pointer, key])
+        }
+    }
+}
+
 /** The string leaves of a mapping: each is a template rendered into the executor's inputs (03 §8.5). */
 function* mappingTemplates(
     node: unknown,
     pointer: Segment[]
 ): Generator<{ pointer: Segment[]; source: string; context: ContextId; target: Target }> {
-    if (typeof node === 'string') {
-        yield { pointer, source: node, context: 'mapping', target: 'inputs' }
-    } else if (Array.isArray(node)) {
-        for (const [index, item] of node.entries()) {
-            yield* mappingTemplates(item, [...pointer, index])
-        }
-    } else if (node !== null && typeof node === 'object') {
-        for (const [key, value] of Object.entries(node)) {
-            yield* mappingTemplates(value, [...pointer, key])
-        }
+    for (const leaf of stringLeaves(node, pointer)) {
+        yield { ...leaf, context: 'mapping', target: 'inputs' }
     }
 }
 
 /**
- * Checks a document the way publish does. Executor `config` is not checked here: its shape and which of
- * its fields may hold secrets come from the connector of the action's connection (CFG-502, 11).
+ * Checks a document the way publish does. Executor `config` templates are parsed and checked as text; its
+ * shape, and which of its fields may hold secrets, come from the connector of the action's connection
+ * (CFG-502, 11) and are checked once connections exist.
  */
 export function checkConfig(document: unknown, context: ConfigCheckContext): ConfigCheck {
     const parsed = parseConfig(document)
@@ -212,7 +233,9 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         }
 
         if (template.ast) {
-            for (const found of checkTemplate(template.ast, expression.context, expression.target)) {
+            for (const found of checkTemplate(template.ast, expression.context, expression.target, {
+                secrets: expression.secrets ?? false
+            })) {
                 add(expression.pointer, found)
             }
         }

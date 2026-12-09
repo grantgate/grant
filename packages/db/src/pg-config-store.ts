@@ -267,7 +267,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .set({
                     status: 'draft',
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
-                    rejection: { ...rejection, at: now.toISOString() },
+                    rejection: rejection && { ...rejection, at: now.toISOString() },
                     changeSummary: null,
                     requiresApproval: false,
                     updatedAt: now
@@ -336,6 +336,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             changeSummary: input.changeSummary,
                             publishedBy: input.publishedBy,
                             publishedAt: input.now,
+                            rejection: null,
                             updatedAt: input.now
                         })
                         .where(

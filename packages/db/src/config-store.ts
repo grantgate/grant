@@ -185,12 +185,14 @@ export interface ConfigStore {
         now: Date,
         submittedBy: string
     ): Promise<boolean>
-    /** pending_approval → draft, so the author can keep editing. */
-    /** Only at `expectedVersion`; the revision returns to draft with the rejection, saved until it is submitted again. */
+    /**
+     * pending_approval → draft at `expectedVersion`, so the author can keep editing. A rejection is kept on
+     * it until it is submitted again; a revision its author withdraws carries none.
+     */
     rejectApproval(
         id: string,
         expectedVersion: number,
-        rejection: { reason: string; by: string },
+        rejection: { reason: string; by: string } | null,
         now: Date
     ): Promise<boolean>
     /**

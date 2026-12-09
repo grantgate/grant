@@ -182,6 +182,22 @@ export function summarizeChanges(
     // CEL and on events, and which secret an action reads on its templates, so while any environment is
     // protected every change to them counts, as does a change to where cards go by default.
     const DELIVERY = new Set(['routing', 'channels', 'cards'])
+    /** Release types a sensitive action ships: what makes a tag one of them decides what reaches production. */
+    const sensitiveTypes = new Set(
+        [...(before?.actions ?? []), ...after.actions]
+            .filter((action) => sensitiveActions.has(action.id))
+            .flatMap((action) => action.availability.releaseTypes)
+    )
+    const sensitiveIn = (collection: unknown, id: string) =>
+        (collection === 'environments' && protectedEnvs.has(id)) ||
+        (collection === 'actions' && sensitiveActions.has(id)) ||
+        (collection === 'rules' && sensitiveRules.has(id)) ||
+        (collection === 'releaseTypes' && sensitiveTypes.has(id))
+    /** Where a new order matters: which rule wins, what is offered first, beside a protected item. */
+    const orderMatters = (collection: unknown) =>
+        (collection === 'environments' && protectedEnvs.size > 0) ||
+        (collection === 'actions' && sensitiveActions.size > 0) ||
+        (collection === 'rules' && sensitiveRules.size > 0)
 
     const touches = (change: Change) => {
         const [collection, item, field] = change.pointer
@@ -192,33 +208,32 @@ export function summarizeChanges(
                 return true
             }
 
-            if (collection === 'project' && (item === 'defaultChannel' || field === 'defaultChannel')) {
+            // The default channel, and the zone freeze windows and business hours read when they name none (03 §4).
+            if (collection === 'project' && (item === 'defaultChannel' || item === 'timezone')) {
                 return true
             }
         }
 
-        if (collection === 'secrets' && sensitiveActions.size > 0) {
+        // What sensitive actions and rules read without naming it by id: secrets, and `project.vars`.
+        if ((collection === 'secrets' || collection === 'variables') && sensitiveActions.size > 0) {
             return true
         }
 
-        // A new order of rules, actions or environments changes which rule wins or what is offered first.
         if (change.op === 'reorder') {
-            return (
-                (collection === 'environments' && protectedEnvs.size > 0) ||
-                (collection === 'actions' && sensitiveActions.size > 0) ||
-                (collection === 'rules' && sensitiveRules.size > 0)
-            )
+            // A list inside one item (an action's inputs) matters only if that item does.
+            return id === undefined ? orderMatters(collection) : sensitiveIn(collection, id)
         }
 
         if (id === undefined) {
             return false
         }
 
-        return (
-            (collection === 'environments' && protectedEnvs.has(id)) ||
-            (collection === 'actions' && sensitiveActions.has(id)) ||
-            (collection === 'rules' && sensitiveRules.has(id))
-        )
+        // An `order` moves an item beside the protected ones as surely as a new array position does.
+        if (field === 'order' && change.pointer.length === 3 && orderMatters(collection)) {
+            return true
+        }
+
+        return sensitiveIn(collection, id)
     }
 
     return {

@@ -113,6 +113,43 @@ describe('checkConfig', () => {
         expect(checked.errors).toHaveLength(5)
     })
 
+    it('parses executor config templates, and lets only an HTTP request read secrets', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.actions[0].executor.config = {
+                    workflow: 'deploy.yml',
+                    ref: '{{ release.tag ',
+                    token: '{{ secrets.TOKEN }}'
+                }
+            }),
+            context
+        )
+
+        expect(codes(checked.errors)).toEqual([
+            expect.stringMatching(/^TPL-\d+ actions\[deploy\]\.executor\.config\.ref$/),
+            'TPL-120 actions[deploy].executor.config.token'
+        ])
+
+        const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
+        const http = checkConfig(
+            documentOf((document) => {
+                document.actions[0].executor = {
+                    connection: HTTP,
+                    kind: 'http.request',
+                    config: { headers: { authorization: 'Bearer {{ secrets.TOKEN }}' } }
+                }
+                document.secrets = [{ name: 'TOKEN' }]
+            }),
+            {
+                ...context,
+                connections: new Map([
+                    [HTTP, { kind: 'http', capabilities: ['executor'], executorKinds: ['http.request'] }]
+                ])
+            }
+        )
+        expect(http.errors.filter((issue) => issue.code.startsWith('TPL'))).toEqual([])
+    })
+
     it('checks card templates against the actions and environments of the document', () => {
         const checked = checkConfig(
             documentOf((document) => {

@@ -549,9 +549,14 @@ describe('projects and their configuration over HTTP', () => {
             expect((await decide(admin, revisionId, 'reject', etag)).status).toBe(422)
             expect((await decide(admin, revisionId, 'reject', undefined, { reason: 'x' })).status).toBe(428)
 
-            const huge = await decide(admin, revisionId, 'reject', etag, { reason: 'x'.repeat(9000) })
+            // 2,000 characters fit even escaped as \uXXXX; more is refused as too long, then too large.
+            expect(
+                (await decide(admin, revisionId, 'reject', etag, { reason: 'x'.repeat(2001) })).status
+            ).toBe(422)
+            const huge = await decide(admin, revisionId, 'reject', etag, { reason: 'x'.repeat(30_000) })
             expect(huge.status).toBe(413)
             expect(await huge.json()).toMatchObject({ code: 'request.too_large' })
+            expect((await decide(admin, revisionId, 'reject', etag, { reason: 'No\u0000' })).status).toBe(422)
 
             const rejected = await decide(admin, revisionId, 'reject', etag, {
                 reason: 'Production needs two approvals'
@@ -578,6 +583,96 @@ describe('projects and their configuration over HTTP', () => {
             expect((await decide(admin, revisionId, 'approve', etag)).status).toBe(412)
         })
     })
+    describe('withdrawing, and what If-Match and bodies may be', () => {
+        it('lets the author withdraw a submitted revision, which is not a review', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+
+            const withdrawn = await call(
+                owner,
+                'POST',
+                `/web/config/revisions/${revisionId}/reject`,
+                undefined,
+                {
+                    'if-match': etag
+                }
+            )
+            expect(withdrawn.status).toBe(200)
+            expect(await withdrawn.json()).toMatchObject({ status: 'draft', withdrawn: true })
+            expect(await (await call(owner, 'GET', '/web/config/draft')).json()).toMatchObject({
+                status: 'draft',
+                rejection: null
+            })
+            expect(events.at(-1)).toMatchObject({
+                type: 'config.revision.withdrawn',
+                actor: `user:${owner.id}`
+            })
+        })
+
+        it('takes a 2,000-character reason even when the client escapes every character', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+
+            // Thai escaped as \uXXXX: 6 bytes a character, over 8 KB in all.
+            const escaped = await app.request(
+                `${BASE}/api/v1/projects/web/config/revisions/${revisionId}/reject`,
+                {
+                    method: 'POST',
+                    headers: { ...admin.headers, 'content-type': 'application/json', 'if-match': etag },
+                    body: `{"reason":"${'\\u0e01'.repeat(2000)}"}`
+                }
+            )
+            expect(escaped.status).toBe(200)
+            expect(
+                (
+                    (await (await call(owner, 'GET', '/web/config/draft')).json()) as {
+                        rejection: { reason: string }
+                    }
+                ).rejection.reason
+            ).toBe('\u0e01'.repeat(2000))
+        })
+
+        it('takes only the exact ETag, and an empty body where nothing in it is required', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            expect(
+                (await call(owner, 'PUT', '/web/config/draft', { document: {}, baseRevisionId: '' })).status
+            ).toBe(422)
+
+            const { id } = (await (await write(owner, documentOf())).json()) as { id: string }
+
+            for (const etag of [`W/"${id}.1"`, `"${id}.01"`, '*']) {
+                const refused = await write(owner, documentOf(), etag)
+
+                expect(refused.status, etag).toBe(400)
+                expect(await refused.json()).toMatchObject({ detail: expect.stringContaining('not a weak') })
+            }
+
+            const bare = await app.request(`${BASE}/api/v1/projects/web/config/publish`, {
+                method: 'POST',
+                headers: { ...owner.headers, 'if-match': `"${id}.1"` }
+            })
+            // Nothing required: the warnings are what stops it, not the missing body.
+            expect(await bare.json()).toMatchObject({ code: 'config.unacknowledged_warnings' })
+        })
+
+        it('stores a draft as deep as a document may be, counting objects and lists as parseConfig does', async () => {
+            const owner = person('owner')
+            await create(owner)
+            // Objects down to level 32 under the document, and a string at level 33 that parseConfig takes.
+            let leaf: unknown = 'deep'
+            for (let level = 0; level < 32; level++) {
+                leaf = { a: leaf }
+            }
+
+            expect((await write(owner, { a: leaf })).status).toBe(201)
+        })
+    })
+
     describe('what only a race or a stale read produces', () => {
         it('opens a draft only on the published revision the writer read', async () => {
             const owner = person('owner')
@@ -704,7 +799,11 @@ describe('projects and their configuration over HTTP', () => {
 
             const taken = await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
             expect(taken.status).toBe(409)
-            expect(await taken.json()).toMatchObject({ code: 'project.slug_taken' })
+            // A pending revision cannot be edited: the approver sends it back.
+            expect(await taken.json()).toMatchObject({
+                code: 'project.slug_taken',
+                hint: expect.stringContaining('Reject the revision')
+            })
         })
 
         it('refuses a body that is not JSON, or too large', async () => {
