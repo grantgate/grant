@@ -2,8 +2,9 @@
 // ConfigStore on Postgres. Publishing is one transaction that locks the project row, so revision numbers
 // and the published pointer move together; the draft update's RETURNING decides whether this call won.
 
-import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
+    byProjectName,
     type ConfigStore,
     isSlugClash,
     isUuid,
@@ -112,11 +113,9 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 return []
             }
 
-            return db
-                .select(projectColumns)
-                .from(project)
-                .where(eq(project.orgId, orgId))
-                .orderBy(asc(project.name), asc(project.id))
+            const rows = await db.select(projectColumns).from(project).where(eq(project.orgId, orgId))
+
+            return rows.sort(byProjectName)
         },
 
         async findProject(orgId: string, ref: string) {

@@ -365,6 +365,13 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         const teams = await b.fetch(`${APP}/api/auth/organization/list-teams?organizationId=${id}`)
         expect(await teams.json()).toEqual([])
 
+        // Not even its owner can delete it yet: its projects and API tokens would outlive it.
+        const deleted = await b.fetch(`${APP}/api/auth/organization/delete`, json({ organizationId: id }))
+        expect(deleted.status).toBe(404)
+        expect(await auth.organizations(cookieHeader(b))).toEqual(
+            expect.arrayContaining([expect.objectContaining({ id })])
+        )
+
         expect(await auth.setActiveOrganization(cookieHeader(b), id)).toBeInstanceOf(Headers)
         expect((await sessionOf(b))?.session.activeOrganizationId).toBe(id)
     })

@@ -2,12 +2,15 @@
 // A project's CI tokens (.plan/12 §7, D-12.27): create one for a pipeline, see when each was last used,
 // revoke one. A new token is shown once; Grant keeps only its hash.
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { CI_TOKEN_SCOPES, type CiTokenScope } from '@grantgate/config-model'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 import { type ApiTokenView, api } from '../api.ts'
 import { Button, ErrorNote, Page } from '../ui.tsx'
 
 const LIFETIMES = [30, 90, 180, 365] as const
+/** Every CI token announces releases; pressing buttons is opt-in (12 §7.3). */
+const ANNOUNCE = 'release.create' satisfies CiTokenScope
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : 'never')
 
@@ -31,11 +34,15 @@ export function Tokens() {
 
     const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
     const project = picked ?? projects.data?.[0]?.id ?? null
-    const tokens = useQuery({
+    const tokens = useInfiniteQuery({
         queryKey: ['tokens', project],
-        queryFn: () => api.tokens(project as string),
+        queryFn: ({ pageParam }) => api.tokens(project as string, pageParam),
+        initialPageParam: undefined as string | undefined,
+        getNextPageParam: (page) => page.nextCursor ?? undefined,
         enabled: project !== null
     })
+    const listed = tokens.data?.pages.flatMap((page) => page.items)
+    const [copied, setCopied] = useState(false)
 
     async function run(step: () => Promise<void>) {
         setBusy(true)
@@ -79,11 +86,12 @@ export function Tokens() {
             const result = await api.createToken({
                 project: project as string,
                 name,
-                scopes: runActions ? ['release.create', 'action.run'] : ['release.create'],
+                scopes: CI_TOKEN_SCOPES.filter((scope) => scope === ANNOUNCE || runActions),
                 expiresInDays: days
             })
 
             setCreated({ token: result.token, name: result.apiToken.name })
+            setCopied(false)
             setName('')
             await queryClient.invalidateQueries({ queryKey: ['tokens', project] })
         })
@@ -117,7 +125,23 @@ export function Tokens() {
                     </p>
                     <code className="mt-2 block break-all font-mono">{created.token}</code>
                     <div className="mt-2 flex gap-2">
-                        <Button onClick={() => navigator.clipboard?.writeText(created.token)}>Copy</Button>
+                        <Button
+                            onClick={() =>
+                                run(async () => {
+                                    // The clipboard needs a secure context (https or localhost).
+                                    if (!navigator.clipboard) {
+                                        throw new Error(
+                                            'This page cannot copy (it needs https). Select the token above and copy it yourself.'
+                                        )
+                                    }
+
+                                    await navigator.clipboard.writeText(created.token)
+                                    setCopied(true)
+                                })
+                            }
+                        >
+                            {copied ? 'Copied' : 'Copy'}
+                        </Button>
                         <Button onClick={() => setCreated(null)}>Done</Button>
                     </div>
                 </div>
@@ -166,12 +190,10 @@ export function Tokens() {
             <ErrorNote error={error} />
 
             {tokens.isError && <ErrorNote error={tokens.error} />}
-            {tokens.data && tokens.data.length === 0 && (
-                <p className="text-sm">No token for this project yet.</p>
-            )}
-            {tokens.data && tokens.data.length > 0 && (
+            {listed && listed.length === 0 && <p className="text-sm">No token for this project yet.</p>}
+            {listed && listed.length > 0 && (
                 <ul className="divide-y rounded-md border">
-                    {tokens.data.map((token) => (
+                    {listed.map((token) => (
                         <li key={token.id} className="flex items-center justify-between gap-3 p-3 text-sm">
                             <div>
                                 <p className="font-medium">{token.name}</p>
@@ -207,6 +229,11 @@ export function Tokens() {
                         </li>
                     ))}
                 </ul>
+            )}
+            {tokens.hasNextPage && (
+                <Button disabled={tokens.isFetchingNextPage} onClick={() => tokens.fetchNextPage()}>
+                    Show older tokens
+                </Button>
             )}
         </Page>
     )

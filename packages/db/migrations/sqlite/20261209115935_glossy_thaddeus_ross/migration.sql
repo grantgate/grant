@@ -24,5 +24,5 @@ CREATE TABLE `api_token` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `api_token_hash` ON `api_token` (`token_hash`);--> statement-breakpoint
-CREATE INDEX `api_token_org` ON `api_token` (`org_id`,`kind`) WHERE revoked_at IS NULL;--> statement-breakpoint
-CREATE INDEX `api_token_project` ON `api_token` (`project_id`);
+CREATE INDEX `api_token_org_recent` ON `api_token` (`org_id`,`created_at`);--> statement-breakpoint
+CREATE INDEX `api_token_project_recent` ON `api_token` (`project_id`,`created_at`);

@@ -13,6 +13,7 @@
         "test": "vitest run --passWithNoTests"
     },
     "dependencies": {
+        "@grantgate/config-model": "workspace:*",
         "@grantgate/sdk": "workspace:*",
         "@grantgate/ui": "workspace:*",
         "@simplewebauthn/browser": "13.3.0",

@@ -2,8 +2,14 @@
 // ApiTokenRepository on Postgres (.plan/10 §6.5, 12 §7). Ids are uuid columns: anything else is not found,
 // as on SQLite and D1.
 
-import type { ApiTokenRecord, ApiTokenRepository, NewApiToken, OrgScope } from '@grantgate/core'
-import { and, desc, eq, isNull, lt, or } from 'drizzle-orm'
+import type {
+    ApiTokenQuery,
+    ApiTokenRecord,
+    ApiTokenRepository,
+    NewApiToken,
+    OrgScope
+} from '@grantgate/core'
+import { and, desc, eq, gte, isNull, lt, lte, or } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import { apiToken } from './schema/pg.ts'
@@ -35,8 +41,12 @@ export function createPgApiTokenStore(db: PgDb): ApiTokenRepository {
             return row && toRecord(row)
         },
 
-        async listApiTokens(scope: OrgScope, filter = {}) {
-            if (!isUuid(scope.orgId) || (filter.projectId !== undefined && !isUuid(filter.projectId))) {
+        async listApiTokens(scope: OrgScope, { projectId, since, limit, after }: ApiTokenQuery) {
+            if (
+                !isUuid(scope.orgId) ||
+                (projectId !== undefined && !isUuid(projectId)) ||
+                (after !== undefined && !isUuid(after.id))
+            ) {
                 return []
             }
 
@@ -46,10 +56,20 @@ export function createPgApiTokenStore(db: PgDb): ApiTokenRepository {
                 .where(
                     and(
                         eq(apiToken.orgId, scope.orgId),
-                        filter.projectId === undefined ? undefined : eq(apiToken.projectId, filter.projectId)
+                        projectId === undefined ? undefined : eq(apiToken.projectId, projectId),
+                        // Still live at `since`: not revoked or expired before it.
+                        or(isNull(apiToken.revokedAt), gte(apiToken.revokedAt, since)),
+                        gte(apiToken.expiresAt, since),
+                        after === undefined
+                            ? undefined
+                            : or(
+                                  lt(apiToken.createdAt, after.createdAt),
+                                  and(eq(apiToken.createdAt, after.createdAt), lt(apiToken.id, after.id))
+                              )
                     )
                 )
                 .orderBy(desc(apiToken.createdAt), desc(apiToken.id))
+                .limit(limit)
 
             return rows.map(toRecord)
         },
@@ -73,7 +93,7 @@ export function createPgApiTokenStore(db: PgDb): ApiTokenRepository {
                 .update(apiToken)
                 .set({ lastUsedAt: at, lastUsedIp: ip })
                 .where(
-                    and(eq(apiToken.id, id), or(isNull(apiToken.lastUsedAt), lt(apiToken.lastUsedAt, since)))
+                    and(eq(apiToken.id, id), or(isNull(apiToken.lastUsedAt), lte(apiToken.lastUsedAt, since)))
                 )
         }
     }

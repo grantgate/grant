@@ -64,7 +64,16 @@ function fakeAuth(people: Map<string, Person>): Auth {
             return person ? Object.keys(person.roles).map((id) => ({ id, name: id, slug: id })) : null
         },
         passkeyCount: async () => 1,
-        setActiveOrganization: async () => new Headers(),
+        async setActiveOrganization(headers, organizationId) {
+            const person = personOf(headers)
+
+            if (!person) {
+                return null
+            }
+
+            person.active = organizationId
+            return new Headers({ 'x-active-set': organizationId })
+        },
         memberRole: async (userId, organizationId) => people.get(userId)?.roles[organizationId] ?? null
     }
 }
@@ -172,7 +181,10 @@ describe('API tokens over HTTP', () => {
         const listed = await app.request(`${BASE}/api/v1/tokens?project=${project}`, { headers: owner })
         const body = await listed.text()
 
-        expect(JSON.parse(body)).toEqual({ items: [expect.objectContaining({ id: apiToken.id })] })
+        expect(JSON.parse(body)).toEqual({
+            items: [expect.objectContaining({ id: apiToken.id })],
+            nextCursor: null
+        })
         expect(body).not.toContain(token)
         expect(body).not.toContain('hash')
     })
@@ -276,10 +288,17 @@ describe('API tokens over HTTP', () => {
         const route = (permission: 'release.create' | 'action.run') =>
             new Hono<{ Variables: ApiTokenVariables }>()
                 .use(
-                    '*',
-                    requireApiToken({ apiTokens: store, tokens, clock }, permission, () => '198.51.100.7')
+                    '/projects/:project/*',
+                    requireApiToken({
+                        ports: { apiTokens: store, tokens, clock },
+                        projects: store,
+                        permission,
+                        clientIp: () => '198.51.100.7'
+                    })
                 )
-                .post('/', (c) => c.json({ tokenId: c.get('apiToken').id }))
+                .post('/projects/:project/releases', (c) =>
+                    c.json({ tokenId: c.get('apiToken').id, projectId: c.get('project').id })
+                )
 
         async function issued(scopes: string[] = ['release.create']) {
             const owner = person({ [org]: 'owner' })
@@ -290,8 +309,8 @@ describe('API tokens over HTTP', () => {
             }
         }
 
-        const call = (permission: 'release.create' | 'action.run', token?: string) =>
-            route(permission).request('/', {
+        const call = (permission: 'release.create' | 'action.run', token?: string, ref = 'web') =>
+            route(permission).request(`/projects/${ref}/releases`, {
                 method: 'POST',
                 headers: token ? { authorization: `Bearer ${token}` } : {},
                 body: 'not read'
@@ -301,8 +320,9 @@ describe('API tokens over HTTP', () => {
             const { token, apiToken } = await issued()
             const response = await call('release.create', token)
 
-            expect(await response.json()).toEqual({ tokenId: apiToken.id })
-            expect(await store.listApiTokens({ orgId: org })).toMatchObject([
+            expect(await response.json()).toEqual({ tokenId: apiToken.id, projectId: project })
+            expect((await call('release.create', token, project)).status).toBe(200)
+            expect(await store.listApiTokens({ orgId: org }, { since: now, limit: 10 })).toMatchObject([
                 { lastUsedAt: now, lastUsedIp: '198.51.100.7' }
             ])
         })
@@ -329,6 +349,22 @@ describe('API tokens over HTTP', () => {
             expect((await call('release.create', token)).status).toBe(401)
         })
 
+        it('acts for its own project only, not another in its organization or elsewhere', async () => {
+            const { token } = await issued()
+
+            await store.createProject({ id: ids.next(), orgId: org, slug: 'app', name: 'App', now })
+
+            for (const ref of ['app', 'theirs', 'nope']) {
+                const response = await call('release.create', token, ref)
+
+                expect(response.status).toBe(404)
+                expect(await response.json()).toMatchObject({
+                    code: 'not_found',
+                    detail: `This token has no project ${ref}.`
+                })
+            }
+        })
+
         it('does not take personal tokens yet', async () => {
             const { token, hash, prefix, last4 } = await tokens.issue('pat')
 
@@ -348,7 +384,72 @@ describe('API tokens over HTTP', () => {
                 createdBy: null,
                 createdAt: now
             })
-            expect((await call('release.create', token)).status).toBe(401)
+            const refused = await call('release.create', token)
+
+            expect(refused.status).toBe(401)
+            expect(await refused.json()).toMatchObject({ detail: 'A personal token is not taken here.' })
+            // Turned away before it was looked up: its use is not recorded.
+            expect((await store.findApiTokenByHash(hash))?.lastUsedAt).toBeNull()
         })
+    })
+
+    it('pages the token list, leaving out tokens revoked over 30 days ago', async () => {
+        const owner = person({ [org]: 'owner' })
+
+        for (const name of ['one', 'two', 'three']) {
+            await create(owner, { project: 'web', name })
+            now = new Date(now.getTime() + 1000)
+        }
+
+        const page = async (query: string) =>
+            (await (
+                await app.request(`${BASE}/api/v1/tokens?project=web&${query}`, { headers: owner })
+            ).json()) as {
+                items: Array<{ id: string; name: string }>
+                nextCursor: string | null
+            }
+        const first = await page('limit=2')
+        const second = await page(`limit=2&cursor=${first.nextCursor}`)
+
+        expect(first.items.map((item) => item.name)).toEqual(['three', 'two'])
+        expect(second).toMatchObject({ items: [{ name: 'one' }], nextCursor: null })
+
+        await app.request(`${BASE}/api/v1/tokens/${second.items[0]?.id}`, {
+            method: 'DELETE',
+            headers: owner
+        })
+        now = new Date(now.getTime() + 31 * 24 * 60 * 60 * 1000)
+        expect((await page('')).items.map((item) => item.name)).toEqual(['three', 'two'])
+
+        for (const query of ['limit=0', 'limit=201', 'cursor=junk']) {
+            const response = await app.request(`${BASE}/api/v1/tokens?${query}`, { headers: owner })
+
+            expect(response.status).toBe(422)
+        }
+    })
+
+    it('lets a person choose the organization to work in, among their own', async () => {
+        const headers = person({ [org]: 'member', [otherOrg]: 'owner' }, null)
+        const choose = (organizationId: string) =>
+            app.request(`${BASE}/api/v1/me/active-org`, {
+                method: 'POST',
+                headers: { ...headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ organizationId })
+            })
+
+        expect((await app.request(`${BASE}/api/v1/projects`, { headers })).status).toBe(403)
+
+        const chosen = await choose(otherOrg)
+        expect(chosen.status).toBe(200)
+        expect(chosen.headers.get('x-active-set')).toBe(otherOrg)
+        expect(await (await app.request(`${BASE}/api/v1/projects`, { headers })).json()).toEqual({
+            items: [expect.objectContaining({ slug: 'theirs' })]
+        })
+
+        expect((await choose(ids.next())).status).toBe(404)
+        expect(
+            (await app.request(`${BASE}/api/v1/me/active-org`, { method: 'POST', headers: { origin: BASE } }))
+                .status
+        ).toBe(401)
     })
 })

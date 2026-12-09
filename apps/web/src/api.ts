@@ -150,10 +150,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         signOut: () => post<unknown>('/api/auth/sign-out', {}),
         projects: () => call<{ items: Project[] }>(`${API_BASE_PATH}/projects`).then((body) => body.items),
-        tokens: (project: string) =>
-            call<{ items: ApiTokenView[] }>(
-                `${API_BASE_PATH}/tokens?project=${encodeURIComponent(project)}`
-            ).then((body) => body.items),
+        /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
+        tokens: (project: string, cursor?: string) =>
+            call<{ items: ApiTokenView[]; nextCursor: string | null }>(
+                `${API_BASE_PATH}/tokens?project=${encodeURIComponent(project)}${
+                    cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+                }`
+            ),
+        /** The organization the dashboard works in (09 D-09.7). */
+        setActiveOrganization: (organizationId: string) =>
+            post<{ activeOrganizationId: string }>(`${API_BASE_PATH}/me/active-org`, { organizationId }),
         /** The token itself is in this answer only. */
         createToken: (token: NewToken) =>
             post<{ token: string; apiToken: ApiTokenView }>(`${API_BASE_PATH}/tokens`, token),

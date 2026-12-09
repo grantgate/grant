@@ -2,7 +2,7 @@
 // ApiTokenRepository contract (.plan/10 §6.5, 12 §7) and project lookup within an organization (09 D-09.7):
 // the same scenarios on SQLite, D1 and Postgres.
 
-import type { NewApiToken } from '@grantgate/core'
+import type { ApiTokenQuery, NewApiToken } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
@@ -77,6 +77,9 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
         await expect(store.createApiToken(token({ projectId: null }))).rejects.toThrow()
     })
 
+    const page = (query: Partial<ApiTokenQuery> = {}) => ({ since: clock.now(), limit: 50, ...query })
+    const idsOf = (rows: Array<{ id: string }>) => rows.map((row) => row.id)
+
     scenario('lists the organization’s tokens newest first, by project if asked', async () => {
         const other = ids.next()
 
@@ -90,11 +93,63 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
             await store.createApiToken(each)
         }
 
-        expect((await store.listApiTokens({ orgId: org })).map((row) => row.id)).toEqual([newer.id, older.id])
+        expect(idsOf(await store.listApiTokens({ orgId: org }, page()))).toEqual([newer.id, older.id])
+        expect(idsOf(await store.listApiTokens({ orgId: org }, page({ projectId: project })))).toEqual([
+            older.id
+        ])
+        // Ids in upper case are the same ids on every dialect.
         expect(
-            (await store.listApiTokens({ orgId: org }, { projectId: project })).map((row) => row.id)
+            idsOf(
+                await store.listApiTokens(
+                    { orgId: org.toUpperCase() },
+                    page({ projectId: project.toUpperCase() })
+                )
+            )
         ).toEqual([older.id])
-        expect(await store.listApiTokens({ orgId: 'not-a-uuid' })).toEqual([])
+        expect(await store.listApiTokens({ orgId: 'not-a-uuid' }, page())).toEqual([])
+    })
+
+    scenario('pages through tokens, including several made in the same instant', async () => {
+        const made = [token(), token(), token()]
+
+        clock.advance(1000)
+        made.push(token())
+
+        for (const each of made) {
+            await store.createApiToken(each)
+        }
+
+        const all = idsOf(await store.listApiTokens({ orgId: org }, page()))
+        const first = await store.listApiTokens({ orgId: org }, page({ limit: 2 }))
+        const last = first.at(-1) as { createdAt: Date; id: string }
+        const rest = await store.listApiTokens({ orgId: org }, page({ limit: 2, after: last }))
+
+        expect(all).toHaveLength(4)
+        expect([...idsOf(first), ...idsOf(rest)]).toEqual(all)
+        expect(await store.listApiTokens({ orgId: org }, page({ limit: 2, after: rest.at(-1) }))).toEqual([])
+    })
+
+    scenario('leaves out tokens revoked or expired before the given time', async () => {
+        const revoked = token()
+        const expired = token({ expiresAt: new Date(clock.now().getTime() + MINUTE) })
+        const live = token()
+
+        for (const each of [revoked, expired, live]) {
+            await store.createApiToken(each)
+        }
+
+        await store.revokeApiToken({ orgId: org }, revoked.id, clock.now())
+        expect(idsOf(await store.listApiTokens({ orgId: org }, page())).sort()).toEqual(
+            [revoked.id, expired.id, live.id].sort()
+        )
+        expect(
+            idsOf(
+                await store.listApiTokens(
+                    { orgId: org },
+                    page({ since: new Date(clock.now().getTime() + 2 * MINUTE) })
+                )
+            )
+        ).toEqual([live.id])
     })
 
     scenario('revokes once, only in its own organization', async () => {
@@ -103,7 +158,7 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
         await store.createApiToken(input)
         expect(await store.revokeApiToken({ orgId: ids.next() }, input.id, clock.now())).toBe(false)
         expect(await store.revokeApiToken({ orgId: org }, 'not-a-uuid', clock.now())).toBe(false)
-        expect(await store.revokeApiToken({ orgId: org }, input.id, clock.now())).toBe(true)
+        expect(await store.revokeApiToken({ orgId: org }, input.id.toUpperCase(), clock.now())).toBe(true)
         expect(await store.revokeApiToken({ orgId: org }, input.id, clock.now())).toBe(false)
         expect(await store.findApiTokenByHash(input.hash)).toMatchObject({ revokedAt: clock.now() })
     })
@@ -129,7 +184,7 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
             lastUsedIp: '198.51.100.7'
         })
 
-        const next = new Date(at.getTime() + MINUTE + 1)
+        const next = new Date(at.getTime() + MINUTE)
         await store.touchApiToken(input.id, { at: next, ip: null, since: new Date(next.getTime() - MINUTE) })
         expect(await store.findApiTokenByHash(input.hash)).toMatchObject({
             lastUsedAt: next,
@@ -148,11 +203,42 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
         })
 
         expect(await store.findProject(org, project)).toMatchObject({ id: project, slug: 'web' })
+        expect(await store.findProject(org.toUpperCase(), project.toUpperCase())).toMatchObject({
+            id: project
+        })
         expect(await store.findProject(org, 'web')).toMatchObject({ id: project })
         expect(await store.findProject(ids.next(), 'web')).toBeUndefined()
         expect(await store.findProject(org, 'nope')).toBeUndefined()
         expect(await store.findProject('not-a-uuid', 'web')).toBeUndefined()
-        expect((await store.listProjects(org)).map((row) => row.slug)).toEqual(['app', 'web'])
+        await store.createProject({
+            id: ids.next(),
+            orgId: org,
+            slug: 'zeta',
+            name: 'Zeta',
+            now: clock.now()
+        })
+        await store.createProject({
+            id: ids.next(),
+            orgId: org,
+            slug: 'ui',
+            name: 'ui kit',
+            now: clock.now()
+        })
+        await store.createProject({
+            id: ids.next(),
+            orgId: org,
+            slug: 'eclair',
+            name: 'Éclair',
+            now: clock.now()
+        })
+        // Not by byte (upper case first) or by a locale: one order everywhere.
+        expect((await store.listProjects(org)).map((row) => row.slug)).toEqual([
+            'app',
+            'ui',
+            'web',
+            'zeta',
+            'eclair'
+        ])
         expect(await store.listProjects(ids.next())).toEqual([])
     })
 })

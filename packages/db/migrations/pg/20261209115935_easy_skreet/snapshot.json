@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "9c5e38db-b0b5-4b6c-b08d-0adcb14859cf",
+  "id": "6427d0fc-4f73-419f-b7cd-120a54d8119b",
   "prevIds": [
     "0f894685-4ae9-4f81-af69-7c660df539e0"
   ],
@@ -52,19 +52,19 @@
         "index",
         "public",
         "api_token",
-        "api_token_org"
+        "api_token_org_recent"
       ],
       "writes": [
-        "s|idx|public.api_token_org",
-        "n|idx|public.api_token_org",
-        "e|idx|public.api_token_org",
-        "n|rel|public.api_token_org"
+        "s|idx|public.api_token_org_recent",
+        "n|idx|public.api_token_org_recent",
+        "e|idx|public.api_token_org_recent",
+        "n|rel|public.api_token_org_recent"
       ],
       "reads": [
         "n|tbl|public.api_token",
         "n|sch|public",
         "n|col|public.api_token.org_id",
-        "n|col|public.api_token.kind"
+        "n|col|public.api_token.created_at"
       ]
     },
     {
@@ -73,18 +73,19 @@
         "index",
         "public",
         "api_token",
-        "api_token_project"
+        "api_token_project_recent"
       ],
       "writes": [
-        "s|idx|public.api_token_project",
-        "n|idx|public.api_token_project",
-        "e|idx|public.api_token_project",
-        "n|rel|public.api_token_project"
+        "s|idx|public.api_token_project_recent",
+        "n|idx|public.api_token_project_recent",
+        "e|idx|public.api_token_project_recent",
+        "n|rel|public.api_token_project_recent"
       ],
       "reads": [
         "n|tbl|public.api_token",
         "n|sch|public",
-        "n|col|public.api_token.project_id"
+        "n|col|public.api_token.project_id",
+        "n|col|public.api_token.created_at"
       ]
     },
     {
@@ -421,7 +422,7 @@
       "row": {
         "schema": "public",
         "table": "api_token",
-        "name": "api_token_org",
+        "name": "api_token_org_recent",
         "nameExplicit": true,
         "columns": [
           {
@@ -432,7 +433,7 @@
             "opclass": null
           },
           {
-            "value": "kind",
+            "value": "created_at",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,
@@ -440,7 +441,7 @@
           }
         ],
         "isUnique": false,
-        "where": "revoked_at IS NULL",
+        "where": null,
         "with": "",
         "method": "btree",
         "entityType": "indexes"
@@ -451,11 +452,18 @@
       "row": {
         "schema": "public",
         "table": "api_token",
-        "name": "api_token_project",
+        "name": "api_token_project_recent",
         "nameExplicit": true,
         "columns": [
           {
             "value": "project_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
             "isExpression": false,
             "asc": true,
             "nullsFirst": false,

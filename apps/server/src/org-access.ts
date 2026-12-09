@@ -55,7 +55,7 @@ export async function orgAccess(
                     detail:
                         organizations.length === 0
                             ? 'You are not in an organization yet. Ask an admin of your organization to invite you.'
-                            : 'You belong to several organizations: choose one first.'
+                            : 'You belong to several organizations: choose one on the home page first.'
                 })
             }
         }
@@ -72,7 +72,7 @@ export async function orgAccess(
                 status: 403,
                 code: 'auth.no_organization',
                 title: 'Not a member',
-                detail: 'You are no longer a member of this organization. Choose another one, or ask to be invited again.'
+                detail: 'You are no longer a member of this organization. Choose another one on the home page, or ask to be invited again.'
             })
         }
     }

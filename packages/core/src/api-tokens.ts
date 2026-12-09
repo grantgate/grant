@@ -2,7 +2,14 @@
 // API tokens (.plan/12 §7, D-12.27): issuing a project's CI token and authenticating any API token.
 
 import { CI_TOKEN_SCOPES, type CiTokenScope, type Permission } from '@grantgate/config-model'
-import type { ApiTokenRecord, ApiTokenRepository, ApiTokens, Clock, IdGenerator } from './ports.ts'
+import type {
+    ApiTokenKind,
+    ApiTokenRecord,
+    ApiTokenRepository,
+    ApiTokens,
+    Clock,
+    IdGenerator
+} from './ports.ts'
 import { hasUnsafeChars } from './release-type.ts'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -17,6 +24,8 @@ export interface ApiTokenPorts {
     apiTokens: ApiTokenRepository
     tokens: ApiTokens
     clock: Clock
+    /** Recording a token's use failed; the request goes on, since the token was valid (log it). */
+    onTouchFailed?: (error: unknown) => void
 }
 
 export interface ApiTokenError {
@@ -120,29 +129,48 @@ const unauthenticated: ApiTokenError = {
 }
 
 /**
- * The token a request presents, if it is a live API token. A mistyped, unknown, revoked and expired token
- * all get the same answer, so the answer does not say which tokens exist.
+ * The token a request presents, if it is a live API token of one of `kinds`. A mistyped, unknown, revoked
+ * and expired token all get the same answer, so the answer does not say which tokens exist. A token of a
+ * kind the route does not take is told so before it is looked up, and its use is not recorded.
  */
 export async function authenticateApiToken(
     ports: ApiTokenPorts,
     token: string,
-    ip: string | null
+    { ip, kinds }: { ip: string | null; kinds: readonly ApiTokenKind[] }
 ): Promise<{ ok: true; token: ApiTokenRecord } | { ok: false; error: ApiTokenError }> {
-    // Hashed whatever its shape, so a malformed token takes as long as a real lookup.
-    const hash = await ports.tokens.hash(token)
-    const found = ports.tokens.kindOf(token) ? await ports.apiTokens.findApiTokenByHash(hash) : undefined
+    const kind = ports.tokens.kindOf(token)
+
+    if (kind !== null && !kinds.includes(kind)) {
+        return {
+            ok: false,
+            error: {
+                code: 'auth.unauthenticated',
+                status: 401,
+                message: `A ${kind === 'pat' ? 'personal' : 'project CI'} token is not taken here.`,
+                hint: `Send a ${kinds.map((each) => `grant_${each}_`).join(' or ')} token instead.`
+            }
+        }
+    }
+
+    // Only a token of the right shape is looked up. Its shape and checksum are public (anyone can compute
+    // them), so the shorter answer for a malformed one says nothing about which tokens exist.
+    const found = kind ? await ports.apiTokens.findApiTokenByHash(await ports.tokens.hash(token)) : undefined
     const now = ports.clock.now()
 
     if (!found || found.revokedAt !== null || found.expiresAt.getTime() <= now.getTime()) {
         return { ok: false, error: unauthenticated }
     }
 
-    if (found.lastUsedAt === null || now.getTime() - found.lastUsedAt.getTime() >= API_TOKEN_TOUCH_MS) {
-        await ports.apiTokens.touchApiToken(found.id, {
-            at: now,
-            ip,
-            since: new Date(now.getTime() - API_TOKEN_TOUCH_MS)
-        })
+    // A use recorded at or before `since` (a minute ago) is old enough to record this one; the store
+    // compares the same way.
+    const since = new Date(now.getTime() - API_TOKEN_TOUCH_MS)
+
+    if (found.lastUsedAt === null || found.lastUsedAt.getTime() <= since.getTime()) {
+        try {
+            await ports.apiTokens.touchApiToken(found.id, { at: now, ip, since })
+        } catch (error) {
+            ports.onTouchFailed?.(error)
+        }
     }
 
     return { ok: true, token: found }

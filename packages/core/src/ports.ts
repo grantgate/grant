@@ -387,12 +387,22 @@ export interface ApiTokenRepository {
     createApiToken(token: NewApiToken): Promise<void>
     /** Unscoped: a presented token says which organization it belongs to. Revoked and expired ones too. */
     findApiTokenByHash(hash: string): Promise<ApiTokenRecord | undefined>
-    /** Newest first, revoked ones included. */
-    listApiTokens(scope: OrgScope, filter?: { projectId?: string }): Promise<ApiTokenRecord[]>
+    /**
+     * Newest first, at most `limit`, after `after` (the last one of the previous page). Only tokens still
+     * live at `since`: revoked or expired before it, they are left out.
+     */
+    listApiTokens(scope: OrgScope, query: ApiTokenQuery): Promise<ApiTokenRecord[]>
     /** False when there is no such token in the scope, or it was revoked already. */
     revokeApiToken(scope: OrgScope, id: string, now: Date): Promise<boolean>
-    /** Records a use, unless one was recorded at or after `since` (writes at most once a minute per token). */
+    /** Records a use, unless one was recorded after `since` (writes at most once a minute per token). */
     touchApiToken(id: string, use: { at: Date; ip: string | null; since: Date }): Promise<void>
+}
+
+export interface ApiTokenQuery {
+    projectId?: string
+    since: Date
+    limit: number
+    after?: { createdAt: Date; id: string }
 }
 
 /** `grant_ci_` and `grant_pat_` tokens (packages/auth implements it). */

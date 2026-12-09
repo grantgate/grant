@@ -2,8 +2,15 @@
 // ApiTokenRepository on SQLite, shared by better-sqlite3 and D1 (.plan/10 §6.5, 12 §7).
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type { ApiTokenRecord, ApiTokenRepository, NewApiToken, OrgScope } from '@grantgate/core'
-import { and, desc, eq, isNull, lt, or } from 'drizzle-orm'
+import type {
+    ApiTokenQuery,
+    ApiTokenRecord,
+    ApiTokenRepository,
+    NewApiToken,
+    OrgScope
+} from '@grantgate/core'
+import { and, desc, eq, gte, isNull, lt, lte, or } from 'drizzle-orm'
+import { sameId } from './config-store.ts'
 import { apiToken } from './schema/sqlite.ts'
 import { iso, type SqliteDriver } from './sqlite-store.ts'
 
@@ -62,17 +69,31 @@ export function createSqliteApiTokenStore(driver: SqliteDriver): ApiTokenReposit
             return row && toRecord(row)
         },
 
-        async listApiTokens(scope: OrgScope, filter = {}) {
+        async listApiTokens(scope: OrgScope, { projectId, since, limit, after }: ApiTokenQuery) {
+            const at = iso(since)
             const rows = await db
                 .select()
                 .from(apiToken)
                 .where(
                     and(
-                        eq(apiToken.orgId, scope.orgId),
-                        filter.projectId === undefined ? undefined : eq(apiToken.projectId, filter.projectId)
+                        eq(apiToken.orgId, sameId(scope.orgId)),
+                        projectId === undefined ? undefined : eq(apiToken.projectId, sameId(projectId)),
+                        // Still live at `since`: not revoked or expired before it.
+                        or(isNull(apiToken.revokedAt), gte(apiToken.revokedAt, at)),
+                        gte(apiToken.expiresAt, at),
+                        after === undefined
+                            ? undefined
+                            : or(
+                                  lt(apiToken.createdAt, iso(after.createdAt)),
+                                  and(
+                                      eq(apiToken.createdAt, iso(after.createdAt)),
+                                      lt(apiToken.id, sameId(after.id))
+                                  )
+                              )
                     )
                 )
                 .orderBy(desc(apiToken.createdAt), desc(apiToken.id))
+                .limit(limit)
 
             return rows.map(toRecord)
         },
@@ -85,8 +106,8 @@ export function createSqliteApiTokenStore(driver: SqliteDriver): ApiTokenReposit
                         .set({ revokedAt: iso(now) })
                         .where(
                             and(
-                                eq(apiToken.orgId, scope.orgId),
-                                eq(apiToken.id, id),
+                                eq(apiToken.orgId, sameId(scope.orgId)),
+                                eq(apiToken.id, sameId(id)),
                                 isNull(apiToken.revokedAt)
                             )
                         )
@@ -104,7 +125,7 @@ export function createSqliteApiTokenStore(driver: SqliteDriver): ApiTokenReposit
                         .where(
                             and(
                                 eq(apiToken.id, id),
-                                or(isNull(apiToken.lastUsedAt), lt(apiToken.lastUsedAt, iso(since)))
+                                or(isNull(apiToken.lastUsedAt), lte(apiToken.lastUsedAt, iso(since)))
                             )
                         )
             ])

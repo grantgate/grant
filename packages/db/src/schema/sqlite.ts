@@ -399,7 +399,8 @@ export const apiToken = sqliteTable(
         check('api_token_owner_check', apiTokenOwnerCheck),
         check('api_token_scopes_json', sql`json_valid(scopes)`),
         uniqueIndex('api_token_hash').on(t.tokenHash),
-        index('api_token_org').on(t.orgId, t.kind).where(sql`revoked_at IS NULL`),
-        index('api_token_project').on(t.projectId)
+        // The Tokens page: an organization's or a project's tokens, newest first.
+        index('api_token_org_recent').on(t.orgId, t.createdAt),
+        index('api_token_project_recent').on(t.projectId, t.createdAt)
     ]
 )

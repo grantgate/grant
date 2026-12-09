@@ -19,7 +19,8 @@ function setup() {
 
             return { token, hash: `hash:${token}`, prefix: token.slice(0, 13), last4: token.slice(-4) }
         },
-        kindOf: (token) => (/^grant_ci_\d{49}$/.test(token) ? 'ci' : null),
+        kindOf: (token) =>
+            /^grant_ci_\d{49}$/.test(token) ? 'ci' : /^grant_pat_\d{49}$/.test(token) ? 'pat' : null,
         hash: async (token) => `hash:${token}`
     }
     const ports = {
@@ -151,14 +152,16 @@ describe('authenticateApiToken', () => {
     it('accepts a live token and records its use at most once a minute', async () => {
         const s = await issued()
 
-        expect(await authenticateApiToken(s.ports, s.token, '198.51.100.7')).toMatchObject({
+        expect(
+            await authenticateApiToken(s.ports, s.token, { ip: '198.51.100.7', kinds: ['ci'] })
+        ).toMatchObject({
             ok: true,
             token: { id: s.record.id, scopes: ['release.create'] }
         })
         s.advance(API_TOKEN_TOUCH_MS - 1)
-        await authenticateApiToken(s.ports, s.token, '198.51.100.8')
+        await authenticateApiToken(s.ports, s.token, { ip: '198.51.100.8', kinds: ['ci'] })
         s.advance(1)
-        await authenticateApiToken(s.ports, s.token, '198.51.100.9')
+        await authenticateApiToken(s.ports, s.token, { ip: '198.51.100.9', kinds: ['ci'] })
 
         expect(s.touches.map((touch) => touch.ip)).toEqual(['198.51.100.7', '198.51.100.9'])
         expect(s.touches[1]?.since).toEqual(new Date(s.ports.clock.now().getTime() - API_TOKEN_TOUCH_MS))
@@ -168,16 +171,69 @@ describe('authenticateApiToken', () => {
         const s = await issued()
         const refused = { ok: false, error: { code: 'auth.unauthenticated', status: 401 } }
 
-        expect(await authenticateApiToken(s.ports, `grant_ci_${'9'.repeat(49)}`, null)).toMatchObject(refused)
-        expect(await authenticateApiToken(s.ports, 'grant_ci_typo', null)).toMatchObject(refused)
+        expect(
+            await authenticateApiToken(s.ports, `grant_ci_${'9'.repeat(49)}`, { ip: null, kinds: ['ci'] })
+        ).toMatchObject(refused)
+        expect(
+            await authenticateApiToken(s.ports, 'grant_ci_typo', { ip: null, kinds: ['ci'] })
+        ).toMatchObject(refused)
 
         Object.assign(s.rows[0] as object, { revokedAt: s.ports.clock.now() })
-        expect(await authenticateApiToken(s.ports, s.token, null)).toMatchObject(refused)
+        expect(await authenticateApiToken(s.ports, s.token, { ip: null, kinds: ['ci'] })).toMatchObject(
+            refused
+        )
 
         Object.assign(s.rows[0] as object, { revokedAt: null })
         s.advance(90 * DAY)
-        expect(await authenticateApiToken(s.ports, s.token, null)).toMatchObject(refused)
+        expect(await authenticateApiToken(s.ports, s.token, { ip: null, kinds: ['ci'] })).toMatchObject(
+            refused
+        )
         expect(s.touches).toEqual([])
+    })
+
+    it('turns away a kind of token the route does not take, before looking it up', async () => {
+        const s = await issued()
+        let lookups = 0
+        const find = s.ports.apiTokens.findApiTokenByHash
+
+        s.ports.apiTokens.findApiTokenByHash = async (hash) => {
+            lookups += 1
+            return find(hash)
+        }
+
+        expect(
+            await authenticateApiToken(s.ports, `grant_pat_${'1'.repeat(49)}`, { ip: null, kinds: ['ci'] })
+        ).toMatchObject({
+            ok: false,
+            error: { code: 'auth.unauthenticated', message: 'A personal token is not taken here.' }
+        })
+        expect(lookups).toBe(0)
+        expect(s.touches).toEqual([])
+        expect(await authenticateApiToken(s.ports, s.token, { ip: null, kinds: ['pat'] })).toMatchObject({
+            ok: false,
+            error: {
+                message: 'A project CI token is not taken here.',
+                hint: 'Send a grant_pat_ token instead.'
+            }
+        })
+    })
+
+    it('lets a valid token through when its use cannot be recorded, and says so', async () => {
+        const s = await issued()
+        const failures: unknown[] = []
+
+        s.ports.apiTokens.touchApiToken = async () => {
+            throw new Error('database is locked')
+        }
+
+        expect(
+            await authenticateApiToken(
+                { ...s.ports, onTouchFailed: (error) => failures.push(error) },
+                s.token,
+                { ip: null, kinds: ['ci'] }
+            )
+        ).toMatchObject({ ok: true })
+        expect(failures).toEqual([new Error('database is locked')])
     })
 
     it('allows only what the token is scoped to', async () => {

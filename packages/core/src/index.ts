@@ -42,6 +42,7 @@ export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type LockSettings, type LockTarget, type RunLocks, runLocks } from './lock.ts'
 export type {
     ApiTokenKind,
+    ApiTokenQuery,
     ApiTokenRecord,
     ApiTokenRepository,
     ApiTokens,

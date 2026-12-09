@@ -116,7 +116,14 @@ const app = createApp({
         clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
         onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed'),
         tokens: {
-            ports: { apiTokens: store, tokens: createApiTokens(), clock, ids },
+            ports: {
+                apiTokens: store,
+                tokens: createApiTokens(),
+                clock,
+                ids,
+                onTouchFailed: (error) =>
+                    log.warn({ err: error }, 'could not record when an API token was used')
+            },
             projects: store,
             onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
         },

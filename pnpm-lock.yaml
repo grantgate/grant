@@ -263,6 +263,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@grantgate/config-model':
+        specifier: workspace:*
+        version: link:../../packages/config-model
       '@grantgate/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk

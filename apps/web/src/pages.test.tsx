@@ -12,7 +12,7 @@ import {
 } from '@tanstack/react-router'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { Setup } from './pages/setup.tsx'
@@ -36,7 +36,9 @@ const server = {
     created: [] as unknown[],
     projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
     tokens: [] as Array<Record<string, unknown>>,
-    createStatus: 201
+    createStatus: 201,
+    organizations: [] as Array<{ id: string; name: string; slug: string }>,
+    active: null as string | null
 }
 
 const json = (status: number, body: unknown) =>
@@ -73,7 +75,11 @@ function respond(url: string, init?: RequestInit): Response {
 
     if (url === '/api/v1/me') {
         return server.signedIn
-            ? json(200, { user: { email: 'owner@acme.test' }, organizations: [], activeOrganizationId: null })
+            ? json(200, {
+                  user: { email: 'owner@acme.test' },
+                  organizations: server.organizations,
+                  activeOrganizationId: server.active
+              })
             : json(401, { code: 'auth.unauthenticated', detail: 'Sign in to continue.' })
     }
 
@@ -88,7 +94,18 @@ function respond(url: string, init?: RequestInit): Response {
     }
 
     if (url.startsWith('/api/v1/tokens?project=')) {
-        return json(200, { items: server.tokens })
+        // Two to a page, so the list has more than one.
+        const cursor = Number(new URL(url, 'https://grant.test').searchParams.get('cursor') ?? 0)
+
+        return json(200, {
+            items: server.tokens.slice(cursor, cursor + 2),
+            nextCursor: cursor + 2 < server.tokens.length ? String(cursor + 2) : null
+        })
+    }
+
+    if (url === '/api/v1/me/active-org' && init?.method === 'POST') {
+        server.active = (JSON.parse(String(init.body)) as { organizationId: string }).organizationId
+        return json(200, { activeOrganizationId: server.active })
     }
 
     if (url === '/api/v1/tokens' && init?.method === 'POST') {
@@ -132,6 +149,7 @@ function respond(url: string, init?: RequestInit): Response {
 }
 
 let container: HTMLDivElement
+let queries: QueryClient
 let root: Root
 
 async function render(path: string) {
@@ -145,7 +163,7 @@ async function render(path: string) {
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
-    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     await act(async () => {
         root.render(
@@ -183,7 +201,9 @@ beforeEach(() => {
         created: [],
         projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
         tokens: [],
-        createStatus: 201
+        createStatus: 201,
+        organizations: [],
+        active: null
     })
     vi.stubGlobal(
         'fetch',
@@ -356,8 +376,16 @@ describe('API tokens', () => {
             }
         ]
         const confirm = vi.fn()
+        const original = Object.getOwnPropertyDescriptor(window, 'confirm')
 
         Object.defineProperty(window, 'confirm', { value: confirm, configurable: true })
+        onTestFinished(() => {
+            if (original) {
+                Object.defineProperty(window, 'confirm', original)
+            } else {
+                Reflect.deleteProperty(window, 'confirm')
+            }
+        })
 
         await render('/tokens')
         await settle()
@@ -380,5 +408,99 @@ describe('API tokens', () => {
         await settle()
 
         expect(container.textContent).toMatch(/no project yet/)
+    })
+})
+
+describe('API tokens, more', () => {
+    const token = (index: number) => ({
+        id: `t-${index}`,
+        kind: 'ci',
+        projectId: 'p-1',
+        name: `pipeline ${index}`,
+        display: `grant_ci_${index}…`,
+        scopes: ['release.create'],
+        expiresAt: '2027-03-09T10:00:00.000Z',
+        lastUsedAt: null,
+        lastUsedIp: null,
+        revokedAt: null,
+        createdAt: '2026-12-01T10:00:00.000Z'
+    })
+
+    it('shows older tokens a page at a time', async () => {
+        server.tokens = [1, 2, 3].map(token)
+        await render('/tokens')
+        await settle()
+
+        expect(container.textContent).toContain('pipeline 2')
+        expect(container.textContent).not.toContain('pipeline 3')
+        await act(async () => button('Show older tokens').click())
+        await settle()
+        expect(container.textContent).toContain('pipeline 3')
+        expect(button('Show older tokens')).toBeUndefined()
+    })
+
+    it('says so when it cannot copy, and when it did', async () => {
+        await render('/tokens')
+        await settle()
+        await act(async () => {
+            const input = container.querySelector('input[placeholder="release pipeline"]')
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'ci')
+            input?.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        vi.stubGlobal('navigator', { ...navigator, clipboard: undefined })
+        await act(async () => button('Copy').click())
+        await settle()
+        expect(container.querySelector('[role="alert"]')?.textContent).toMatch(/copy it yourself/)
+
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await act(async () => button('Copy').click())
+        await settle()
+        expect(writeText).toHaveBeenCalledWith(`grant_ci_${'Q'.repeat(49)}`)
+        expect(button('Copied')).toBeDefined()
+    })
+})
+
+describe('home', () => {
+    beforeEach(() => {
+        server.signedIn = true
+    })
+
+    it('asks someone in several organizations to choose one, then works in it', async () => {
+        server.organizations = [
+            { id: 'o-1', name: 'Acme', slug: 'acme' },
+            { id: 'o-2', name: 'Beta', slug: 'beta' }
+        ]
+        await render('/')
+        await settle()
+
+        expect(container.textContent).toContain('Choose the organization to work in.')
+        expect(container.textContent).not.toContain('API tokens')
+
+        await act(async () => button('Work in Beta').click())
+        await settle()
+        expect(server.active).toBe('o-2')
+        expect(container.textContent).toContain('working here')
+        expect(button('Work in Acme')).toBeDefined()
+        expect(container.textContent).toContain('API tokens')
+    })
+
+    it('forgets everything cached for the user who signs out', async () => {
+        server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
+        const router = await render('/tokens')
+        await settle()
+        expect(queries.getQueryData(['projects'])).toBeDefined()
+
+        await act(async () => router.navigate({ to: '/' }))
+        await settle()
+        server.signedIn = false
+        await act(async () => button('Sign out').click())
+        await settle()
+
+        expect(queries.getQueryData(['projects'])).toBeUndefined()
+        expect(router.state.location.pathname).toBe('/login')
     })
 })

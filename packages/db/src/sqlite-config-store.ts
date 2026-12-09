@@ -4,8 +4,9 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, asc, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
+    byProjectName,
     type ConfigStore,
     isSlugClash,
     type NewProject,
@@ -15,7 +16,8 @@ import {
     type PublishRevision,
     type RevisionRow,
     type SaveDraft,
-    type StoredProjections
+    type StoredProjections,
+    sameId
 } from './config-store.ts'
 import {
     configRevision,
@@ -189,18 +191,24 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         getProject,
 
         async listProjects(orgId: string) {
-            return db
+            const rows = await db
                 .select(projectColumns)
                 .from(project)
-                .where(eq(project.orgId, orgId))
-                .orderBy(asc(project.name), asc(project.id))
+                .where(eq(project.orgId, sameId(orgId)))
+
+            return rows.sort(byProjectName)
         },
 
         async findProject(orgId: string, ref: string) {
             const [row] = await db
                 .select(projectColumns)
                 .from(project)
-                .where(and(eq(project.orgId, orgId), or(eq(project.id, ref), eq(project.slug, ref))))
+                .where(
+                    and(
+                        eq(project.orgId, sameId(orgId)),
+                        or(eq(project.id, sameId(ref)), eq(project.slug, ref))
+                    )
+                )
                 .limit(1)
 
             return row

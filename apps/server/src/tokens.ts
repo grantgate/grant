@@ -48,6 +48,29 @@ const createBody = z.strictObject({
     expiresInDays: z.number().optional()
 })
 
+/** Revoked and expired tokens stay listed this long, then drop off the page (12 D-12.28). */
+export const KEEP_LISTED_MS = 30 * 24 * 60 * 60 * 1000
+const DEFAULT_LIMIT = 50
+/** 09 §12: a page holds at most 200. */
+const MAX_LIMIT = 200
+
+const writeCursor = (token: ApiTokenRecord) =>
+    Buffer.from(JSON.stringify([token.createdAt.toISOString(), token.id])).toString('base64url')
+
+/** The position a cursor names, or null when it is not one Grant gave. */
+function readCursor(cursor: string): { createdAt: Date; id: string } | null {
+    try {
+        const [createdAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown[]
+        const at = new Date(String(createdAt))
+
+        return typeof id === 'string' && id.length <= 100 && !Number.isNaN(at.getTime())
+            ? { createdAt: at, id }
+            : null
+    } catch {
+        return null
+    }
+}
+
 const NOT_ALLOWED = 'Only owners and admins of the organization can manage API tokens.'
 
 export function tokenRoutes(options: TokenRouteOptions): Hono {
@@ -80,12 +103,44 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             return projectNotFound(c, ref)
         }
 
+        const limit = Number(c.req.query('limit') ?? DEFAULT_LIMIT)
+        const cursor = c.req.query('cursor')
+        const after = cursor === undefined ? undefined : readCursor(cursor)
+
+        if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT || after === null) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid page',
+                detail: `Send limit as a whole number from 1 to ${MAX_LIMIT}, and cursor as the nextCursor of the previous page.`,
+                errors: [
+                    ...(after === null
+                        ? [{ pointer: '/cursor', code: 'invalid', message: 'Not a cursor Grant gave.' }]
+                        : []),
+                    ...(Number.isInteger(limit) && limit >= 1 && limit <= MAX_LIMIT
+                        ? []
+                        : [{ pointer: '/limit', code: 'invalid', message: `From 1 to ${MAX_LIMIT}.` }])
+                ]
+            })
+        }
+
+        // One more than asked, to know whether another page follows.
         const tokens = await options.ports.apiTokens.listApiTokens(
             { orgId },
-            project ? { projectId: project.id } : {}
+            {
+                ...(project && { projectId: project.id }),
+                since: new Date(options.ports.clock.now().getTime() - KEEP_LISTED_MS),
+                limit: limit + 1,
+                ...(after && { after })
+            }
         )
+        const items = tokens.slice(0, limit)
+        const last = items.at(-1)
 
-        return c.json({ items: tokens.map(tokenView) })
+        return c.json({
+            items: items.map(tokenView),
+            nextCursor: tokens.length > limit && last ? writeCursor(last) : null
+        })
     })
 
     app.post(

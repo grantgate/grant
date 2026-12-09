@@ -386,7 +386,8 @@ export const apiToken = pgTable(
         check('api_token_source_check', apiTokenSourceCheck),
         check('api_token_owner_check', apiTokenOwnerCheck),
         uniqueIndex('api_token_hash').on(t.tokenHash),
-        index('api_token_org').on(t.orgId, t.kind).where(sql`revoked_at IS NULL`),
-        index('api_token_project').on(t.projectId)
+        // The Tokens page: an organization's or a project's tokens, newest first.
+        index('api_token_org_recent').on(t.orgId, t.createdAt),
+        index('api_token_project_recent').on(t.projectId, t.createdAt)
     ]
 )

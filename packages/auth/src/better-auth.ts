@@ -319,6 +319,9 @@ export function createAuth(config: AuthConfig): Auth {
                 // Teams are approver groups people make on purpose (D-10.13); no organization gets one by
                 // itself, so the first one, which setup writes directly (D-12.24), matches every later one.
                 teams: { enabled: true, defaultTeam: { enabled: false } },
+                // Deleting an organization would leave its projects, releases and API tokens behind, tokens
+                // still working and nobody left to revoke them. It comes with a flow that removes them (12 D-12.28).
+                disableOrganizationDeletion: true,
                 allowUserToCreateOrganization: async (user) =>
                     config.canCreateOrganization
                         ? config.canCreateOrganization({

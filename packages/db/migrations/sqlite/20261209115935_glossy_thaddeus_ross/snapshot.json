@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "65aa1828-752d-43d4-b63e-b2e6954f82bf",
+  "id": "bfe12105-9e23-4fd5-a059-21298fa4a7c8",
   "prevIds": [
     "e12eecc2-b4eb-40d6-8350-064e74bb37af"
   ],
@@ -2708,28 +2708,32 @@
     },
     {
       "table": "api_token",
-      "name": "api_token_org",
+      "name": "api_token_org_recent",
       "columns": [
         {
           "value": "org_id",
           "isExpression": false
         },
         {
-          "value": "kind",
+          "value": "created_at",
           "isExpression": false
         }
       ],
       "isUnique": false,
-      "where": "revoked_at IS NULL",
+      "where": null,
       "origin": "manual",
       "entityType": "indexes"
     },
     {
       "table": "api_token",
-      "name": "api_token_project",
+      "name": "api_token_project_recent",
       "columns": [
         {
           "value": "project_id",
+          "isExpression": false
+        },
+        {
+          "value": "created_at",
           "isExpression": false
         }
       ],
