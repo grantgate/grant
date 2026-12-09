@@ -68,22 +68,59 @@ const CHECK_CONTEXT = {
 const draftBody = z.strictObject({ document: z.record(z.string(), z.unknown()) })
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
+const MAX_SCHEMA_VERSION = 2_147_483_647
+/** A string Postgres `jsonb` cannot hold: U+0000, or half of a surrogate pair. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: U+0000 is what it looks for
+const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const rejectBody = z.strictObject({ reason: z.string().trim().min(1).max(2000) })
 
-/** The ETag of a draft: its version, which every save moves on (03 §19.2). */
-const etagOf = (revision: Pick<RevisionRow, 'draftVersion'>) => `"${revision.draftVersion}"`
+/**
+ * The ETag of a revision: its id and version. A new draft starts again at version 1, so the version alone
+ * would let an ETag of a discarded or published draft match the next one (03 §19.2).
+ */
+const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
+    `"${revision.id}.${revision.draftVersion}"`
 
-/** The version an `If-Match` names, or null when it names none of ours. */
-function matchedVersion(c: Context): number | null | undefined {
+/** The revision and version an `If-Match` names; undefined when none is sent, null when it is not ours. */
+function readIfMatch(c: Context): { id: string; version: number } | null | undefined {
     const header = c.req.header('if-match')
 
     if (header === undefined) {
         return undefined
     }
 
-    const version = /^(?:W\/)?"(\d{1,9})"$/.exec(header.trim())?.[1]
+    const match = /^(?:W\/)?"([0-9a-f-]{36})\.(\d{1,9})"$/i.exec(header.trim())
 
-    return version === undefined ? null : Number(version)
+    return match ? { id: (match[1] as string).toLowerCase(), version: Number(match[2]) } : null
+}
+
+/** True when a draft document has a string anywhere, a key included, that the database cannot store. */
+function unstorable(document: unknown): boolean {
+    const pending: unknown[] = [document]
+
+    while (pending.length > 0) {
+        const value = pending.pop()
+
+        if (typeof value === 'string') {
+            if (UNSTORABLE.test(value)) {
+                return true
+            }
+        } else if (Array.isArray(value)) {
+            for (const item of value) {
+                pending.push(item)
+            }
+        } else if (value !== null && typeof value === 'object') {
+            for (const [key, item] of Object.entries(value)) {
+                if (UNSTORABLE.test(key)) {
+                    return true
+                }
+
+                pending.push(item)
+            }
+        }
+    }
+
+    return false
 }
 
 const draftView = (revision: RevisionRow) => ({
@@ -96,8 +133,13 @@ const draftView = (revision: RevisionRow) => ({
     document: revision.document
 })
 
-const schemaVersionOf = (document: Record<string, unknown>) =>
-    Number.isInteger(document.schemaVersion) ? (document.schemaVersion as number) : SCHEMA_VERSION
+/** What the draft says it is written in, when the column can hold it; checked properly at publish. */
+const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
+    Number.isInteger(schemaVersion) &&
+    (schemaVersion as number) >= 1 &&
+    (schemaVersion as number) <= MAX_SCHEMA_VERSION
+        ? (schemaVersion as number)
+        : SCHEMA_VERSION
 
 export function configRoutes(options: ConfigRouteOptions): Hono {
     const app = new Hono()
@@ -171,12 +213,63 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 code: 'config.draft_conflict',
                 title: 'The draft changed',
                 detail: current
-                    ? `The draft is at version ${current.draftVersion}, not the one you edited. Load it again and reapply your change.`
-                    : 'The draft is gone: it was published or discarded. Load the configuration again.',
+                    ? `The draft is now ${etagOf(current)}, not the one you read. Load it again and reapply your change.`
+                    : 'The draft you read is gone: it was published or discarded. Load the configuration again.',
                 ...(current && { draftVersion: current.draftVersion })
             },
             current ? { etag: etagOf(current) } : {}
         )
+
+    const badIfMatch = (c: Context) =>
+        problem(c, {
+            status: 400,
+            code: 'validation.failed',
+            title: 'If-Match not understood',
+            detail: 'Send If-Match with the ETag Grant answered for the draft, such as "0193….3".'
+        })
+
+    /**
+     * The caller must name the revision and version they read: none sent is 428, one that is not ours is
+     * 400, another revision or version is 412. Undefined when it matches.
+     */
+    function precondition(c: Context, current: RevisionRow): Response | undefined {
+        const tag = readIfMatch(c)
+
+        if (tag === undefined) {
+            return problem(
+                c,
+                {
+                    status: 428,
+                    code: 'config.draft_conflict',
+                    title: 'If-Match required',
+                    detail: `Send If-Match with the ETag you read (now ${etagOf(current)}), so nobody acts on an edit they have not seen.`,
+                    draftVersion: current.draftVersion
+                },
+                { etag: etagOf(current) }
+            )
+        }
+
+        if (tag === null) {
+            return badIfMatch(c)
+        }
+
+        return tag.id === current.id && tag.version === current.draftVersion
+            ? undefined
+            : conflict(c, current)
+    }
+
+    const warningsToAcknowledge = (
+        c: Context,
+        prepared: Extract<PreparedPublish, { ok: true }>,
+        what: string
+    ) =>
+        problem(c, {
+            status: 422,
+            code: 'config.unacknowledged_warnings',
+            title: 'Warnings to acknowledge',
+            detail: `The configuration has warnings. Read them, then ${what} again with "acknowledgeWarnings": true.`,
+            warnings: prepared.warnings
+        })
 
     const invalid = (c: Context, prepared: Extract<PreparedPublish, { ok: false }>) =>
         problem(c, {
@@ -298,15 +391,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return found.response
         }
 
-        const version = matchedVersion(c)
+        const tag = readIfMatch(c)
 
-        if (version === null) {
-            return problem(c, {
-                status: 400,
-                code: 'validation.failed',
-                title: 'If-Match not understood',
-                detail: 'Send If-Match with the ETag GET …/config/draft answered, such as "3".'
-            })
+        if (tag === null) {
+            return badIfMatch(c)
         }
 
         const body = await readBody(c, draftBody)
@@ -323,22 +411,24 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const { project, access } = found
         const { document } = body.value
+
+        if (unstorable(document)) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The draft cannot be stored',
+                detail: 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
+            })
+        }
+
         const now = options.clock.now()
         const current = await store.getOpenRevision(project.id)
 
         if (current) {
-            if (version === undefined) {
-                return problem(
-                    c,
-                    {
-                        status: 428,
-                        code: 'config.draft_conflict',
-                        title: 'If-Match required',
-                        detail: `The project already has a draft (version ${current.draftVersion}). Send If-Match with the version you edited, so a newer edit is not overwritten.`,
-                        draftVersion: current.draftVersion
-                    },
-                    { etag: etagOf(current) }
-                )
+            const refused = precondition(c, current)
+
+            if (refused) {
+                return refused
             }
 
             if (current.status === 'pending_approval') {
@@ -350,24 +440,21 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 })
             }
 
-            const saved =
-                version === current.draftVersion
-                    ? await store.saveDraft({
-                          id: current.id,
-                          document,
-                          schemaVersion: schemaVersionOf(document),
-                          expectedVersion: version,
-                          editorId: access.session.user.id,
-                          now
-                      })
-                    : undefined
+            const saved = await store.saveDraft({
+                id: current.id,
+                document,
+                schemaVersion: schemaVersionOf(document),
+                expectedVersion: current.draftVersion,
+                editorId: access.session.user.id,
+                now
+            })
 
             return saved
                 ? c.json(draftView(saved), 200, { etag: etagOf(saved) })
                 : conflict(c, await store.getOpenRevision(project.id))
         }
 
-        if (version !== undefined) {
+        if (tag !== undefined) {
             // The draft the caller edited is gone.
             return conflict(c, undefined)
         }
@@ -387,8 +474,13 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return c.json(draftView(opened.draft), 201, { etag: etagOf(opened.draft) })
         }
 
-        // Someone opened one, or published, in between: the caller decides again with what is there now.
-        return conflict(c, opened.reason === 'open' ? opened.existing : undefined)
+        // Someone opened one in between: like any write over an open draft, it needs its ETag.
+        if (opened.reason === 'open') {
+            return precondition(c, opened.existing) as Response
+        }
+
+        // Someone published in between: the caller reads the configuration again.
+        return conflict(c, undefined)
     })
 
     app.delete('/:project/config/draft', async (c) => {
@@ -414,11 +506,13 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // Discarding drops everyone's edits: only the version the caller saw.
-        if (matchedVersion(c) !== draft.draftVersion) {
-            return conflict(c, draft)
+        const refused = precondition(c, draft)
+
+        if (refused) {
+            return refused
         }
 
-        if (!(await store.discardDraft(draft.id, options.clock.now()))) {
+        if (!(await store.discardDraft(draft.id, draft.draftVersion, options.clock.now()))) {
             return conflict(c, await store.getOpenRevision(found.project.id))
         }
 
@@ -514,8 +608,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // Publishing what the caller has not seen would publish someone else's edit in their name.
-        if (matchedVersion(c) !== draft.draftVersion) {
-            return conflict(c, draft)
+        const refused = precondition(c, draft)
+
+        if (refused) {
+            return refused
         }
 
         const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
@@ -526,13 +622,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
-            return problem(c, {
-                status: 422,
-                code: 'config.unacknowledged_warnings',
-                title: 'Warnings to acknowledge',
-                detail: 'The configuration has warnings. Read them, then publish again with "acknowledgeWarnings": true.',
-                warnings: prepared.warnings
-            })
+            return warningsToAcknowledge(c, prepared, 'publish')
         }
 
         const userId = access.session.user.id
@@ -605,7 +695,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return { ...found, revision }
     }
 
-    app.post('/:project/config/revisions/:revisionId/approve', async (c) => {
+    app.post('/:project/config/revisions/:revisionId/approve', limit, async (c) => {
         const found = await pendingFor(c)
 
         if (!found.ok) {
@@ -614,6 +704,25 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const { project, access, revision } = found
         const userId = access.session.user.id
+
+        // What is approved is the version the approver reviewed, not whatever is pending now.
+        const refused = precondition(c, revision)
+
+        if (refused) {
+            return refused
+        }
+
+        const body = await readBody(c, publishBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The request is not valid',
+                detail: 'Send {} or {"acknowledgeWarnings": true}.',
+                errors: body.issues
+            })
+        }
 
         // No option turns this off (12 §17.3).
         if (revision.editors.includes(userId)) {
@@ -633,6 +742,10 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return invalid(c, prepared)
         }
 
+        if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
+            return warningsToAcknowledge(c, prepared, 'approve')
+        }
+
         return publishRevision(
             c,
             project,
@@ -643,11 +756,28 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         )
     })
 
-    app.post('/:project/config/revisions/:revisionId/reject', bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
+    const rejectLimit = bodyLimit({
+        maxSize: 8 * 1024,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: 'A rejection can be at most 8 KB: say what to change in up to 2,000 characters.'
+            })
+    })
+
+    app.post('/:project/config/revisions/:revisionId/reject', rejectLimit, async (c) => {
         const found = await pendingFor(c)
 
         if (!found.ok) {
             return found.response
+        }
+
+        const refused = precondition(c, found.revision)
+
+        if (refused) {
+            return refused
         }
 
         const body = await readBody(c, rejectBody)

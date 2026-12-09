@@ -119,7 +119,12 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     const { db } = driver
 
     const getRevision = async (id: string) => {
-        const [row] = await db.select().from(configRevision).where(eq(configRevision.id, id)).limit(1)
+        // Ids compare without case, as on Postgres (`sameId`).
+        const [row] = await db
+            .select()
+            .from(configRevision)
+            .where(eq(configRevision.id, sameId(id)))
+            .limit(1)
         return row ? toRevision(row) : undefined
     }
 
@@ -280,13 +285,19 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1 ? getRevision(id) : undefined
         },
 
-        async discardDraft(id, now) {
+        async discardDraft(id, expectedVersion, now) {
             const [changes] = await driver.atomic([
                 (db) =>
                     db
                         .update(configRevision)
                         .set({ status: 'discarded', updatedAt: iso(now) })
-                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'draft')))
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'draft'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
             ])
             return changes === 1
         },

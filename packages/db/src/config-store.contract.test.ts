@@ -372,8 +372,21 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         const opened = await openDraft()
         const draft = draftOf(opened)
 
-        expect(await store.discardDraft(draft.id, clock.now())).toBe(true)
-        expect(await store.discardDraft(draft.id, clock.now())).toBe(false)
+        // An id in capitals is the same revision on every dialect.
+        expect((await store.getRevision(draft.id.toUpperCase()))?.id).toBe(draft.id)
+
+        // A save made since the caller looked is not thrown away.
+        await store.saveDraft({
+            id: draft.id,
+            document: { v: 2 },
+            schemaVersion: 1,
+            expectedVersion: 1,
+            editorId: 'bob',
+            now: clock.now()
+        })
+        expect(await store.discardDraft(draft.id, 1, clock.now())).toBe(false)
+        expect(await store.discardDraft(draft.id, 2, clock.now())).toBe(true)
+        expect(await store.discardDraft(draft.id, 2, clock.now())).toBe(false)
         expect(await openDraft()).toMatchObject({ created: true })
     })
 
@@ -507,7 +520,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 now: clock.now()
             })
         ).toBeUndefined()
-        expect(await store.discardDraft('abc', clock.now())).toBe(false)
+        expect(await store.discardDraft('abc', 1, clock.now())).toBe(false)
         expect(await store.rejectApproval('abc', clock.now())).toBe(false)
         expect(await store.publish(await publishInput('abc', 1, doc()))).toEqual({
             published: false,

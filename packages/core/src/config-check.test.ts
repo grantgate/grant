@@ -201,6 +201,19 @@ describe('preparePublish', () => {
         })
     })
 
+    it('asks for approval when the published document cannot be read to see what the change removes', () => {
+        const unprotected = documentOf((document) => {
+            document.environments = [{ id: 'staging', name: 'Staging' }]
+        })
+
+        expect(preparePublish(unprotected, documentOf(), approval)).toMatchObject({ requiresApproval: true })
+        expect(preparePublish(unprotected, { schemaVersion: 99 }, approval)).toMatchObject({
+            ok: true,
+            requiresApproval: true,
+            summary: { touchesProtected: true }
+        })
+    })
+
     it('stops on errors and says which', () => {
         const prepared = preparePublish(
             documentOf((document) => {

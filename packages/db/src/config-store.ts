@@ -166,7 +166,8 @@ export interface ConfigStore {
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */
     saveDraft(save: SaveDraft): Promise<RevisionRow | undefined>
-    discardDraft(id: string, now: Date): Promise<boolean>
+    /** Only at `expectedVersion`: a save made since is not thrown away. */
+    discardDraft(id: string, expectedVersion: number, now: Date): Promise<boolean>
     /** draft → pending_approval when publishing needs approval (12). Edits are refused until it is decided. */
     requestApproval(
         id: string,

@@ -26,7 +26,7 @@ CREATE TABLE `__new_config_revision` (
 	CONSTRAINT "config_revision_editors_json" CHECK(json_valid(editors) AND json_type(editors) = 'array')
 );
 --> statement-breakpoint
-INSERT INTO `__new_config_revision`(`id`, `org_id`, `project_id`, `number`, `status`, `schema_version`, `document`, `document_hash`, `base_revision_id`, `draft_version`, `change_summary`, `requires_approval`, `op_token`, `author_id`, `published_by`, `published_at`, `created_at`, `updated_at`) SELECT `id`, `org_id`, `project_id`, `number`, `status`, `schema_version`, `document`, `document_hash`, `base_revision_id`, `draft_version`, `change_summary`, `requires_approval`, `op_token`, `author_id`, `published_by`, `published_at`, `created_at`, `updated_at` FROM `config_revision`;--> statement-breakpoint
+INSERT INTO `__new_config_revision`(`id`, `org_id`, `project_id`, `number`, `status`, `schema_version`, `document`, `document_hash`, `base_revision_id`, `draft_version`, `change_summary`, `requires_approval`, `op_token`, `author_id`, `editors`, `published_by`, `published_at`, `created_at`, `updated_at`) SELECT `id`, `org_id`, `project_id`, `number`, `status`, `schema_version`, `document`, `document_hash`, `base_revision_id`, `draft_version`, `change_summary`, `requires_approval`, `op_token`, `author_id`, CASE WHEN `author_id` IS NULL THEN '[]' ELSE json_array(`author_id`) END, `published_by`, `published_at`, `created_at`, `updated_at` FROM `config_revision`;--> statement-breakpoint
 DROP TABLE `config_revision`;--> statement-breakpoint
 ALTER TABLE `__new_config_revision` RENAME TO `config_revision`;--> statement-breakpoint
 PRAGMA foreign_keys=ON;--> statement-breakpoint

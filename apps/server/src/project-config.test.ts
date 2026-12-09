@@ -124,17 +124,43 @@ describe('projects and their configuration over HTTP', () => {
     const create = (who: { headers: Record<string, string> }, slug = 'web') =>
         call(who, 'POST', '', { slug, name: 'Web' })
 
-    /** Writes the draft from scratch, or over the version given. */
-    const write = (
-        who: { headers: Record<string, string> },
-        document: unknown,
-        version?: number,
-        ref = 'web'
-    ) => call(who, 'PUT', `/${ref}/config/draft`, { document }, version ? { 'if-match': `"${version}"` } : {})
+    type Who = { headers: Record<string, string> }
+
+    /** Writes the draft from scratch, or over the ETag given. */
+    const write = (who: Who, document: unknown, etag?: string | null, ref = 'web') =>
+        call(who, 'PUT', `/${ref}/config/draft`, { document }, etag ? { 'if-match': etag } : {})
+
+    /** The ETag of the open draft, as the caller reads it. */
+    const tagOf = async (who: Who) =>
+        (await call(who, 'GET', '/web/config/draft')).headers.get('etag') as string
 
     /** Every document here has a warning: no channel gets cards (CFG-711). */
-    const publish = (who: { headers: Record<string, string> }, version: number, acknowledgeWarnings = true) =>
-        call(who, 'POST', '/web/config/publish', { acknowledgeWarnings }, { 'if-match': `"${version}"` })
+    const publish = (who: Who, etag: string, acknowledgeWarnings = true) =>
+        call(who, 'POST', '/web/config/publish', { acknowledgeWarnings }, { 'if-match': etag })
+
+    const decide = (
+        who: Who,
+        revisionId: string,
+        decision: 'approve' | 'reject',
+        etag?: string,
+        body: unknown = {}
+    ) =>
+        call(
+            who,
+            'POST',
+            `/web/config/revisions/${revisionId}/${decision}`,
+            body,
+            etag ? { 'if-match': etag } : {}
+        )
+
+    /** Writes a document as a new draft and submits it; answers the pending revision and its ETag. */
+    async function submit(who: Who, document: unknown) {
+        await write(who, document, (await call(who, 'GET', '/web/config/draft')).headers.get('etag'))
+        const submitted = await publish(who, await tagOf(who))
+
+        expect(submitted.status).toBe(202)
+        return { ...((await submitted.json()) as { revisionId: string }), etag: await tagOf(who) }
+    }
 
     describe('POST /api/v1/projects', () => {
         it('creates an empty project for anyone who may, and refuses a taken or malformed slug', async () => {
@@ -161,49 +187,121 @@ describe('projects and their configuration over HTTP', () => {
     })
 
     describe('the draft', () => {
-        it('is written from scratch once, then only over the version the writer saw', async () => {
+        it('is written from scratch once, then only over the ETag the writer read', async () => {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
 
             const opened = await write(owner, { half: 'written' })
             expect(opened.status).toBe(201)
-            expect(opened.headers.get('etag')).toBe('"1"')
+            const first = opened.headers.get('etag') as string
+            const { id } = (await opened.json()) as { id: string }
+            expect(first).toBe(`"${id}.1"`)
 
             const blind = await write(admin, documentOf())
             expect(blind.status).toBe(428)
-            expect(blind.headers.get('etag')).toBe('"1"')
+            expect(blind.headers.get('etag')).toBe(first)
 
-            const saved = await write(admin, documentOf(), 1)
+            const saved = await write(admin, documentOf(), first)
             expect(saved.status).toBe(200)
-            expect(saved.headers.get('etag')).toBe('"2"')
+            expect(saved.headers.get('etag')).toBe(`"${id}.2"`)
             expect(await saved.json()).toMatchObject({ draftVersion: 2, editors: [owner.id, admin.id] })
 
-            const stale = await write(owner, { lost: true }, 1)
+            const stale = await write(owner, { lost: true }, first)
             expect(stale.status).toBe(412)
             expect(await stale.json()).toMatchObject({ code: 'config.draft_conflict', draftVersion: 2 })
 
             const read = await call(owner, 'GET', '/web/config/draft')
-            expect(read.headers.get('etag')).toBe('"2"')
+            expect(read.headers.get('etag')).toBe(`"${id}.2"`)
             expect(await read.json()).toMatchObject({ status: 'draft', document: documentOf() })
 
-            expect((await write(owner, {}, 7, 'nope')).status).toBe(404)
-            expect(
-                (await call(owner, 'PUT', '/web/config/draft', { document: {} }, { 'if-match': 'x' })).status
-            ).toBe(400)
+            expect((await write(owner, {}, first, 'nope')).status).toBe(404)
+            for (const bad of ['"2"', 'x', `"${id}"`]) {
+                expect((await write(owner, {}, bad)).status, bad).toBe(400)
+            }
         })
 
-        it('is discarded only at the version the caller saw', async () => {
+        it('never lets an ETag of a draft that is gone act on the next one, which starts at version 1 again', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+
+            const old = (await write(owner, documentOf())).headers.get('etag') as string
+            expect(
+                (await call(admin, 'DELETE', '/web/config/draft', undefined, { 'if-match': old })).status
+            ).toBe(204)
+
+            const fresh = (
+                await write(
+                    admin,
+                    documentOf('web', (d) => (d.project.name = 'Admin'))
+                )
+            ).headers.get('etag')
+            expect(fresh).not.toBe(old)
+            expect(fresh?.endsWith('.1"')).toBe(true)
+
+            for (const [method, path, body] of [
+                ['PUT', '/web/config/draft', { document: { lost: true } }],
+                ['DELETE', '/web/config/draft', undefined],
+                ['POST', '/web/config/publish', { acknowledgeWarnings: true }]
+            ] as const) {
+                const refused = await call(owner, method, path, body, { 'if-match': old })
+
+                expect(refused.status, `${method} ${path}`).toBe(412)
+            }
+
+            expect(await (await call(owner, 'GET', '/web/config/draft')).json()).toMatchObject({
+                document: { project: { name: 'Admin' } }
+            })
+        })
+
+        it('is discarded only at the ETag the caller read', async () => {
             const owner = person('owner')
             await create(owner)
             await write(owner, documentOf())
 
-            expect((await call(owner, 'DELETE', '/web/config/draft')).status).toBe(412)
+            const blind = await call(owner, 'DELETE', '/web/config/draft')
+            expect(blind.status).toBe(428)
+            expect(await blind.json()).toMatchObject({
+                code: 'config.draft_conflict',
+                title: 'If-Match required'
+            })
             expect(
-                (await call(owner, 'DELETE', '/web/config/draft', undefined, { 'if-match': '"1"' })).status
+                (await call(owner, 'DELETE', '/web/config/draft', undefined, { 'if-match': 'x' })).status
+            ).toBe(400)
+            expect(
+                (
+                    await call(owner, 'DELETE', '/web/config/draft', undefined, {
+                        'if-match': await tagOf(owner)
+                    })
+                ).status
             ).toBe(204)
             expect(events).toMatchObject([{ type: 'config.draft_discarded' }])
             expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
+        })
+
+        it('refuses what the database cannot store, before it gets there', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            for (const document of [
+                { project: { name: 'a\u0000b' } },
+                { ['a\u0000b']: 1 },
+                { items: [['\ud800']] }
+            ]) {
+                const refused = await write(owner, document)
+
+                expect(refused.status).toBe(422)
+                expect(await refused.json()).toMatchObject({
+                    code: 'validation.failed',
+                    title: 'The draft cannot be stored'
+                })
+            }
+
+            // A schemaVersion the column cannot hold is kept in the document, and checked at publish.
+            expect((await write(owner, { schemaVersion: 9_999_999_999 })).status).toBe(201)
+            const project = await store.findProject(org, 'web')
+            expect((await store.getOpenRevision(project?.id as string))?.schemaVersion).toBe(SCHEMA_VERSION)
         })
 
         it('is for those who configure the project: a member sees only what is published', async () => {
@@ -253,21 +351,18 @@ describe('projects and their configuration over HTTP', () => {
                 await (
                     await call(owner, 'POST', '/web/config/validate', { document: withProduction() })
                 ).json()
-            ).toMatchObject({
-                valid: true,
-                requiresApproval: true,
-                summary: { touchesProtected: true }
-            })
+            ).toMatchObject({ valid: true, requiresApproval: true, summary: { touchesProtected: true } })
         })
 
-        it('publishes a checked draft the caller has seen, and serves it', async () => {
+        it('publishes a checked draft the caller has read, and serves it', async () => {
             const owner = person('owner')
             await create(owner)
             await write(owner, documentOf())
 
-            expect((await call(owner, 'POST', '/web/config/publish', {})).status).toBe(412)
+            const blind = await call(owner, 'POST', '/web/config/publish', {})
+            expect(blind.status).toBe(428)
 
-            const published = await publish(owner, 1)
+            const published = await publish(owner, await tagOf(owner))
             expect(published.status).toBe(200)
             expect(await published.json()).toMatchObject({ status: 'published', number: 1 })
             expect(events.map((event) => event.type)).toEqual(['config.published'])
@@ -289,7 +384,7 @@ describe('projects and their configuration over HTTP', () => {
                 documentOf('web', (document) => (document.actions[0].availability.releaseTypes = ['app']))
             )
 
-            const invalid = await publish(owner, 1)
+            const invalid = await publish(owner, await tagOf(owner))
             expect(invalid.status).toBe(422)
             expect(await invalid.json()).toMatchObject({
                 code: 'config.invalid',
@@ -300,10 +395,10 @@ describe('projects and their configuration over HTTP', () => {
             await write(
                 owner,
                 documentOf('web', (document) => document.environments.push({ id: 'qa', name: 'QA' })),
-                1
+                await tagOf(owner)
             )
 
-            const warned = await publish(owner, 2, false)
+            const warned = await publish(owner, await tagOf(owner), false)
             expect(warned.status).toBe(422)
             expect(await warned.json()).toMatchObject({
                 code: 'config.unacknowledged_warnings',
@@ -311,10 +406,11 @@ describe('projects and their configuration over HTTP', () => {
                     expect.objectContaining({ code: 'CFG-704', path: 'environments[qa]' })
                 ])
             })
-            expect((await call(owner, 'POST', '/web/config/publish', {}, { 'if-match': '"2"' })).status).toBe(
-                422
-            )
-            expect((await publish(owner, 2)).status).toBe(200)
+            expect(
+                (await call(owner, 'POST', '/web/config/publish', {}, { 'if-match': await tagOf(owner) }))
+                    .status
+            ).toBe(422)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(200)
         })
 
         it('renames the project with the document, unless another project has that slug', async () => {
@@ -323,12 +419,12 @@ describe('projects and their configuration over HTTP', () => {
             await create(owner, 'shop')
             await write(owner, documentOf('shop'))
 
-            const taken = await publish(owner, 1)
+            const taken = await publish(owner, await tagOf(owner))
             expect(taken.status).toBe(409)
             expect(await taken.json()).toMatchObject({ code: 'project.slug_taken' })
 
-            await write(owner, documentOf('storefront'), 1)
-            expect((await publish(owner, 2)).status).toBe(200)
+            await write(owner, documentOf('storefront'), await tagOf(owner))
+            expect((await publish(owner, await tagOf(owner))).status).toBe(200)
             expect((await call(owner, 'GET', '/storefront/config')).status).toBe(200)
         })
     })
@@ -338,24 +434,26 @@ describe('projects and their configuration over HTTP', () => {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
-            await write(owner, withProduction())
-
-            const submitted = await publish(owner, 1)
-            expect(submitted.status).toBe(202)
-            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const { revisionId, etag } = await submit(owner, withProduction())
 
             // Frozen while it waits.
-            expect((await write(owner, documentOf(), 1)).status).toBe(409)
-            expect((await publish(owner, 1)).status).toBe(409)
+            expect((await write(owner, documentOf(), etag)).status).toBe(409)
+            expect((await publish(owner, etag)).status).toBe(409)
 
-            const own = await call(owner, 'POST', `/web/config/revisions/${revisionId}/approve`)
+            const own = await decide(owner, revisionId, 'approve', etag)
             expect(own.status).toBe(403)
             expect(await own.json()).toMatchObject({ code: 'approval.self_approval' })
-            expect(
-                (await call(person('member'), 'POST', `/web/config/revisions/${revisionId}/approve`)).status
-            ).toBe(403)
+            expect((await decide(person('member'), revisionId, 'approve', etag)).status).toBe(403)
 
-            const approved = await call(admin, 'POST', `/web/config/revisions/${revisionId}/approve`)
+            // The approver names what they reviewed, and acknowledges its warnings.
+            expect((await decide(admin, revisionId, 'approve')).status).toBe(428)
+            expect(await (await decide(admin, revisionId, 'approve', etag)).json()).toMatchObject({
+                code: 'config.unacknowledged_warnings'
+            })
+
+            const approved = await decide(admin, revisionId.toUpperCase(), 'approve', etag, {
+                acknowledgeWarnings: true
+            })
             expect(approved.status).toBe(200)
             expect(await approved.json()).toMatchObject({ status: 'published', number: 1 })
             expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({
@@ -364,32 +462,67 @@ describe('projects and their configuration over HTTP', () => {
             expect(events.map((event) => event.type)).toEqual(['config.submitted', 'config.approved'])
         })
 
+        it('approves only the version the approver reviewed, not one resubmitted since', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            const approver = person('admin')
+            await create(owner)
+            const reviewed = await submit(owner, withProduction())
+
+            await decide(admin, reviewed.revisionId, 'reject', reviewed.etag, { reason: 'Rename it' })
+            const resubmitted = await submit(
+                owner,
+                documentOf('web', (document) => {
+                    document.environments.push({
+                        id: 'production',
+                        name: 'Prod',
+                        protected: true,
+                        policies: { approvals: { required: 1 } }
+                    })
+                })
+            )
+            expect(resubmitted.revisionId).toBe(reviewed.revisionId)
+
+            const stale = await decide(approver, reviewed.revisionId, 'approve', reviewed.etag, {
+                acknowledgeWarnings: true
+            })
+            expect(stale.status).toBe(412)
+            expect((await call(owner, 'GET', '/web/config')).status).toBe(404)
+        })
+
         it('does not let someone who edited the revision approve it, even after another submitted it', async () => {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
             await write(owner, documentOf())
-            await write(admin, withProduction(), 1)
+            await write(admin, withProduction(), await tagOf(admin))
 
-            const { revisionId } = (await (await publish(owner, 2)).json()) as { revisionId: string }
+            const submitted = await publish(owner, await tagOf(owner))
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
 
-            expect((await call(admin, 'POST', `/web/config/revisions/${revisionId}/approve`)).status).toBe(
-                403
-            )
+            expect(
+                (
+                    await decide(admin, revisionId, 'approve', await tagOf(admin), {
+                        acknowledgeWarnings: true
+                    })
+                ).status
+            ).toBe(403)
         })
 
         it('sends a rejected revision back to draft, with the reason', async () => {
             const owner = person('owner')
             const admin = person('admin')
             await create(owner)
-            await write(owner, withProduction())
-            const { revisionId } = (await (await publish(owner, 1)).json()) as { revisionId: string }
+            const { revisionId, etag } = await submit(owner, withProduction())
 
-            expect((await call(admin, 'POST', `/web/config/revisions/${revisionId}/reject`, {})).status).toBe(
-                422
-            )
+            expect((await decide(admin, revisionId, 'reject', etag)).status).toBe(422)
+            expect((await decide(admin, revisionId, 'reject', undefined, { reason: 'x' })).status).toBe(428)
 
-            const rejected = await call(admin, 'POST', `/web/config/revisions/${revisionId}/reject`, {
+            const huge = await decide(admin, revisionId, 'reject', etag, { reason: 'x'.repeat(9000) })
+            expect(huge.status).toBe(413)
+            expect(await huge.json()).toMatchObject({ code: 'request.too_large' })
+
+            const rejected = await decide(admin, revisionId, 'reject', etag, {
                 reason: 'Production needs two approvals'
             })
             expect(rejected.status).toBe(200)
@@ -401,9 +534,7 @@ describe('projects and their configuration over HTTP', () => {
                 status: 'draft',
                 draftVersion: 2
             })
-            expect((await call(admin, 'POST', `/web/config/revisions/${revisionId}/approve`)).status).toBe(
-                404
-            )
+            expect((await decide(admin, revisionId, 'approve', etag)).status).toBe(404)
         })
     })
 })

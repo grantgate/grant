@@ -211,7 +211,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return row ? toRevision(row) : undefined
         },
 
-        async discardDraft(id, now) {
+        async discardDraft(id, expectedVersion, now) {
             if (!isUuid(id)) {
                 return false
             }
@@ -219,7 +219,13 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             const rows = await db
                 .update(configRevision)
                 .set({ status: 'discarded', updatedAt: now })
-                .where(and(eq(configRevision.id, id), eq(configRevision.status, 'draft')))
+                .where(
+                    and(
+                        eq(configRevision.id, id),
+                        eq(configRevision.status, 'draft'),
+                        eq(configRevision.draftVersion, expectedVersion)
+                    )
+                )
                 .returning({ id: configRevision.id })
             return rows.length === 1
         },

@@ -144,7 +144,7 @@ export interface ChangeSummary {
     added: number
     removed: number
     changed: number
-    /** Touches an action, policy or guard of a protected environment, so publishing may need approval (12). */
+    /** Touches the protected scope of 12 §17.1, so publishing may need approval. */
     touchesProtected: boolean
 }
 
@@ -178,9 +178,37 @@ export function summarizeChanges(
             .map((rule) => rule.id)
     )
 
+    // 12 §17.1 items 4–5: which route, channel or card serves a protected environment's events depends on
+    // CEL and on events, and which secret an action reads on its templates, so while any environment is
+    // protected every change to them counts, as does a change to where cards go by default.
+    const DELIVERY = new Set(['routing', 'channels', 'cards'])
+
     const touches = (change: Change) => {
-        const [collection, item] = change.pointer
+        const [collection, item, field] = change.pointer
         const id = typeof item === 'object' ? item.id : undefined
+
+        if (protectedEnvs.size > 0) {
+            if (typeof collection === 'string' && DELIVERY.has(collection)) {
+                return true
+            }
+
+            if (collection === 'project' && (item === 'defaultChannel' || field === 'defaultChannel')) {
+                return true
+            }
+        }
+
+        if (collection === 'secrets' && sensitiveActions.size > 0) {
+            return true
+        }
+
+        // A new order of rules, actions or environments changes which rule wins or what is offered first.
+        if (change.op === 'reorder') {
+            return (
+                (collection === 'environments' && protectedEnvs.size > 0) ||
+                (collection === 'actions' && sensitiveActions.size > 0) ||
+                (collection === 'rules' && sensitiveRules.size > 0)
+            )
+        }
 
         if (id === undefined) {
             return false

@@ -266,6 +266,12 @@ export function preparePublish(
     const before = published === undefined ? undefined : parseConfig(published).config
     const summary = summarizeChanges(diffConfig(before ?? {}, checked.config), before, checked.config)
 
+    // A published document this Grant cannot read hides what the change removes, a protected environment
+    // included: someone else looks at it before it goes out.
+    if (published !== undefined && before === undefined) {
+        summary.touchesProtected = true
+    }
+
     return {
         ok: true,
         config: checked.config,

@@ -106,4 +106,49 @@ describe('summarizeChanges', () => {
         expect(summary((d) => (d.rules[0].reason = 'Careful')).touchesProtected).toBe(true)
         expect(summary((d) => (d.environments[0].protected = true)).touchesProtected).toBe(true)
     })
+
+    it('counts where cards go and the secrets actions read, while anything is protected (12 §17.1)', () => {
+        expect(summary((d) => (d.project.name = 'Shop')).touchesProtected).toBe(false)
+        expect(summary((d) => (d.routing[0].when = 'true')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.channels[0].target = 'spaces/other')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.cards = [{ event: 'run.finished', blocks: [] }])).touchesProtected).toBe(
+            true
+        )
+        expect(summary((d) => (d.project.defaultChannel = 'oncall')).touchesProtected).toBe(true)
+        expect(summary((d) => (d.secrets = [{ name: 'DEPLOY_TOKEN' }])).touchesProtected).toBe(true)
+        expect(summary((d) => d.actions.reverse()).touchesProtected).toBe(true)
+
+        // Rules have no order field: a new order is the only change, and it decides which rule wins.
+        const twoRules = (d: Record<string, any>) =>
+            d.rules.push({
+                id: 'second',
+                name: 'Second',
+                when: 'true',
+                then: { warn: ['rollback'] },
+                reason: 'x'
+            })
+        const ruled = parsed(web, twoRules)
+        const reordered = parsed(web, (d) => {
+            twoRules(d)
+            d.rules.reverse()
+        })
+        expect(summarizeChanges(diffConfig(ruled, reordered), ruled, reordered).touchesProtected).toBe(true)
+
+        // Nothing protected: delivery is nobody's guard.
+        const open = (d: Record<string, any>) => {
+            for (const env of d.environments) {
+                env.protected = false
+                delete env.policies
+            }
+        }
+        const unprotected = parsed(web, open)
+        const changed = parsed(web, (d) => {
+            open(d)
+            d.routing[0].when = 'true'
+            d.channels[0].target = 'spaces/other'
+        })
+        expect(
+            summarizeChanges(diffConfig(unprotected, changed), unprotected, changed).touchesProtected
+        ).toBe(false)
+    })
 })
