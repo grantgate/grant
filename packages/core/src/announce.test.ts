@@ -397,6 +397,22 @@ describe('what a same-build announce leaves out', () => {
         ).toMatchObject({ outcome: 'updated', release: { revision: 1, fields: { sha: '9f2c1ab' } } })
     })
 
+    it('reads the release against the revision whose fields it now has', async () => {
+        const s = setup()
+
+        await s.announce()
+        expect(
+            await s.announce({
+                releaseTypes: [two],
+                configRevisionId: 'revision-2',
+                url: 'https://ci.example.com/1'
+            })
+        ).toMatchObject({ outcome: 'updated', release: { configRevisionId: 'revision-2', revision: 1 } })
+        expect(s.write(1).events).toEqual([
+            expect.objectContaining({ type: 'fields_updated', payload: { changed: ['url', 'fields'] } })
+        ])
+    })
+
     it('keeps stored fields the type no longer lists', async () => {
         const s = setup()
 
@@ -546,6 +562,15 @@ describe('late results and cards', () => {
             warnings: [{ field: 'status', message: expect.stringContaining('failed was ignored') }]
         })
         expect(s.releases.writes).toHaveLength(1)
+        // Nor while a newer commit is building: an older run's failure does not pull the release back.
+        await s.announce({ releaseTypes: [failures], commitSha: 'ccccccc1', status: 'building' })
+        expect(
+            await s.announce({
+                releaseTypes: [failures],
+                commitSha: 'bbbbbbb1',
+                source: { kind: 'api', conclusion: 'failure' }
+            })
+        ).toMatchObject({ outcome: 'unchanged', release: { status: 'building', commitSha: 'ccccccc1' } })
         // A stated failure, or a new build starting, still counts.
         expect(
             await s.announce({ releaseTypes: [failures], commitSha: 'aaaaaaa1', status: 'failed' })

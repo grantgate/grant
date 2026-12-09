@@ -472,15 +472,11 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
         const finished =
             existing.status === 'ready' || (existing.status === 'superseded' && !existing.buildPending)
-        // A failure a build's conclusion reports for another commit, after this one's build finished, is an
-        // older run's (the tag moved on, a webhook redelivered): it does not take the release back to that
-        // commit. A `building` for another commit is a new build starting, and a stated failure still counts.
-        if (
-            !sameCommit(existing.commitSha, commitSha) &&
-            finished &&
-            status === 'failed' &&
-            input.status === undefined
-        ) {
+        // A failure only a build's conclusion reports, for another commit than the release's, never moves the
+        // release to that commit: it may be an older run's (the tag moved on, a webhook redelivered), and
+        // nothing in it says which is newer. A new commit's build starts with `building`, which does move it,
+        // and a stated `status: failed` still counts (03 D-03.29).
+        if (!sameCommit(existing.commitSha, commitSha) && status === 'failed' && input.status === undefined) {
             return {
                 ok: true,
                 outcome: 'unchanged',
@@ -489,7 +485,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     ...warnings,
                     {
                         field: 'status',
-                        message: `failed was ignored: it is for commit ${commitSha}, and the build of ${existing.commitSha} is already ${existing.status}. To mark the release failed, send status failed explicitly`
+                        message: `failed was ignored: it is for commit ${commitSha}, not the release's ${existing.commitSha}. Announce the new commit as building first, or send status failed explicitly`
                     }
                 ]
             }
@@ -586,11 +582,26 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ...(commit !== existing.commitSha && { commitSha: commit }),
                 ...(url && url !== existing.url && { url }),
                 ...(ref && ref !== existing.ref && { ref }),
-                ...(!sameFields && { fields })
+                // Fields come from the current release type: the release now reads against its revision.
+                ...(!sameFields && {
+                    fields,
+                    configRevisionId: input.configRevisionId,
+                    version,
+                    versionSort: versionSortKey(version, existing.createdAt)
+                })
             }
 
             const updated = Object.keys(set).filter(
-                (key) => !['status', 'readyAt', 'supersededBy', 'buildPending'].includes(key)
+                (key) =>
+                    ![
+                        'status',
+                        'readyAt',
+                        'supersededBy',
+                        'buildPending',
+                        'configRevisionId',
+                        'version',
+                        'versionSort'
+                    ].includes(key)
             )
 
             if (!statusChanged && !buildFinished && updated.length === 0) {

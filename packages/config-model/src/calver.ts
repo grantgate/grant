@@ -56,6 +56,17 @@ export function parseCalverFormat(format: string): CalverFormat {
         }
     }
 
+    // A letter outside a token is a typo or a token Grant does not know (`OD`, `WW`, `0Y`, a lone `M`):
+    // kept as a literal it would make the format match no tag, so it is refused here instead.
+    const stray = parts.find((part) => 'literal' in part && /[A-Za-z]/.test(part.literal))
+
+    if (stray && 'literal' in stray) {
+        return {
+            ok: false,
+            message: `has "${stray.literal}" outside a token: use YYYY, YY, MM, 0M, DD, 0D, MINOR or MICRO, with separators such as "." or "-" between them`
+        }
+    }
+
     const tokens = parts.flatMap((part) => ('token' in part ? [part.token] : []))
 
     if (tokens.length === 0) {

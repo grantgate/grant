@@ -32,6 +32,7 @@ describe('parseVersion: semver', () => {
         expect(parseVersion('v11.2.3', semver)).toMatchObject({ major: 11 })
         expect(parseVersion('1.0.0-rc.1.2.3', semver)).toMatchObject({ raw: '1.0.0-rc.1.2.3' })
         // A version inside the prerelease of an earlier valid one is part of it.
+        expect(parseVersion('app.1.2.3', semver)).toMatchObject({ raw: '1.2.3' })
         expect(parseVersion('1.0.0-for-2.3.4', semver)).toMatchObject({ raw: '1.0.0-for-2.3.4', major: 1 })
         expect(parseVersion('app-v1.4.0-node-20.11.1', semver)).toMatchObject({ major: 1, minor: 4 })
     })
@@ -109,7 +110,7 @@ describe('parseVersion: calver', () => {
 
     it('reads a long run of digits with RE2, finding no version in it', () => {
         expect(
-            parseVersion(`v${'1'.repeat(250)}x`, { scheme: 'calver', calverFormat: 'MINOR.MICROx' })
+            parseVersion(`v${'1'.repeat(250)}x`, { scheme: 'calver', calverFormat: 'MINOR.MICRO' })
         ).toBeUndefined()
     })
 

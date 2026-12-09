@@ -24,12 +24,16 @@ describe('parseCalverFormat', () => {
     })
 
     it.each([
-        ['no token', 'release', /no token/],
+        ['no token', '...', /no token/],
+        ['a word', 'release', /"r" outside a token/],
+        ['the letter O for zero', 'YYYY.0M.OD', /"O" outside a token/],
+        ['an unknown token', 'YYYY.WW', /"W" outside a token.*YYYY, YY, MM/],
+        ['a lone M', 'YYYY.M.0D', /"M" outside a token/],
         ['a role twice', 'YYYY.YY', /year twice/],
         ['MINOR and MICRO with nothing between', 'MINORMICRO', /separator/],
         ['a varying-width month next to a number', 'YYYYMMDD', /separator.*MM, or 0M for a two-digit one/],
         ['a varying-width token next to a digit', 'MICRO1', /separator/],
-        ['four of one token', 'MINORMINORMINORMINORx', /minor twice/]
+        ['four of one token', 'MINOR.MINOR.MINOR.MINOR', /minor twice/]
     ])('refuses %s', (_, format, message) => {
         expect(parseCalverFormat(format)).toEqual({ ok: false, message: expect.stringMatching(message) })
     })

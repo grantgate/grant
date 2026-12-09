@@ -41,6 +41,10 @@ const int = (text: string | undefined) => {
 const parts = (text: string | undefined) => (text === undefined || text === '' ? [] : text.split('.'))
 const hasEmpty = (identifiers: readonly string[]) => identifiers.some((identifier) => identifier === '')
 
+/** `start` is in the middle of a number: right after a digit, or after a dot that follows one (D-03.28). */
+const insideNumber = (tag: string, start: number) =>
+    /[0-9]/.test(tag[start - 1] ?? '') || (tag[start - 1] === '.' && /[0-9]/.test(tag[start - 2] ?? ''))
+
 /** The version one SEMVER match at `start` reads, or undefined when it is not a valid one. */
 function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }) | undefined {
     SEMVER.lastIndex = start
@@ -83,7 +87,7 @@ function semverAt(tag: string, start: number): (ReleaseVersion & { end: number }
 
 /**
  * The last valid semver in the tag that is not part of an earlier one: a prefix such as `mobile-v` does
- * not matter (D-03.4). Candidates start where no digit or dot comes before; one that starts inside an
+ * not matter (D-03.4). Candidates start outside a number (not after a digit, or a dot after one: `app.1.2.3` reads 1.2.3); one that starts inside an
  * earlier valid version is its prerelease, not a version of its own (`1.0.0-for-2.3.4` is one version),
  * while an earlier candidate that is not valid hides nothing (`release-2026.12.08-1.2.3` reads 1.2.3).
  */
@@ -91,7 +95,7 @@ function semver(tag: string): ReleaseVersion | undefined {
     let found: (ReleaseVersion & { end: number }) | undefined
 
     for (let start = 0; start < tag.length; start += 1) {
-        if ((found && start < found.end) || /[0-9.]/.test(tag[start - 1] ?? '')) {
+        if ((found && start < found.end) || insideNumber(tag, start)) {
             continue
         }
 
@@ -126,13 +130,12 @@ function calver(tag: string, format: string): ReleaseVersion | undefined {
     // that is not part of a longer number (`2026.12.081`, `12026.12.08`), does not start inside a dotted
     // number (`10.1` in `24.10.1`, `12.08` in `2026.12.08`), and does not start inside an earlier valid match.
     const digit = (index: number) => /[0-9]/.test(tag[index] ?? '')
-    const insideNumber = (start: number) => digit(start - 1) || (tag[start - 1] === '.' && digit(start - 2))
     let found: ReleaseVersion | undefined
     let foundEnd = 0
 
     for (let at = re2Find(tag, pattern); at; at = re2Find(tag, pattern, at.start + 1)) {
         const version =
-            at.start >= foundEnd && !insideNumber(at.start) && !digit(at.end) && calverOf(at, tokens)
+            at.start >= foundEnd && !insideNumber(tag, at.start) && !digit(at.end) && calverOf(at, tokens)
 
         if (version) {
             found = version
