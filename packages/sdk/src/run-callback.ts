@@ -84,12 +84,20 @@ export function toRunResultStatus(value: string): RunResultStatus | undefined {
     return JOB_STATUSES[value.trim().toLowerCase()]
 }
 
+/** The run token and callback URL come from GRANT_CONTEXT, which the user passes on, not writes. */
+const CONTEXT_SOURCE = {
+    tokenCode: 'grant_context.invalid',
+    tokenFix: 'Pass the grant_context input to this step unchanged.',
+    url: "GRANT_CONTEXT's callbackUrl"
+}
+
 async function post(context: GrantContext, path: 'finish' | 'events', body: unknown, fetch: FetchLike) {
     const { status, body: parsed } = await postJson(
         `${context.callbackUrl.replace(/\/+$/, '')}/${path}`,
         context.token,
         body,
-        fetch
+        fetch,
+        CONTEXT_SOURCE
     )
     const run = parsed.run as { id?: unknown; number?: unknown; status?: unknown } | undefined
 

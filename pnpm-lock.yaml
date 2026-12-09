@@ -366,6 +366,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@grantgate/config-model':
+        specifier: workspace:*
+        version: link:../config-model
       '@grantgate/sdk':
         specifier: workspace:*
         version: link:../sdk
@@ -501,7 +504,11 @@ importers:
         specifier: 8.4.0
         version: 8.4.0(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1)
 
-  packages/sdk: {}
+  packages/sdk:
+    dependencies:
+      '@grantgate/config-model':
+        specifier: workspace:*
+        version: link:../config-model
 
   packages/ui:
     dependencies:

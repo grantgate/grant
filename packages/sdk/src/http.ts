@@ -21,24 +21,36 @@ export class GrantApiError extends Error {
     }
 }
 
+/** Where a call's token and URL came from, so its errors point at what the user can change. */
+export interface CallSource {
+    /** The error code for a token that cannot be sent: `usage` when the user set it. */
+    tokenCode: string
+    /** What to do about such a token: `Set GRANT_TOKEN to the token exactly as Grant showed it.` */
+    tokenFix: string
+    /** What holds the URL: `GRANT_URL`. */
+    url: string
+}
+
 /** POSTs `body` as JSON; answers the parsed JSON of a 2xx, throws GrantApiError otherwise. */
 export async function postJson(
     url: string,
     token: string,
     body: unknown,
-    fetch: FetchLike
+    fetch: FetchLike,
+    source: CallSource
 ): Promise<{ status: number; body: Record<string, unknown> }> {
     // Checked here, not left to fetch: its error for a bad header value quotes the header, token and all.
     if (!TOKEN.test(token)) {
         throw new GrantApiError(
             0,
-            'usage',
-            'The token has a space, line break or other character no token has. Copy it again without them.'
+            source.tokenCode,
+            `The token has a space, line break or other character no token has. ${source.tokenFix}`
         )
     }
 
     const where = new URL(url).origin
     let response: Response
+    let text: string
 
     try {
         response = await fetch(url, {
@@ -50,6 +62,8 @@ export async function postJson(
             },
             body: JSON.stringify(body)
         })
+        // A connection that drops after the headers fails here, and is the same failure.
+        text = await response.text()
     } catch (error) {
         // Node's `fetch failed` names nothing: the cause (DNS, refused, TLS) does. The token is never in it,
         // and is taken out in case a runtime ever puts it there.
@@ -62,10 +76,10 @@ export async function postJson(
         throw new GrantApiError(
             0,
             'unreachable',
-            `Could not reach Grant at ${where}: ${reason}. Check the Grant URL and that this machine can reach it.`
+            `Could not get an answer from Grant at ${where}: ${reason}. Check ${source.url} and that this machine can reach it.`
         )
     }
-    const text = await response.text()
+
     let parsed: Record<string, unknown> = {}
 
     try {

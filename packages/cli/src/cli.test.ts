@@ -157,7 +157,7 @@ describe('grant run finish', () => {
 
         expect(result).toMatchObject({
             code: 1,
-            err: 'Could not reach Grant at https://grant.example.com: fetch failed. Check the Grant URL and that this machine can reach it.'
+            err: "Could not get an answer from Grant at https://grant.example.com: fetch failed. Check GRANT_CONTEXT's callbackUrl and that this machine can reach it."
         })
         expect(JSON.stringify(result)).not.toContain(TOKEN)
     })
@@ -305,8 +305,9 @@ describe('grant release announce', () => {
                 ref: 'refs/tags/v1.2.3',
                 url: 'https://github.com/acme/web/actions/runs/42'
             },
-            { tag: 'v1.0.0', url: 'https://github.com/acme/web/actions/runs/42' },
-            { tag: 'v1.0.0', url: 'https://github.com/acme/web/actions/runs/42' }
+            // Another tag's build ran elsewhere: neither its commit nor this run's page is the tag's.
+            { tag: 'v1.0.0' },
+            { tag: 'v1.0.0' }
         ])
     })
 
@@ -344,6 +345,69 @@ describe('grant release announce', () => {
         )
 
         expect(result.out).toBe('Grant ignored v1.2.3 (web 1.2.3, ready).')
+    })
+
+    it('puts --set values where a field reads them, and keeps the options their own keys', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const never: FetchLike = async () => {
+            throw new Error('must not be called')
+        }
+        const result = await cli(
+            [
+                'release',
+                'announce',
+                '--tag',
+                'v1',
+                '--set',
+                'artifact.url=https://cdn.example.com/a.tgz',
+                '--set',
+                'artifact.size=12',
+                '--set',
+                'notes=a=b'
+            ],
+            answering(201, announced('created'), seen),
+            env
+        )
+
+        expect(result.code).toBe(0)
+        expect(seen[0]?.body).toEqual({
+            artifact: { url: 'https://cdn.example.com/a.tgz', size: '12' },
+            notes: 'a=b',
+            tag: 'v1'
+        })
+
+        const refused: Array<[string[], string]> = [
+            [['--set', 'tag=v2'], 'Set tag with --tag, not --set.'],
+            [['--set', 'fields.image=x'], 'Set fields with --field <key>=<value>, not --set fields.image.'],
+            [['--set', 'a..b=x'], '--set takes <path>=<value>'],
+            [['--set', '=x'], '--set takes <path>=<value>'],
+            [['--set', 'a.__proto__.b=x'], '--set cannot use __proto__ in a path.'],
+            [['--set', 'a=1', '--set', 'a=2'], '--set a is given twice.'],
+            [['--set', 'a=1', '--set', 'a.b=2'], '--set a is given twice.'],
+            [['--set', 'a.b=1', '--set', 'a=2'], '--set a is given twice.'],
+            [['--field', '__proto__=x'], '--field __proto__ cannot be a field key.'],
+            [['--attempt', '2147483648'], '--attempt must be a whole number from 1 to 2147483647']
+        ]
+
+        for (const [args, message] of refused) {
+            expect(
+                await cli(['release', 'announce', '--tag', 'v1', ...args], never, env),
+                message
+            ).toMatchObject({
+                code: 2,
+                err: expect.stringContaining(message)
+            })
+        }
+
+        expect(
+            (
+                await cli(
+                    ['release', 'announce', '--tag', 'v1', '--attempt', '2147483647'],
+                    answering(201, announced('created'), seen),
+                    env
+                )
+            ).code
+        ).toBe(0)
     })
 
     it('reads nothing from the run outside GitHub Actions', async () => {

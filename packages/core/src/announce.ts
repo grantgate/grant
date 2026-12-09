@@ -4,7 +4,12 @@
 // the release in place (status, link, a longer SHA, fields of a release still building), or makes a new
 // revision when it is a different build: another commit, or other fields of a release already built.
 
-import { canonicalJson, type ReleaseStatus, type ReleaseType } from '@grantgate/config-model'
+import {
+    type AnnounceStatus,
+    canonicalJson,
+    type ReleaseStatus,
+    type ReleaseType
+} from '@grantgate/config-model'
 import type {
     Clock,
     IdGenerator,
@@ -48,7 +53,7 @@ export interface AnnounceInput {
     ref?: string | null
     url?: string | null
     /** What the source says: a build in progress, done, or failed. */
-    status?: 'building' | 'ready' | 'failed'
+    status?: AnnounceStatus
     /** The announce body, read by each field's `from` path. */
     payload: Record<string, unknown>
     /** `token:<id>`, `user:<id>` or `connection:<id>`. */
@@ -394,7 +399,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                             const from = type.fields.find((def) => def.key === key)?.from
 
                             return from && from !== `fields.${key}`
-                                ? `${key} at ${from} in the announce body`
+                                ? `${key} at ${from} in the announce body (CLI: --set ${from}=…)`
                                 : `--field ${key}=…`
                         })
                         .join(

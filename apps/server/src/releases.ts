@@ -3,7 +3,7 @@
 // `release.create` sends the tag, and the project's published release types decide what it becomes. The
 // token is checked before the body is read, and acts for its own project only.
 
-import { type ProjectConfig, parseConfig, type ReleaseType, SCHEMA_VERSION } from '@grantgate/config-model'
+import { ANNOUNCE_STATUSES, parseConfig, type ReleaseType } from '@grantgate/config-model'
 import { type AnnouncePorts, type ApiTokenPorts, announceRelease, type ReleaseRecord } from '@grantgate/core'
 import type { ConfigStore, RevisionRow } from '@grantgate/db'
 import { Hono } from 'hono'
@@ -40,7 +40,7 @@ const announceBody = z.looseObject({
     commit: z.string().max(100).optional(),
     ref: z.string().optional(),
     url: z.string().max(2000).optional(),
-    status: z.enum(['building', 'ready', 'failed']).optional(),
+    status: z.enum(ANNOUNCE_STATUSES).optional(),
     attempt: z.number().optional(),
     fields: z.record(z.string(), z.unknown()).optional()
 })
@@ -63,27 +63,55 @@ export const releaseView = (release: ReleaseRecord) => ({
     updatedAt: release.updatedAt.toISOString()
 })
 
+type ReadTypes = { ok: true; types: ReleaseType[] } | { ok: false; message: string }
+
+/** Revisions whose release types are kept read: a published revision never changes. */
+const READ_REVISIONS = 200
+
 /**
- * The release types of a published revision. One published at this schemaVersion was normalized when it
- * was published; an older or newer one is migrated and read again on the way (03 §20), never cast.
+ * The release types of a published revision, read the way publish reads a document: migrated from its
+ * schemaVersion (03 §20), checked and given every default, never cast. A document stored by an older build
+ * or another version reads the same as one published today, or says why it cannot.
  */
-function releaseTypesOf(
-    published: Pick<RevisionRow, 'document' | 'schemaVersion'>
-): { ok: true; types: ReleaseType[] } | { ok: false; message: string } {
-    if (published.schemaVersion === SCHEMA_VERSION) {
-        return { ok: true, types: (published.document as ProjectConfig).releaseTypes }
+function releaseTypeReader() {
+    const read = new Map<string, ReadTypes>()
+
+    return (published: Pick<RevisionRow, 'id' | 'document'>): ReadTypes => {
+        let types = read.get(published.id)
+
+        if (!types) {
+            const { config, issues } = parseConfig(published.document)
+
+            types = config
+                ? { ok: true, types: config.releaseTypes }
+                : { ok: false, message: issues.map((issue) => issue.message).join('; ') }
+
+            if (read.size >= READ_REVISIONS) {
+                read.delete(read.keys().next().value as string)
+            }
+
+            read.set(published.id, types)
+        }
+
+        return types
+    }
+}
+
+/** `a minute`, `10 minutes`, `30 seconds`. */
+function windowText(ms: number) {
+    const minutes = ms / 60_000
+
+    if (Number.isInteger(minutes)) {
+        return minutes === 1 ? 'a minute' : `${minutes} minutes`
     }
 
-    const { config, issues } = parseConfig(published.document)
-
-    return config
-        ? { ok: true, types: config.releaseTypes }
-        : { ok: false, message: issues.map((issue) => issue.message).join('; ') }
+    return `${Math.ceil(ms / 1000)} seconds`
 }
 
 export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: ApiTokenVariables }> {
     const app = new Hono<{ Variables: ApiTokenVariables }>()
     const limit = options.limit ?? rateLimit({ ...ANNOUNCE_RATE, clock: options.releases.clock })
+    const releaseTypesOf = releaseTypeReader()
 
     app.post(
         '/:project/releases',
@@ -101,9 +129,9 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                         status: 429,
                         code: 'rate_limited',
                         title: 'Too many announcements',
-                        detail: `This token announced more than ${limit.max} releases in a minute. Wait a minute, then try again.`
+                        detail: `This token announced more than ${limit.max} releases in ${windowText(limit.windowMs)}. Wait ${windowText(limit.windowMs)}, then try again.`
                     },
-                    { 'retry-after': '60' }
+                    { 'retry-after': String(Math.ceil(limit.windowMs / 1000)) }
                 )
             }
 

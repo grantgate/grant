@@ -9,6 +9,8 @@ import type { Clock } from '@grantgate/core'
 export interface RateLimit {
     /** Calls allowed in one window, for the error that says so. */
     readonly max: number
+    /** How long one window lasts. */
+    readonly windowMs: number
     /** True while `client` (an IP address) is within its limit; counts the call. */
     take(client: string): boolean
 }
@@ -58,6 +60,7 @@ export function rateLimit({
 
     return {
         max,
+        windowMs,
         take(client) {
             const now = clock.now().getTime()
             const key = clientKey(client)

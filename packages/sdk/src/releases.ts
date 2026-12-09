@@ -2,9 +2,10 @@
 // Announcing a release from CI with a project CI token (.plan/09 §7.1, §13.4). The token is sent only to the
 // Grant URL it is given, and over plain HTTP only to this machine.
 
+import type { AnnounceStatus } from '@grantgate/config-model/enums'
 import { API_BASE_PATH, type FetchLike, GrantApiError, postJson } from './http.ts'
 
-export type AnnounceStatus = 'building' | 'ready' | 'failed'
+export type { AnnounceStatus }
 
 /** The announce body (09 §13.4). Other keys are allowed: a field's `from` path may read them. */
 export interface ReleaseAnnouncement {
@@ -91,20 +92,37 @@ export function grantBaseUrl(raw: string | undefined): string {
     return `${url.origin}${url.pathname}`.replace(/\/+$/, '')
 }
 
+const isText = (value: unknown) => typeof value === 'string'
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Grant's answer, with every part a caller reads: anything else came from something in front of it. */
+function isAnnounced(body: Record<string, unknown>): boolean {
+    const { outcome, release, warnings } = body
+
+    return (
+        isText(outcome) &&
+        isRecord(release) &&
+        ['id', 'tag', 'type', 'version', 'status'].every((key) => isText(release[key])) &&
+        typeof release.revision === 'number' &&
+        Array.isArray(warnings) &&
+        warnings.every((warning) => isRecord(warning) && isText(warning.message))
+    )
+}
+
 export async function announceRelease(
     target: GrantTarget,
     announcement: ReleaseAnnouncement,
     fetch: FetchLike = globalThis.fetch
 ): Promise<AnnouncedRelease> {
     const url = `${grantBaseUrl(target.baseUrl)}${API_BASE_PATH}/projects/${encodeURIComponent(target.project)}/releases`
-    const { status, body } = await postJson(url, target.token, announcement, fetch)
-    const release = body.release as { id?: unknown; status?: unknown } | undefined
+    const { status, body } = await postJson(url, target.token, announcement, fetch, {
+        tokenCode: 'usage',
+        tokenFix: 'Set GRANT_TOKEN to the token exactly as Grant showed it.',
+        url: 'GRANT_URL'
+    })
 
-    if (
-        typeof body.outcome !== 'string' ||
-        typeof release?.id !== 'string' ||
-        !Array.isArray(body.warnings)
-    ) {
+    if (!isAnnounced(body)) {
         // A proxy or a sign-in page answered instead of Grant.
         throw new GrantApiError(
             status,

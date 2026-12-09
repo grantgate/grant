@@ -111,6 +111,12 @@ async function publish(store: Store, orgId: string, projectId: string, slug: str
     }
 }
 
+/** The part of a stored document the tests below change. */
+interface Stored {
+    schemaVersion?: number
+    releaseTypes: Array<{ detection: { sources: Array<{ conclusion?: unknown }> }; lifecycle?: unknown }>
+}
+
 describe('POST /api/v1/projects/{project}/releases', () => {
     let dir: string
     let store: Store
@@ -360,11 +366,25 @@ describe('POST /api/v1/projects/{project}/releases', () => {
             detail: expect.stringContaining('more than 2 releases in a minute')
         })
         expect((await announce(other.token, { tag: 'v1.0.2' }, 'web', limited)).status).toBe(201)
+
+        // The answer states the window in force, and when to come back.
+        const hourly = build(rateLimit({ max: 1, windowMs: 3_600_000, clock }))
+        await announce(token, { tag: 'v1.0.3' }, 'web', hourly)
+        const later = await announce(token, { tag: 'v1.0.4' }, 'web', hourly)
+
+        expect(later.headers.get('retry-after')).toBe('3600')
+        expect(await later.json()).toMatchObject({
+            detail: 'This token announced more than 1 releases in 60 minutes. Wait 60 minutes, then try again.'
+        })
     })
 
     it('reads a configuration published at another schemaVersion, and says when it cannot', async () => {
         const { token } = await issue()
-        const at = (schemaVersion: number, documentVersion: number) =>
+        const at = (
+            schemaVersion: number,
+            documentVersion: number,
+            change = (document: Stored) => document
+        ) =>
             build(undefined, async (id) => {
                 const row = await store.getPublished(id)
 
@@ -372,13 +392,29 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                     row && {
                         ...row,
                         schemaVersion,
-                        document: { ...(row.document as object), schemaVersion: documentVersion }
+                        document: change({
+                            ...(structuredClone(row.document) as Stored),
+                            schemaVersion: documentVersion
+                        })
                     }
                 )
             })
 
         // Stored under another version, readable once migrated: read the way publish would.
         expect((await announce(token, { tag: 'v5.0.0' }, 'web', at(0, SCHEMA_VERSION))).status).toBe(201)
+
+        // Stored at this version by an older build, without a default added since: read, not cast.
+        const older = at(SCHEMA_VERSION, SCHEMA_VERSION, (document) => {
+            const [web] = document.releaseTypes
+
+            if (web) {
+                delete web.detection.sources[0]?.conclusion
+                delete web.lifecycle
+            }
+
+            return document
+        })
+        expect((await announce(token, { tag: 'v5.0.2' }, 'web', older)).status).toBe(201)
 
         const newer = await announce(token, { tag: 'v5.0.1' }, 'web', at(99, 99))
 

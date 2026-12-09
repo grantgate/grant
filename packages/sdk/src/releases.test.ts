@@ -7,7 +7,7 @@ const TOKEN = 'grant_ci_supersecret'
 const target = { baseUrl: 'https://grant.acme.test/', token: TOKEN, project: 'web app' }
 const announced = {
     outcome: 'created',
-    release: { id: 'r1', tag: 'v1.0.0', status: 'ready', revision: 1 },
+    release: { id: 'r1', tag: 'v1.0.0', type: 'web', version: '1.0.0', status: 'ready', revision: 1 },
     warnings: []
 }
 
@@ -85,7 +85,10 @@ describe('announceRelease', () => {
             'null',
             '[]',
             JSON.stringify({ outcome: 'created' }),
-            JSON.stringify({ outcome: 'created', release: { id: 'r1' } })
+            JSON.stringify({ outcome: 'created', release: { id: 'r1' }, warnings: [] }),
+            JSON.stringify({ ...announced, warnings: [null] }),
+            JSON.stringify({ ...announced, warnings: [{ field: 'x' }] }),
+            JSON.stringify({ ...announced, release: { ...announced.release, revision: '1' } })
         ]) {
             const fetch: FetchLike = async () => new Response(body, { status: 200 })
 
@@ -115,7 +118,10 @@ describe('announceRelease', () => {
                 (caught) => caught
             )
 
-            expect(error).toMatchObject({ code: 'usage', message: expect.stringContaining('Copy it again') })
+            expect(error).toMatchObject({
+                code: 'usage',
+                message: expect.stringContaining('exactly as Grant showed it')
+            })
             expect(error.message).not.toContain('grant_ci_ab')
         }
 
@@ -130,7 +136,25 @@ describe('announceRelease', () => {
         await expect(announceRelease(target, { tag: 'v1.0.0' }, down)).rejects.toMatchObject({
             code: 'unreachable',
             message:
-                'Could not reach Grant at https://grant.acme.test: getaddrinfo ENOTFOUND grant.acme.test. Check the Grant URL and that this machine can reach it.'
+                'Could not get an answer from Grant at https://grant.acme.test: getaddrinfo ENOTFOUND grant.acme.test. Check GRANT_URL and that this machine can reach it.'
+        })
+
+        // The connection drops after the headers, while the answer is read.
+        const dropped: FetchLike = async () =>
+            new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.error(new TypeError('terminated'))
+                    }
+                })
+            )
+
+        await expect(announceRelease(target, { tag: 'v1.0.0' }, dropped)).rejects.toMatchObject({
+            code: 'unreachable',
+            // The reason is the runtime's own words for the dropped stream.
+            message: expect.stringMatching(
+                /^Could not get an answer from Grant at https:\/\/grant\.acme\.test: .+\. Check GRANT_URL/
+            )
         })
 
         const leaky: FetchLike = async () => {

@@ -2,9 +2,9 @@
 // The `grant` command line, as a function so it can be tested without a process (.plan/02, 09 §13).
 
 import { parseArgs } from 'node:util'
+import { ANNOUNCE_STATUSES, type AnnounceStatus } from '@grantgate/config-model/enums'
 import {
     type AnnouncedRelease,
-    type AnnounceStatus,
     API_BASE_PATH,
     announceRelease,
     type FetchLike,
@@ -39,10 +39,27 @@ const isContended = (error: unknown) =>
 const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', readonly string[]> = {
     'run finish': ['status', 'note', 'link'],
     'run event': ['note', 'link'],
-    'release announce': ['project', 'tag', 'type', 'commit', 'ref', 'status', 'url', 'attempt', 'field']
+    'release announce': [
+        'project',
+        'tag',
+        'type',
+        'commit',
+        'ref',
+        'status',
+        'url',
+        'attempt',
+        'field',
+        'set'
+    ]
 }
 
-const ANNOUNCE_STATUSES: readonly AnnounceStatus[] = ['building', 'ready', 'failed']
+/** Core's limit for a run attempt: it fits the database's integer column. */
+const MAX_ATTEMPT = 2_147_483_647
+
+/** The body keys `release announce` has options for: `--set` leaves them to those. */
+const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'fields']
+/** Keys that would reach an object's prototype rather than become data. */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 const usage = (version: string) => `grant ${version}
 
@@ -57,10 +74,11 @@ Commands:
                      Add a note or links to a run while it runs. Reads GRANT_CONTEXT.
   release announce --tag <tag> [--project <id|slug>] [--type <id>] [--commit <sha>]
                    [--ref <ref>] [--status building|ready|failed] [--url <url>]
-                   [--attempt <n>] [--field <key>=<value>]...
+                   [--attempt <n>] [--field <key>=<value>]... [--set <path>=<value>]...
+                     --set puts a value elsewhere in the body, for a field read from there.
                      Announce a release. Reads GRANT_URL, GRANT_TOKEN (a project CI token)
-                     and GRANT_PROJECT. On GitHub Actions, the run URL comes from the run,
-                     and on the push of a tag so do the tag, its commit and its ref.
+                     and GRANT_PROJECT. On GitHub Actions, on the push of a tag, the tag,
+                     its commit, its ref and the run URL come from the run.
                      Elsewhere, pass --commit so Grant knows which build it is.
 
 Commands planned for Phase 1: project export, project import.
@@ -88,6 +106,10 @@ function parseFields(values: string[] | undefined): Record<string, string> | und
 
         const key = value.slice(0, at)
 
+        if (UNSAFE_KEYS.has(key)) {
+            usageError(`--field ${key} cannot be a field key.`)
+        }
+
         if (Object.hasOwn(fields, key)) {
             usageError(`--field ${key} is given twice.`)
         }
@@ -96,6 +118,59 @@ function parseFields(values: string[] | undefined): Record<string, string> | und
     }
 
     return fields
+}
+
+/**
+ * `--set path=value`: a value anywhere else in the body, for a field whose `from` reads it there
+ * (`--set artifact.url=https://…`). Each path is set once, and none sits inside another.
+ */
+function parseSets(values: string[] | undefined): Record<string, unknown> {
+    const body: Record<string, unknown> = {}
+
+    for (const value of values ?? []) {
+        const at = value.indexOf('=')
+        const path = at > 0 ? value.slice(0, at).split('.') : []
+
+        if (path.length === 0 || path.some((segment) => segment === '')) {
+            usageError(`--set takes <path>=<value>, such as artifact.url=https://…, not "${value}".`)
+        }
+
+        const [first] = path as [string, ...string[]]
+
+        if (OWN_KEYS.includes(first)) {
+            usageError(
+                first === 'fields'
+                    ? `Set fields with --field <key>=<value>, not --set ${value.slice(0, at)}.`
+                    : `Set ${first} with --${first}, not --set.`
+            )
+        }
+
+        const unsafe = path.find((segment) => UNSAFE_KEYS.has(segment))
+
+        if (unsafe) {
+            usageError(`--set cannot use ${unsafe} in a path.`)
+        }
+
+        let node = body
+
+        for (const [index, segment] of path.entries()) {
+            const last = index === path.length - 1
+            const existing = node[segment]
+
+            if (last ? existing !== undefined : existing !== undefined && typeof existing !== 'object') {
+                usageError(`--set ${path.slice(0, index + 1).join('.')} is given twice.`)
+            }
+
+            if (last) {
+                node[segment] = value.slice(at + 1)
+            } else {
+                node[segment] ??= {}
+                node = node[segment] as Record<string, unknown>
+            }
+        }
+    }
+
+    return body
 }
 
 type Options = Record<string, string | string[] | boolean | undefined>
@@ -121,8 +196,11 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
     // every announce of the commit, so another workflow's first attempt would read as an older result.
     const attemptText = option('attempt')
 
-    if (attemptText !== undefined && !/^[1-9]\d{0,9}$/.test(attemptText)) {
-        usageError(`--attempt must be a whole number from 1, not "${attemptText}".`)
+    if (
+        attemptText !== undefined &&
+        !(/^[1-9]\d{0,9}$/.test(attemptText) && Number(attemptText) <= MAX_ATTEMPT)
+    ) {
+        usageError(`--attempt must be a whole number from 1 to ${MAX_ATTEMPT}, not "${attemptText}".`)
     }
 
     // Grant takes only https links; a plain-http server's run page is left out rather than refused.
@@ -135,10 +213,12 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
     const fromRun = pushedTag !== undefined && pushedTag === tag
     const commit = option('commit') ?? (fromRun ? env.GITHUB_SHA : undefined)
     const ref = option('ref') ?? (fromRun ? env.GITHUB_REF : undefined)
-    const url = option('url') ?? runUrl
+    // Like the commit: this run's page is the release's build only when this run pushed its tag.
+    const url = option('url') ?? (fromRun ? runUrl : undefined)
     const fields = parseFields(values.field as string[] | undefined)
 
     return {
+        ...parseSets(values.set as string[] | undefined),
         tag,
         ...(option('type') !== undefined && { type: option('type') }),
         ...(commit && { commit }),
@@ -250,7 +330,8 @@ export async function runCli(
                 ref: { type: 'string' },
                 url: { type: 'string' },
                 attempt: { type: 'string' },
-                field: { type: 'string', multiple: true }
+                field: { type: 'string', multiple: true },
+                set: { type: 'string', multiple: true }
             }
         })
     }
