@@ -480,7 +480,7 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         await create(semver)
         clock.advance(1000)
-        const calver = release('web-2027.01.01', {
+        const calver = release('web-2027.1.1', {
             version: { scheme: 'calver', raw: '2027.01.01', prerelease: [], build: [], parts: [2027, 1, 1] },
             versionSort: 'c:0000002027.0000000001.0000000001'
         })
@@ -668,6 +668,85 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         )
         // An expired run no longer holds its lock or version.
         expect((await store.getRun(created))?.version).toBe(2)
+    })
+
+    scenario(
+        'keeps a release that failed behind the newer one when it is ready again (03 D-03.26)',
+        async () => {
+            const web = {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api', conclusion: ['success'] }] },
+                matching: { tagPattern: { syntax: 'glob', value: 'web-v*' }, branches: [], paths: [] },
+                version: { scheme: 'semver' },
+                fields: [],
+                lifecycle: { supersede: true, readyOn: 'announce', reannounce: 'update' }
+            } as unknown as ReleaseType
+            const announce = (tag: string, status: 'ready' | 'failed' = 'ready') =>
+                announceRelease(
+                    { releases: store, clock, ids },
+                    {
+                        orgId: org,
+                        projectId: project,
+                        configRevisionId: configRevision,
+                        releaseTypes: [web],
+                        source: { kind: 'api' },
+                        tag,
+                        commitSha: '9f2c1ab4e',
+                        status,
+                        payload: {},
+                        actor: 'token:ci'
+                    }
+                )
+            const statusOfTag = async (tag: string) =>
+                (await store.findRelease(scope, project, 'web', tag))?.status
+
+            await announce('web-v1.0.0')
+            clock.advance(1000)
+            await announce('web-v2.0.0')
+            await announce('web-v1.0.0', 'failed')
+            expect(await announce('web-v1.0.0')).toMatchObject({
+                ok: true,
+                release: { status: 'superseded' }
+            })
+            expect(await statusOfTag('web-v2.0.0')).toBe('ready')
+
+            // With the newer one gone, the same announce leaves it ready and superseded by nothing.
+            await announce('web-v1.0.0', 'failed')
+            await announce('web-v2.0.0', 'failed')
+            expect(await announce('web-v1.0.0')).toMatchObject({
+                ok: true,
+                release: { status: 'ready', supersededBy: null }
+            })
+        }
+    )
+
+    scenario('keeps a pending rebuild pending when a restore hands the release to a newer one', async () => {
+        const old = release('web-v1.0.0')
+        const current = release('web-v2.0.0')
+
+        await create(old)
+        await create(current, true)
+        await store.updateRelease(
+            scope,
+            {
+                id: old.id,
+                expected: await readNow(old.id),
+                set: { revision: 2, commitSha: 'abcdef1234', buildPending: true },
+                now: clock.now()
+            },
+            { events: [], jobs: [] }
+        )
+        clock.advance(1000)
+        const newest = release('web-v3.0.0')
+
+        await create(newest)
+        await fail(current.id)
+        expect(await store.getRelease(scope, old.id)).toMatchObject({
+            status: 'superseded',
+            supersededBy: newest.id,
+            buildPending: true
+        })
     })
 
     scenario('announces through core end to end: create, unchanged, then a new revision', async () => {

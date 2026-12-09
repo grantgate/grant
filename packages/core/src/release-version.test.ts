@@ -25,6 +25,12 @@ describe('parseVersion: semver', () => {
         })
         // Two versions in one tag: the last one wins; `1.0.0-for-2.3.4` would be one semver with a prerelease.
         expect(parseVersion('app-1.0.0_2.3.4', semver)).toMatchObject({ major: 2, minor: 3, patch: 4 })
+        expect(parseVersion('release-2026.12.08-1.2.3', semver)).toMatchObject({
+            raw: '1.2.3',
+            prerelease: []
+        })
+        expect(parseVersion('v11.2.3', semver)).toMatchObject({ major: 11 })
+        expect(parseVersion('1.0.0-rc.1.2.3', semver)).toMatchObject({ raw: '1.0.0-rc.1.2.3' })
     })
 
     it.each([
@@ -34,6 +40,8 @@ describe('parseVersion: semver', () => {
         `v${'9'.repeat(11)}.0.0`,
         `v1.0.0-rc.${'1'.repeat(100)}`,
         'v1.2.3-rc..1',
+        'v1.02.3',
+        'v1.2.3-rc.01',
         'v1.2.3-rc.',
         'v1.2.3+build..7'
     ])('finds no semver in %s', (tag) => {
@@ -243,6 +251,9 @@ describe('versionSortKey', () => {
 
         fc.assert(
             fc.property(version, version, (a, b) => {
+                // A prerelease that is itself X.Y.Z after a hyphen (`1.0.0-2.0.0`) is read as the version
+                // that starts last (D-03.4); compare only tags read whole.
+                fc.pre(parseVersion(a, semver)?.raw === a && parseVersion(b, semver)?.raw === b)
                 const byKey = key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0
 
                 expect(byKey).toBe(Number(semverCompare(a, b)))

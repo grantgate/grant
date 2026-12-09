@@ -152,11 +152,14 @@ describe('a first announce', () => {
                 release: { status: 'ready', url: 'https://ci.example.com/1' }
             }
         )
-        // A new build still needs it.
+        // A new build still needs it, whether its commit or a field the payload changes makes it new.
         expect(await s.announce({ releaseTypes: [stricter], commitSha: 'abcdef1234' })).toMatchObject({
             ok: false,
             error: { code: 'release.missing_fields', details: { missing: ['size'] } }
         })
+        expect(
+            await s.announce({ releaseTypes: [stricter], payload: { fields: { artifact: 'app-2.aab' } } })
+        ).toMatchObject({ ok: false, error: { code: 'release.missing_fields' } })
     })
 
     it('refuses missing required fields when the type is ready on announce, naming them', async () => {
@@ -442,13 +445,14 @@ describe('status an announce asks for', () => {
         expect(await s.announce()).toMatchObject({ outcome: 'status_changed', release: { status: 'ready' } })
     })
 
-    it('ignores a late building for a build that is already ready', async () => {
+    it('ignores a late building for a build that is already ready, and says so', async () => {
         const s = setup()
 
         await s.announce()
         expect(await s.announce({ status: 'building' })).toMatchObject({
             outcome: 'unchanged',
-            release: { status: 'ready' }
+            release: { status: 'ready' },
+            warnings: [{ field: 'status', message: expect.stringContaining('building was ignored') }]
         })
         // A new commit that is building is another build: the release goes back to building.
         expect(await s.announce({ status: 'building', commitSha: 'abcdef1234' })).toMatchObject({
@@ -663,7 +667,7 @@ describe('a superseded release announced again', () => {
             release: { status: 'superseded', supersededBy: 'newer', revision: 2, readyAt: clock.now() }
         })
         expect(s.write(1)).toMatchObject({ supersede: false, restore: false })
-        expect(s.jobs(1)).toEqual(['release.enrich'])
+        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
     })
 
     it('stays superseded through a rebuild or retry that starts as building', async () => {
@@ -715,15 +719,34 @@ describe('a superseded release announced again', () => {
         ).toMatchObject({ outcome: 'status_changed', release: { status: 'failed', buildPending: false } })
     })
 
-    it('is no longer superseded by anything once it fails, and hands back what it superseded', async () => {
+    it('fails, hands back what it superseded, and remembers it lost its place', async () => {
         const s = await superseded()
 
         expect(await s.announce({ status: 'failed' })).toMatchObject({
             outcome: 'status_changed',
-            release: { status: 'failed', supersededBy: null }
+            release: { status: 'failed', supersededBy: 'newer' }
         })
-        expect(s.write(1)).toMatchObject({ restore: true })
+        expect(s.write(1)).toMatchObject({ restore: true, resupersede: false })
         expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe('release_failed')
+        // Ready again: the store checks for a newer ready release before letting it stand.
+        expect(await s.announce()).toMatchObject({ outcome: 'status_changed', release: { status: 'ready' } })
+        expect(s.write(2)).toMatchObject({ resupersede: true })
+    })
+
+    it('remembers it lost its place through a failed rebuild too', async () => {
+        const s = await superseded()
+
+        expect(await s.announce({ status: 'failed', commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { status: 'failed', supersededBy: 'newer' }
+        })
+    })
+
+    it('posts a card when a superseded release gets a new link', async () => {
+        const s = await superseded()
+
+        await s.announce({ url: 'https://ci.example.com/2' })
+        expect(s.jobs(1)).toEqual(['notify.card'])
     })
 })
 

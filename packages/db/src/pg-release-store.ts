@@ -19,7 +19,7 @@ import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { insertJob, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
-import { releaseOlder, unstartedRunList } from './schema/shared.ts'
+import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
 
 type Row = typeof release.$inferSelect
@@ -69,6 +69,25 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
             FROM release WHERE id = ${releaseId}::uuid`)
     }
 
+    if (write.resupersede) {
+        // Ready again after it was superseded once: behind a newer ready release, if one is there and it was
+        // never deployed, else no longer superseded by anything (ReleaseWrite.resupersede).
+        const newer = sql.raw(newerReadyText('release'))
+        const behind = sql`id = ${releaseId}::uuid AND status = 'ready' AND superseded_by IS NOT NULL
+            AND ${sql.raw(undeployedText('release'))} AND ${newer} IS NOT NULL`
+
+        await tx.execute(sql`
+            INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+            SELECT org_id, id, 'superseded', jsonb_build_object('supersededBy', ${newer}), 'system', ${now}::timestamptz
+            FROM release WHERE ${behind}`)
+        await tx.execute(
+            sql`UPDATE release SET status = 'superseded', superseded_by = ${newer} WHERE ${behind}`
+        )
+        await tx.execute(
+            sql`UPDATE release SET superseded_by = NULL WHERE id = ${releaseId}::uuid AND status = 'ready'`
+        )
+    }
+
     if (write.supersede) {
         // Older ready releases of the same project and type that no run deployed (03 §7.7), by version and
         // then by when they were announced.
@@ -113,7 +132,9 @@ async function sideEffects(tx: Tx, releaseId: string, write: ReleaseWrite, now: 
                 UPDATE release
                 SET status = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN 'superseded'
                                   WHEN prev.build_pending THEN 'building' ELSE 'ready' END,
-                    build_pending = false,
+                    -- A release handed to a newer one is still superseded: its pending rebuild stays pending.
+                    build_pending = CASE WHEN prev.undeployed AND prev.newer IS NOT NULL THEN prev.build_pending
+                                         ELSE false END,
                     superseded_by = CASE WHEN prev.undeployed THEN prev.newer END,
                     updated_at = ${now}::timestamptz,
                     row_version = release.row_version + 1

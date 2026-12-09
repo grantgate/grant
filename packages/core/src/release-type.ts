@@ -307,7 +307,13 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
                 ? { value }
                 : { message: 'must be an https:// URL' }
         case 'number': {
-            const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
+            // Decimal only: `Number` would also read 0x10, 0o7 and 0b11.
+            const number =
+                typeof value === 'string'
+                    ? /^-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(value.trim())
+                        ? Number(value)
+                        : undefined
+                    : value
 
             return typeof number === 'number' && Number.isFinite(number)
                 ? { value: number }

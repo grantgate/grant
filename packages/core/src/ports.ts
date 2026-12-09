@@ -165,6 +165,10 @@ export interface ReleaseRecord {
     configRevisionId: string
     /** `token:<id>`, `user:<id>` or `connection:<id>`. */
     announcedBy: string
+    /**
+     * What supersedes it; kept when a superseded release fails, so a later ready announce knows it lost
+     * its place once (`ReleaseWrite.resupersede`).
+     */
     supersededBy: string | null
     enrichedAt: Date | null
     readyAt: Date | null
@@ -207,9 +211,17 @@ export interface ReleaseWrite {
      */
     restore?: boolean
     /**
+     * The written release becomes ready but was superseded before (its `supersededBy` is kept through a
+     * failure): if a newer ready release of its type is there and no run deployed it, it is superseded
+     * again by the lowest such, with a `superseded` event; otherwise `supersededBy` is cleared. Runs before
+     * `supersede`, which then only acts if the release is still ready.
+     */
+    resupersede?: boolean
+    /**
      * Required with `supersede` or `restore`: an id from the IdGenerator. The card job for each release
-     * superseded or restored gets this id with its last 12 hex digits replaced by the release id's, so
-     * the ids come from the port, stay unique per write, and replay the same in tests.
+     * superseded or restored gets this id with its last 12 hex digits replaced by the id of the
+     * `release_event` the write gave that release, so the ids come from the port, never repeat, and replay
+     * the same in tests.
      */
     cardSeed?: string
 }

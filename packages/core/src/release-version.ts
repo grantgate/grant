@@ -20,7 +20,7 @@ export interface ReleaseVersion {
     parts?: number[]
 }
 
-const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?/g
+const SEMVER = /(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?/y
 
 /** A version number: at most 10 digits, the width version_sort pads to (10 §8.4). */
 const int = (text: string | undefined) => {
@@ -35,9 +35,18 @@ const int = (text: string | undefined) => {
 const parts = (text: string | undefined) => (text === undefined || text === '' ? [] : text.split('.'))
 const hasEmpty = (identifiers: readonly string[]) => identifiers.some((identifier) => identifier === '')
 
-/** The last substring that looks like semver: a prefix such as `mobile-v` does not matter. */
+/** The last version in the tag that looks like semver: a prefix such as `mobile-v` does not matter. */
 function semver(tag: string): ReleaseVersion | undefined {
-    const match = [...tag.matchAll(SEMVER)].at(-1)
+    let match: RegExpExecArray | null = null
+
+    // The semver that starts last, at a start no digit or dot comes before: in `release-2026.12.08-1.2.3`
+    // that is 1.2.3, not 2026.12.8 with 1.2.3 read as its prerelease; in `1.0.0-rc.1.2.3` the whole tag.
+    for (let start = tag.length - 1; start >= 0 && !match; start -= 1) {
+        if (!/[0-9.]/.test(tag[start - 1] ?? '')) {
+            SEMVER.lastIndex = start
+            match = SEMVER.exec(tag)
+        }
+    }
 
     if (!match) {
         return undefined
@@ -46,9 +55,12 @@ function semver(tag: string): ReleaseVersion | undefined {
     const [raw, major, minor, patch, prerelease, build] = match
     const numbers = [int(major), int(minor), int(patch)]
 
+    // SemVer has no leading zeros (`1.02.3`, `rc.01`), which would sort apart from their value; and
     // version_sort writes a numeric identifier's length in two digits.
     if (
         numbers.some((value) => value === undefined) ||
+        [major, minor, patch].some((number) => /^0\d/.test(number as string)) ||
+        parts(prerelease).some((identifier) => /^0\d+$/.test(identifier)) ||
         hasEmpty(parts(prerelease)) ||
         hasEmpty(parts(build)) ||
         parts(prerelease).some((identifier) => /^\d{100,}$/.test(identifier))

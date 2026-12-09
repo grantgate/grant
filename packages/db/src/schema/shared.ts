@@ -69,3 +69,17 @@ export const releaseOlderText = (a: string, b: string) =>
         ELSE (${a}.created_at, ${a}.id) < (${b}.created_at, ${b}.id) END)`
 
 export const releaseOlder = (a: string, b: string) => sql.raw(releaseOlderText(a, b))
+
+/**
+ * The lowest ready release of `a`'s type that is newer than `a` (`releaseOlder`), as a scalar subquery, or
+ * NULL. `a` is a table alias, never input.
+ */
+export const newerReadyText = (a: string) => `(
+    SELECT n.id FROM release AS n
+    WHERE n.project_id = ${a}.project_id AND n.release_type_id = ${a}.release_type_id
+      AND n.status = 'ready' AND n.id <> ${a}.id AND ${releaseOlderText(a, 'n')}
+    ORDER BY n.version_sort, n.created_at, n.id LIMIT 1)`
+
+/** No run of release `a` succeeded: it was never deployed. `a` is a table alias, never input. */
+export const undeployedText = (a: string) =>
+    `NOT EXISTS (SELECT 1 FROM run WHERE run.release_id = ${a}.id AND run.status = 'succeeded')`

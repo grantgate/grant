@@ -376,6 +376,12 @@ describe('resolveFields', () => {
         ).toMatchObject({ fields: { artifact: 'x' }, warnings: [] })
     })
 
+    it.each(['0x10', '0b11', '0o7', ' ', 'Infinity'])('refuses %j as a number', (text) => {
+        expect(
+            resolveFields([field({ type: 'number' })], { fields: { artifact: text } }, {}).issues
+        ).toHaveLength(1)
+    })
+
     it('stores numbers as numbers', () => {
         expect(resolveFields([field({ type: 'number' })], { fields: { artifact: '42' } }, {}).fields).toEqual(
             { artifact: 42 }

@@ -18,7 +18,13 @@ import {
     type ReleaseWrite
 } from '@grantgate/core'
 import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
-import { releaseOlder, releaseOlderText, unstartedRunList } from './schema/shared.ts'
+import {
+    newerReadyText,
+    releaseOlder,
+    releaseOlderText,
+    undeployedText,
+    unstartedRunList
+} from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
 import { cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
@@ -221,11 +227,39 @@ function cardsIf(releaseId: string, seed: string, now: Date, token: string): Sta
             WHERE cur.id = ${releaseId} AND other.op_token = ${token} AND other.id <> cur.id`)
 }
 
+/**
+ * The written release is ready again after it was superseded once: behind a newer ready release, if one is
+ * there and it was never deployed, else no longer superseded by anything (ReleaseWrite.resupersede).
+ */
+function resupersedeIf(releaseId: string, now: Date, token: string): Statement[] {
+    const at = iso(now)
+    const behind = sql`id = ${releaseId} AND op_token = ${token} AND status = 'ready' AND superseded_by IS NOT NULL
+        AND ${sql.raw(undeployedText('release'))} AND ${sql.raw(newerReadyText('release'))} IS NOT NULL`
+
+    return [
+        (db) =>
+            db.run(sql`
+                INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                SELECT org_id, id, 'superseded', json_object('supersededBy', ${sql.raw(newerReadyText('release'))}),
+                       'system', ${at}
+                FROM release WHERE ${behind}`),
+        (db) =>
+            db.run(sql`
+                UPDATE release SET status = 'superseded', superseded_by = ${sql.raw(newerReadyText('release'))}
+                WHERE ${behind}`),
+        (db) =>
+            db.run(sql`
+                UPDATE release SET superseded_by = NULL
+                WHERE id = ${releaseId} AND op_token = ${token} AND status = 'ready'`)
+    ]
+}
+
 function sideEffects(releaseId: string, write: ReleaseWrite, now: Date, token: string): Statement[] {
     const seed = cardSeedOf(write)
 
     return [
         ...eventsIf(releaseId, write.events, now, token),
+        ...(write.resupersede ? resupersedeIf(releaseId, now, token) : []),
         ...(write.supersede ? supersedeIf(releaseId, now, token) : []),
         ...(write.restore ? restoreIf(releaseId, now, token) : []),
         ...(seed ? [cardsIf(releaseId, seed, now, token)] : []),
