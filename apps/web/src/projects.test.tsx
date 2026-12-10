@@ -14,6 +14,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { OrgGate } from './org-gate.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
 
@@ -41,6 +42,17 @@ const server = {
     publish: 'published' as 'published' | 'pending' | Problem,
     /** A proxy that drops the ETag header. */
     stripEtag: false,
+    /** A proxy that weakens the ETag (`W/`), as compression can. */
+    weakEtag: false,
+    /** What approving answers next. */
+    approve: 'published' as 'published' | 'pending' | Problem,
+    /** What creating a project answers, when not created. */
+    createProblem: null as Problem | null,
+    projectsStatus: 200,
+    /** The project was renamed away: its old URL answers not found. */
+    gone: false,
+    /** Holds a GET of the draft, answered as the server had it when asked, until released. */
+    holdDraftGet: null as Promise<void> | null,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
 }
 
@@ -49,15 +61,19 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 
     return new Response(JSON.stringify(body), {
         status,
-        headers: { 'content-type': 'application/json', ...rest, ...(etag && !server.stripEtag && { etag }) }
+        headers: {
+            'content-type': 'application/json',
+            ...rest,
+            ...(etag && !server.stripEtag && { etag: server.weakEtag ? `W/${etag}` : etag })
+        }
     })
 }
 
 const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
 
-function respond(given: string, init: RequestInit = {}): Response {
-    // The project's id names it as its slug does.
-    const url = given.replace('/api/v1/projects/p-1/', '/api/v1/projects/web/')
+function respond(given: string, init: RequestInit = {}): Response | Promise<Response> {
+    // The project's id names it as its slug does, in any case.
+    const url = given.replace(/\/api\/v1\/projects\/p-1\//i, '/api/v1/projects/web/')
     const method = init.method ?? 'GET'
     const headers = new Headers(init.headers)
     const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
@@ -66,6 +82,25 @@ function respond(given: string, init: RequestInit = {}): Response {
     const draft = server.draft
 
     server.requests.push({ method, url, body, ifMatch })
+
+    if (server.gone && url.startsWith('/api/v1/projects/web/')) {
+        return json(404, {
+            code: 'not_found',
+            title: 'Project not found',
+            detail: 'There is no project web in this organization.'
+        })
+    }
+
+    if (url === `${config}/draft` && method === 'GET' && server.holdDraftGet) {
+        const held = server.holdDraftGet
+        // Answered as things stood when it was asked, however late it arrives.
+        const answer = draft
+            ? json(200, draft, { etag: etagOf(draft) })
+            : json(404, { code: 'config.no_draft', detail: 'No draft.' })
+
+        server.holdDraftGet = null
+        return held.then(() => answer)
+    }
 
     const stale = () =>
         draft?.status === 'pending_approval'
@@ -89,7 +124,13 @@ function respond(given: string, init: RequestInit = {}): Response {
     }
 
     if (url.startsWith('/api/v1/projects?')) {
-        return json(200, { items: server.projects, nextCursor: null })
+        return server.projectsStatus === 200
+            ? json(200, { items: server.projects, nextCursor: null })
+            : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
+    }
+
+    if (url === '/api/v1/projects' && method === 'POST' && server.createProblem) {
+        return json(server.createProblem.status, server.createProblem.body)
     }
 
     if (url === '/api/v1/projects' && method === 'POST') {
@@ -147,6 +188,14 @@ function respond(given: string, init: RequestInit = {}): Response {
         return json(200, server.check)
     }
 
+    if ((url === `${config}/publish` || (url === `${config}/draft` && method === 'DELETE')) && !draft) {
+        return json(404, {
+            code: 'config.no_draft',
+            detail: 'Project web has no draft configuration.',
+            hint: 'Write one with PUT …/config/draft.'
+        })
+    }
+
     if (url === `${config}/publish`) {
         const refused = stale()
 
@@ -175,6 +224,18 @@ function respond(given: string, init: RequestInit = {}): Response {
         }
         server.draft = null
         return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+    }
+
+    if (url === `${config}/revisions/r-1/approve` && typeof server.approve === 'object') {
+        return json(server.approve.status, server.approve.body)
+    }
+
+    if (url === `${config}/revisions/r-1/approve` && server.approve === 'pending') {
+        return json(202, {
+            status: 'pending_approval',
+            revisionId: 'r-1',
+            detail: 'A second approval is needed.'
+        })
     }
 
     if (url === `${config}/revisions/r-1/approve`) {
@@ -218,6 +279,15 @@ async function render(path: string) {
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/gate',
+                component: () => (
+                    <OrgGate title="Gate" permission="project.publish">
+                        {() => 'inside'}
+                    </OrgGate>
+                )
+            }),
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project',
@@ -290,6 +360,12 @@ beforeEach(() => {
         check: { valid: true, errors: [], warnings: [] },
         publish: 'published',
         stripEtag: false,
+        weakEtag: false,
+        approve: 'published',
+        createProblem: null,
+        projectsStatus: 200,
+        gone: false,
+        holdDraftGet: null,
         requests: []
     })
     vi.stubGlobal(
@@ -693,6 +769,7 @@ describe('a project configuration, kept honest', () => {
 
         await press('Publish')
         expect(router.state.location.pathname).toBe('/projects/shop')
+        expect(container.textContent).toContain('Published as revision 1.')
     })
 
     it('names a first draft after the project, even from a URL with its id', async () => {
@@ -751,5 +828,193 @@ describe('a project configuration, kept honest', () => {
         await type(editor(), '{"v": 2}')
         await press('Save')
         expect(container.querySelector('[role="alert"]')?.textContent).toContain('without an ETag')
+    })
+})
+
+describe('a project configuration, when others act first', () => {
+    const draftAt = (draftVersion: number, document: unknown = { v: draftVersion }): OpenRevision => ({
+        id: 'r-1',
+        status: 'draft',
+        draftVersion,
+        document,
+        editors: ['u-owner'],
+        rejection: null,
+        changeSummary: null,
+        baseRevisionId: null
+    })
+    const alert = () => container.querySelector('[role="alert"]')?.textContent ?? ''
+    const refetchDraft = async () => {
+        await act(async () => {
+            void queries.invalidateQueries({ queryKey: ['draft', 'web'] })
+        })
+        await settle()
+    }
+
+    it('shows the approval view when someone submits the draft, at the same version', async () => {
+        server.draft = draftAt(3)
+        await render('/projects/web')
+
+        server.draft = { ...draftAt(3), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        expect(container.textContent).toContain('Waiting for approval')
+        expect(editor()).toBeNull()
+    })
+
+    it('says the draft is gone when someone published it, and loads what is published', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.draft = null
+
+        await press('Publish')
+        expect(alert()).toContain('published or discarded by someone else')
+        expect(alert()).not.toContain('PUT')
+        await press('Load the latest configuration')
+        expect(button('Start a draft')).toBeDefined()
+    })
+
+    it('says so when the draft goes away while editing', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.draft = null
+        await refetchDraft()
+        expect(container.textContent).toContain('The draft was published or discarded meanwhile')
+    })
+
+    it('keeps the saved text when an older fetch lands after the save', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => {
+            void queries.invalidateQueries({ queryKey: ['draft', 'web'] })
+        })
+        await press('Save')
+        await act(async () => release())
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 2 })
+    })
+
+    it('sends a renamed project back to the list instead of reloading it forever', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.gone = true
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(alert()).toContain('There is no project web')
+        expect(button('Load the latest configuration')).toBeUndefined()
+        expect(container.textContent).toContain('It may have been renamed by a publish')
+    })
+
+    it('says why a first draft cannot be started', async () => {
+        server.projectsStatus = 500
+        await render('/projects/web')
+        expect(alert()).toContain('The project list could not be read')
+    })
+
+    it('says so when the project is not in the list', async () => {
+        server.projects = []
+        await render('/projects/web')
+        expect(container.textContent).toContain("not in the organization's list")
+    })
+
+    it('matches a project id in any case', async () => {
+        await render('/projects/P-1')
+        await press('Start a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toMatchObject({
+            document: { project: { slug: 'web' } }
+        })
+    })
+
+    it('shows the findings of a refused approval, and an approval that still waits', async () => {
+        server.draft = {
+            ...draftAt(4),
+            status: 'pending_approval',
+            editors: ['u-author'],
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true }
+        }
+        server.approve = {
+            status: 422,
+            body: {
+                code: 'config.unacknowledged_warnings',
+                detail: 'The configuration has warnings.',
+                warnings: [
+                    { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+                ]
+            }
+        }
+        await render('/projects/web')
+
+        await press('Approve and publish')
+        expect(container.textContent).toContain('environments[qa]')
+        expect(container.querySelector('input[type="checkbox"]')).not.toBeNull()
+
+        server.approve = 'pending'
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Approve and publish')
+        expect(container.textContent).toContain('A second approval is needed.')
+    })
+
+    it('lists the errors of a refused publish', async () => {
+        server.draft = draftAt(1)
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.invalid',
+                detail: '1 error must be fixed before it can be published.',
+                errors: [
+                    {
+                        code: 'CFG-204',
+                        severity: 'error',
+                        path: 'actions[ship].availability',
+                        message: 'Unknown release type'
+                    }
+                ],
+                warnings: []
+            }
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('actions[ship].availability')
+        expect(container.textContent).not.toContain('No errors.')
+    })
+
+    it('refuses an ETag a proxy weakened, and says to check the proxy', async () => {
+        server.draft = draftAt(1)
+        server.weakEtag = true
+        await render('/projects/web')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('weak')
+    })
+
+    it('says why a project was not created', async () => {
+        server.createProblem = {
+            status: 409,
+            body: {
+                code: 'project.slug_taken',
+                detail: 'This organization already has a project web. Choose another slug.'
+            }
+        }
+        await render('/projects')
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(alert()).toContain('already has a project web')
+    })
+
+    it('tells whoever lacks a page’s permission which one it needs', async () => {
+        server.permissions = []
+        await render('/gate')
+
+        expect(container.textContent).toContain('it needs project.publish')
+        expect(container.textContent).not.toContain('inside')
     })
 })

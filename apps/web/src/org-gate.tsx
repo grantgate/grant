@@ -57,7 +57,13 @@ export function OrgGate({
     }
 
     if (permission && !me.data.permissions.includes(permission)) {
-        return <Page title={title}>{denied}</Page>
+        return (
+            <Page title={title}>
+                {denied ?? (
+                    <p>Your role in this organization does not allow this page (it needs {permission}).</p>
+                )}
+            </Page>
+        )
     }
 
     return (

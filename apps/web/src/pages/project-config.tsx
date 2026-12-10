@@ -5,7 +5,7 @@
 // first published configuration until then.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams } from '@tanstack/react-router'
+import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import {
     ApiError,
@@ -38,6 +38,20 @@ export function starterDocument(schemaVersion: number, project: Pick<Project, 's
 
 type Loaded = { draft: Draft; etag: string }
 
+declare module '@tanstack/react-router' {
+    interface HistoryState {
+        /** What the page just did, carried to the project's new URL after a rename. */
+        notice?: string
+    }
+}
+
+/**
+ * Two loads of the open revision show the same thing: the same version in the same state. Submitting one
+ * for approval keeps its version, so the ETag alone would miss it.
+ */
+const sameLoad = (a: Loaded | null | undefined, b: Loaded | null | undefined) =>
+    (a ?? null) === (b ?? null) || (a?.etag === b?.etag && a?.draft.status === b?.draft.status)
+
 const pretty = (document: unknown) => JSON.stringify(document, null, 2)
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '')
 /** The slug a document gives its project when published (03 §5). */
@@ -45,7 +59,11 @@ const slugOf = (document: unknown) =>
     (document as { project?: { slug?: unknown } } | null)?.project?.slug as string | undefined
 
 /** Answers that mean the page shows an older state than the server's: loading the latest helps. */
-const STALE = ['config.draft_conflict', 'config.pending_approval', 'not_found']
+const STALE = ['config.draft_conflict', 'config.pending_approval', 'config.no_draft', 'not_found']
+
+/** A project that is not there any more (renamed, say): loading it again cannot help. */
+const projectGone = (error: unknown) =>
+    error instanceof ApiError && error.code === 'not_found' && error.body.title === 'Project not found'
 
 export function ProjectConfig() {
     const { project } = useParams({ from: '/projects/$project' })
@@ -105,10 +123,21 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
     const fetched = canConfigure ? open.data : undefined
-    const found = projects.data?.find((each) => each.slug === project || each.id === project)
+    const location = useLocation()
+    // Ids compare without case, as the server's do.
+    const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
+
+    // A notice the page carried here from the project's old URL.
+    useEffect(() => {
+        if (location.state.notice) {
+            setNotice(location.state.notice)
+        }
+    }, [location.state.notice])
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
-    const adopt = (next: Loaded | null) => {
+    const adopt = async (next: Loaded | null) => {
+        // A fetch started before this answer would land after it and bring the older version back.
+        await queryClient.cancelQueries({ queryKey: ['draft', project] })
         queryClient.setQueryData(['draft', project], next)
         setBase(next)
         setText(next ? pretty(next.draft.document) : '')
@@ -119,7 +148,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     // A version fetched in the background replaces the editor only while it holds no edits.
     useEffect(() => {
-        if (fetched === undefined || dirty || fetched?.etag === base?.etag) {
+        if (fetched === undefined || dirty || sameLoad(fetched, base)) {
             return
         }
 
@@ -137,7 +166,17 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         try {
             await step()
         } catch (caught) {
-            setError(caught)
+            // The API's own advice (PUT …/config/draft) means nothing here: say what happened.
+            setError(
+                caught instanceof ApiError && caught.code === 'config.no_draft'
+                    ? new ApiError(
+                          404,
+                          caught.code,
+                          'The draft was published or discarded by someone else meanwhile.',
+                          'Load the latest configuration to see what is published now.'
+                      )
+                    : caught
+            )
 
             // A refused publish says why: the findings are in the answer.
             if (caught instanceof ApiError && Array.isArray(caught.body.warnings)) {
@@ -158,7 +197,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             setMine(text)
         }
 
-        adopt(await api.draft(project))
+        await adopt(await api.draft(project))
         await queryClient.invalidateQueries({ queryKey: ['config', project] })
     }
 
@@ -166,13 +205,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const published_ = async (document: unknown, number: number) => {
         const slug = slugOf(document)
 
-        adopt(null)
-        setNotice(`Published as revision ${number}.`)
+        const done = `Published as revision ${number}.`
+
+        await adopt(null)
+        setNotice(done)
         await queryClient.invalidateQueries({ queryKey: ['projects'] })
 
         // A URL with the project's id keeps working; one with its old slug does not.
-        if (slug && slug !== project && project !== found?.id) {
-            await navigate({ to: '/projects/$project', params: { project: slug } })
+        if (slug && slug !== project && project.toLowerCase() !== found?.id) {
+            await navigate({ to: '/projects/$project', params: { project: slug }, state: { notice: done } })
             return
         }
 
@@ -208,9 +249,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const code = error instanceof ApiError ? error.code : undefined
     // An approver told the project was published meanwhile sends the revision back instead (the hint).
     const stale =
-        (code && STALE.includes(code)) ||
-        (code === 'config.rebase_required' && draft?.status !== 'pending_approval')
-    const newer = dirty && fetched !== undefined && fetched?.etag !== base?.etag
+        !projectGone(error) &&
+        ((code && STALE.includes(code)) ||
+            (code === 'config.rebase_required' && draft?.status !== 'pending_approval'))
+    const newer = dirty && fetched !== undefined && !sameLoad(fetched, base)
 
     return (
         <>
@@ -220,6 +262,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </Link>
             </p>
             <ErrorNote error={published.error ?? open.error} />
+            <ErrorNote error={meta.error ?? projects.error} />
             {published.data && (
                 <p>
                     Published revision {published.data.number}, {when(published.data.publishedAt)}.
@@ -255,7 +298,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                                     found as Project
                                 )
 
-                            adopt(
+                            await adopt(
                                 await api.saveDraft(project, document, {
                                     baseRevisionId: published.data?.revisionId ?? null
                                 })
@@ -266,11 +309,24 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     {published.data ? 'Edit in a draft' : 'Start a draft'}
                 </Button>
             )}
+            {canConfigure && !draft && published.data === null && projects.data && !found && (
+                <p className="text-sm">
+                    This project is not in the organization's list, so a first draft cannot be named after it.
+                    Open it from{' '}
+                    <Link to="/projects" className="underline">
+                        Projects
+                    </Link>
+                    .
+                </p>
+            )}
 
             {newer && (
                 <p role="status" className="text-sm">
-                    Someone saved a newer version of the draft. Saving yours will be refused: load the latest,
-                    and your edits are kept beside it to copy.
+                    {fetched === null
+                        ? 'The draft was published or discarded meanwhile. Load the latest to start from what is published; your edits are kept beside it to copy.'
+                        : fetched?.draft.status === 'pending_approval'
+                          ? 'The draft was sent for approval meanwhile, so it cannot be saved. Load the latest; your edits are kept beside it to copy.'
+                          : 'Someone saved a newer version of the draft. Saving yours will be refused: load the latest, and your edits are kept beside it to copy.'}
                 </p>
             )}
 
@@ -291,7 +347,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onAcknowledged={setAcknowledged}
                     onSave={() =>
                         run(async () => {
-                            adopt(await api.saveDraft(project, parsed(), { etag: base.etag }))
+                            await adopt(await api.saveDraft(project, parsed(), { etag: base.etag }))
                             setNotice('Saved.')
                         })
                     }
@@ -308,7 +364,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
                             } else {
-                                adopt(await api.draft(project))
+                                await adopt(await api.draft(project))
                                 setNotice(`Sent for approval. ${outcome.detail}`)
                             }
                         })
@@ -317,7 +373,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                         run(async () => {
                             if (window.confirm('Discard the draft, with everyone’s edits in it?')) {
                                 await api.discardDraft(project, base.etag)
-                                adopt(null)
+                                await adopt(null)
                                 setNotice('Discarded.')
                             }
                         })
@@ -329,6 +385,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 <Pending
                     project={project}
                     loaded={base}
+                    refused={check}
                     me={me}
                     canPublish={canPublish}
                     busy={busy}
@@ -347,6 +404,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
+                            } else {
+                                // It still waits, on someone else: show it as the server has it now.
+                                await adopt(await api.draft(project))
+                                setNotice(outcome.detail)
                             }
                         })
                     }
@@ -358,7 +419,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                                 base.etag,
                                 withdraw ? undefined : reason
                             )
-                            adopt(await api.draft(project))
+                            await adopt(await api.draft(project))
                             setReason('')
                             setNotice(
                                 withdraw ? 'Withdrawn: it is a draft again.' : 'Sent back to its author.'
@@ -374,6 +435,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </p>
             )}
             <ErrorNote error={error} />
+            {projectGone(error) && (
+                <p className="text-sm">
+                    It may have been renamed by a publish. Open it from{' '}
+                    <Link to="/projects" className="underline">
+                        Projects
+                    </Link>
+                    .
+                </p>
+            )}
             {(stale || newer) && (
                 <Button onClick={() => run(loadLatest)} disabled={busy}>
                     Load the latest configuration
@@ -473,6 +543,8 @@ function DraftForm(props: {
 function Pending(props: {
     project: string
     loaded: Loaded
+    /** What the server said when it refused an approval, which may be newer than the check below. */
+    refused: ConfigCheck | null
     me: Me
     canPublish: boolean
     busy: boolean
@@ -493,8 +565,9 @@ function Pending(props: {
         enabled: !wrote && props.canPublish
     })
     const summary = draft.changeSummary
-    const warnings = check.data?.warnings ?? []
-    const errors = check.data?.errors ?? []
+    const findings = props.refused ?? check.data
+    const warnings = findings?.warnings ?? []
+    const errors = findings?.errors ?? []
 
     return (
         <section className="space-y-3">
@@ -534,7 +607,7 @@ function Pending(props: {
                         onClick={props.onApprove}
                         disabled={
                             busy ||
-                            !check.data ||
+                            !findings ||
                             errors.length > 0 ||
                             (warnings.length > 0 && !props.acknowledged)
                         }

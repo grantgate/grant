@@ -2,7 +2,7 @@
 // Calls to Grant's API and Better Auth's routes from the dashboard. Errors are RFC 9457 problems (09 §14);
 // ApiError carries what the person needs to read: what is wrong and what to do.
 
-import type { Permission } from '@grantgate/config-model'
+import type { ChangeSummary, ConfigIssue, Permission } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
 export class ApiError extends Error {
@@ -27,20 +27,8 @@ export class ApiError extends Error {
     }
 }
 
-/** A finding of the configuration checks (03 §15): where it is, and what to do. */
-export interface ConfigIssue {
-    code: string
-    severity: 'error' | 'warning'
-    path: string
-    message: string
-}
-
-export interface ChangeSummary {
-    added: number
-    removed: number
-    changed: number
-    touchesProtected: boolean
-}
+/** A finding of the configuration checks (03 §15) and what a change touches, as the server sends them. */
+export type { ChangeSummary, ConfigIssue }
 
 export interface PublishedConfig {
     revisionId: string
@@ -195,12 +183,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
     /** An answer that must carry an ETag: without one, nothing can be written over it safely. */
     function tagged<T>({ body, etag }: { body: T; etag: string | null }): { draft: T; etag: string } {
-        if (!etag) {
+        // A weak ETag (`W/`) is one a proxy rewrote, often when it compressed the answer; Grant compares
+        // ETags strongly, so it would refuse every write made with it.
+        if (!etag || etag.startsWith('W/')) {
             throw new ApiError(
                 0,
                 'etag.missing',
-                'Grant answered without an ETag, so the draft cannot be changed safely.',
-                'Check that no proxy between you and Grant removes the ETag header.'
+                etag
+                    ? 'A proxy changed Grant’s ETag into a weak one, so the draft cannot be changed safely.'
+                    : 'Grant answered without an ETag, so the draft cannot be changed safely.',
+                'Check that no proxy between you and Grant removes or rewrites the ETag header (compression can).'
             )
         }
 
