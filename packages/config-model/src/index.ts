@@ -21,6 +21,23 @@ export {
     mergeConfig
 } from './diff.ts'
 export * from './enums.ts'
+export {
+    type Binding,
+    type BoundExport,
+    bindExport,
+    EXPORT_KINDS,
+    EXPORT_LIMITS,
+    EXPORT_VERSION,
+    type ExportEnvelope,
+    findPlaceholders,
+    isNewerVersion,
+    type PlaceholderDeclaration,
+    type PlaceholderSlot,
+    type PlaceholderUse,
+    placeholderSlot,
+    type ReadExport,
+    readExport
+} from './export.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { type ParseResult, parseConfig } from './parse.ts'

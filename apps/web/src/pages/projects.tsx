@@ -107,6 +107,14 @@ function ProjectList({
                     ))}
                 </ul>
             )}
+            {canCreate && canConfigure && (
+                <p>
+                    <Link to="/import" className="underline">
+                        Import a project
+                    </Link>{' '}
+                    from an export or a template.
+                </p>
+            )}
             {canCreate ? (
                 <form onSubmit={create} className="space-y-3">
                     <h2 className="text-xl font-semibold">New project</h2>

@@ -4,6 +4,7 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
+import { ImportProject } from './pages/import.tsx'
 import { Login } from './pages/login.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
@@ -18,6 +19,12 @@ const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login'
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
 const projectsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects })
+const importRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    // Not under /projects: a project may be called `import`.
+    path: '/import',
+    component: ImportProject
+})
 const projectRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/projects/$project',
@@ -30,6 +37,7 @@ const router = createRouter({
         setupRoute,
         tokensRoute,
         projectsRoute,
+        importRoute,
         projectRoute
     ])
 })

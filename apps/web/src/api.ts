@@ -57,6 +57,61 @@ export interface ConfigCheck {
     requiresApproval?: boolean
 }
 
+/** A `${NAME}` of an export (03 §21, 14 §2.3), with where its document uses it. */
+export type ImportPlaceholder = {
+    name: string
+    description: string
+    uses: string[]
+} & (
+    | { type: 'connection'; capability?: string; connectorKind?: string }
+    | {
+          type: 'value'
+          example?: string
+          /** A hint for the person only: the server never runs it. */
+          pattern?: string
+          default?: string
+          options?: string[]
+          format?: 'email'
+          multiple: boolean
+          optional: boolean
+      }
+)
+
+/** What an imported configuration would run, and who may run it (04 §17.2 step 5). */
+export interface ImportRisks {
+    executors: Array<{
+        action: string
+        label: string
+        kind: string
+        target: string | null
+        environments: string[]
+        danger: boolean
+    }>
+    hosts: string[]
+    runners: Array<{ action: string; roles: string[]; users: string[]; groups: string[] }>
+    unconfirmed: Array<{ action: string; environment: string }>
+    hidingRules: Array<{ rule: string; hides: string[] }>
+}
+
+/** What checking an export found (09 D-09.28). */
+export interface ImportCheck {
+    kind: 'grant.project' | 'grant.template' | null
+    metadata: { id: string; name: string; version: string; description: string } | null
+    docs: { summary?: string; readme?: string } | null
+    project: { slug: string; name: string } | null
+    placeholders: ImportPlaceholder[]
+    secrets: Array<{ name: string; description: string }>
+    risks: ImportRisks | null
+    errors: ConfigIssue[]
+    warnings: ConfigIssue[]
+}
+
+export interface Imported {
+    project: Project
+    unboundConnections: string[]
+    secrets: string[]
+}
+
 /** What publishing or approving did: published now, or waiting for someone else's approval. */
 export type PublishOutcome =
     | { status: 'published'; revisionId: string; number: number }
@@ -285,6 +340,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         createProject: (project: { slug: string; name: string }) =>
             post<Project>(`${API_BASE_PATH}/projects`, project),
+        /** What an export holds and would run; nothing is imported. */
+        checkImport: (envelope: unknown) =>
+            post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),
+        /** A new project, with the export as its draft and the values chosen for its placeholders. */
+        importProject: (request: {
+            envelope: unknown
+            project: { slug: string; name: string }
+            bindings: Record<string, string | string[] | null>
+            reviewedRisks: true
+        }) => post<Imported>(`${API_BASE_PATH}/projects/import`, request),
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),

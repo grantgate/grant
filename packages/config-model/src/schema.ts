@@ -28,7 +28,6 @@ import {
     connectionRef,
     cron,
     duration,
-    email,
     glob,
     hhmm,
     iconName,
@@ -43,6 +42,7 @@ import {
     template,
     text,
     timeZone,
+    userRef,
     varName
 } from './primitives.ts'
 
@@ -71,7 +71,8 @@ export const LIMITS = {
 
 const principals = z.strictObject({
     roles: z.array(z.enum(PROJECT_ROLES)).default([]),
-    users: z.array(email).max(LIMITS.users).default([]),
+    // An email, or a `${NAME}` placeholder in exports and templates (03 §21.2).
+    users: z.array(userRef).max(LIMITS.users).default([]),
     groups: z.array(line(200, 1)).max(50).default([])
 })
 

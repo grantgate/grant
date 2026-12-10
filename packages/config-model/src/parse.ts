@@ -30,7 +30,8 @@ const PATTERN_CODES: [RegExp, string, string][] = [
 
 type ZodIssue = z.core.$ZodIssue
 
-function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
+/** A schema error as configuration issues, rooted at `raw`. */
+export function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
     const pointer = zodIssue.path as Segment[]
     const at = (code: string, message: string, params?: Record<string, unknown>) =>
         configIssue(raw, code, pointer, message, params)

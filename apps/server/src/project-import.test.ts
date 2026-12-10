@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+// Importing an export as a new project over HTTP (03 §21.3, 09 D-09.28): the real SQLite store and checks,
+// with Better Auth replaced by a fake whose session is whatever the session cookie names.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+
+const BASE = 'https://grant.test'
+/** A JSON answer, read loosely: the tests say which fields they expect. */
+const json = async (response: Response) => (await response.json()) as Record<string, any>
+let now = new Date('2026-12-10T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+
+/** An export of a project that ships with GitHub to a protected production, run by the people chosen. */
+function exported(change: (envelope: Record<string, any>) => void = () => {}) {
+    const envelope: Record<string, any> = {
+        kind: 'grant.template',
+        exportVersion: 1,
+        grantVersion: '0.1.0',
+        metadata: { id: 'web-app', name: 'Web app', version: '1.0.0', description: 'Ship a web app.' },
+        placeholders: {
+            CONNECTION_GITHUB: { type: 'connection', capability: 'executor', connectorKind: 'github' },
+            REPO: { type: 'value', description: 'Repository', example: 'acme/app' },
+            RUNNERS: { type: 'value', format: 'email', multiple: true, optional: true }
+        },
+        secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
+        document: {
+            schemaVersion: SCHEMA_VERSION,
+            project: { slug: 'template', name: 'Template' },
+            sources: [{ id: 'repo', connection: '${CONNECTION_GITHUB}', kind: 'github', repo: '${REPO}' }],
+            environments: [{ id: 'production', name: 'Production', protected: true }],
+            releaseTypes: [
+                {
+                    id: 'web',
+                    name: 'Web',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ],
+            actions: [
+                {
+                    id: 'deploy',
+                    label: 'Deploy',
+                    style: 'danger',
+                    availability: { releaseTypes: ['web'], environments: ['production'] },
+                    executor: {
+                        connection: '${CONNECTION_GITHUB}',
+                        kind: 'github.workflow_dispatch',
+                        config: { workflow: 'deploy.yml' }
+                    },
+                    guards: { run: { roles: ['deployer'], users: ['${RUNNERS}'] }, confirm: 'none' }
+                }
+            ]
+        }
+    }
+
+    change(envelope)
+    return envelope
+}
+
+describe('importing a project over HTTP', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    let created: string[]
+    const org = ids.next()
+
+    const person = (role: string) => {
+        const id = ids.next()
+
+        people.set(id, { id, active: org, roles: { [org]: role } })
+        return { id, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
+    }
+
+    beforeEach(() => {
+        now = new Date('2026-12-10T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-import-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        created = []
+        app = createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people, () => now),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                projects: { store, clock, ids, onProjectEvent: (event) => created.push(event.projectId) }
+            }
+        })
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    const post = (path: string, headers: Record<string, string>, body: unknown) =>
+        app.request(`${BASE}/api/v1/projects${path}`, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: typeof body === 'string' ? body : JSON.stringify(body)
+        })
+    const importing = (overrides: Record<string, unknown> = {}) => ({
+        envelope: exported(),
+        project: { slug: 'shop', name: 'Shop' },
+        bindings: { REPO: 'acme/shop', RUNNERS: ['a@acme.test', 'b@acme.test'] },
+        reviewedRisks: true,
+        ...overrides
+    })
+
+    it('checks an export: its placeholders, secrets, and what it would run', async () => {
+        const owner = person('owner')
+        const response = await post('/import/check', owner.headers, { envelope: exported() })
+
+        expect(response.status).toBe(200)
+        const body = await json(response)
+        expect(body).toMatchObject({
+            kind: 'grant.template',
+            metadata: { id: 'web-app', name: 'Web app' },
+            project: { slug: 'template', name: 'Template' },
+            secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
+            errors: [],
+            warnings: []
+        })
+        expect(body.placeholders).toEqual([
+            {
+                name: 'CONNECTION_GITHUB',
+                type: 'connection',
+                capability: 'executor',
+                connectorKind: 'github',
+                description: '',
+                uses: ['document.sources[repo].connection', 'document.actions[deploy].executor.connection']
+            },
+            {
+                name: 'REPO',
+                type: 'value',
+                description: 'Repository',
+                example: 'acme/app',
+                multiple: false,
+                optional: false,
+                uses: ['document.sources[repo].repo']
+            },
+            {
+                name: 'RUNNERS',
+                type: 'value',
+                description: '',
+                format: 'email',
+                multiple: true,
+                optional: true,
+                uses: ['document.actions[deploy].guards.run.users[0]']
+            }
+        ])
+        expect(body.risks).toMatchObject({
+            executors: [
+                {
+                    action: 'deploy',
+                    kind: 'github.workflow_dispatch',
+                    target: 'workflow deploy.yml',
+                    danger: true
+                }
+            ],
+            unconfirmed: [{ action: 'deploy', environment: 'production' }],
+            runners: [{ action: 'deploy', roles: ['deployer'], users: ['${RUNNERS}'] }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('shows what is wrong with an export, without importing anything', async () => {
+        const owner = person('owner')
+        const body = await json(
+            await post('/import/check', owner.headers, {
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].label = '${REPO}'
+                })
+            })
+        )
+
+        expect(body.errors).toMatchObject([{ code: 'CFG-605', path: 'document.actions[deploy].label' }])
+        expect(body.risks).not.toBeNull()
+
+        const notOne = await json(await post('/import/check', owner.headers, { envelope: { kind: 'x' } }))
+        expect(notOne.errors.length).toBeGreaterThan(0)
+        expect(notOne.risks).toBeNull()
+    })
+
+    it('creates the project and its draft with the values chosen, leaving connections to bind', async () => {
+        const owner = person('owner')
+        const response = await post('/import', owner.headers, importing())
+
+        expect(response.status).toBe(201)
+        const body = await json(response)
+        expect(body.project).toMatchObject({ slug: 'shop', name: 'Shop' })
+        expect(body.unboundConnections).toEqual(['CONNECTION_GITHUB'])
+        expect(body.secrets).toEqual(['DEPLOY_TOKEN'])
+        expect(response.headers.get('etag')).toBe(`"${body.draft.id}.1"`)
+        expect(body.draft.document.project).toEqual({ slug: 'shop', name: 'Shop' })
+        expect(body.draft.document.sources[0]).toMatchObject({
+            repo: 'acme/shop',
+            connection: '${CONNECTION_GITHUB}'
+        })
+        expect(body.draft.document.actions[0].guards.run.users).toEqual(['a@acme.test', 'b@acme.test'])
+        expect(created).toEqual([body.project.id])
+
+        // It is a draft like any other: never published by importing it.
+        const draft = await app.request(`${BASE}/api/v1/projects/shop/config/draft`, {
+            headers: owner.headers
+        })
+        expect(draft.status).toBe(200)
+        expect((await json(draft)).status).toBe('draft')
+        expect(
+            (await app.request(`${BASE}/api/v1/projects/shop/config`, { headers: owner.headers })).status
+        ).toBe(404)
+    })
+
+    it('imports only after the risks were reviewed, and every placeholder that needs one has a value', async () => {
+        const owner = person('owner')
+
+        const unreviewed = await post('/import', owner.headers, importing({ reviewedRisks: undefined }))
+        expect(unreviewed.status).toBe(422)
+        expect(await unreviewed.json()).toMatchObject({
+            code: 'import.risks_not_reviewed',
+            risks: { executors: [{ action: 'deploy' }] }
+        })
+
+        const unbound = await post('/import', owner.headers, importing({ bindings: {} }))
+        expect(unbound.status).toBe(422)
+        expect(await unbound.json()).toMatchObject({
+            code: 'import.unbound',
+            errors: [{ code: 'CFG-604', path: 'placeholders.REPO' }]
+        })
+
+        const wrong = await post('/import', owner.headers, importing({ bindings: { REPO: 'not a repo' } }))
+        expect(wrong.status).toBe(422)
+        expect(await wrong.json()).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ path: 'document.sources[repo].repo' }]
+        })
+
+        const broken = await post(
+            '/import',
+            owner.headers,
+            importing({
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].label = '${REPO}'
+                })
+            })
+        )
+        expect(broken.status).toBe(422)
+        expect(await broken.json()).toMatchObject({ code: 'import.invalid', errors: [{ code: 'CFG-605' }] })
+        expect(created).toEqual([])
+    })
+
+    it('refuses a slug the organization has, and a body too large', async () => {
+        const owner = person('owner')
+
+        expect((await post('/import', owner.headers, importing())).status).toBe(201)
+        const again = await post('/import', owner.headers, importing())
+        expect(again.status).toBe(409)
+        expect(await again.json()).toMatchObject({ code: 'project.slug_taken' })
+
+        const huge = await post(
+            '/import/check',
+            owner.headers,
+            `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
+        )
+        expect(huge.status).toBe(413)
+
+        const malformed = await post('/import', owner.headers, { envelope: exported(), extra: true })
+        expect(malformed.status).toBe(422)
+        expect(await malformed.json()).toMatchObject({ code: 'validation.failed' })
+    })
+
+    it('is for whoever may create projects and write their configuration', async () => {
+        const member = person('member')
+
+        for (const path of ['/import/check', '/import']) {
+            const refused = await post(path, member.headers, importing())
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({ code: 'auth.forbidden' })
+            expect((await post(path, { origin: BASE }, importing())).status).toBe(401)
+        }
+
+        expect((await post('/import', person('admin').headers, importing())).status).toBe(201)
+    })
+})

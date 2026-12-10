@@ -106,7 +106,7 @@ const rejectBody = z.strictObject({
  * The ETag of a revision: its id and version. A new draft starts again at version 1, so the version alone
  * would let an ETag of a discarded or published draft match the next one (03 §19.2).
  */
-const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
+export const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
     `"${revision.id}.${revision.draftVersion}"`
 
 /** The revision and version an `If-Match` names; undefined when none is sent, null when it is not ours. */
@@ -131,7 +131,7 @@ async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
 }
 
 /** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
-function unstorable(document: unknown): 'character' | 'depth' | undefined {
+export function unstorable(document: unknown): 'character' | 'depth' | undefined {
     const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }]
 
     while (pending.length > 0) {
@@ -165,7 +165,7 @@ function unstorable(document: unknown): 'character' | 'depth' | undefined {
     return undefined
 }
 
-const draftView = (revision: RevisionRow) => ({
+export const draftView = (revision: RevisionRow) => ({
     id: revision.id,
     status: revision.status,
     draftVersion: revision.draftVersion,
@@ -177,7 +177,7 @@ const draftView = (revision: RevisionRow) => ({
 })
 
 /** What the draft says it is written in, when the column can hold it; checked properly at publish. */
-const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
+export const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
     Number.isInteger(schemaVersion) &&
     (schemaVersion as number) >= 1 &&
     (schemaVersion as number) <= MAX_SCHEMA_VERSION
