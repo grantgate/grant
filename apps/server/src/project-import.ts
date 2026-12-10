@@ -181,7 +181,7 @@ export function importRoutes(options: ImportRouteOptions) {
         return allowed
     }
 
-    /** Whoever may not import is refused before a byte of the body is read (CLAUDE.md, 13). */
+    /** Whoever may not import is refused before a byte of the body is read (13 §1: untrusted input). */
     const authorize: MiddlewareHandler<Importing> = async (c, next) => {
         const allowed = await importer(c)
 
