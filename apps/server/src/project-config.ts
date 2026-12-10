@@ -73,7 +73,7 @@ export interface ConfigRouteOptions {
 export const CONFIG_BODY_LIMIT = 512 * 1024
 
 /** Until organizations store their own (12 §16), connections and guardrails are what Grant starts with. */
-const CHECK_CONTEXT = {
+export const CHECK_CONTEXT = {
     connections: new Map(),
     guardrails: DEFAULT_GUARDRAILS,
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope

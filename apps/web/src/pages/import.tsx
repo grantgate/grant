@@ -3,6 +3,7 @@
 // file, check it, name the project, give its placeholders values, read what it would run, then create it
 // with the file as its draft. Nothing is published: the draft goes through review and publish (04 D-04.8).
 
+import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useId, useState } from 'react'
 import { ApiError, type ConfigIssue, type ImportCheck, type ImportPlaceholder } from '../api.ts'
@@ -47,6 +48,7 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
 
 function Importer({ organization }: { organization: PinnedOrganization }) {
     const navigate = useNavigate()
+    const queryClient = useQueryClient()
     const { client, stopped } = organization
     const [text, setText] = useState('')
     // A check belongs to the text it was made for: edited since, it says nothing about it.
@@ -56,10 +58,13 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     const [slug, setSlug] = useState('')
     const [name, setName] = useState('')
     const [values, setValues] = useState<Record<string, string>>({})
-    const [reviewed, setReviewed] = useState(false)
+    // The review is of what the values typed make it: changing one, it is read again.
+    const [reviewedFor, setReviewedFor] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const shown = checked?.text === text ? checked : null
+    const reviewKey = JSON.stringify(values)
+    const reviewed = reviewedFor === reviewKey
     const refused =
         error instanceof ApiError && Array.isArray(error.body.errors)
             ? (error.body.errors as ConfigIssue[])
@@ -96,7 +101,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             setSlug(result.project?.slug ?? '')
             setName(result.project?.name ?? '')
             setValues(defaults)
-            setReviewed(false)
+            setReviewedFor(null)
         } catch (caught) {
             setError(caught)
         } finally {
@@ -119,7 +124,13 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
 
             for (const placeholder of shown.result.placeholders) {
                 if (placeholder.type === 'value' && placeholder.uses.length > 0) {
-                    bindings[placeholder.name] = bindingOf(placeholder, values[placeholder.name])
+                    // Left at its default, a value is not sent, so the server fills the default itself.
+                    if (
+                        placeholder.default === undefined ||
+                        values[placeholder.name] !== placeholder.default
+                    ) {
+                        bindings[placeholder.name] = bindingOf(placeholder, values[placeholder.name])
+                    }
                 }
             }
 
@@ -130,6 +141,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 reviewedRisks: true
             })
 
+            await queryClient.invalidateQueries({ queryKey: ['projects'] })
             await navigate({
                 to: '/projects/$project',
                 params: { project: imported.project.slug },
@@ -289,7 +301,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         <input
                             type="checkbox"
                             checked={reviewed}
-                            onChange={(event) => setReviewed(event.target.checked)}
+                            onChange={(event) => setReviewedFor(event.target.checked ? reviewKey : null)}
                         />
                         I read what this configuration runs and who may run it.
                     </label>
@@ -443,6 +455,11 @@ function Risks({
             {risks.unconfirmed.map(({ action, environment }) => (
                 <p key={`${action}@${environment}`} className="text-sm">
                     <strong>{action}</strong> runs in protected {environment} without asking to confirm.
+                </p>
+            ))}
+            {risks.webhooks.map(({ channel, secret }) => (
+                <p key={channel} className="text-sm">
+                    Channel <strong>{channel}</strong> posts to the URL kept in secret <code>{secret}</code>.
                 </p>
             ))}
             {risks.hidingRules.map(({ rule, hides }) => (

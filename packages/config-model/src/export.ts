@@ -6,6 +6,7 @@
 import { z } from 'zod'
 import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
+import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
 import { iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import { LIMITS } from './schema.ts'
@@ -103,7 +104,13 @@ const envelopeSchema = z.strictObject({
         .array(z.strictObject({ name: z.string().regex(VAR_NAME), description: text(300).default('') }))
         .max(LIMITS.secrets)
         .default([]),
-    document: z.unknown()
+    // The document itself, never JSON text of it: what is bound and stored is this object.
+    document: z
+        .unknown()
+        .refine(
+            (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+            cfg('CFG-100', 'The document must be a JSON object: { "schemaVersion": …, "project": … }')
+        )
 })
 
 export type ExportEnvelope = z.output<typeof envelopeSchema>
@@ -180,6 +187,11 @@ export function findPlaceholders(document: unknown): PlaceholderUse[] {
 export interface ReadExport {
     /** Present when the envelope itself is sound, even if its document has issues. */
     envelope?: ExportEnvelope
+    /**
+     * The document migrated to the current schemaVersion (03 §20), as placeholders are found and bound in:
+     * their places are the current schema's. Absent when it could not be read that far.
+     */
+    document?: Record<string, unknown>
     /** The document as parsed and normalized, when it has no error. */
     parsed?: ParseResult
     /** Each declared placeholder, with where the document uses it. */
@@ -308,15 +320,15 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         issues.push(at(issue.code, ['document', ...issue.pointer], issue.message, issue.params))
     }
 
-    // Too large or too deep: its placeholders are not worth finding.
-    // Only a document read within its limits: anything else is refused anyway, and walking it would cost.
-    const document = envelope.document
-    const scanned =
-        document !== null &&
-        typeof document === 'object' &&
-        !Array.isArray(document) &&
-        !parsed.issues.some((issue) => issue.code === 'CFG-407')
-    const uses = scanned ? findPlaceholders(envelope.document) : []
+    // Only a document read within its limits, with no reserved key: anything else is refused anyway, and
+    // walking it would cost. Placeholders stand where the current schema puts its fields: in the document as
+    // migrated, as it is validated.
+    const migrated = parsed.issues.some((issue) => issue.code === 'CFG-407' || issue.code === 'CFG-114')
+        ? undefined
+        : migrate(envelope.document as Record<string, unknown>)
+    const document = migrated && !migrated.issue ? migrated.document : undefined
+    const scanned = document !== undefined
+    const uses = document ? findPlaceholders(document) : []
     const used = new Map<string, string[]>()
     const problems: ConfigIssue[] = []
 
@@ -416,6 +428,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
 
     return {
         envelope,
+        ...(document && { document }),
         parsed,
         placeholders: Object.entries(envelope.placeholders).map(([name, declaration]) => ({
             name,
@@ -535,13 +548,20 @@ export function bindExport(
         return { unboundConnections: [], issues: issues.slice(0, MAX_PLACEHOLDER_ISSUES) }
     }
 
-    const document = cloneJson(envelope.document)
+    const document = cloneJson(read.document ?? envelope.document)
     // Deepest and last first, so removing a list element leaves the pointers still to visit intact.
     const uses = findPlaceholders(document).reverse()
 
-    // A skipped placeholder with no default leaves a list without its element, but a single field empty.
+    // Skipped, a placeholder leaves a list without its element; a single field takes the default instead
+    // (one with neither is refused when the export is read).
+    const fallback = (name: string) => {
+        const declaration = envelope.placeholders[name]
+
+        return declaration?.type === 'value' ? declaration.default : undefined
+    }
+
     for (const use of uses) {
-        if (chosen.get(use.name) === null && use.slot !== 'user') {
+        if (chosen.get(use.name) === null && use.slot !== 'user' && fallback(use.name) === undefined) {
             issues.push(
                 at(
                     'CFG-604',
@@ -577,8 +597,9 @@ export function bindExport(
 
         if (Array.isArray(parent) && typeof last === 'number' && use.slot === 'user') {
             parent.splice(last, 1, ...(values ?? []))
-        } else if (values !== null) {
-            ;(parent as Record<string | number, unknown>)[last] = values[0]
+        } else {
+            ;(parent as Record<string | number, unknown>)[last] =
+                values === null ? fallback(use.name) : values[0]
         }
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The organization's projects by slug, a page at a time, for anyone in it (.plan/09 §13): what the dashboard
 // lists and picks from. Creating one makes an empty project: its configuration is a draft to write and
-// publish (09 §13.3). Importing an export comes later.
+// publish (09 §13.3). Importing an export is in project-import.ts.
 
 import { label, slug } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'

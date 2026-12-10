@@ -231,6 +231,15 @@ describe('readExport', () => {
         ])
         expect(Date.now() - before).toBeLessThan(500)
 
+        // What is under a reserved key counts towards the size too, and is never scanned for placeholders.
+        const hidden = JSON.parse(`{"__proto__": [${Array(60_000).fill('"${A}"').join(',')}]}`)
+        expect(codes(readExport(envelope({}, hidden)).issues)).toEqual(['CFG-407 document'])
+        const small = readExport(
+            envelope({}, JSON.parse(JSON.stringify(minimal).replace('{', '{"__proto__": ["${A}"],')))
+        )
+        expect(codes(small.issues)).toEqual(['CFG-114 document.__proto__'])
+        expect(small.placeholders[0]?.uses).toEqual([])
+
         // Too large is said first, before anything else a walk to its end would find.
         const forbidden = JSON.parse(`{"big": [${Array(300_000).fill('0').join(',')}], "__proto__": 1}`)
         expect(codes(parseConfig(forbidden).issues)).toEqual(['CFG-407 '])
@@ -379,9 +388,10 @@ describe('bindExport', () => {
             )
         )
 
-        expect(codes(bindExport(read, { REPO: null }).issues)).toEqual([
-            'CFG-604 document.sources[repo].repo'
-        ])
+        // A single field cannot be left empty: skipped, it takes the default.
+        expect((bindExport(read, { REPO: null }).document as Record<string, any>).sources[0].repo).toBe(
+            'acme/app'
+        )
         expect((bindExport(read, {}).document as Record<string, any>).sources[0].repo).toBe('acme/app')
 
         // A placeholder in a rule's CEL: the read refuses it, and binding writes nothing anywhere.
@@ -446,7 +456,14 @@ describe('bindExport', () => {
         )
 
         expect(codes(array.issues)).toEqual(['CFG-100 document'])
-        expect(array.placeholders[0]?.uses).toEqual([])
+        expect(array.placeholders).toEqual([])
+
+        // JSON text is no document either: what is bound and stored is an object.
+        const text = readExport(envelope({}, JSON.stringify(minimal)))
+        expect(text.issues).toMatchObject([
+            { code: 'CFG-100', path: 'document', message: expect.stringContaining('must be a JSON object') }
+        ])
+        expect(bindExport(text, {}).document).toBeUndefined()
 
         const document = cloneJson(minimal) as Record<string, any>
 

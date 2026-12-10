@@ -139,9 +139,9 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
             return 'stop'
         }
 
+        // Reported, and still walked: what is under it counts towards the size like the rest.
         if (typeof key === 'string' && (FORBIDDEN_KEYS as readonly string[]).includes(key)) {
             issues.push(configIssue(raw, 'CFG-114', [...path], `Reserved key \`${key}\``, { key }))
-            return 'skip'
         }
 
         return undefined

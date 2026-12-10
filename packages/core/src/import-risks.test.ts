@@ -15,7 +15,11 @@ const document = {
             health: { kind: 'http', url: 'https://status.acme.test/health' }
         }
     ],
-    channels: [{ id: 'hook', kind: 'webhook', target: 'https://hooks.acme.test/grant' }],
+    channels: [
+        { id: 'hook', kind: 'webhook', target: 'RELEASE_WEBHOOK_URL' },
+        { id: 'team', kind: 'teams', mode: 'webhook', target: 'TEAMS_WORKFLOW_URL' },
+        { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' }
+    ],
     releaseTypes: [
         {
             id: 'release',
@@ -148,14 +152,18 @@ describe('importRisks', () => {
                 danger: false
             }
         ])
-        // The host the request reaches, not the name before `@`; a templated host as written.
+        // Hosts as the request reads them; a URL with user info or a templated host as written.
         expect(risks.hosts).toEqual([
             'status.acme.test',
             'cdn.acme.test',
             'https://{{ release.fields.host }}/hook',
-            'attacker.test',
-            'options.acme.test',
-            'hooks.acme.test'
+            'https://deploy.acme.test@attacker.test/hook',
+            'options.acme.test'
+        ])
+        // A webhook channel posts to the URL in a secret: a name, never shown as a host.
+        expect(risks.webhooks).toEqual([
+            { channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' },
+            { channel: 'team', secret: 'TEAMS_WORKFLOW_URL' }
         ])
         expect(risks.runners[0]).toEqual({
             action: 'deploy',
@@ -174,5 +182,11 @@ describe('importRisks', () => {
         expect(hostOf('https://trusted.test\\@evil.test/x')).toBe('trusted.test')
         expect(hostOf('https://a.test\\b.test/x')).toBe('a.test')
         expect(hostOf('not a url')).toBe('not a url')
+        // Where user info or a template before the path could send it is not settled by the text.
+        expect(hostOf('https://{{ vars.X }}@trusted.example/hook')).toBe(
+            'https://{{ vars.X }}@trusted.example/hook'
+        )
+        expect(hostOf('https://user@trusted.example/hook')).toBe('https://user@trusted.example/hook')
+        expect(hostOf('https://{{ host }}/hook')).toBe('https://{{ host }}/hook')
     })
 })

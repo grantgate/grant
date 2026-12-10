@@ -9,6 +9,7 @@ import {
     button,
     container,
     press,
+    queries,
     render,
     scriptedPages,
     sent,
@@ -96,7 +97,8 @@ const checked = (change: Record<string, unknown> = {}) => ({
         hosts: ['cdn.acme.test'],
         runners: [{ action: 'deploy', roles: ['deployer'], users: ['${RUNNERS}'], groups: [] }],
         unconfirmed: [{ action: 'deploy', environment: 'production' }],
-        hidingRules: [{ rule: 'quiet', hides: ['deploy'] }]
+        hidingRules: [{ rule: 'quiet', hides: ['deploy'] }],
+        webhooks: [{ channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' }]
     },
     errors: [],
     warnings: [],
@@ -135,6 +137,9 @@ describe('importing a project', () => {
             'deploy runs in protected production without asking to confirm.'
         )
         expect(container.textContent).toContain('Rule quiet can hide deploy.')
+        expect(container.textContent).toContain(
+            'Channel hook posts to the URL kept in secret RELEASE_WEBHOOK_URL.'
+        )
         expect(container.textContent).toContain('Hosts it calls: cdn.acme.test.')
         // The pattern is a hint, never run.
         expect(container.textContent).toContain('Expected to match ^\\w+/\\w+$.')
@@ -155,9 +160,16 @@ describe('importing a project', () => {
         expect(container.textContent).not.toContain('SPARE_CONNECTION')
 
         expect(button('Create the project with this draft')?.disabled).toBe(true)
-        await act(async () =>
-            (container.querySelector('form input[type="checkbox"]') as HTMLInputElement).click()
-        )
+        const review = () =>
+            container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement
+        await act(async () => review().click())
+        expect(review().checked).toBe(true)
+        // A value changed after the review changes what was read: it is read again.
+        await type(field('RUNNERS') as HTMLTextAreaElement, 'a@acme.test\nb@acme.test\nc@acme.test')
+        expect(review().checked).toBe(false)
+        expect(button('Create the project with this draft')?.disabled).toBe(true)
+        await type(field('RUNNERS') as HTMLTextAreaElement, 'a@acme.test\n\n b@acme.test ')
+        await act(async () => review().click())
         await act(async () => container.querySelector('form')?.requestSubmit())
         await settle()
 
@@ -333,5 +345,32 @@ describe('importing a project', () => {
         expect(sent('POST', '/projects/import')[0]?.body).toMatchObject({
             bindings: { APPROVERS: ['a@acme.test', 'b@acme.test'] }
         })
+    })
+
+    it('leaves a value at its default to the server, and marks the project lists stale', async () => {
+        server.importCheck = checked()
+        server.renamedTo = 'shop'
+        await render('/import')
+        // A list cached for the organization, which the new project belongs in.
+        queries.setQueryData(['projects', 'o-9'], [])
+
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+        const [name, slug] = [...container.querySelectorAll('form input:not([type])')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+        await type(field('REPO') as HTMLInputElement, 'acme/shop')
+        await act(async () =>
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        const [request] = sent('POST', '/projects/import')
+        expect(request).toBeDefined()
+        const { bindings } = (request as { body: { bindings: Record<string, unknown> } }).body
+        expect(bindings).not.toHaveProperty('REGION')
+        expect(bindings).toMatchObject({ REPO: 'acme/shop', RUNNERS: null, NOTE: null })
+        expect(queries.getQueryState(['projects', 'o-9'])?.isInvalidated).toBe(true)
     })
 })

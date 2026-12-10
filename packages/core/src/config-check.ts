@@ -30,6 +30,11 @@ export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
     connections: ReadonlyMap<string, OrgConnection>
     guardrails: Guardrails
+    /**
+     * Whether a `${NAME}` placeholder left in the document is an error (CFG-604): always at publish; not
+     * when checking an export whose placeholders are still to be bound (03 §21.3).
+     */
+    requireBound?: boolean
 }
 
 export interface ConfigCheck {
@@ -211,7 +216,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         ...validateReferences(config, {
             connections: context.connections,
             guardrails: context.guardrails,
-            requireBound: true
+            requireBound: context.requireBound ?? true
         })
     ]
     const add = (pointer: Segment[], found: Issue) =>

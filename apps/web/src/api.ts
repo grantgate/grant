@@ -91,6 +91,8 @@ export interface ImportRisks {
     runners: Array<{ action: string; roles: string[]; users: string[]; groups: string[] }>
     unconfirmed: Array<{ action: string; environment: string }>
     hidingRules: Array<{ rule: string; hides: string[] }>
+    /** Channels posting to a URL kept in a secret: where they post is the secret's to say. */
+    webhooks: Array<{ channel: string; secret: string }>
 }
 
 /** What checking an export found (09 D-09.28). */

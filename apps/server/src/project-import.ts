@@ -15,19 +15,19 @@ import {
     readExport,
     slug
 } from '@grantgate/config-model'
-import { type Clock, type IdGenerator, importRisks } from '@grantgate/core'
-import { type ConfigStore, isSlugClash, type RevisionRow } from '@grantgate/db'
-import { type Context, Hono } from 'hono'
+import { type Clock, checkConfig, type IdGenerator, importRisks } from '@grantgate/core'
+import { type ConfigStore, isSlugClash } from '@grantgate/db'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
-import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
-import { draftView, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
+import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
 
 export interface ImportRouteOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'createProject' | 'getOpenRevision'>
+    store: Pick<ConfigStore, 'createProject'>
     clock: Clock
     ids: IdGenerator
     /** This server's version: an export that needs a newer Grant is refused (14 §2.2). */
@@ -87,14 +87,43 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
         : []
 }
 
-/** `readExport`, and what the database could not store of the document. */
+/**
+ * `readExport`, then everything publishing would check of the document but its placeholders, which are still
+ * to be bound (04 §17.2 step 2: errors are fixed in the file, not after importing), and what the database
+ * could not store of it.
+ */
 function readImport(envelope: Record<string, unknown>, grantVersion: string): ReadExport {
     const read = readExport(envelope, { grantVersion })
 
-    // A document refused as too large or too deep is not walked again.
-    return read.envelope && !read.issues.some((issue) => issue.code === 'CFG-407')
-        ? { ...read, issues: [...read.issues, ...storable(envelope, read.envelope.document)] }
-        : read
+    // A document refused as too large or too deep is not walked again; one that did not parse has nothing
+    // more to check.
+    if (!read.envelope || read.issues.some((issue) => issue.code === 'CFG-407')) {
+        return read
+    }
+
+    const checked = read.parsed?.config
+        ? checkConfig(read.envelope.document, { ...CHECK_CONTEXT, requireBound: false })
+        : { errors: [], warnings: [] }
+    const rooted = [...checked.errors, ...checked.warnings].map((issue) =>
+        configIssue(
+            envelope,
+            issue.code,
+            ['document', ...issue.pointer],
+            issue.message,
+            issue.params,
+            issue.severity
+        )
+    )
+    const known = new Set(read.issues.map((issue) => `${issue.code} ${issue.path}`))
+
+    return {
+        ...read,
+        issues: [
+            ...read.issues,
+            ...rooted.filter((issue) => !known.has(`${issue.code} ${issue.path}`)),
+            ...storable(envelope, read.envelope.document)
+        ]
+    }
 }
 
 /** Body issues at their path (`project.slug`), so a page can say which field. */
@@ -121,9 +150,12 @@ function summary(read: ReadExport) {
     }
 }
 
-export function importRoutes(options: ImportRouteOptions): Hono {
+/** The organization access of whoever imports, checked before the body is read. */
+type Importing = { Variables: { importer: OrgAccess } }
+
+export function importRoutes(options: ImportRouteOptions) {
     const { auth, store, clock, ids, grantVersion, onEvent } = options
-    const app = new Hono()
+    const app = new Hono<Importing>()
 
     /** Who may import: whoever may create projects and write their configuration. */
     async function importer(c: Context) {
@@ -149,6 +181,18 @@ export function importRoutes(options: ImportRouteOptions): Hono {
         return allowed
     }
 
+    /** Whoever may not import is refused before a byte of the body is read (CLAUDE.md, 13). */
+    const authorize: MiddlewareHandler<Importing> = async (c, next) => {
+        const allowed = await importer(c)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        c.set('importer', allowed.access)
+        await next()
+    }
+
     const invalidBody = (c: Context, issues: Array<{ pointer: string; code: string; message: string }>) =>
         problem(c, {
             status: 422,
@@ -161,13 +205,7 @@ export function importRoutes(options: ImportRouteOptions): Hono {
             errors: atPaths(issues)
         })
 
-    app.post('/import/check', tooLarge, async (c) => {
-        const allowed = await importer(c)
-
-        if (!allowed.ok) {
-            return allowed.response
-        }
-
+    app.post('/import/check', authorize, tooLarge, async (c) => {
         const body = await readBody(c, checkBody)
 
         if (!body.ok) {
@@ -177,20 +215,14 @@ export function importRoutes(options: ImportRouteOptions): Hono {
         return c.json(summary(readImport(body.value.envelope, grantVersion)))
     })
 
-    app.post('/import', tooLarge, async (c) => {
-        const allowed = await importer(c)
-
-        if (!allowed.ok) {
-            return allowed.response
-        }
-
+    app.post('/import', authorize, tooLarge, async (c) => {
         const body = await readBody(c, importBody)
 
         if (!body.ok) {
             return invalidBody(c, body.issues)
         }
 
-        const { orgId, session } = allowed.access
+        const { orgId, session } = c.get('importer')
         const read = readImport(body.value.envelope, grantVersion)
 
         if (!read.envelope || read.issues.some((issue) => issue.severity === 'error')) {
@@ -278,12 +310,21 @@ export function importRoutes(options: ImportRouteOptions): Hono {
 
         onEvent?.({ type: 'project.created', projectId, orgId, actor: `user:${session.user.id}` })
 
-        const draft = (await store.getOpenRevision(projectId)) as RevisionRow
+        // The draft as written, not read back: someone may already have changed it.
+        const draft = { id: draftId, draftVersion: 1 }
 
         return c.json(
             {
                 project: { id: projectId, ...body.value.project },
-                draft: draftView(draft),
+                draft: {
+                    ...draft,
+                    status: 'draft',
+                    baseRevisionId: null,
+                    editors: [session.user.id],
+                    changeSummary: null,
+                    rejection: null,
+                    document
+                },
                 unboundConnections: bound.unboundConnections,
                 secrets: read.envelope.secrets.map((secret) => secret.name)
             },

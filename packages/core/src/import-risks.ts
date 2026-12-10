@@ -26,6 +26,8 @@ export interface ImportRisks {
     unconfirmed: Array<{ action: string; environment: string }>
     /** Rules that hide buttons, which can keep a button from those who would expect it. */
     hidingRules: Array<{ rule: string; hides: string[] }>
+    /** Channels that post to a URL kept in a secret (03 §10.2): where they post is the secret's to say. */
+    webhooks: Array<{ channel: string; secret: string }>
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null)
@@ -51,18 +53,24 @@ function targetOf(kind: ExecutorKind, config: Record<string, unknown>): string |
 }
 
 /** The WHATWG URL parser of every runtime Grant runs on (Node, Workers, browsers); core's lib is plain ES. */
-const WhatwgUrl = (globalThis as unknown as { URL: new (input: string) => { host: string } }).URL
+const WhatwgUrl = (
+    globalThis as unknown as {
+        URL: new (input: string) => { host: string; username: string; password: string }
+    }
+).URL
 
 /**
- * The host a URL reaches, as the request would: user info (`trusted.example@other.example`) and backslashes
- * read the way the fetch reads them. A URL whose host is a template, or that does not parse, is shown as
- * written, so nobody takes it for a host.
+ * The host a URL reaches, as the request would read it (backslashes too). A URL is shown as written when
+ * where it goes is not settled by the text: a template anywhere before its path, or user info (`a@b`),
+ * which a template filled at run time can turn into the host (`https://{{ x }}@trusted.example` with `x`
+ * set to `evil.example/`). One that does not parse is shown as written too.
  */
 export function hostOf(url: string) {
+    // A template in the host or port does not parse (`{`, `}` and spaces are not allowed there).
     try {
-        const { host } = new WhatwgUrl(url)
+        const parsed = new WhatwgUrl(url)
 
-        return host === '' || /[%{}]/.test(host) ? url : host
+        return parsed.host === '' || parsed.username !== '' || parsed.password !== '' ? url : parsed.host
     } catch {
         return url
     }
@@ -100,12 +108,6 @@ export function importRisks(config: ProjectConfig): ImportRisks {
         }
     }
 
-    for (const channel of config.channels) {
-        if (channel.kind === 'webhook') {
-            call(channel.target)
-        }
-    }
-
     return {
         executors: config.actions.map((action) => ({
             action: action.id,
@@ -129,6 +131,9 @@ export function importRisks(config: ProjectConfig): ImportRisks {
                       .map((environment) => ({ action: action.id, environment }))
                 : []
         ),
+        webhooks: config.channels
+            .filter((channel) => channel.kind === 'webhook' || channel.mode === 'webhook')
+            .map((channel) => ({ channel: channel.id, secret: channel.target })),
         hidingRules: config.rules
             .filter((rule) => rule.then.hide.length > 0)
             .map((rule) => ({ rule: rule.id, hides: [...rule.then.hide] }))

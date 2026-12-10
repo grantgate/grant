@@ -56,7 +56,7 @@ function exported(change: (envelope: Record<string, any>) => void = () => {}) {
                         kind: 'github.workflow_dispatch',
                         config: { workflow: 'deploy.yml' }
                     },
-                    guards: { run: { roles: ['deployer'], users: ['${RUNNERS}'] }, confirm: 'none' }
+                    guards: { run: { roles: ['deployer'], users: ['${RUNNERS}'] } }
                 }
             ]
         }
@@ -154,7 +154,8 @@ describe('importing a project over HTTP', () => {
             project: { slug: 'template', name: 'Template' },
             secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
             errors: [],
-            warnings: []
+            // What publishing would warn of too: it has no channel yet.
+            warnings: [{ code: 'CFG-711', path: 'document.project.defaultChannel' }]
         })
         expect(body.placeholders).toEqual([
             {
@@ -193,7 +194,7 @@ describe('importing a project over HTTP', () => {
                     danger: true
                 }
             ],
-            unconfirmed: [{ action: 'deploy', environment: 'production' }],
+            unconfirmed: [],
             runners: [{ action: 'deploy', roles: ['deployer'], users: ['${RUNNERS}'] }]
         })
         expect(created).toEqual([])
@@ -211,6 +212,19 @@ describe('importing a project over HTTP', () => {
 
         expect(body.errors).toMatchObject([{ code: 'CFG-605', path: 'document.actions[deploy].label' }])
         expect(body.risks).not.toBeNull()
+
+        // Everything publishing would check, but the placeholders still to bind (04 §17.2 step 2).
+        const unconfirmed = await json(
+            await post('/import/check', owner.headers, {
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].guards.confirm = 'none'
+                })
+            })
+        )
+        expect(unconfirmed.errors).toMatchObject([
+            { code: 'CFG-602', path: 'document.actions[deploy].guards.confirm' }
+        ])
+        expect(unconfirmed.errors.some((issue: { code: string }) => issue.code === 'CFG-604')).toBe(false)
 
         const notOne = await json(await post('/import/check', owner.headers, { envelope: { kind: 'x' } }))
         expect(notOne.errors.length).toBeGreaterThan(0)
@@ -419,5 +433,13 @@ describe('importing a project over HTTP', () => {
             code: 'validation.failed',
             errors: [{ path: 'bindings' }]
         })
+    })
+
+    it('refuses whoever may not import before reading the body', async () => {
+        const huge = `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
+
+        expect((await post('/import/check', { origin: BASE }, huge)).status).toBe(401)
+        expect((await post('/import', person('member').headers, huge)).status).toBe(403)
+        expect((await post('/import/check', person('owner').headers, huge)).status).toBe(413)
     })
 })
