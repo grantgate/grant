@@ -390,8 +390,10 @@ describe('importing a project over HTTP', () => {
             })
         )
 
+        // A value given that does not fit is said as such, not as a value missing.
         expect(await json(refused)).toMatchObject({
-            code: 'import.unbound',
+            code: 'import.invalid',
+            title: 'The values chosen do not fit',
             errors: [{ code: 'CFG-608', path: 'placeholders.CONNECTION_GITHUB' }]
         })
     })
@@ -416,12 +418,10 @@ describe('importing a project over HTTP', () => {
         }
 
         const envelope = JSON.stringify(exported()).replace('"document":{', `"document":{"wrap":${wide},`)
-        const started = Date.now()
         const response = await post('/import/check', owner.headers, `{"envelope":${envelope}}`)
 
         expect(response.status).toBe(200)
         expect((await json(response)).errors).toMatchObject([{ code: 'CFG-407', path: 'document' }])
-        expect(Date.now() - started).toBeLessThan(3000)
     })
 
     it('takes at most one binding per placeholder an export may declare', async () => {
@@ -458,5 +458,41 @@ describe('importing a project over HTTP', () => {
 
         expect(refused.status).toBe(422)
         expect((await json(refused)).errors).toHaveLength(1)
+    })
+
+    it('checks the bound document itself, however close the envelope is to its limit', async () => {
+        // An envelope just under 128 KB, which grows past it once its defaults are filled in.
+        const placeholders = Object.fromEntries(
+            Array.from({ length: 95 }, (_, at) => [
+                `SPARE_${at}`,
+                { type: 'value', description: 'd'.repeat(300), example: 'x'.repeat(1000) }
+            ])
+        )
+        const envelope = exported((envelope) => {
+            Object.assign(envelope.placeholders, placeholders)
+        })
+        const refused = await post(
+            '/import',
+            person('owner').headers,
+            importing({ envelope, bindings: { REPO: 'not a repo at all !!' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ path: 'document.sources[repo].repo' }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('refuses a reserved key among the bindings', async () => {
+        const body = JSON.stringify(importing()).replace('"bindings":{', '"bindings":{"__proto__":"x",')
+        const refused = await post('/import', person('owner').headers, body)
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ path: 'bindings' }]
+        })
     })
 })

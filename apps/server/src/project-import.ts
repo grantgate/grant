@@ -9,8 +9,10 @@ import {
     type ConfigIssue,
     configIssue,
     EXPORT_LIMITS,
+    FORBIDDEN_KEYS,
     label,
     type ProjectConfig,
+    parseConfig,
     type ReadExport,
     readExport,
     slug
@@ -52,8 +54,12 @@ const importBody = z.strictObject({
                 value !== null &&
                 typeof value === 'object' &&
                 !Array.isArray(value) &&
-                Object.keys(value).length <= EXPORT_LIMITS.placeholders,
-            { message: `Expected an object of at most ${EXPORT_LIMITS.placeholders} bindings` }
+                Object.keys(value).length <= EXPORT_LIMITS.placeholders &&
+                // A reserved key would set the record's prototype rather than be refused.
+                !Object.keys(value).some((key) => (FORBIDDEN_KEYS as readonly string[]).includes(key)),
+            {
+                message: `Expected an object of at most ${EXPORT_LIMITS.placeholders} bindings, by placeholder name`
+            }
         )
         .pipe(z.record(z.string().max(100), binding))
         .default({}),
@@ -254,11 +260,22 @@ export function importRoutes(options: ImportRouteOptions) {
         const bound = bindExport(read, body.value.bindings)
 
         if (!bound.document) {
+            // Values missing, or given that do not fit (or for no placeholder): said as what it is.
+            const misfit = bound.issues.some((issue) => issue.code === 'CFG-608' || issue.code === 'CFG-606')
+
             return problem(c, {
                 status: 422,
-                code: 'import.unbound',
-                title: 'Placeholders need values',
-                detail: 'Give every placeholder that needs one a value that fits it.',
+                ...(misfit
+                    ? {
+                          code: 'import.invalid',
+                          title: 'The values chosen do not fit',
+                          detail: 'Change each value listed so it fits its placeholder.'
+                      }
+                    : {
+                          code: 'import.unbound',
+                          title: 'Placeholders need values',
+                          detail: 'Give every placeholder that needs one a value that fits it.'
+                      }),
                 errors: bound.issues
             })
         }
@@ -267,11 +284,22 @@ export function importRoutes(options: ImportRouteOptions) {
         const document = bound.document as Record<string, unknown>
         document.project = { ...(document.project as Record<string, unknown>), ...body.value.project }
 
-        // A value chosen for a placeholder can break the document (an email that is not one, say).
-        const again = readExport({ ...read.envelope, document }, { grantVersion })
+        // A value chosen for a placeholder can break the document (an email that is not one, say): the bound
+        // document itself is read again, as publishing will read it, whatever the rest of the envelope is.
+        const rooted = { document }
         const broken = [
-            ...again.issues.filter((issue) => issue.severity === 'error' && issue.pointer[0] === 'document'),
-            ...storable(again.envelope, document)
+            ...parseConfig(document)
+                .issues.filter((issue) => issue.severity === 'error')
+                .map((issue) =>
+                    configIssue(
+                        rooted,
+                        issue.code,
+                        ['document', ...issue.pointer],
+                        issue.message,
+                        issue.params
+                    )
+                ),
+            ...storable(rooted, document)
         ]
 
         if (broken.length > 0) {

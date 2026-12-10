@@ -83,7 +83,16 @@ export function ProviderButtons({
 }
 
 /** Errors or warnings of a configuration, each at its path. */
-export function Issues({ title, issues }: { title: string; issues: ConfigIssue[] }) {
+export function Issues({
+    title,
+    issues,
+    whole = '(document)'
+}: {
+    title: string
+    issues: ConfigIssue[]
+    /** What an issue with no path is about: the document, or (importing) the whole export. */
+    whole?: string
+}) {
     if (issues.length === 0) {
         return null
     }
@@ -96,7 +105,7 @@ export function Issues({ title, issues }: { title: string; issues: ConfigIssue[]
                     // Two findings can read the same; their place in the list tells them apart.
                     // biome-ignore lint/suspicious/noArrayIndexKey: the list is replaced whole, never reordered
                     <li key={index}>
-                        <code>{issue.path || '(document)'}</code> {issue.message} <span>({issue.code})</span>
+                        <code>{issue.path || whole}</code> {issue.message} <span>({issue.code})</span>
                     </li>
                 ))}
             </ul>

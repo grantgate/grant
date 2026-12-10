@@ -101,6 +101,8 @@ export interface ImportRisks {
     hidingRules: Array<{ rule: string; hides: string[] }>
     /** Channels posting to a URL kept in a secret: where they post is the secret's to say. */
     webhooks: Array<{ channel: string; secret: string }>
+    /** Inputs loading their options from a path on a connection's host. */
+    remoteOptions: Array<{ action: string; input: string; connection: string | null; path: string }>
 }
 
 /** What checking an export found (09 D-09.28). */

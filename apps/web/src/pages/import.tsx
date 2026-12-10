@@ -231,8 +231,8 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             {result && result.errors.length > 0 && (
                 <section className="space-y-2">
                     <p>This export cannot be imported as it is. Fix it in the file, then check it again.</p>
-                    <Issues title="Errors" issues={result.errors} />
-                    <Issues title="Warnings" issues={result.warnings} />
+                    <Issues title="Errors" issues={result.errors} whole="(the export)" />
+                    <Issues title="Warnings" issues={result.warnings} whole="(the export)" />
                 </section>
             )}
 
@@ -245,7 +245,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         </p>
                     )}
                     {result.docs?.summary && <p className="text-sm">{result.docs.summary}</p>}
-                    <Issues title="Warnings" issues={result.warnings} />
+                    <Issues title="Warnings" issues={result.warnings} whole="(the export)" />
 
                     <section className="space-y-2">
                         <h2 className="text-xl font-semibold">The project</h2>
@@ -325,7 +325,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             )}
 
             <ErrorNote error={error} />
-            {refused.length > 0 && <Issues title="What to fix" issues={refused} />}
+            {refused.length > 0 && <Issues title="What to fix" issues={refused} whole="(the export)" />}
         </div>
     )
 }
@@ -478,6 +478,21 @@ function Risks({
                         ...principals.users.flatMap(resolve),
                         ...principals.groups.map((group) => `group ${group}`)
                     ].join(', ') || 'nobody'}
+                    .
+                </p>
+            ))}
+            {risks.remoteOptions.map(({ action, input, connection, path }) => (
+                <p key={`${action}:${input}`} className="text-sm">
+                    Input <strong>{input}</strong> of <strong>{action}</strong> loads its options from{' '}
+                    <code>{path}</code>
+                    {connection ? (
+                        <>
+                            {' '}
+                            on the host of connection <code>{connection}</code>
+                        </>
+                    ) : (
+                        ' as written'
+                    )}
                     .
                 </p>
             ))}

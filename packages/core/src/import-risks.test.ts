@@ -72,7 +72,8 @@ const document = {
                     type: 'select',
                     options: {
                         remote: {
-                            url: 'https://options.acme.test/regions',
+                            connection: '${CONNECTION_OPTIONS}',
+                            url: '/regions',
                             itemsPath: 'items',
                             valueField: 'id',
                             labelField: 'name'
@@ -162,8 +163,11 @@ describe('importRisks', () => {
             'status.acme.test',
             'cdn.acme.test',
             'https://{{ release.fields.host }}/hook',
-            'https://deploy.acme.test@attacker.test/hook',
-            'options.acme.test'
+            'https://deploy.acme.test@attacker.test/hook'
+        ])
+        // Remote options come from a path on a connection's host: listed as such, not as a host.
+        expect(risks.remoteOptions).toEqual([
+            { action: 'tricky', input: 'region', connection: '${CONNECTION_OPTIONS}', path: '/regions' }
         ])
         // A webhook channel posts to the URL in a secret: a name, never shown as a host.
         expect(risks.webhooks).toEqual([
@@ -198,5 +202,9 @@ describe('importRisks', () => {
         )
         expect(hostOf('https://user@trusted.example/hook')).toBe('https://user@trusted.example/hook')
         expect(hostOf('https://{{ host }}/hook')).toBe('https://{{ host }}/hook')
+        // Braces may stand in a host, so a template written without spaces parses: still as written.
+        expect(hostOf('https://{{inputs.host}}trusted.example/deploy')).toBe(
+            'https://{{inputs.host}}trusted.example/deploy'
+        )
     })
 })

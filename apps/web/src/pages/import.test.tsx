@@ -99,6 +99,9 @@ const checked = (change: Record<string, unknown> = {}) => ({
         unconfirmed: [{ action: 'deploy', environment: 'production' }],
         hidingRules: [{ rule: 'quiet', hides: ['deploy'] }],
         webhooks: [{ channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' }],
+        remoteOptions: [
+            { action: 'deploy', input: 'region', connection: '${CONNECTION_GITHUB}', path: '/regions' }
+        ],
         approvers: [
             {
                 scope: 'environment',
@@ -150,6 +153,9 @@ describe('importing a project', () => {
             'Channel hook posts to the URL kept in secret RELEASE_WEBHOOK_URL.'
         )
         expect(container.textContent).toContain('Who may approve environment production: outsider@acme.test.')
+        expect(container.textContent).toContain(
+            'Input region of deploy loads its options from /regions on the host of connection ${CONNECTION_GITHUB}.'
+        )
         expect(container.textContent).toContain('Hosts it calls: cdn.acme.test.')
         // The pattern is a hint, never run.
         expect(container.textContent).toContain('Expected to match ^\\w+/\\w+$.')
@@ -219,7 +225,8 @@ describe('importing a project', () => {
                     path: 'document.actions[deploy].label',
                     pointer: [],
                     message: 'Not here'
-                }
+                },
+                { code: 'CFG-407', severity: 'error', path: '', pointer: [], message: 'Too large' }
             ],
             risks: null
         })
@@ -229,6 +236,8 @@ describe('importing a project', () => {
         await press('Check')
         expect(container.textContent).toContain('This export cannot be imported as it is.')
         expect(container.textContent).toContain('document.actions[deploy].label')
+        expect(container.textContent).toContain('(the export) Too large')
+        expect(container.textContent).not.toContain('(document)')
         expect(container.querySelector('form')).toBeNull()
     })
 

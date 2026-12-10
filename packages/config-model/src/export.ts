@@ -8,7 +8,7 @@ import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
-import { iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
+import { FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import { LIMITS } from './schema.ts'
 
 export const EXPORT_VERSION = 1
@@ -333,6 +333,8 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     // Everything but the document is small: measured before anything reads it item by item, so a huge
     // list of placeholders costs no more than one at the limit.
     let bytes = 0
+    // A reserved key would set the prototype of what zod builds rather than be read (§3.3).
+    let reserved: Segment[] | null = null
 
     walkJson(input, (value, path) => {
         if (path.length === 1 && path[0] === 'document') {
@@ -340,6 +342,11 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         }
 
         const key = path[path.length - 1]
+
+        if (typeof key === 'string' && (FORBIDDEN_KEYS as readonly string[]).includes(key)) {
+            reserved = [...path]
+            return 'stop'
+        }
 
         bytes +=
             (typeof key === 'string' ? key.length + 3 : 0) +
@@ -355,6 +362,12 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 `The export's placeholders, secrets and docs are larger than ${EXPORT_LIMITS.envelopeBytes / 1024} KB`
             )
         )
+    }
+
+    if (reserved) {
+        const key = (reserved as Segment[])[(reserved as Segment[]).length - 1]
+
+        return refused(at('CFG-114', reserved, `Reserved key \`${key}\``, { key }))
     }
 
     const result = envelopeSchema.safeParse(input)
@@ -390,7 +403,9 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
 
     for (const use of uses) {
         const pointer = ['document', ...use.pointer]
-        const declaration = envelope.placeholders[use.name]
+        const declaration = Object.hasOwn(envelope.placeholders, use.name)
+            ? envelope.placeholders[use.name]
+            : undefined
         const path = at('', pointer, '').path
         const paths = used.get(use.name)
 
@@ -611,7 +626,9 @@ export function bindExport(
     // Skipped, a placeholder leaves a list without its element; a single field takes the default instead
     // (one with neither is refused when the export is read).
     const fallback = (name: string) => {
-        const declaration = envelope.placeholders[name]
+        const declaration = Object.hasOwn(envelope.placeholders, name)
+            ? envelope.placeholders[name]
+            : undefined
 
         return declaration?.type === 'value' ? declaration.default : undefined
     }

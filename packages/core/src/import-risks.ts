@@ -16,9 +16,9 @@ export interface ImportRisks {
         danger: boolean
     }>
     /**
-     * Hosts Grant would call for it: `http.request` buttons, environment health checks and remote input
-     * options. One whose host the text does not settle is shown as written. Webhook channels are in
-     * `webhooks`: their URL is in a secret.
+     * Hosts Grant would call for it: `http.request` buttons and environment health checks. One whose host
+     * the text does not settle is shown as written. Webhook channels are in `webhooks` (their URL is in a
+     * secret), and remote input options in `remoteOptions` (their host is a connection's).
      */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
@@ -40,6 +40,11 @@ export interface ImportRisks {
     hidingRules: Array<{ rule: string; hides: string[] }>
     /** Channels that post to a URL kept in a secret (03 §10.2): where they post is the secret's to say. */
     webhooks: Array<{ channel: string; secret: string }>
+    /**
+     * Inputs whose options Grant loads from a path on a connection's host (TPL-131: the URL is a path, the
+     * host is the connection's). Without a connection, the path stays as written.
+     */
+    remoteOptions: Array<{ action: string; input: string; connection: string | null; path: string }>
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null)
@@ -78,7 +83,13 @@ const WhatwgUrl = (
  * set to `evil.example/`). One that does not parse is shown as written too.
  */
 export function hostOf(url: string) {
-    // A template in the host or port does not parse (`{`, `}` and spaces are not allowed there).
+    // `{` and `}` may stand in a host, so a template there can parse: what is before the path decides.
+    const authority = /^[a-z][a-z0-9+.-]*:[/\\]{2}([^/?#\\]*)/i.exec(url)?.[1] ?? ''
+
+    if (/[{}]/.test(authority)) {
+        return url
+    }
+
     try {
         const parsed = new WhatwgUrl(url)
 
@@ -124,10 +135,6 @@ export function importRisks(config: ProjectConfig): ImportRisks {
         if (action.executor.kind === 'http.request') {
             call(action.executor.config.url)
         }
-
-        for (const input of action.inputs) {
-            call(input.options?.remote?.url)
-        }
     }
 
     return {
@@ -170,6 +177,22 @@ export function importRisks(config: ProjectConfig): ImportRisks {
                       .filter((environment) => protectedEnvironments.has(environment))
                       .map((environment) => ({ action: action.id, environment }))
                 : []
+        ),
+        remoteOptions: config.actions.flatMap((action) =>
+            action.inputs.flatMap((input) => {
+                const remote = input.options?.remote
+
+                return remote
+                    ? [
+                          {
+                              action: action.id,
+                              input: input.key,
+                              connection: remote.connection ?? null,
+                              path: remote.url
+                          }
+                      ]
+                    : []
+            })
         ),
         webhooks: config.channels
             .filter((channel) => channel.kind === 'webhook' || channel.mode === 'webhook')
