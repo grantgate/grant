@@ -18,7 +18,9 @@ const SEMVER = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Z
 /** What an import accepts besides the document: placeholders, secrets and a template's docs. */
 export const EXPORT_LIMITS = { placeholders: 100, options: 50, readmeChars: 20_000 } as const
 
-const cfg = (code: string) => ({ params: { cfg: code } })
+/** A refinement's message and the code it reports under (as `toIssues` reads custom issues). */
+const cfg = (code: string, message: string) => ({ message, params: { cfg: code } })
+const isVersion = (value: string) => SEMVER.test(value)
 
 const connectionPlaceholder = z.strictObject({
     type: z.literal('connection'),
@@ -52,16 +54,14 @@ export type PlaceholderDeclaration = z.output<typeof placeholder>
 const envelopeSchema = z.strictObject({
     kind: z.enum(EXPORT_KINDS),
     exportVersion: z.int().min(1),
-    grantVersion: z
-        .string()
-        .regex(SEMVER, { message: 'Expected a version such as 0.1.0', ...cfg('CFG-103') }),
+    grantVersion: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 0.1.0')),
     exportedAt: z.iso.datetime({ offset: true }).optional(),
     // Template-only (14 §2.2): read and kept, not used by the import itself.
     metadata: z
         .strictObject({
             id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/),
             name: label,
-            version: z.string().regex(SEMVER),
+            version: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 1.2.0')),
             description: text(200),
             tags: z.array(line(40, 1)).max(8).default([]),
             icon: iconName.optional(),
@@ -79,14 +79,22 @@ const envelopeSchema = z.strictObject({
         .strictObject({ summary: text(300).optional(), readme: text(EXPORT_LIMITS.readmeChars).optional() })
         .optional(),
     placeholders: z
-        .record(
-            z.string().regex(NAME, { message: 'Expected a name such as REPO', ...cfg('CFG-104') }),
-            placeholder
-        )
-        .refine((all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders, {
-            message: `At most ${EXPORT_LIMITS.placeholders} placeholders`,
-            ...cfg('CFG-113')
+        .record(z.string(), placeholder)
+        .superRefine((all, context) => {
+            for (const name of Object.keys(all)) {
+                if (!NAME.test(name)) {
+                    context.addIssue({
+                        code: 'custom',
+                        path: [name],
+                        ...cfg('CFG-104', 'Expected a placeholder name such as REPO: capitals, digits and _')
+                    })
+                }
+            }
         })
+        .refine(
+            (all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders,
+            cfg('CFG-113', `At most ${EXPORT_LIMITS.placeholders} placeholders`)
+        )
         .default({}),
     secrets: z
         .array(z.strictObject({ name: z.string().regex(VAR_NAME), description: text(300).default('') }))
@@ -100,40 +108,37 @@ export type ExportEnvelope = z.output<typeof envelopeSchema>
 /** Where a placeholder may stand (03 §21.2): never in CEL, a template, an id or a label. */
 export type PlaceholderSlot = 'connection' | 'channel_target' | 'user' | 'variable' | 'repo'
 
+/** A path of the schema: `#` is any list index, a list of names any one of them. */
+type Shape = ReadonlyArray<string | readonly string[]>
+
+/** Exactly the fields 03 §21.2 names, at their place in the schema: never a key of a free-form record. */
+const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
+    ['connection', ['sources', '#', 'connection']],
+    ['connection', ['channels', '#', 'connection']],
+    ['connection', ['environments', '#', 'health', 'connection']],
+    ['connection', ['actions', '#', 'executor', 'connection']],
+    ['connection', ['actions', '#', 'inputs', '#', 'options', 'remote', 'connection']],
+    ['channel_target', ['channels', '#', 'target']],
+    ['variable', ['variables', '#', 'value']],
+    ['repo', ['sources', '#', 'repo']],
+    ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']]
+]
+
 /** The slot a value at `pointer` of the document fills, or null where a placeholder is not allowed. */
 export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | null {
-    const [first, index, field, ...rest] = pointer
-    const n = pointer.length
+    const fits = (shape: Shape) =>
+        shape.length === pointer.length &&
+        shape.every((part, at) => {
+            const segment = pointer[at]
 
-    if (pointer[n - 1] === 'connection') {
-        return 'connection'
-    }
+            return part === '#'
+                ? typeof segment === 'number'
+                : typeof part === 'string'
+                  ? segment === part
+                  : typeof segment === 'string' && part.includes(segment)
+        })
 
-    if (typeof index === 'number' && rest.length === 0) {
-        if (first === 'channels' && field === 'target') {
-            return 'channel_target'
-        }
-
-        if (first === 'variables' && field === 'value') {
-            return 'variable'
-        }
-
-        if (first === 'sources' && field === 'repo') {
-            return 'repo'
-        }
-    }
-
-    // guards.<run|approve>.users[i], wherever guards stand (actions today).
-    if (
-        n >= 4 &&
-        typeof pointer[n - 1] === 'number' &&
-        pointer[n - 2] === 'users' &&
-        pointer[n - 4] === 'guards'
-    ) {
-        return 'user'
-    }
-
-    return null
+    return SLOTS.find(([, shape]) => fits(shape))?.[0] ?? null
 }
 
 export interface PlaceholderUse {
@@ -142,7 +147,11 @@ export interface PlaceholderUse {
     slot: PlaceholderSlot | null
 }
 
-/** Every string of the document that is a whole `${NAME}` placeholder, in document order. */
+/**
+ * Every string of the document that is a whole `${NAME}` placeholder (spaces around it too, as the fields
+ * that trim them read it), in document order. Nothing deeper than a document may be is visited: an export
+ * nested further is refused anyway (CFG-407), and walking it would only cost time.
+ */
 export function findPlaceholders(document: unknown): PlaceholderUse[] {
     const uses: PlaceholderUse[] = []
     const stack: [unknown, Segment[]][] = [[document, []]]
@@ -150,8 +159,12 @@ export function findPlaceholders(document: unknown): PlaceholderUse[] {
     while (stack.length > 0) {
         const [value, pointer] = stack.pop() as [unknown, Segment[]]
 
+        if (pointer.length > LIMITS.depth + 1) {
+            continue
+        }
+
         if (typeof value === 'string') {
-            const match = PLACEHOLDER.exec(value)
+            const match = PLACEHOLDER.exec(value.trim())
 
             if (match) {
                 uses.push({ name: match[1] as string, pointer, slot: placeholderSlot(pointer) })
@@ -197,6 +210,38 @@ export function isNewerVersion(a: string, b: string) {
     return false
 }
 
+/** At most this many placeholder issues are listed: the first ones say what to fix. */
+const MAX_PLACEHOLDER_ISSUES = 100
+const EMAIL = z.email()
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
+const CONTROL = /[\u0000-\u001f\u007f]/
+
+/** Why `value` cannot fill a value placeholder, or null when it can. */
+function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): string | null {
+    if (declaration.type !== 'value') {
+        return null
+    }
+
+    if (
+        typeof value !== 'string' ||
+        value.length > 1000 ||
+        CONTROL.test(value) ||
+        PLACEHOLDER.test(value.trim())
+    ) {
+        return `Placeholder \`${name}\` takes one line of text up to 1000 characters, not another placeholder`
+    }
+
+    if (declaration.options !== undefined && !declaration.options.includes(value)) {
+        return `Placeholder \`${name}\` must be one of ${declaration.options.map((each) => `\`${each}\``).join(', ')}`
+    }
+
+    if (declaration.format === 'email' && !EMAIL.safeParse(value).success) {
+        return `Placeholder \`${name}\` must be an email address`
+    }
+
+    return null
+}
+
 /**
  * Reads an export or template envelope (03 §21.1): the envelope, its document as any draft would be read
  * (migrated to the current schemaVersion, 03 §20), and where its placeholders stand. Placeholders outside
@@ -213,6 +258,46 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         }
     }
 
+    const at = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
+        configIssue(input, code, pointer, message, params)
+    const refused = (issue: ConfigIssue): ReadExport => ({ placeholders: [], issues: [issue] })
+
+    // Versions first, before anything a newer format may have added is refused as unknown.
+    const { exportVersion, grantVersion } = input as { exportVersion?: unknown; grantVersion?: unknown }
+
+    if (
+        typeof exportVersion === 'number' &&
+        Number.isInteger(exportVersion) &&
+        exportVersion > EXPORT_VERSION
+    ) {
+        return refused(
+            at(
+                'CFG-107',
+                ['exportVersion'],
+                `exportVersion ${exportVersion} is newer than this server reads`,
+                {
+                    n: exportVersion
+                }
+            )
+        )
+    }
+
+    const server = options.grantVersion
+
+    if (
+        server &&
+        typeof grantVersion === 'string' &&
+        isVersion(grantVersion) &&
+        isNewerVersion(server, '0.0.0') &&
+        isNewerVersion(grantVersion, server)
+    ) {
+        return refused(
+            at('CFG-107', ['grantVersion'], `This export needs Grant ${grantVersion} or newer`, {
+                needs: grantVersion
+            })
+        )
+    }
+
     const result = envelopeSchema.safeParse(input)
 
     if (!result.success) {
@@ -220,38 +305,6 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     }
 
     const envelope = result.data
-    const at = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
-        configIssue(input, code, pointer, message, params)
-
-    if (envelope.exportVersion > EXPORT_VERSION) {
-        return {
-            placeholders: [],
-            issues: [
-                at(
-                    'CFG-107',
-                    ['exportVersion'],
-                    `exportVersion ${envelope.exportVersion} is newer than this server reads`,
-                    {
-                        n: envelope.exportVersion
-                    }
-                )
-            ]
-        }
-    }
-
-    const server = options.grantVersion
-
-    if (server && isNewerVersion(server, '0.0.0') && isNewerVersion(envelope.grantVersion, server)) {
-        return {
-            placeholders: [],
-            issues: [
-                at('CFG-107', ['grantVersion'], `This export needs Grant ${envelope.grantVersion} or newer`, {
-                    needs: envelope.grantVersion
-                })
-            ]
-        }
-    }
-
     const issues: ConfigIssue[] = []
     const parsed = parseConfig(envelope.document)
 
@@ -259,18 +312,30 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         issues.push(at(issue.code, ['document', ...issue.pointer], issue.message, issue.params))
     }
 
-    const uses = findPlaceholders(envelope.document)
+    // Too large or too deep: its placeholders are not worth finding.
+    const scanned = !parsed.issues.some((issue) => issue.code === 'CFG-407')
+    const uses = scanned ? findPlaceholders(envelope.document) : []
     const used = new Map<string, string[]>()
+    const problems: ConfigIssue[] = []
 
     for (const use of uses) {
         const pointer = ['document', ...use.pointer]
         const declaration = envelope.placeholders[use.name]
         const path = at('', pointer, '').path
+        const paths = used.get(use.name)
 
-        used.set(use.name, [...(used.get(use.name) ?? []), path])
+        if (paths) {
+            paths.push(path)
+        } else {
+            used.set(use.name, [path])
+        }
+
+        if (problems.length >= MAX_PLACEHOLDER_ISSUES) {
+            continue
+        }
 
         if (use.slot === null) {
-            issues.push(
+            problems.push(
                 at(
                     'CFG-605',
                     pointer,
@@ -279,13 +344,13 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 )
             )
         } else if (!declaration) {
-            issues.push(
+            problems.push(
                 at('CFG-606', pointer, `Placeholder \`${use.name}\` is not declared in \`placeholders\``, {
                     name: use.name
                 })
             )
         } else if ((declaration.type === 'connection') !== (use.slot === 'connection')) {
-            issues.push(
+            problems.push(
                 at(
                     'CFG-607',
                     pointer,
@@ -294,22 +359,49 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 )
             )
         } else if (declaration.type === 'value' && declaration.multiple && use.slot !== 'user') {
-            issues.push(
+            problems.push(
                 at(
                     'CFG-607',
                     pointer,
                     `Placeholder \`${use.name}\` takes several values: only in guards.*.users[]`,
-                    {
-                        name: use.name,
-                        type: 'value'
-                    }
+                    { name: use.name, type: 'value' }
+                )
+            )
+        } else if (
+            declaration.type === 'value' &&
+            declaration.optional &&
+            declaration.default === undefined &&
+            use.slot !== 'user'
+        ) {
+            // Skipped, it would leave this field empty: only a list element can go away.
+            problems.push(
+                at(
+                    'CFG-607',
+                    pointer,
+                    `Placeholder \`${use.name}\` is optional with no default, but this field needs a value: give it a default, or make it required`,
+                    { name: use.name, type: 'value' }
                 )
             )
         }
     }
 
-    for (const name of Object.keys(envelope.placeholders)) {
-        if (!used.has(name)) {
+    issues.push(...problems)
+
+    for (const [name, declaration] of Object.entries(envelope.placeholders)) {
+        const wrong =
+            declaration.type === 'value' && declaration.default !== undefined
+                ? misfit(name, declaration, declaration.default)
+                : null
+
+        if (wrong) {
+            issues.push(
+                at('CFG-608', ['placeholders', name, 'default'], `The default does not fit: ${wrong}`, {
+                    name
+                })
+            )
+        }
+
+        if (scanned && !used.has(name)) {
             issues.push(
                 at('CFG-706', ['placeholders', name], `placeholder \`${name}\` is declared but never used`, {
                     kind: 'placeholder',
@@ -343,10 +435,6 @@ export interface BoundExport {
     issues: ConfigIssue[]
 }
 
-const EMAIL = z.email()
-// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
-const CONTROL = /[\u0000-\u001f\u007f]/
-
 /**
  * Puts the chosen values in place of the envelope's value placeholders (14 §2.3). Every required value
  * placeholder needs a value (CFG-604); a value must be one of `options` and an email where `format` says
@@ -367,17 +455,34 @@ export function bindExport(
         configIssue(envelope, code, pointer, message, params)
 
     for (const name of Object.keys(bindings)) {
-        if (!Object.hasOwn(envelope.placeholders, name)) {
+        const declaration = Object.hasOwn(envelope.placeholders, name)
+            ? envelope.placeholders[name]
+            : undefined
+
+        if (!declaration) {
             issues.push(
                 at('CFG-606', ['placeholders'], `There is no placeholder \`${name}\` to bind`, { name })
+            )
+        } else if (declaration.type === 'connection' && bindings[name] != null) {
+            issues.push(
+                at(
+                    'CFG-608',
+                    ['placeholders', name],
+                    `Connection placeholder \`${name}\` cannot be bound yet: Grant has no connections to choose from. Leave it out; publishing reports it until it is bound.`,
+                    { name }
+                )
             )
         }
     }
 
     const chosen = new Map<string, string[] | null>()
+    const usedNames = new Set(
+        read.placeholders.filter((each) => each.uses.length > 0).map((each) => each.name)
+    )
 
     for (const [name, declaration] of Object.entries(envelope.placeholders)) {
-        if (declaration.type !== 'value') {
+        // Nothing to fill for a connection (not yet), nor for a value the document never uses.
+        if (declaration.type !== 'value' || !usedNames.has(name)) {
             continue
         }
 
@@ -400,29 +505,10 @@ export function bindExport(
             continue
         }
 
-        const wrong = values.find(
-            (value) =>
-                typeof value !== 'string' ||
-                value.length > 1000 ||
-                CONTROL.test(value) ||
-                PLACEHOLDER.test(value) ||
-                (declaration.options !== undefined && !declaration.options.includes(value)) ||
-                (declaration.format === 'email' && !EMAIL.safeParse(value).success)
-        )
+        const wrong = values.map((value) => misfit(name, declaration, value)).find((each) => each !== null)
 
-        if (wrong !== undefined) {
-            issues.push(
-                at(
-                    'CFG-608',
-                    pointer,
-                    declaration.options
-                        ? `Placeholder \`${name}\` must be one of ${declaration.options.map((each) => `\`${each}\``).join(', ')}`
-                        : declaration.format === 'email'
-                          ? `Placeholder \`${name}\` must be an email address`
-                          : `Placeholder \`${name}\` must be one line of text up to 1000 characters`,
-                    { name }
-                )
-            )
+        if (wrong) {
+            issues.push(at('CFG-608', pointer, wrong, { name }))
             continue
         }
 

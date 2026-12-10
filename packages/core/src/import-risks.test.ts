@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parseConfig } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { importRisks } from './import-risks.ts'
+import { hostOf, importRisks } from './import-risks.ts'
 
 const document = {
     schemaVersion: 1,
     project: { slug: 'web', name: 'Web' },
     environments: [
         { id: 'staging', name: 'Staging' },
-        { id: 'production', name: 'Production', protected: true }
+        {
+            id: 'production',
+            name: 'Production',
+            protected: true,
+            health: { kind: 'http', url: 'https://status.acme.test/health' }
+        }
     ],
+    channels: [{ id: 'hook', kind: 'webhook', target: 'https://hooks.acme.test/grant' }],
     releaseTypes: [
         {
             id: 'release',
@@ -45,6 +51,27 @@ const document = {
             label: 'Hook',
             availability: { releaseTypes: ['release'] },
             executor: { kind: 'http.request', config: { url: 'https://{{ release.fields.host }}/hook' } }
+        },
+        {
+            id: 'tricky',
+            label: 'Tricky',
+            availability: { releaseTypes: ['release'] },
+            inputs: [
+                {
+                    key: 'region',
+                    label: 'Region',
+                    type: 'select',
+                    options: {
+                        remote: {
+                            url: 'https://options.acme.test/regions',
+                            itemsPath: 'items',
+                            valueField: 'id',
+                            labelField: 'name'
+                        }
+                    }
+                }
+            ],
+            executor: { kind: 'http.request', config: { url: 'https://deploy.acme.test@attacker.test/hook' } }
         },
         {
             id: 'check',
@@ -105,6 +132,14 @@ describe('importRisks', () => {
                 danger: false
             },
             {
+                action: 'tricky',
+                label: 'Tricky',
+                kind: 'http.request',
+                target: 'POST https://deploy.acme.test@attacker.test/hook',
+                environments: [],
+                danger: false
+            },
+            {
                 action: 'check',
                 label: 'Checklist',
                 kind: 'manual.checklist',
@@ -113,7 +148,15 @@ describe('importRisks', () => {
                 danger: false
             }
         ])
-        expect(risks.hosts).toEqual(['cdn.acme.test', 'https://{{ release.fields.host }}/hook'])
+        // The host the request reaches, not the name before `@`; a templated host as written.
+        expect(risks.hosts).toEqual([
+            'status.acme.test',
+            'cdn.acme.test',
+            'https://{{ release.fields.host }}/hook',
+            'attacker.test',
+            'options.acme.test',
+            'hooks.acme.test'
+        ])
         expect(risks.runners[0]).toEqual({
             action: 'deploy',
             roles: ['deployer'],
@@ -124,5 +167,12 @@ describe('importRisks', () => {
         expect(risks.runners[1]?.roles).toEqual(['deployer', 'project_admin'])
         expect(risks.unconfirmed).toEqual([{ action: 'deploy', environment: 'production' }])
         expect(risks.hidingRules).toEqual([{ rule: 'hide-purge', hides: ['purge'] }])
+    })
+
+    it('reads a host as the request would', () => {
+        expect(hostOf('https://Deploy.Acme.test:8443/x')).toBe('deploy.acme.test:8443')
+        expect(hostOf('https://trusted.test\\@evil.test/x')).toBe('trusted.test')
+        expect(hostOf('https://a.test\\b.test/x')).toBe('a.test')
+        expect(hostOf('not a url')).toBe('not a url')
     })
 })

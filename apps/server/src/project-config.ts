@@ -130,34 +130,41 @@ async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
     return readJson(text.trim() === '' ? '{}' : text, schema)
 }
 
-/** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
-export function unstorable(document: unknown): 'character' | 'depth' | undefined {
-    const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }]
+/**
+ * What a draft has that the database cannot store, and where: a bad character, or more nesting than any
+ * document has.
+ */
+export function unstorable(
+    document: unknown
+): { reason: 'character' | 'depth'; pointer: Array<string | number> } | undefined {
+    const pending: Array<{ value: unknown; pointer: Array<string | number> }> = [
+        { value: document, pointer: [] }
+    ]
 
     while (pending.length > 0) {
-        const { value, depth } = pending.pop() as { value: unknown; depth: number }
+        const { value, pointer } = pending.pop() as { value: unknown; pointer: Array<string | number> }
 
         // An object or list deeper than LIMITS.depth is refused at publish anyway (CFG-407), as parseConfig
         // counts it; deeper still overflows the stack.
-        if (depth > LIMITS.depth && value !== null && typeof value === 'object') {
-            return 'depth'
+        if (pointer.length > LIMITS.depth && value !== null && typeof value === 'object') {
+            return { reason: 'depth', pointer }
         }
 
         if (typeof value === 'string') {
             if (UNSTORABLE.test(value)) {
-                return 'character'
+                return { reason: 'character', pointer }
             }
         } else if (Array.isArray(value)) {
-            for (const item of value) {
-                pending.push({ value: item, depth: depth + 1 })
-            }
+            value.forEach((item, index) => {
+                pending.push({ value: item, pointer: [...pointer, index] })
+            })
         } else if (value !== null && typeof value === 'object') {
             for (const [key, item] of Object.entries(value)) {
                 if (UNSTORABLE.test(key)) {
-                    return 'character'
+                    return { reason: 'character', pointer: [...pointer, key] }
                 }
 
-                pending.push({ value: item, depth: depth + 1 })
+                pending.push({ value: item, pointer: [...pointer, key] })
             }
         }
     }
@@ -501,7 +508,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 code: 'validation.failed',
                 title: 'The draft cannot be stored',
                 detail:
-                    cannot === 'depth'
+                    cannot.reason === 'depth'
                         ? `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
                         : 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
             })

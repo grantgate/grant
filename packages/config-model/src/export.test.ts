@@ -50,6 +50,10 @@ describe('placeholders', () => {
         expect(placeholderSlot(['actions', 2, 'guards', 'approve', 'users', 3])).toBe('user')
         expect(placeholderSlot(['variables', 0, 'value'])).toBe('variable')
         expect(placeholderSlot(['sources', 0, 'repo'])).toBe('repo')
+        expect(placeholderSlot(['environments', 0, 'health', 'connection'])).toBe('connection')
+        expect(placeholderSlot(['actions', 1, 'inputs', 0, 'options', 'remote', 'connection'])).toBe(
+            'connection'
+        )
 
         for (const pointer of [
             ['actions', 0, 'label'],
@@ -58,7 +62,11 @@ describe('placeholders', () => {
             ['actions', 0, 'mapping', 'tag'],
             ['channels', 0, 'target', 'x'],
             ['actions', 0, 'guards', 'run', 'users'],
-            ['actions', 0, 'mapping', 'run', 'users', 0]
+            ['actions', 0, 'mapping', 'run', 'users', 0],
+            // A key of a free-form record is no slot, whatever its name.
+            ['actions', 0, 'mapping', 'connection'],
+            ['actions', 0, 'executor', 'config', 'connection'],
+            ['actions', 0, 'guards', 'other', 'users', 0]
         ]) {
             expect(placeholderSlot(pointer)).toBeNull()
         }
@@ -103,7 +111,7 @@ describe('readExport', () => {
         )
         expect(readExport(envelope({ grantVersion: '0.1.0' }), { grantVersion: '0.1.0' }).issues).toEqual([])
         expect(codes(readExport(envelope({ placeholders: { lower: { type: 'value' } } })).issues)[0]).toMatch(
-            /^CFG-103 placeholders/
+            /^CFG-104 placeholders/
         )
     })
 
@@ -165,6 +173,105 @@ describe('readExport', () => {
         document.actions[0].guards.run.users = ['Lead@Acme.test']
         expect(readExport(envelope({}, document)).parsed?.config?.actions[0]?.guards.run.users).toEqual([
             'lead@acme.test'
+        ])
+    })
+
+    it('says how to fix a bad version or placeholder name, and refuses a newer format by its version', () => {
+        const read = readExport(
+            envelope({ grantVersion: 'abc', placeholders: { 'bad-name': { type: 'value' } } })
+        )
+
+        expect(read.issues).toMatchObject([
+            { code: 'CFG-103', path: 'grantVersion', message: 'Expected a version such as 0.1.0' },
+            {
+                code: 'CFG-104',
+                path: 'placeholders.bad-name',
+                message: expect.stringContaining('such as REPO')
+            }
+        ])
+        expect(codes(readExport(envelope({ exportVersion: 2, connections: [] })).issues)).toEqual([
+            'CFG-107 exportVersion'
+        ])
+        expect(
+            codes(
+                readExport(envelope({ grantVersion: '9.0.0', connections: [] }), { grantVersion: '0.1.0' })
+                    .issues
+            )
+        ).toEqual(['CFG-107 grantVersion'])
+    })
+
+    it('does not walk a document too large or too deep to import', () => {
+        let deep: unknown = '${A}'
+
+        for (let level = 0; level < 200_000; level++) {
+            deep = [deep]
+        }
+
+        const started = Date.now()
+        const nested = readExport(envelope({}, { ...(minimal as object), deep }))
+        const many = readExport(envelope({}, { ...(minimal as object), many: Array(60_000).fill('${A}') }))
+
+        expect(Date.now() - started).toBeLessThan(2000)
+        expect(nested.issues.map((issue) => issue.code)).toEqual(['CFG-407'])
+        expect(nested.issues[0]?.path).toMatch(/^document\.deep\[0\]/)
+        expect(codes(many.issues)).toEqual(['CFG-407 document'])
+        expect(findPlaceholders({ a: deep })).toEqual([])
+    })
+
+    it('lists at most 100 placeholder issues', () => {
+        const document = cloneJson(minimal) as Record<string, any>
+
+        document.actions[0].mapping = Object.fromEntries(
+            Array.from({ length: 150 }, (_, at) => [`k${at}`, '${A}'])
+        )
+        const issues = readExport(envelope({}, document)).issues
+
+        expect(issues.filter((issue) => issue.code === 'CFG-605')).toHaveLength(100)
+    })
+
+    it('finds a placeholder with spaces around it, as the field reads it', () => {
+        const document = cloneJson(minimal) as Record<string, any>
+
+        document.sources[0].repo = ' ${REPO} '
+        const read = readExport(
+            envelope(
+                { placeholders: { CONNECTION_GITHUB: { type: 'connection' }, REPO: { type: 'value' } } },
+                document
+            )
+        )
+
+        expect(read.issues).toEqual([])
+        expect((bindExport(read, { REPO: 'acme/app' }).document as Record<string, any>).sources[0].repo).toBe(
+            'acme/app'
+        )
+    })
+
+    it('refuses declarations that could not fill their place', () => {
+        const document = cloneJson(minimal) as Record<string, any>
+
+        document.variables = [
+            { key: 'A', value: '${SKIPPABLE}' },
+            { key: 'B', value: '${PICK}' },
+            { key: 'C', value: '${NESTED}' }
+        ]
+        const read = readExport(
+            envelope(
+                {
+                    placeholders: {
+                        CONNECTION_GITHUB: { type: 'connection' },
+                        SKIPPABLE: { type: 'value', optional: true },
+                        PICK: { type: 'value', options: ['a', 'b'], default: 'zzz' },
+                        NESTED: { type: 'value', default: '${OTHER}' }
+                    }
+                },
+                document
+            )
+        )
+
+        expect(codes(read.issues)).toEqual([
+            'CFG-607 document.variables[A].value',
+            'CFG-608 placeholders.PICK.default',
+            'CFG-608 placeholders.NESTED.default'
         ])
     })
 
@@ -255,6 +362,30 @@ describe('bindExport', () => {
         )
 
         expect(codes(bindExport(read, {}).issues)).toEqual(['CFG-604 document.sources[repo].repo'])
+    })
+
+    it('asks no value for a placeholder the document never uses', () => {
+        const read = readExport(
+            envelope({
+                placeholders: { CONNECTION_GITHUB: { type: 'connection' }, UNUSED: { type: 'value' } }
+            })
+        )
+
+        expect(bindExport(read, {}).issues).toEqual([])
+    })
+
+    it('refuses a value for a connection placeholder rather than dropping it', () => {
+        const read = readExport(templated())
+
+        expect(
+            codes(
+                bindExport(read, {
+                    REPO: 'a/b',
+                    RELEASE_SPACE: 'x',
+                    CONNECTION_GITHUB: '0193f2c4-0000-7000-8000-00000000c0de'
+                }).issues
+            )
+        ).toEqual(['CFG-608 placeholders.CONNECTION_GITHUB'])
     })
 
     it('binds nothing for an envelope that could not be read', () => {

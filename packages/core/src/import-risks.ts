@@ -15,7 +15,10 @@ export interface ImportRisks {
         environments: string[]
         danger: boolean
     }>
-    /** Hosts that `http.request` buttons call; one written as a template is shown as written. */
+    /**
+     * Hosts Grant would call for it: `http.request` buttons, environment health checks, remote input options
+     * and webhook channels. One written as a template is shown as written.
+     */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
     runners: Array<{ action: string; roles: string[]; users: string[]; groups: string[] }>
@@ -47,11 +50,22 @@ function targetOf(kind: ExecutorKind, config: Record<string, unknown>): string |
     }
 }
 
-/** The host of an `https://` URL, or the URL as written when its host is not plain text (a template). */
-function hostOf(url: string) {
-    const host = /^https?:\/\/([^/?#]+)/i.exec(url)?.[1]
+/** The WHATWG URL parser of every runtime Grant runs on (Node, Workers, browsers); core's lib is plain ES. */
+const WhatwgUrl = (globalThis as unknown as { URL: new (input: string) => { host: string } }).URL
 
-    return host && !/[{}\s]/.test(host) ? host.toLowerCase() : url
+/**
+ * The host a URL reaches, as the request would: user info (`trusted.example@other.example`) and backslashes
+ * read the way the fetch reads them. A URL whose host is a template, or that does not parse, is shown as
+ * written, so nobody takes it for a host.
+ */
+export function hostOf(url: string) {
+    try {
+        const { host } = new WhatwgUrl(url)
+
+        return host === '' || /[%{}]/.test(host) ? url : host
+    } catch {
+        return url
+    }
 }
 
 export function importRisks(config: ProjectConfig): ImportRisks {
@@ -62,11 +76,33 @@ export function importRisks(config: ProjectConfig): ImportRisks {
     )
     const hosts = new Set<string>()
 
-    for (const action of config.actions) {
-        const url = text(action.executor.config.url)
+    const call = (url: unknown) => {
+        const written = text(url)
 
-        if (action.executor.kind === 'http.request' && url) {
-            hosts.add(hostOf(url))
+        if (written) {
+            hosts.add(hostOf(written))
+        }
+    }
+
+    for (const environment of config.environments) {
+        if (environment.health.kind === 'http') {
+            call(environment.health.url)
+        }
+    }
+
+    for (const action of config.actions) {
+        if (action.executor.kind === 'http.request') {
+            call(action.executor.config.url)
+        }
+
+        for (const input of action.inputs) {
+            call(input.options?.remote?.url)
+        }
+    }
+
+    for (const channel of config.channels) {
+        if (channel.kind === 'webhook') {
+            call(channel.target)
         }
     }
 

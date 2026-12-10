@@ -39,7 +39,10 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
         return emails.length > 0 ? emails : null
     }
 
-    return typed === undefined || typed === '' ? null : typed
+    // Spaces around a pasted value are not part of it.
+    const value = (typed ?? '').trim()
+
+    return value === '' ? null : value
 }
 
 function Importer({ organization }: { organization: PinnedOrganization }) {

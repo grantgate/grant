@@ -159,6 +159,43 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         })
     })
 
+    it('creates a project with its first draft, or neither', async () => {
+        const id = ids.next()
+        const draftId = ids.next()
+        const author = 'u-importer'
+
+        await store.createProject({
+            id,
+            orgId: org,
+            slug: `i-${id.slice(-6)}`,
+            name: 'Imported',
+            now: clock.now(),
+            draft: { id: draftId, document: { imported: true }, schemaVersion: 1, authorId: author }
+        })
+        expect(await store.getOpenRevision(id)).toMatchObject({
+            id: draftId,
+            status: 'draft',
+            draftVersion: 1,
+            baseRevisionId: null,
+            editors: [author],
+            document: { imported: true }
+        })
+
+        // The draft cannot be written (its id is taken): the project is not created either.
+        const other = ids.next()
+        await expect(
+            store.createProject({
+                id: other,
+                orgId: org,
+                slug: `i-${other.slice(-6)}`,
+                name: 'Imported again',
+                now: clock.now(),
+                draft: { id: draftId, document: {}, schemaVersion: 1, authorId: author }
+            })
+        ).rejects.toThrow()
+        expect(await store.findProject(org, `i-${other.slice(-6)}`)).toBeUndefined()
+    })
+
     it('opens one draft per project and saves it with compare-and-set', async () => {
         const opened = await openDraft({ schemaVersion: 1, half: 'written' })
         expect(opened).toMatchObject({

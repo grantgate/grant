@@ -7,6 +7,7 @@
 import {
     bindExport,
     type ConfigIssue,
+    configIssue,
     label,
     type ProjectConfig,
     type ReadExport,
@@ -14,7 +15,7 @@ import {
     slug
 } from '@grantgate/config-model'
 import { type Clock, type IdGenerator, importRisks } from '@grantgate/core'
-import { type ConfigStore, isSlugClash } from '@grantgate/db'
+import { type ConfigStore, isSlugClash, type RevisionRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -25,7 +26,7 @@ import { draftView, etagOf, schemaVersionOf, unstorable } from './project-config
 
 export interface ImportRouteOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'createProject' | 'openDraft'>
+    store: Pick<ConfigStore, 'createProject' | 'getOpenRevision'>
     clock: Clock
     ids: IdGenerator
     /** This server's version: an export that needs a newer Grant is refused (14 §2.2). */
@@ -62,6 +63,35 @@ const split = (issues: ConfigIssue[]) => ({
     errors: issues.filter((issue) => issue.severity === 'error'),
     warnings: issues.filter((issue) => issue.severity === 'warning')
 })
+
+/** A character the database cannot store (U+0000, half a surrogate pair), as an issue at its path. */
+function storable(envelope: unknown, document: unknown): ConfigIssue[] {
+    const cannot = unstorable(document)
+
+    return cannot?.reason === 'character'
+        ? [
+              configIssue(
+                  envelope,
+                  'CFG-103',
+                  ['document', ...cannot.pointer],
+                  'Text has the character U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+              )
+          ]
+        : []
+}
+
+/** `readExport`, and what the database could not store of the document. */
+function readImport(envelope: Record<string, unknown>, grantVersion: string): ReadExport {
+    const read = readExport(envelope, { grantVersion })
+
+    return read.envelope
+        ? { ...read, issues: [...read.issues, ...storable(envelope, read.envelope.document)] }
+        : read
+}
+
+/** Body issues at their path (`project.slug`), so a page can say which field. */
+const atPaths = (issues: Array<{ pointer: string; code: string; message: string }>) =>
+    issues.map((issue) => ({ ...issue, path: issue.pointer.slice(1).replaceAll('/', '.') }))
 
 /** What the check shows, and what the import repeats when it refuses. */
 function summary(read: ReadExport) {
@@ -111,13 +141,16 @@ export function importRoutes(options: ImportRouteOptions): Hono {
         return allowed
     }
 
-    const invalidBody = (c: Context, issues: unknown) =>
+    const invalidBody = (c: Context, issues: Array<{ pointer: string; code: string; message: string }>) =>
         problem(c, {
             status: 422,
             code: 'validation.failed',
             title: 'The import is not valid',
-            detail: 'Send {"envelope": {…}} to check an export, and add "project": {"slug", "name"}, "bindings" and "reviewedRisks": true to import it.',
-            errors: issues
+            // The project's slug and name are what a person types; the rest is the page's (or a client's) to get right.
+            detail: issues.every((issue) => issue.pointer.startsWith('/project/'))
+                ? 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.'
+                : 'Send {"envelope": {…}} to check an export, and add "project": {"slug", "name"}, "bindings" and "reviewedRisks": true to import it.',
+            errors: atPaths(issues)
         })
 
     app.post('/import/check', tooLarge, async (c) => {
@@ -133,7 +166,7 @@ export function importRoutes(options: ImportRouteOptions): Hono {
             return invalidBody(c, body.issues)
         }
 
-        return c.json(summary(readExport(body.value.envelope, { grantVersion })))
+        return c.json(summary(readImport(body.value.envelope, grantVersion)))
     })
 
     app.post('/import', tooLarge, async (c) => {
@@ -150,7 +183,7 @@ export function importRoutes(options: ImportRouteOptions): Hono {
         }
 
         const { orgId, session } = allowed.access
-        const read = readExport(body.value.envelope, { grantVersion })
+        const read = readImport(body.value.envelope, grantVersion)
 
         if (!read.envelope || read.issues.some((issue) => issue.severity === 'error')) {
             return problem(c, {
@@ -190,11 +223,12 @@ export function importRoutes(options: ImportRouteOptions): Hono {
 
         // A value chosen for a placeholder can break the document (an email that is not one, say).
         const again = readExport({ ...read.envelope, document }, { grantVersion })
-        const broken = again.issues.filter(
-            (issue) => issue.severity === 'error' && issue.pointer[0] === 'document'
-        )
+        const broken = [
+            ...again.issues.filter((issue) => issue.severity === 'error' && issue.pointer[0] === 'document'),
+            ...storable(again.envelope, document)
+        ]
 
-        if (broken.length > 0 || unstorable(document)) {
+        if (broken.length > 0) {
             return problem(c, {
                 status: 422,
                 code: 'import.invalid',
@@ -205,10 +239,22 @@ export function importRoutes(options: ImportRouteOptions): Hono {
         }
 
         const projectId = ids.next()
-        const now = clock.now()
+        const draftId = ids.next()
 
+        // The project and its draft in one atomic write: never a project left without the draft it came for.
         try {
-            await store.createProject({ id: projectId, orgId, ...body.value.project, now })
+            await store.createProject({
+                id: projectId,
+                orgId,
+                ...body.value.project,
+                now: clock.now(),
+                draft: {
+                    id: draftId,
+                    document,
+                    schemaVersion: schemaVersionOf(document),
+                    authorId: session.user.id
+                }
+            })
         } catch (error) {
             if (isSlugClash(error)) {
                 return problem(c, {
@@ -224,31 +270,17 @@ export function importRoutes(options: ImportRouteOptions): Hono {
 
         onEvent?.({ type: 'project.created', projectId, orgId, actor: `user:${session.user.id}` })
 
-        const opened = await store.openDraft({
-            id: ids.next(),
-            orgId,
-            projectId,
-            document,
-            baseRevisionId: null,
-            schemaVersion: schemaVersionOf(document),
-            authorId: session.user.id,
-            now
-        })
-
-        // A new project has neither a draft nor a publish: only something broken gets here.
-        if (!opened.created) {
-            throw new Error(`The draft of new project ${projectId} could not be opened: ${opened.reason}`)
-        }
+        const draft = (await store.getOpenRevision(projectId)) as RevisionRow
 
         return c.json(
             {
                 project: { id: projectId, ...body.value.project },
-                draft: draftView(opened.draft),
+                draft: draftView(draft),
                 unboundConnections: bound.unboundConnections,
                 secrets: read.envelope.secrets.map((secret) => secret.name)
             },
             201,
-            { etag: etagOf(opened.draft) }
+            { etag: etagOf(draft) }
         )
     })
 

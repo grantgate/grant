@@ -87,7 +87,12 @@ describe('importing a project over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         created = []
-        app = createApp({
+        app = build()
+    })
+
+    /** The app, with some store methods replaced to reach answers only a failure produces. */
+    function build(overrides: Partial<Store> = {}) {
+        return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
             identity: {
@@ -105,10 +110,18 @@ describe('importing a project over HTTP', () => {
                 },
                 providers: [],
                 passkey: false,
-                projects: { store, clock, ids, onProjectEvent: (event) => created.push(event.projectId) }
+                projects: {
+                    store: new Proxy(store, {
+                        get: (target, key) =>
+                            key in overrides ? overrides[key as keyof Store] : target[key as keyof Store]
+                    }),
+                    clock,
+                    ids,
+                    onProjectEvent: (event) => created.push(event.projectId)
+                }
             }
         })
-    })
+    }
 
     afterEach(async () => {
         await store.close()
@@ -302,5 +315,81 @@ describe('importing a project over HTTP', () => {
         }
 
         expect((await post('/import', person('admin').headers, importing())).status).toBe(201)
+    })
+
+    it('names a character the database cannot store when checking, not when importing', async () => {
+        const owner = person('owner')
+        const withNull = exported((envelope) => {
+            envelope.document.variables = [{ key: 'A', value: 'x\u0000y' }]
+        })
+
+        const checked = await json(await post('/import/check', owner.headers, { envelope: withNull }))
+        expect(checked.errors).toMatchObject([
+            {
+                code: 'CFG-103',
+                path: 'document.variables[A].value',
+                message: expect.stringContaining('U+0000')
+            }
+        ])
+        expect((await post('/import', owner.headers, importing({ envelope: withNull }))).status).toBe(422)
+        expect(created).toEqual([])
+    })
+
+    it('refuses a project name the database cannot store, at its path', async () => {
+        const refused = await post(
+            '/import',
+            person('owner').headers,
+            importing({ project: { slug: 'shop', name: 'Shop \ud800' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ code: 'CFG-103', path: 'document.project.name' }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('says what a slug and a name may be, at their fields', async () => {
+        const owner = person('owner')
+        const refused = await post(
+            '/import',
+            owner.headers,
+            importing({ project: { slug: 'My App', name: 'Shop' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            detail: expect.stringContaining('The slug is lowercase letters, digits and dashes'),
+            errors: [{ path: 'project.slug' }]
+        })
+    })
+
+    it('refuses a value for a connection placeholder', async () => {
+        const owner = person('owner')
+        const refused = await post(
+            '/import',
+            owner.headers,
+            importing({
+                bindings: { REPO: 'acme/shop', CONNECTION_GITHUB: '0193f2c4-0000-7000-8000-00000000c0de' }
+            })
+        )
+
+        expect(await json(refused)).toMatchObject({
+            code: 'import.unbound',
+            errors: [{ code: 'CFG-608', path: 'placeholders.CONNECTION_GITHUB' }]
+        })
+    })
+
+    it('announces a project only once it was created with its draft', async () => {
+        app = build({
+            createProject: async () => {
+                throw new Error('the draft could not be written')
+            }
+        })
+
+        expect((await post('/import', person('owner').headers, importing())).status).toBe(500)
+        expect(created).toEqual([])
     })
 })

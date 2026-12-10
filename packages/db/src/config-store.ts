@@ -11,6 +11,11 @@ export interface NewProject {
     slug: string
     name: string
     now: Date
+    /**
+     * Its first draft (an import, 03 §21.3), written with the project in one atomic group: a project is never
+     * left behind without the draft it was created for.
+     */
+    draft?: { id: string; document: unknown; schemaVersion: number; authorId: string }
 }
 
 export interface ProjectRow {

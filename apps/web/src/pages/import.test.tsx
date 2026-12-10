@@ -129,7 +129,7 @@ describe('importing a project', () => {
         expect((field('REGION') as HTMLSelectElement).value).toBe('eu')
         await type(name as HTMLInputElement, 'Shop')
         await type(slug as HTMLInputElement, 'shop')
-        await type(field('REPO') as HTMLInputElement, 'acme/shop')
+        await type(field('REPO') as HTMLInputElement, ' acme/shop\n')
         await type(field('RUNNERS') as HTMLTextAreaElement, 'a@acme.test\n\n b@acme.test ')
         await choose(field('REGION') as HTMLSelectElement, 'us')
 
@@ -248,5 +248,35 @@ describe('importing a project', () => {
 
         expect(container.textContent).toContain('can create projects but not write their configuration')
         expect(source()).toBeNull()
+    })
+
+    it('points at the slug when the server refuses it', async () => {
+        server.importCheck = checked()
+        server.importProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                errors: [
+                    {
+                        pointer: '/project/slug',
+                        path: 'project.slug',
+                        code: 'invalid_format',
+                        message: 'Invalid string'
+                    }
+                ]
+            }
+        }
+        await render('/import')
+
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+        await act(async () =>
+            (container.querySelector('form input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(alert()).toContain('The slug is lowercase letters')
+        expect(container.textContent).toContain('project.slug')
     })
 })
