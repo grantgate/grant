@@ -296,8 +296,9 @@ describe('readExport', () => {
     })
 
     it('refuses a huge envelope before reading it item by item, and lists at most 100 of its issues', () => {
-        const placeholders = Object.fromEntries(Array.from({ length: 400_000 }, (_, at) => [`A${at}`, 0]))
-        // Refused as too large, not with 400,000 issues from reading each one.
+        // Some 300 KB, over twice the limit: enough to tell, and quick to build on a slow runner.
+        const placeholders = Object.fromEntries(Array.from({ length: 30_000 }, (_, at) => [`A${at}`, 0]))
+        // Refused as too large, not with 30,000 issues from reading each one.
         expect(codes(readExport(envelope({ placeholders })).issues)).toEqual(['CFG-407 '])
 
         // Within the size, every wrong item is an issue: only the first 100 are told.

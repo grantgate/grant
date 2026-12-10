@@ -1009,10 +1009,114 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
         ])
     })
 
+    scenario(
+        'lists a project’s releases newest first, by page, type, status and part of the tag',
+        async () => {
+            const at = clock.now()
+            // Two share a creation time: the id decides between them, the same on every dialect.
+            const [a, b] = [ids.next(), ids.next()].sort()
+            const made = [
+                release('web-v1.0.0', { createdAt: new Date(at.getTime() - 3000) }),
+                release('web-v1.1.0', {
+                    createdAt: new Date(at.getTime() - 2000),
+                    status: 'failed',
+                    readyAt: null
+                }),
+                release('Web-V1.2.0', { id: a as string, createdAt: at }),
+                release('web-v1.3.0', { id: b as string, createdAt: at }),
+                release('api-v1.0.0', { releaseTypeId: 'api', createdAt: new Date(at.getTime() - 1000) })
+            ]
+
+            for (const input of made) {
+                await create(input)
+            }
+
+            // Another project's and another organization's are never listed.
+            await create({ ...release('web-v9.0.0'), projectId: ids.next() })
+            await create({ ...release('web-v9.1.0'), orgId: ids.next() })
+
+            const tags = (rows: ReleaseRecord[]) => rows.map((row) => row.tag)
+            const all = await store.listReleases(scope, { projectId: project, limit: 10 })
+
+            expect(tags(all)).toEqual(['web-v1.3.0', 'Web-V1.2.0', 'api-v1.0.0', 'web-v1.1.0', 'web-v1.0.0'])
+            expect(all[0]).toEqual(await store.getRelease(scope, b as string))
+
+            // A release a page: every page boundary, the one between the two of the same time included.
+            const walked: ReleaseRecord[] = []
+
+            for (let page = 0; page <= all.length; page += 1) {
+                const last = walked.at(-1)
+                const [next] = await store.listReleases(scope, {
+                    projectId: project,
+                    limit: 1,
+                    ...(last && { after: { createdAt: last.createdAt, id: last.id } })
+                })
+
+                if (next) {
+                    walked.push(next)
+                }
+            }
+
+            expect(tags(walked)).toEqual(tags(all))
+
+            // An id in capitals is the same position, as Postgres compares uuids; one that is no id finds
+            // nothing, rather than what text order would give.
+            const tied = { createdAt: at, id: (b as string).toUpperCase() }
+            expect(
+                tags(await store.listReleases(scope, { projectId: project, limit: 10, after: tied }))
+            ).toEqual(tags(all).slice(1))
+            expect(
+                await store.listReleases(scope, {
+                    projectId: project,
+                    limit: 10,
+                    after: { createdAt: at, id: 'zzz' }
+                })
+            ).toEqual([])
+            expect(
+                tags(await store.listReleases(scope, { projectId: project, releaseTypeId: 'web', limit: 10 }))
+            ).toEqual(['web-v1.3.0', 'Web-V1.2.0', 'web-v1.1.0', 'web-v1.0.0'])
+            expect(
+                tags(await store.listReleases(scope, { projectId: project, statuses: ['failed'], limit: 10 }))
+            ).toEqual(['web-v1.1.0'])
+            expect(
+                tags(await store.listReleases(scope, { projectId: project, search: 'WEB-v1.2', limit: 10 }))
+            ).toEqual(['Web-V1.2.0'])
+            // Characters a LIKE pattern would read are matched as written.
+            expect(await store.listReleases(scope, { projectId: project, search: '%', limit: 10 })).toEqual(
+                []
+            )
+            expect(
+                await store.listReleases(scope, { projectId: project, search: 'v1_2', limit: 10 })
+            ).toEqual([])
+        }
+    )
+
+    scenario('lists only the latest events of a release when asked, oldest first', async () => {
+        const input = release('web-v1.0.0')
+
+        await create(input)
+
+        for (const type of ['reannounced', 'enriched', 'failed'] as const) {
+            clock.advance(1000)
+            await store.updateRelease(
+                scope,
+                { id: input.id, expected: await readNow(input.id), set: {}, now: clock.now() },
+                { events: [{ type, actor: 'token:ci' }], jobs: [] }
+            )
+        }
+
+        const events = await store.listReleaseEvents(scope, input.id)
+        const latest = await store.listReleaseEvents(scope, input.id, { last: 2 })
+
+        expect(events.map((event) => event.type)).toEqual(['announced', 'reannounced', 'enriched', 'failed'])
+        expect(latest).toEqual(events.slice(2))
+    })
+
     it('treats ids that are not UUIDs as not found', async () => {
         expect(await store.getRelease(scope, 'nope')).toBeUndefined()
         expect(await store.findRelease(scope, 'nope', 'web', 'web-v1.0.0')).toBeUndefined()
         expect(await store.listReleaseEvents(scope, 'nope')).toEqual([])
+        expect(await store.listReleases(scope, { projectId: 'nope', limit: 10 })).toEqual([])
         expect(
             await store.updateRelease(
                 scope,

@@ -17,11 +17,18 @@ import {
     type ReleaseVersion,
     type ReleaseWrite
 } from '@grantgate/core'
-import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { isUuid, sameId } from './config-store.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
-import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
+import {
+    assertReleaseIds,
+    cardSeedOf,
+    type ReleaseEventRow,
+    type ReleaseListQuery,
+    type ReleaseStore
+} from './store.ts'
 
 type Row = typeof release.$inferSelect
 
@@ -464,12 +471,64 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             return updated === 1 ? getRelease(scope, id) : undefined
         },
 
-        async listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]> {
+        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]> {
+            const { after } = query
+
+            // As on Postgres, where ids are uuids: Grant writes them lowercase, and compares them so.
+            if (after && !isUuid(after.id)) {
+                return []
+            }
+            const at = after && iso(after.createdAt)
             const rows = await db
                 .select()
-                .from(releaseEvent)
-                .where(and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId)))
-                .orderBy(asc(releaseEvent.id))
+                .from(release)
+                .where(
+                    and(
+                        eq(release.orgId, scope.orgId),
+                        eq(release.projectId, query.projectId),
+                        query.releaseTypeId === undefined
+                            ? undefined
+                            : eq(release.releaseTypeId, query.releaseTypeId),
+                        query.statuses === undefined
+                            ? undefined
+                            : inArray(release.status, [...query.statuses]),
+                        // lower() folds A to Z only, as Postgres's does under "C".
+                        query.search === undefined
+                            ? undefined
+                            : sql`instr(lower(${release.tag}), lower(${query.search})) > 0`,
+                        after === undefined
+                            ? undefined
+                            : or(
+                                  sql`${release.createdAt} < ${at}`,
+                                  and(
+                                      eq(release.createdAt, at as string),
+                                      sql`${release.id} < ${sameId(after.id)}`
+                                  )
+                              )
+                    )
+                )
+                .orderBy(desc(release.createdAt), desc(release.id))
+                .limit(query.limit)
+
+            return rows.map(toRecord)
+        },
+
+        async listReleaseEvents(
+            scope: OrgScope,
+            releaseId: string,
+            page?: { last: number }
+        ): Promise<ReleaseEventRow[]> {
+            const where = and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId))
+            const rows = page
+                ? (
+                      await db
+                          .select()
+                          .from(releaseEvent)
+                          .where(where)
+                          .orderBy(desc(releaseEvent.id))
+                          .limit(page.last)
+                  ).reverse()
+                : await db.select().from(releaseEvent).where(where).orderBy(asc(releaseEvent.id))
 
             return rows.map(({ orgId: _org, ...row }) => ({
                 ...row,

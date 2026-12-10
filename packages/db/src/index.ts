@@ -27,6 +27,7 @@ export {
     type NewRun,
     type NewRunEvent,
     type ReleaseEventRow,
+    type ReleaseListQuery,
     type ReleaseStore,
     type RunDetail,
     type RunEventRow,

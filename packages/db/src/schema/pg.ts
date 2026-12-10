@@ -314,7 +314,9 @@ export const release = pgTable(
         buildAttempt: integer('build_attempt'),
         enrichedAt: timestamp('enriched_at', tz),
         readyAt: timestamp('ready_at', tz),
-        createdAt: timestamp('created_at', tz).notNull(),
+        // Milliseconds, as a JavaScript Date and a page position hold them: finer times would put releases
+        // between two positions, on no page (D-09.29).
+        createdAt: timestamp('created_at', { ...tz, precision: 3 }).notNull(),
         updatedAt: timestamp('updated_at', tz).notNull()
     },
     (t) => [

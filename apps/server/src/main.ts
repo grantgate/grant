@@ -120,7 +120,8 @@ const app = createApp({
             clock,
             ids,
             onProjectEvent: (event) => log.info({ event: event.type, ...event }, event.type),
-            onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+            onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+            releases: store
         },
         tokens: {
             ports: {

@@ -15,12 +15,18 @@ import {
     type ReleaseVersion,
     type ReleaseWrite
 } from '@grantgate/core'
-import { and, asc, eq, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { insertJob, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
-import { assertReleaseIds, cardSeedOf, type ReleaseEventRow, type ReleaseStore } from './store.ts'
+import {
+    assertReleaseIds,
+    cardSeedOf,
+    type ReleaseEventRow,
+    type ReleaseListQuery,
+    type ReleaseStore
+} from './store.ts'
 
 type Row = typeof release.$inferSelect
 
@@ -345,16 +351,67 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             return updated ? getRelease(scope, id) : undefined
         },
 
-        async listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]> {
-            if (!isUuid(scope.orgId) || !isUuid(releaseId)) {
+        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]> {
+            const { after } = query
+
+            if (!isUuid(scope.orgId) || !isUuid(query.projectId) || (after && !isUuid(after.id))) {
                 return []
             }
 
             const rows = await db
                 .select()
-                .from(releaseEvent)
-                .where(and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId)))
-                .orderBy(asc(releaseEvent.id))
+                .from(release)
+                .where(
+                    and(
+                        eq(release.orgId, scope.orgId),
+                        eq(release.projectId, query.projectId),
+                        query.releaseTypeId === undefined
+                            ? undefined
+                            : eq(release.releaseTypeId, query.releaseTypeId),
+                        query.statuses === undefined
+                            ? undefined
+                            : inArray(release.status, [...query.statuses]),
+                        // Under "C", lower() folds A to Z only, as SQLite's does.
+                        query.search === undefined
+                            ? undefined
+                            : sql`strpos(lower(${release.tag} COLLATE "C"), lower(${query.search}::text COLLATE "C")) > 0`,
+                        after === undefined
+                            ? undefined
+                            : or(
+                                  sql`${release.createdAt} < ${after.createdAt}`,
+                                  and(
+                                      eq(release.createdAt, after.createdAt),
+                                      sql`${release.id} < ${after.id}`
+                                  )
+                              )
+                    )
+                )
+                .orderBy(desc(release.createdAt), desc(release.id))
+                .limit(query.limit)
+
+            return rows.map(toRecord)
+        },
+
+        async listReleaseEvents(
+            scope: OrgScope,
+            releaseId: string,
+            page?: { last: number }
+        ): Promise<ReleaseEventRow[]> {
+            if (!isUuid(scope.orgId) || !isUuid(releaseId)) {
+                return []
+            }
+
+            const where = and(eq(releaseEvent.orgId, scope.orgId), eq(releaseEvent.releaseId, releaseId))
+            const rows = page
+                ? (
+                      await db
+                          .select()
+                          .from(releaseEvent)
+                          .where(where)
+                          .orderBy(desc(releaseEvent.id))
+                          .limit(page.last)
+                  ).reverse()
+                : await db.select().from(releaseEvent).where(where).orderBy(asc(releaseEvent.id))
 
             return rows.map(({ orgId: _org, ...row }) => ({
                 ...row,

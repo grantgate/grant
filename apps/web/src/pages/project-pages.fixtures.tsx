@@ -13,11 +13,14 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
+import type { ReleaseEventView, ReleaseView } from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
+import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
+import { Release, Releases, readReleaseSearch } from './releases.tsx'
 
 export type Problem = { status: number; body: Record<string, unknown> }
 
@@ -78,8 +81,34 @@ export const server = {
     memberOf: ['o-1', 'o-2'],
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
+    /** Project web's releases, newest first. */
+    releases: [] as ReleaseView[],
+    /** Each release's events, by release id. */
+    releaseEvents: {} as Record<string, ReleaseEventView[]>,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
 }
+
+/** A release of project web, as the server shows it. */
+export const releaseAt = (tag: string, overrides: Partial<ReleaseView> = {}): ReleaseView => ({
+    id: `rel-${tag}`,
+    projectId: 'p-1',
+    type: 'web',
+    tag,
+    version: tag.replace(/^v/, ''),
+    commitSha: '9f2c1ab4e7d1',
+    ref: `refs/tags/${tag}`,
+    url: null,
+    status: 'ready',
+    revision: 1,
+    fields: {},
+    readyAt: '2026-12-10T09:00:00.000Z',
+    createdAt: '2026-12-10T09:00:00.000Z',
+    updatedAt: '2026-12-10T09:00:00.000Z',
+    source: 'api',
+    announcedBy: 'token:t-1',
+    supersededBy: null,
+    ...overrides
+})
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
     const { etag, ...rest } = headers
@@ -403,6 +432,50 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(200, { status: 'draft', withdrawn: reason === undefined })
     }
 
+    if (url.startsWith('/api/v1/projects/web/releases?') && method === 'GET') {
+        // As the server filters and pages them: a cursor here is the index of the next release.
+        const query = new URL(url, 'https://grant.test').searchParams
+        const statuses = query.get('status')?.split(',')
+        const known = ['building', 'ready', 'failed', 'superseded', 'withdrawn']
+
+        if (statuses?.some((status) => !known.includes(status))) {
+            return json(422, {
+                code: 'validation.failed',
+                detail: `Change Status (One or more of ${known.join(', ')}, separated by commas), then list again.`
+            })
+        }
+
+        const search = query.get('q')?.toLowerCase()
+        const matching = server.releases.filter(
+            (release) =>
+                (!query.has('type') || release.type === query.get('type')) &&
+                (!statuses || statuses.includes(release.status)) &&
+                (!search || release.tag.toLowerCase().includes(search))
+        )
+        const from = Number(query.get('cursor') ?? 0)
+        const limit = Number(query.get('limit'))
+        const next = from + limit
+
+        return json(200, {
+            items: matching.slice(from, next),
+            nextCursor: next < matching.length ? String(next) : null
+        })
+    }
+
+    if (url.startsWith('/api/v1/releases/') && method === 'GET') {
+        const id = decodeURIComponent(url.slice('/api/v1/releases/'.length))
+        const release = server.releases.find((each) => each.id === id)
+
+        return release
+            ? json(200, {
+                  release,
+                  project: server.projects.find((project) => project.id === release.projectId),
+                  events: (server.releaseEvents[id] ?? []).slice(-50),
+                  olderEvents: (server.releaseEvents[id] ?? []).length > 50
+              })
+            : json(404, { code: 'not_found', detail: 'There is no such release in this organization.' })
+    }
+
     if (url.startsWith('/api/v1/projects/typo/')) {
         return json(404, { code: 'not_found', detail: 'There is no project typo in this organization.' })
     }
@@ -417,6 +490,8 @@ export let queries: QueryClient
 export async function render(path: string) {
     const rootRoute = createRootRoute()
     const router = createRouter({
+        parseSearch: parsePlainSearch,
+        stringifySearch: stringifyPlainSearch,
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
@@ -435,6 +510,17 @@ export async function render(path: string) {
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project',
                 component: ProjectConfig
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/releases',
+                validateSearch: readReleaseSearch,
+                component: Releases
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/releases/$releaseId',
+                component: Release
             })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
@@ -542,6 +628,8 @@ export function scriptedPages() {
             working: 'o-1',
             memberOf: ['o-1', 'o-2'],
             holdDraftGet: null,
+            releases: [],
+            releaseEvents: {},
             requests: []
         })
         vi.stubGlobal(

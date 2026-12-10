@@ -5,6 +5,7 @@
 
 import type { Context } from 'hono'
 import { problem } from './problem.ts'
+import { UNSTORABLE } from './unstorable.ts'
 
 export const DEFAULT_LIMIT = 50
 export const MAX_LIMIT = 200
@@ -12,7 +13,11 @@ export const MAX_LIMIT = 200
 export const writeCursor = (position: readonly (string | number)[]) =>
     Buffer.from(JSON.stringify(position)).toString('base64url')
 
-/** A timestamp as Grant writes them, within years every dialect stores. */
+/**
+ * A timestamp as Grant writes them: any `toISOString()` of a year from 1 to 9999, which is what it writes
+ * for every time it stores (a release dated 1970 by a clock that was never set included). Years past 9999
+ * are not ISO 8601 as SQLite compares them, and Postgres refuses years beyond its range.
+ */
 export function cursorTime(value: unknown): Date | null {
     if (typeof value !== 'string') {
         return null
@@ -22,15 +27,26 @@ export function cursorTime(value: unknown): Date | null {
 
     return !Number.isNaN(at.getTime()) &&
         at.toISOString() === value &&
-        at.getUTCFullYear() >= 2000 &&
+        at.getUTCFullYear() >= 1 &&
         at.getUTCFullYear() <= 9999
         ? at
         : null
 }
 
-/** A short text part of a position: an id or a slug. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * A UUID part of a position, lowercase as Grant writes ids: compared as text on SQLite and as a uuid on
+ * Postgres, which agree only on lowercase UUIDs.
+ */
+export const cursorUuid = (value: unknown) =>
+    typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
+
+/** A short text part of a position: an id or a slug. Postgres cannot compare U+0000 or half a pair. */
 export const cursorText = (value: unknown) =>
-    typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : null
+    typeof value === 'string' && value.length > 0 && value.length <= 200 && !UNSTORABLE.test(value)
+        ? value
+        : null
 
 /**
  * The page a request asks for, or the 422 that refuses it. `read` turns a cursor's decoded parts into a
@@ -39,7 +55,9 @@ export const cursorText = (value: unknown) =>
 export function readPage<T>(
     c: Context,
     read: (parts: unknown[]) => T | null
-): { ok: true; limit: number; after?: T } | { ok: false; response: Response } {
+):
+    | { ok: true; limit: number; after?: T }
+    | { ok: false; response: Response; errors: { pointer: string; code: string; message: string }[] } {
     const limit = Number(c.req.query('limit') ?? DEFAULT_LIMIT)
     const cursor = c.req.query('cursor')
     let after: T | null | undefined
@@ -56,21 +74,22 @@ export function readPage<T>(
     const badLimit = !Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT
 
     if (badLimit || after === null) {
+        const errors = [
+            ...(after === null
+                ? [{ pointer: '/cursor', code: 'invalid', message: 'Not a cursor Grant gave.' }]
+                : []),
+            ...(badLimit ? [{ pointer: '/limit', code: 'invalid', message: `From 1 to ${MAX_LIMIT}.` }] : [])
+        ]
+
         return {
             ok: false,
+            errors,
             response: problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'Invalid page',
                 detail: `Send limit as a whole number from 1 to ${MAX_LIMIT}, and cursor as the nextCursor of the previous page.`,
-                errors: [
-                    ...(after === null
-                        ? [{ pointer: '/cursor', code: 'invalid', message: 'Not a cursor Grant gave.' }]
-                        : []),
-                    ...(badLimit
-                        ? [{ pointer: '/limit', code: 'invalid', message: `From 1 to ${MAX_LIMIT}.` }]
-                        : [])
-                ]
+                errors
             })
         }
     }

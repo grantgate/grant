@@ -2,7 +2,13 @@
 // Calls to Grant's API and Better Auth's routes from the dashboard. Errors are RFC 9457 problems (09 §14);
 // ApiError carries what the person needs to read: what is wrong and what to do.
 
-import type { ChangeSummary, ConfigIssue, Permission } from '@grantgate/config-model'
+import type {
+    ChangeSummary,
+    ConfigIssue,
+    Permission,
+    ReleaseEventType,
+    ReleaseStatus
+} from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
 export class ApiError extends Error {
@@ -116,6 +122,45 @@ export interface ImportCheck {
     risks: ImportRisks | null
     errors: ConfigIssue[]
     warnings: ConfigIssue[]
+}
+
+/** A release as the server shows it (09 §13.4). */
+export interface ReleaseView {
+    id: string
+    projectId: string
+    /** The release type's id. */
+    type: string
+    tag: string
+    version: string
+    commitSha: string | null
+    ref: string | null
+    url: string | null
+    status: ReleaseStatus
+    revision: number
+    fields: Record<string, unknown>
+    readyAt: string | null
+    createdAt: string
+    updatedAt: string
+    source: string
+    /** `token:<id>`, `user:<id>` or `connection:<id>`. */
+    announcedBy: string
+    supersededBy: string | null
+}
+
+export interface ReleaseEventView {
+    id: number
+    type: ReleaseEventType
+    actor: string
+    payload: Record<string, unknown>
+    createdAt: string
+}
+
+/** Which releases to list: all when empty. */
+export interface ReleaseFilter {
+    type?: string
+    /** Release statuses; the server says which are not one. */
+    status?: readonly string[]
+    q?: string
 }
 
 export interface Imported {
@@ -362,6 +407,38 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             bindings: Record<string, string | string[] | null>
             reviewedRisks: true
         }) => post<Imported>(`${API_BASE_PATH}/projects/import`, request),
+        /** A page of a project's releases, newest first. */
+        releases: (project: string, filter: ReleaseFilter, cursor?: string | null) => {
+            const query = new URLSearchParams({ limit: '50' })
+
+            if (filter.type) {
+                query.set('type', filter.type)
+            }
+
+            if (filter.status && filter.status.length > 0) {
+                query.set('status', filter.status.join(','))
+            }
+
+            if (filter.q?.trim()) {
+                query.set('q', filter.q.trim())
+            }
+
+            if (cursor) {
+                query.set('cursor', cursor)
+            }
+
+            return call<{ items: ReleaseView[]; nextCursor: string | null }>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/releases?${query}`
+            )
+        },
+        /** One release, its project and its latest events, oldest first. */
+        release: (id: string) =>
+            call<{
+                release: ReleaseView
+                project: Project
+                events: ReleaseEventView[]
+                olderEvents: boolean
+            }>(`${API_BASE_PATH}/releases/${encodeURIComponent(id)}`),
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),

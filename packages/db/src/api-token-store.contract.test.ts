@@ -252,6 +252,8 @@ describe.each(harnesses)('ApiTokenRepository on %s', (_name, make) => {
         expect(slugs(await store.listProjects(org, { limit: 2 }))).toEqual(['app', 'eclair'])
         expect(slugs(await store.listProjects(org, { limit: 2, after: 'eclair' }))).toEqual(['ui', 'web'])
         expect(slugs(await store.listProjects(org, { limit: 10, after: 'web-2' }))).toEqual(['zeta'])
+        // No slug holds U+0000, which Postgres cannot compare: nothing follows it, on every dialect.
+        expect(await store.listProjects(org, { limit: 10, after: 'a\u0000' })).toEqual([])
         expect(slugs(await store.listProjects(org.toUpperCase(), { limit: 10 }))).toHaveLength(6)
         expect(await store.listProjects(ids.next(), { limit: 10 })).toEqual([])
         expect(await store.listProjects('not-a-uuid', { limit: 10 })).toEqual([])
