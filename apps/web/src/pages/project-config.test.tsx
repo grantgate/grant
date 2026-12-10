@@ -305,11 +305,13 @@ describe('a project configuration', () => {
         await press('Discard')
         expect(sent('DELETE', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
         expect(button('Start a draft')).toBeDefined()
-        // What was discarded stays to copy into the next draft.
+        // What was discarded stays to copy into the next draft, apart from edits of this person's, of which
+        // there were none: leaving asks nothing.
         expect(
-            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+            (container.querySelector('textarea[aria-label="The discarded draft"]') as HTMLTextAreaElement)
                 ?.value
         ).toBe('{\n  "v": 1\n}')
+        expect(container.querySelector('textarea[aria-label="Your edits, not saved"]')).toBeNull()
     })
 
     it('shows a member what is published, and nothing to change', async () => {
@@ -355,7 +357,8 @@ describe('a project configuration, kept honest', () => {
         await type(editor(), '{"v": 2}')
         await press('Save')
         expect(JSON.parse(editor().value)).toEqual({ v: 2 })
-        expect(sent('GET', '/config/draft')).toHaveLength(reads)
+        // One read after it, to learn whether anyone acted since; the text came from the save's answer.
+        expect(sent('GET', '/config/draft')).toHaveLength(reads + 1)
     })
 
     it('forgets an acknowledgement once the document changes', async () => {
@@ -463,6 +466,10 @@ describe('a project configuration, when others act first', () => {
 
         server.draft = { ...draftAt(3), status: 'pending_approval', editors: ['u-author'] }
         await refetchDraft()
+        // Said, not swapped in: the editor shows what was read until the person asks for the latest.
+        expect(container.textContent).toContain('The draft was sent for approval meanwhile')
+        expect(editor()).not.toBeNull()
+        await press('Load the latest configuration')
         expect(container.textContent).toContain('Waiting for approval')
         expect(editor()).toBeNull()
     })
@@ -663,6 +670,7 @@ describe('a project configuration, when others act first', () => {
         expect(container.textContent).toContain('environments[qa]')
         server.draft = draftAt(2, { v: 1 })
         await refetchDraft()
+        await press('Load the latest configuration')
         expect(container.textContent).not.toContain('environments[qa]')
     })
 
@@ -679,9 +687,10 @@ describe('a project configuration, when others act first', () => {
         await press('Check')
         await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
 
-        // Someone saves a version with other warnings; the editor, holding no edits, shows it.
+        // Someone saves a version with other warnings, and the person loads it.
         server.draft = draftAt(2)
         await refetchDraft()
+        await press('Load the latest configuration')
         await press('Publish')
         expect(sent('POST', '/config/publish')[0]?.body).toEqual({ acknowledgeWarnings: false })
     })
@@ -815,6 +824,7 @@ describe('a project configuration, when others act first', () => {
         await type(reason(), 'Name the channel')
         server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
         await refetchDraft()
+        await press('Load the latest configuration')
         expect(reason().value).toBe('')
     })
 
@@ -840,7 +850,8 @@ describe('a project configuration, when others act first', () => {
 
         server.working = 'o-2'
         await press('Publish')
-        expect(sent('POST', '/config/publish')).toEqual([])
+        expect(sent('POST', '/config/publish')[0]).toBeDefined()
+        expect(server.published).toBeNull()
         expect(container.textContent).toContain('You now work in Beta')
     })
 
@@ -883,7 +894,7 @@ describe('a project configuration, when others act first', () => {
         expect(alert()).not.toContain('your edits')
     })
 
-    it('shows a newer version that landed while the latest was loading', async () => {
+    it('says a newer version landed while the latest was loading', async () => {
         server.draft = draftAt(1)
         await render('/projects/web')
         await type(editor(), '{"v": "mine"}')
@@ -900,7 +911,8 @@ describe('a project configuration, when others act first', () => {
         await act(async () => release())
         await settle()
 
-        expect(JSON.parse(editor().value)).toEqual({ v: 'three' })
+        expect(JSON.parse(editor().value)).toEqual({ v: 'two' })
+        expect(container.textContent).toContain('Someone saved a newer version of the draft')
     })
 
     it('says a save was stored when its answer has no ETag to go on from', async () => {
@@ -962,6 +974,92 @@ describe('a project configuration, when others act first', () => {
         await act(async () => (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click())
         await settle()
         expect(router.state.location.pathname).toBe('/projects')
+    })
+
+    it('keeps the page when the session comes back working in no organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.working = null
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        // The gate says so above the page, and the page says how to go on with it.
+        expect(container.textContent).toContain('This session works in no organization now. Choose one on')
+        expect(container.textContent).toContain('Choose Acme on')
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('says so when the person was removed from the organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.memberOf = ['o-2']
+        server.working = 'o-2'
+        await refetchDraft()
+        expect(container.textContent).toContain('You are no longer a member of Acme')
+        expect(container.textContent).not.toContain('chosen in another tab')
+    })
+
+    it('acts on the version shown, not on one fetched in the background', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.draft = { ...draftAt(6, { v: 'changed' }), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        expect(container.textContent).toContain('The revision waiting for approval was changed meanwhile')
+        await press('Approve and publish')
+        expect(sent('POST', '/approve')[0]?.ifMatch).toBe('"r-1.4"')
+        expect(server.published).toBeNull()
+    })
+
+    it('does not offer a new draft while the one just started cannot be read', async () => {
+        await render('/projects/web')
+
+        server.stripEtag = true
+        await press('Start a draft')
+        expect(container.textContent).toContain('The draft was started. Grant answered without an ETag')
+        expect(button('Start a draft')).toBeUndefined()
+    })
+
+    it('keeps edits in view when the role stops allowing changes', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.permissions = []
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('saves without asking who is signed in, so a failing check of that does not stop it', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const asked = sent('GET', '/api/v1/me').length
+
+        server.me = 'down'
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(container.textContent).toContain('Saved.')
+        expect(sent('GET', '/api/v1/me')).toHaveLength(asked)
+    })
+
+    it('says the starter’s warnings are expected', async () => {
+        await render('/projects/web')
+        expect(container.textContent).toContain('both are expected until you add them')
     })
 
     it('keeps every set of edits set aside, until each is dismissed', async () => {

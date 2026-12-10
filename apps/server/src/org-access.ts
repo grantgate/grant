@@ -40,6 +40,13 @@ export function workingOrganization(active: string | null, organizations: readon
     return ids.length === 1 ? (ids[0] as string) : null
 }
 
+/**
+ * The organization a page acts for, when it says so (`X-Grant-Organization`). Every tab shares the session,
+ * and so its working organization: a page opened in one organization must not read or write another's
+ * project of the same slug after a switch made elsewhere (04 D-04.14).
+ */
+export const ORGANIZATION_HEADER = 'x-grant-organization'
+
 const noOrganization = (c: Context, detail: string) =>
     problem(c, { status: 403, code: 'auth.no_organization', title: 'No organization to work in', detail })
 
@@ -64,6 +71,21 @@ export async function orgAccess(
 
     const active = session.session.activeOrganizationId
     const orgId = workingOrganization(active, organizations)
+    const expected = c.req.header(ORGANIZATION_HEADER)?.toLowerCase()
+
+    if (expected && expected !== orgId) {
+        return {
+            ok: false,
+            response: problem(c, {
+                status: 409,
+                code: 'auth.organization_changed',
+                title: 'Working in another organization',
+                detail: 'This session no longer works in the organization the request was made for, so nothing was done.',
+                hint: 'Choose that organization on the home page again, or open the page anew.',
+                organizationId: orgId
+            })
+        }
+    }
 
     if (!orgId) {
         return {

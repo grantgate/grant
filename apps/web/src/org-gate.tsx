@@ -28,6 +28,7 @@ export function OrgGate({
     // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
     // not take the page (and edits not saved on it) away: it says so above the page instead.
     const known = useRef<Me | null>(null)
+    const opened = useRef(false)
 
     if (me.data) {
         known.current = me.data
@@ -49,50 +50,79 @@ export function OrgGate({
         )
     }
 
-    if (shown.organizations.length === 0) {
-        return (
-            <Page title={title}>
-                <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
-            </Page>
-        )
+    // Once the page opened, it stays: what changed since is said above it, and the page decides what it can
+    // still do (the configuration page stops, keeping what was written).
+    if (!opened.current) {
+        if (shown.organizations.length === 0) {
+            return (
+                <Page title={title}>
+                    <p>
+                        You are not in an organization yet. Ask an admin of your organization to invite you.
+                    </p>
+                </Page>
+            )
+        }
+
+        if (!shown.workingOrganizationId) {
+            return (
+                <Page title={title}>
+                    <p>
+                        Choose the organization to work in on the{' '}
+                        <Link to="/" className="underline">
+                            home page
+                        </Link>{' '}
+                        first.
+                    </p>
+                </Page>
+            )
+        }
+
+        if (permission && !shown.permissions.includes(permission)) {
+            return (
+                <Page title={title}>
+                    {denied ?? (
+                        <p>
+                            Your role in this organization does not allow this page (it needs {permission}).
+                        </p>
+                    )}
+                </Page>
+            )
+        }
     }
 
-    if (!shown.workingOrganizationId) {
-        return (
-            <Page title={title}>
-                <p>
-                    Choose the organization to work in on the{' '}
-                    <Link to="/" className="underline">
-                        home page
-                    </Link>{' '}
-                    first.
-                </p>
-            </Page>
-        )
-    }
+    opened.current = true
 
-    if (permission && !shown.permissions.includes(permission)) {
-        return (
-            <Page title={title}>
-                {denied ?? (
-                    <p>Your role in this organization does not allow this page (it needs {permission}).</p>
-                )}
-            </Page>
-        )
-    }
+    const home = (
+        <a href="/" target="_blank" rel="noopener" className="underline">
+            the home page
+        </a>
+    )
 
     return (
         <Page title={title} wide={wide}>
             {me.isError ? (
                 <ErrorNote error={me.error} />
+            ) : me.data === null ? (
+                <p role="alert" className="text-sm">
+                    Your session ended. Nothing here can be saved until you{' '}
+                    <a href="/login" target="_blank" rel="noopener" className="underline">
+                        sign in again
+                    </a>{' '}
+                    in another tab; edits on this page stay as they are.
+                </p>
+            ) : shown.organizations.length === 0 ? (
+                <p role="alert" className="text-sm">
+                    You are not in an organization any more. Ask an admin to invite you again.
+                </p>
+            ) : !shown.workingOrganizationId ? (
+                <p role="alert" className="text-sm">
+                    This session works in no organization now. Choose one on {home} to go on.
+                </p>
             ) : (
-                me.data === null && (
+                permission &&
+                !shown.permissions.includes(permission) && (
                     <p role="alert" className="text-sm">
-                        Your session ended. Nothing here can be saved until you{' '}
-                        <a href="/login" target="_blank" rel="noopener" className="underline">
-                            sign in again
-                        </a>{' '}
-                        in another tab; edits on this page stay as they are.
+                        Your role in this organization no longer allows this page (it needs {permission}).
                     </p>
                 )
             )}

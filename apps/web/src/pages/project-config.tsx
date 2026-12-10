@@ -6,10 +6,11 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
     ApiError,
     api,
+    apiFor,
     type ConfigCheck,
     type ConfigIssue,
     type Draft,
@@ -133,6 +134,10 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
                       'Another revision was published after this draft was opened, so publishing it would undo that one.',
                       'Copy your changes, discard this draft, and start a new one from what is published.'
                   )
+        case 'auth.organization_changed':
+            return say(
+                'This session now works in another organization than the one this page is for, so nothing was done.'
+            )
         case 'auth.unauthenticated':
             return say(
                 'Your session ended, so this was not done.',
@@ -188,55 +193,39 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const navigate = useNavigate()
     const canConfigure = me.permissions.includes('project.configure')
     const canPublish = me.permissions.includes('project.publish')
-    // The organization the page opened in. The session's organization is shared by every tab: one switched
-    // elsewhere would have this page read and write another organization's project of the same slug.
+    // The organization the page opened in. The session's organization is shared by every tab, so every
+    // request says which one it is for, and the server refuses it once the session works in another.
     const [org] = useState(me.workingOrganizationId as string)
+    const [orgName] = useState(
+        me.organizations.find((each) => each.id === me.workingOrganizationId)?.name ?? 'its organization'
+    )
+    const client = useMemo(() => apiFor(org), [org])
     const switched = me.workingOrganizationId !== org
     const configKey = ['config', org, project]
     const draftKey = ['draft', org, project]
-    /** Refuses to go on once the session works in another organization than the page shows. */
-    const sameOrganization = async () => {
-        const now = await api.me()
-
-        if (now && now.workingOrganizationId !== org) {
-            // The gate learns of it too, and the page stops (see `switched`).
-            void queryClient.invalidateQueries({ queryKey: ['me'] })
-            throw new ApiError(
-                0,
-                'organization.changed',
-                'You switched to another organization in another tab, so this page stopped.',
-                'Switch back on the home page to go on here.'
-            )
-        }
-    }
-    /** A read the page shows only if it was answered for the organization it opened in. */
-    const ours =
-        <T,>(read: () => Promise<T>) =>
-        async () => {
-            const answer = await read()
-
-            await sameOrganization()
-            return answer
-        }
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
     const published = useQuery({
         queryKey: configKey,
-        queryFn: ours(() => api.config(project)),
+        queryFn: () => client.config(project),
         enabled: !switched
     })
     const open = useQuery({
         queryKey: draftKey,
-        queryFn: ours(() => api.draft(project)),
+        queryFn: () => client.draft(project),
         enabled: canConfigure && !switched
     })
     // The version the editor's text was loaded from. Every action sends its ETag, never that of a newer
     // version fetched in the background, so the server refuses what this person has not seen.
     const [base, setBase] = useState<Loaded | null>(null)
+    // Whether the editor took its first version; every later one waits for "Load the latest".
+    const [loaded, setLoaded] = useState(false)
     const [text, setText] = useState('')
     const [dirty, setDirty] = useState(false)
     // Edits set aside when the latest version was loaded over them, to copy back.
     const [mine, setMine] = useState<string[]>([])
+    // The text of a draft discarded here, to copy into the next one: saved before, so nothing is lost.
+    const [discarded, setDiscarded] = useState<string | null>(null)
     // Findings and an acknowledgement belong to the text and version they were made for: an answer that
     // lands after the editor moved on, or a tick given before, says nothing about what is shown now.
     const [check, setCheckFor] = useState<{ key: string; result: ConfigCheck } | null>(null)
@@ -276,6 +265,17 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         enableBeforeUnload: () => unsaved
     })
 
+    // A read refused because the session works in another organization: the gate checks, and the page stops.
+    const refusedRead = [published.error, open.error].some(
+        (each) => each instanceof ApiError && each.code === 'auth.organization_changed'
+    )
+
+    useEffect(() => {
+        if (refusedRead) {
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+        }
+    }, [refusedRead, queryClient])
+
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
         if (carried || carriedKept) {
@@ -290,17 +290,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         // A fetch started before this answer would land after it and bring the older version back.
         await queryClient.cancelQueries({ queryKey: draftKey })
 
-        // One that already landed may hold a newer version of the same revision: keep it, so the page says so.
-        const cached = queryClient.getQueryData<Loaded | null>(draftKey)
-        const kept =
-            cached &&
-            next &&
-            cached.draft.id === next.draft.id &&
-            cached.draft.draftVersion > next.draft.draftVersion
-                ? cached
-                : next
-
-        queryClient.setQueryData(draftKey, kept)
+        queryClient.setQueryData(draftKey, next)
+        // One that already landed may hold what someone did since: asking again shows it as newer.
+        void queryClient.invalidateQueries({ queryKey: draftKey })
+        setLoaded(true)
         setBase(next)
         setText(next ? pretty(next.draft.document) : '')
         setDirty(false)
@@ -308,15 +301,17 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         setAcknowledgedFor(null)
     }
 
-    // A version fetched in the background replaces the editor only while it holds no edits.
+    // The first version fetched fills the editor. A later one never replaces it unasked, edits or not: an
+    // action sends the ETag of what the person read, and the page says that a newer version exists.
     useEffect(() => {
-        if (fetched === undefined || dirty || sameLoad(fetched, base)) {
+        if (loaded || fetched === undefined) {
             return
         }
 
+        setLoaded(true)
         setBase(fetched)
         setText(fetched ? pretty(fetched.draft.document) : '')
-    }, [fetched, base, dirty])
+    }, [fetched, loaded])
 
     async function run(step: () => Promise<void>) {
         // What the editor showed when the step began: findings in its answer belong to that.
@@ -333,13 +328,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         setGone(false)
 
         try {
-            await sameOrganization()
             await step()
         } catch (caught) {
             setError(forPeople(caught, standing, dirty))
 
-            // The gate says so above the page, with where to sign in again.
-            if (caught instanceof ApiError && caught.status === 401) {
+            // The gate says so above the page, with where to sign in again; or the page stops, saying why.
+            if (
+                caught instanceof ApiError &&
+                (caught.status === 401 || caught.code === 'auth.organization_changed')
+            ) {
                 void queryClient.invalidateQueries({ queryKey: ['me'] })
             }
 
@@ -363,7 +360,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             // Not found: the revision, or the project itself? Asking for the project tells them apart.
             if (caught instanceof ApiError && caught.code === 'not_found') {
                 try {
-                    await api.config(project)
+                    await client.config(project)
                 } catch (again) {
                     setGone(again instanceof ApiError && again.code === 'not_found')
                 }
@@ -379,7 +376,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
      */
     const reload = async (done: string) => {
         try {
-            await adopt(await api.draft(project))
+            await adopt(await client.draft(project))
         } catch (caught) {
             void queryClient.invalidateQueries({ queryKey: draftKey })
             throw new ApiError(
@@ -412,7 +409,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
     const loadLatest = async () => {
-        const latest = await api.draft(project)
+        const latest = await client.draft(project)
 
         // Set aside only once the latest arrived: a failed load leaves the edits where they are. Added to
         // what was set aside before, not over it.
@@ -479,23 +476,43 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const code = error instanceof ApiError ? error.code : undefined
     // A revision published meanwhile is not fixed by loading: the message says what does.
     const stale = !gone && code !== undefined && STALE.includes(code)
-    const newer = dirty && fetched !== undefined && !sameLoad(fetched, base)
+    const newer = loaded && fetched !== undefined && !sameLoad(fetched, base)
+    const keptBeside = dirty ? ' Your edits are kept beside it to copy.' : ''
+
+    // What was written here and not saved, for the views that cannot edit any more.
+    const left = [...(dirty ? [text] : []), ...mine]
 
     if (switched) {
-        const named = (id: string | null) =>
-            me.organizations.find((each) => each.id === id)?.name ?? 'another organization'
-        const left = [...(dirty ? [text] : []), ...mine]
+        const now = me.organizations.find((each) => each.id === me.workingOrganizationId)
+        const member = me.organizations.some((each) => each.id === org)
+        const home = (
+            <a href="/" target="_blank" rel="noopener" className="underline">
+                the home page
+            </a>
+        )
 
-        // Nothing here acts any more; what was written stays to copy.
+        // Nothing here acts any more; what was written stays to copy. Choosing the organization again picks
+        // up where it stopped.
         return (
             <section className="space-y-3">
                 <p role="alert">
-                    You now work in {named(me.workingOrganizationId)}, chosen in another tab. This page showed
-                    project {project} of {named(org)}, so it stopped. Switch back on the{' '}
-                    <Link to="/" className="underline">
-                        home page
-                    </Link>{' '}
-                    to go on here.
+                    {!member ? (
+                        <>
+                            You are no longer a member of {orgName}, so this page about its project {project}{' '}
+                            stopped. Ask an admin of {orgName} to invite you again.
+                        </>
+                    ) : now ? (
+                        <>
+                            You now work in {now.name}, chosen in another tab, so this page about project{' '}
+                            {project} of {orgName} stopped. Choose {orgName} again on {home} to go on here.
+                        </>
+                    ) : (
+                        <>
+                            This session works in no organization now (signing in again starts one that has
+                            none chosen), so this page about project {project} of {orgName} stopped. Choose{' '}
+                            {orgName} on {home} to go on here.
+                        </>
+                    )}
                 </p>
                 {left.map((edits, index) => (
                     <textarea
@@ -539,12 +556,21 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             {pretty(published.data.document)}
                         </pre>
                     )}
+                    {/* The role changed while editing: what was written stays to copy. */}
+                    {dirty && (
+                        <textarea
+                            readOnly
+                            aria-label="Your edits, not saved"
+                            className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                            value={text}
+                        />
+                    )}
                 </>
             )}
 
-            {/* Only when the server said there is no draft: one it could not read may well exist. Not over
-                edits either: loading the latest sets them aside first. */}
-            {canConfigure && fetched === null && !dirty && published.data !== undefined && (
+            {/* Only when the editor shows no draft and the server said there is none: one it could not read
+                may well exist, and one that went away is first replaced with "Load the latest". */}
+            {canConfigure && !base && fetched === null && !open.isError && published.data !== undefined && (
                 <Button
                     // A first draft names the project as it is: wait until it is known.
                     disabled={busy || (published.data === null && !(meta.data && found))}
@@ -559,7 +585,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
                             await adopt(
                                 await stored(
-                                    api.saveDraft(project, document, {
+                                    client.saveDraft(project, document, {
                                         baseRevisionId: published.data?.revisionId ?? null
                                     }),
                                     'The draft was started.'
@@ -570,6 +596,13 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 >
                     {published.data ? 'Edit in a draft' : 'Start a draft'}
                 </Button>
+            )}
+            {canConfigure && !base && fetched === null && published.data === null && (
+                <p className="text-sm">
+                    A first draft takes releases announced from CI into one environment, production. Its
+                    checks warn that no action uses that environment and that no channel is set; both are
+                    expected until you add them, so tick that you have read the warnings when you publish it.
+                </p>
             )}
             {canConfigure && fetched === null && published.data === null && projects.data && !found && (
                 <p className="text-sm">
@@ -585,10 +618,16 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             {newer && (
                 <p role="status" className="text-sm">
                     {fetched === null
-                        ? 'The draft was published or discarded meanwhile. Load the latest to start from what is published; your edits are kept beside it to copy.'
-                        : fetched?.draft.status === 'pending_approval'
-                          ? 'The draft was sent for approval meanwhile, so it cannot be saved. Load the latest; your edits are kept beside it to copy.'
-                          : 'Someone saved a newer version of the draft. Saving yours will be refused: load the latest, and your edits are kept beside it to copy.'}
+                        ? 'The draft was published or discarded meanwhile. Load the latest to start from what is published.'
+                        : !base
+                          ? 'Someone opened a draft meanwhile. Load the latest to see it.'
+                          : fetched?.draft.status === 'pending_approval' &&
+                              draft?.status === 'pending_approval'
+                            ? 'The revision waiting for approval was changed meanwhile, so acting on this one will be refused. Load the latest to read it.'
+                            : fetched?.draft.status === 'pending_approval'
+                              ? 'The draft was sent for approval meanwhile, so it cannot change now. Load the latest to see it.'
+                              : 'Someone saved a newer version of the draft, so acting on this one will be refused. Load the latest to see it.'}
+                    {keptBeside}
                 </p>
             )}
 
@@ -608,7 +647,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onSave={() =>
                         run(async () => {
                             await adopt(
-                                await stored(api.saveDraft(project, parsed(), { etag: base.etag }), 'Saved.')
+                                await stored(
+                                    client.saveDraft(project, parsed(), { etag: base.etag }),
+                                    'Saved.'
+                                )
                             )
                             setNotice('Saved.')
                         })
@@ -617,12 +659,12 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                         run(async () => {
                             const forKey = key
 
-                            setCheckFor({ key: forKey, result: await api.checkConfig(project, parsed()) })
+                            setCheckFor({ key: forKey, result: await client.checkConfig(project, parsed()) })
                         })
                     }
                     onPublish={() =>
                         run(async () => {
-                            const outcome = await api.publishConfig(project, base.etag, acknowledged)
+                            const outcome = await client.publishConfig(project, base.etag, acknowledged)
 
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
@@ -638,9 +680,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                         }
 
                         void run(async () => {
-                            await api.discardDraft(project, base.etag)
-                            // Its text stays to copy into the next draft (after a refused publish, say).
-                            setMine((kept) => [...kept, text])
+                            await client.discardDraft(project, base.etag)
+                            // Its saved text stays to copy into the next draft (after a refused publish, say);
+                            // edits not saved go with the rest of what was set aside.
+                            setDiscarded(pretty(base.draft.document))
+
+                            if (dirty) {
+                                setMine((kept) => [...kept, text])
+                            }
+
                             await adopt(null)
                             setNotice('Discarded. Its text is kept below to copy.')
                         })
@@ -651,6 +699,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             {canConfigure && base && draft?.status === 'pending_approval' && (
                 <Pending
                     project={project}
+                    client={client}
                     loaded={base}
                     refused={shown}
                     me={me}
@@ -662,7 +711,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onReason={setReason}
                     onApprove={() =>
                         run(async () => {
-                            const outcome = await api.approveRevision(
+                            const outcome = await client.approveRevision(
                                 project,
                                 draft.id,
                                 base.etag,
@@ -679,7 +728,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     }
                     onReject={(withdraw) =>
                         run(async () => {
-                            await api.rejectRevision(
+                            await client.rejectRevision(
                                 project,
                                 draft.id,
                                 base.etag,
@@ -712,6 +761,18 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 <Button onClick={() => run(loadLatest)} disabled={busy}>
                     Load the latest configuration
                 </Button>
+            )}
+            {discarded !== null && (
+                <section className="space-y-2">
+                    <h3 className="font-semibold">The discarded draft</h3>
+                    <textarea
+                        readOnly
+                        aria-label="The discarded draft"
+                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                        value={discarded}
+                    />
+                    <Button onClick={() => setDiscarded(null)}>Dismiss</Button>
+                </section>
             )}
             {mine.map((edits, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were set aside
@@ -816,6 +877,8 @@ function DraftForm(props: {
 
 function Pending(props: {
     project: string
+    /** The API for the organization the page is for. */
+    client: ReturnType<typeof apiFor>
     loaded: Loaded
     /** What the server said when it refused an approval, which may be newer than the check below. */
     refused: ConfigCheck | null
@@ -835,7 +898,7 @@ function Pending(props: {
     // What the approver is asked to read: the findings for this very version.
     const check = useQuery({
         queryKey: ['check', props.project, loaded.etag],
-        queryFn: () => api.checkConfig(props.project, draft.document),
+        queryFn: () => props.client.checkConfig(props.project, draft.document),
         enabled: !wrote && props.canPublish
     })
     const summary = draft.changeSummary

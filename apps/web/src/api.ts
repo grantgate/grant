@@ -362,3 +362,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 export type Api = ReturnType<typeof createApi>
 
 export const api = createApi()
+
+/**
+ * The API for a page that acts for one organization. The session, and the organization it works in, is
+ * shared by every tab; the server refuses these requests (`auth.organization_changed`) once it works in
+ * another, so the page never reads or writes another organization's project of the same slug.
+ */
+export const apiFor = (organizationId: string) =>
+    createApi((input, init = {}) =>
+        fetch(input, {
+            ...init,
+            headers: { ...(init.headers as Record<string, string>), 'x-grant-organization': organizationId }
+        })
+    )

@@ -60,8 +60,10 @@ export const server = {
     inOrganization: true,
     /** How `/me` answers: as usual, down, or with the session ended. */
     me: 'ok' as 'ok' | 'down' | 'ended',
-    /** The organization the session works in, shared by every tab. */
-    working: 'o-1',
+    /** The organization the session works in, shared by every tab, or none. */
+    working: 'o-1' as string | null,
+    /** The organizations the person is a member of. */
+    memberOf: ['o-1', 'o-2'],
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
@@ -96,6 +98,17 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     const draft = server.draft
 
     server.requests.push({ method, url, body, ifMatch })
+
+    // A page that says which organization it is for is refused once the session works in another.
+    const pinned = headers.get('x-grant-organization')
+
+    if (pinned && pinned !== server.working) {
+        return json(409, {
+            code: 'auth.organization_changed',
+            detail: 'This session no longer works in the organization the request was made for.',
+            organizationId: server.working
+        })
+    }
 
     if (server.gone && url.startsWith('/api/v1/projects/web/')) {
         return json(404, {
@@ -172,7 +185,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
                 ? [
                       { id: 'o-1', name: 'Acme', slug: 'acme' },
                       { id: 'o-2', name: 'Beta', slug: 'beta' }
-                  ]
+                  ].filter((each) => server.memberOf.includes(each.id))
                 : [],
             activeOrganizationId: server.inOrganization ? server.working : null,
             workingOrganizationId: server.inOrganization ? server.working : null,
@@ -471,6 +484,7 @@ export function scriptedPages() {
             inOrganization: true,
             me: 'ok',
             working: 'o-1',
+            memberOf: ['o-1', 'o-2'],
             holdDraftGet: null,
             requests: []
         })
