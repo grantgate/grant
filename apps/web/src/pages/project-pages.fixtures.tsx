@@ -436,6 +436,15 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         // As the server filters and pages them: a cursor here is the index of the next release.
         const query = new URL(url, 'https://grant.test').searchParams
         const statuses = query.get('status')?.split(',')
+        const known = ['building', 'ready', 'failed', 'superseded', 'withdrawn']
+
+        if (statuses?.some((status) => !known.includes(status))) {
+            return json(422, {
+                code: 'validation.failed',
+                detail: `Change Status (One or more of ${known.join(', ')}, separated by commas), then list again.`
+            })
+        }
+
         const search = query.get('q')?.toLowerCase()
         const matching = server.releases.filter(
             (release) =>

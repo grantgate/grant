@@ -219,6 +219,11 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         getProject,
 
         async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
+            // As on Postgres, which cannot compare U+0000: no slug holds one, so nothing follows it.
+            if (after?.includes('\u0000')) {
+                return []
+            }
+
             // SQLite compares text byte by byte (BINARY), as Postgres does with COLLATE "C".
             return db
                 .select(projectColumns)

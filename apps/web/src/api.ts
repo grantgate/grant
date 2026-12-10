@@ -158,7 +158,8 @@ export interface ReleaseEventView {
 /** Which releases to list: all when empty. */
 export interface ReleaseFilter {
     type?: string
-    status?: ReleaseStatus[]
+    /** Release statuses; the server says which are not one. */
+    status?: readonly string[]
     q?: string
 }
 

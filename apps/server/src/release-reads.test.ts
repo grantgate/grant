@@ -202,6 +202,31 @@ describe('reading releases over HTTP', () => {
         )
     })
 
+    it('lists every problem with a request at once, and searches for what is left of a tag once trimmed', async () => {
+        await announce('v1.0.0')
+        const member = person('member')
+        const refused = await get('/projects/shop/releases?limit=0&status=shipped', member)
+        const body = await json(refused)
+
+        expect(refused.status).toBe(422)
+        expect(body.errors.map((error: { pointer: string }) => error.pointer)).toEqual(['/limit', '/status'])
+        expect(body.detail).toMatch(/^Change limit \(From 1 to 200\) and Status \(One or more of/)
+        // Spaces around a search are no part of it, nor of its length.
+        expect((await get(`/projects/shop/releases?q=${'a'.repeat(255)}%20`, member)).status).toBe(200)
+    })
+
+    it('pages past a release dated before 2000, by the cursor it gave', async () => {
+        await announce('v1.0.0', { createdAt: new Date(0), readyAt: new Date(0) })
+        await announce('v1.1.0', { createdAt: new Date(0), readyAt: new Date(0) })
+        await announce('v1.2.0')
+        const member = person('member')
+        const first = await json(await get('/projects/shop/releases?limit=2', member))
+        const next = await get(`/projects/shop/releases?limit=2&cursor=${first.nextCursor}`, member)
+
+        expect(next.status).toBe(200)
+        expect(await tags(next)).toHaveLength(1)
+    })
+
     it('takes a cursor whose id is in capitals as the same position', async () => {
         await announce('v1.0.0')
         await announce('v1.1.0')

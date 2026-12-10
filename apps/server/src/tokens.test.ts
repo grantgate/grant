@@ -464,7 +464,9 @@ describe('API tokens over HTTP', () => {
             cursor(['-005000-01-01T00:00:00.000Z', project]),
             cursor(['2026-12-09', project]),
             cursor(['2026-12-09T10:00:00.000Z']),
-            cursor({ not: 'a list' })
+            cursor({ not: 'a list' }),
+            // A token's id is a UUID: text order, which SQLite would use, is no order Postgres knows.
+            cursor(['2026-12-09T10:00:00.000Z', 'zzz'])
         ]) {
             const response = await app.request(`${BASE}/api/v1/tokens?cursor=${bad}`, { headers: owner })
 
@@ -473,6 +475,10 @@ describe('API tokens over HTTP', () => {
         }
         expect(
             (await app.request(`${BASE}/api/v1/projects?cursor=${cursor([42])}`, { headers })).status
+        ).toBe(422)
+        // No slug holds U+0000, which Postgres cannot compare.
+        expect(
+            (await app.request(`${BASE}/api/v1/projects?cursor=${cursor(['a\u0000'])}`, { headers })).status
         ).toBe(422)
     })
 

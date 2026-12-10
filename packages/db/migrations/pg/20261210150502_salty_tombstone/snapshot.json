@@ -1,0 +1,39 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "c49e80c0-683d-4e80-a090-431b4c960580",
+  "prevIds": [
+    "479076f4-a67e-430a-95cd-43d96439defd"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "release",
+        "created_at"
+      ],
+      "writes": [
+        "s|colprop|public.release.created_at.type",
+        "s|colprop|public.release.created_at.default"
+      ],
+      "reads": [
+        "n|tbl|public.release",
+        "n|sch|public",
+        "n|col|public.release.created_at"
+      ],
+      "sqlHash": "7d8c118b38e5899a"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"release\",\"created_at\"]",
+      "set": {
+        "type": "timestamp(3) with time zone"
+      }
+    }
+  ]
+}

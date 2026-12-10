@@ -24,18 +24,16 @@ const DEFAULT_STATUSES: ReleaseStatus[] = ['ready', 'building']
 /** As long a tag search as the server takes. */
 const MAX_SEARCH = 255
 
-/** Only what the list understands: anything else in the URL is dropped, not sent. */
+/**
+ * The filters the list understands, as the URL gives them. A status Grant does not know is kept and sent:
+ * the server's answer says which statuses there are, where dropping it would list others without a word.
+ */
 export function readReleaseSearch(search: Record<string, unknown>): ReleaseSearch {
     const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
-    const status = text(search.status)
-    const statuses = status?.split(',')
-    const known =
-        status === 'all' ||
-        statuses?.every((value) => (RELEASE_STATUSES as readonly string[]).includes(value)) === true
 
     return {
         ...(text(search.type) && { type: text(search.type) }),
-        ...(status && known && { status }),
+        ...(text(search.status) && { status: text(search.status) }),
         ...(text(search.q) && { q: text(search.q) })
     }
 }
@@ -44,7 +42,7 @@ function filterOf(search: ReleaseSearch): ReleaseFilter {
     return {
         ...(search.type && { type: search.type }),
         ...(search.status !== 'all' && {
-            status: search.status ? (search.status.split(',') as ReleaseStatus[]) : DEFAULT_STATUSES
+            status: search.status ? search.status.split(',') : DEFAULT_STATUSES
         }),
         ...(search.q && { q: search.q })
     }
@@ -126,8 +124,8 @@ export function actorText(actor: string) {
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 
-/** `5 minutes ago`, `yesterday`, or the date once it is more than a month ago. */
-export function ageText(at: string, now = Date.now()) {
+/** `5 minutes ago`, `yesterday`, or the day (in the reader's zone) once it is more than a month ago. */
+export function ageText(at: string, now = Date.now(), timeZone?: string) {
     const seconds = Math.round((new Date(at).getTime() - now) / 1000)
     const steps: Array<[Intl.RelativeTimeFormatUnit, number]> = [
         ['second', 60],
@@ -145,7 +143,10 @@ export function ageText(at: string, now = Date.now()) {
         value = Math.round(value / size)
     }
 
-    return at.slice(0, 10)
+    // The day in the reader's zone, as a release's page shows its times.
+    return new Intl.DateTimeFormat('en', { dateStyle: 'medium', ...(timeZone && { timeZone }) }).format(
+        new Date(at)
+    )
 }
 
 /** A moment in the reader's own time zone, which it names. */
@@ -305,9 +306,12 @@ function ReleaseList({ project, organization }: { project: string; organization:
                                 {STATUS_TEXT[status]}
                             </option>
                         ))}
-                        {search.status && search.status !== 'all' && search.status.includes(',') && (
-                            <option value={search.status}>{search.status.split(',').join(', ')}</option>
-                        )}
+                        {/* Several statuses, or one Grant does not know, as the URL has them. */}
+                        {search.status &&
+                            search.status !== 'all' &&
+                            !(RELEASE_STATUSES as readonly string[]).includes(search.status) && (
+                                <option value={search.status}>{search.status.split(',').join(', ')}</option>
+                            )}
                     </select>
                 </label>
                 <button type="submit" className="rounded-md border px-3 py-2">
@@ -320,9 +324,11 @@ function ReleaseList({ project, organization }: { project: string; organization:
             {!releases.error && <ErrorNote error={config.error} />}
             {releases.data && items.length === 0 && (
                 <p>
-                    {search.q || search.type || search.status
+                    {search.q || search.type || (search.status && search.status !== 'all')
                         ? 'No release matches these filters.'
-                        : 'No release is ready or building. Announce one from CI, or show releases of any status.'}
+                        : search.status === 'all'
+                          ? 'This project has no release yet. Announce one from CI: it appears here.'
+                          : 'No release is ready or building. Announce one from CI, or show releases of any status.'}
                 </p>
             )}
             {items.length > 0 && (

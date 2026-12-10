@@ -10,7 +10,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorText, cursorTime, readPage, writeCursor } from './paging.ts'
+import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 
 export interface TokenRouteOptions {
@@ -85,9 +85,10 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
 
         const page = readPage(c, ([createdAt, id]) => {
             const at = cursorTime(createdAt)
-            const text = cursorText(id)
+            // A UUID, lowercase: SQLite compares ids as text and Postgres as uuids.
+            const after = cursorUuid(id)
 
-            return at && text ? { createdAt: at, id: text } : null
+            return at && after ? { createdAt: at, id: after } : null
         })
 
         if (!page.ok) {

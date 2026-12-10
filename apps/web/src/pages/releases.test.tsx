@@ -130,17 +130,34 @@ describe('the releases list', () => {
 
         expect(read).toEqual({ q: '1.40', type: '2', ['__proto__']: 'x' })
         expect(Object.getPrototypeOf(read)).toBe(Object.prototype)
-        expect(stringifyPlainSearch({ q: '1.4 & more', type: undefined })).toBe('?q=1.4+%26+more')
+        expect(stringifyPlainSearch({ q: '1.4 & more', type: undefined })).toBe('?q=1.4%20%26%20more')
+        // A tag's `+` is itself, both ways; escapes that are not UTF-8 stay as written.
+        expect(parsePlainSearch('?q=v1.2.0+build&type=%E0%A4%A&empty')).toEqual({
+            q: 'v1.2.0+build',
+            type: '%E0%A4%A',
+            empty: ''
+        })
+        expect(stringifyPlainSearch({ q: 'v1.2.0+build' })).toBe('?q=v1.2.0%2Bbuild')
         expect(stringifyPlainSearch({})).toBe('')
     })
 
-    it('drops a status it does not know rather than sending it', () => {
-        expect(readReleaseSearch({ status: 'ready,shipped', type: '', q: 'v1' })).toEqual({ q: 'v1' })
+    it('keeps a status it does not know, for the server to say which there are', async () => {
+        expect(readReleaseSearch({ status: 'ready,shipped', type: '', q: 'v1' })).toEqual({
+            status: 'ready,shipped',
+            q: 'v1'
+        })
         expect(readReleaseSearch({ status: 'ready,failed', type: 'web' })).toEqual({
             status: 'ready,failed',
             type: 'web'
         })
         expect(readReleaseSearch({ status: 7 })).toEqual({})
+
+        await render('/projects/web/releases?status=Superseded')
+        expect(lastQuery().get('status')).toBe('Superseded')
+        expect(alert()).toContain(
+            'Change Status (One or more of building, ready, failed, superseded, withdrawn'
+        )
+        expect(select('Status').value).toBe('Superseded')
     })
 
     it('shows the fields of the one type listed, a link only for a web address', async () => {
@@ -189,9 +206,12 @@ describe('the releases list', () => {
         await render('/projects/web/releases')
 
         expect(container.textContent).toContain('No release is ready or building.')
+        // Any status, and still none: there is no release yet, not one that filters hide.
+        await choose(select('Status'), 'all')
+        expect(container.textContent).toContain('This project has no release yet. Announce one from CI')
         // Without a published configuration, the type is shown by its id.
         server.releases = [releaseAt('v1.0.0')]
-        await choose(select('Status'), 'all')
+        await choose(select('Status'), '')
         expect(rows()).toEqual([expect.stringMatching(/^v1\.0\.0web/)])
     })
 
@@ -316,7 +336,9 @@ describe('moving around a project', () => {
         expect(ageText('2026-12-10T09:59:58Z', now)).toBe('just now')
         expect(ageText('2026-12-10T09:55:00Z', now)).toBe('5 minutes ago')
         expect(ageText('2026-12-09T10:00:00Z', now)).toBe('yesterday')
-        expect(ageText('2026-10-01T10:00:00Z', now)).toBe('2026-10-01')
+        // Past a month, the day in the reader's zone, as a release's page shows its times.
+        expect(ageText('2026-10-01T10:00:00Z', now, 'UTC')).toBe('Oct 1, 2026')
+        expect(ageText('2026-10-01T20:00:00Z', now, 'Asia/Bangkok')).toBe('Oct 2, 2026')
         // In the reader's zone, which it names.
         expect(timeText('2026-12-10T09:00:00Z', 'Asia/Bangkok')).toBe('Dec 10, 2026, 16:00:00 GMT+7')
     })

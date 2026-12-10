@@ -27,6 +27,7 @@ import { z } from 'zod'
 import { readBody, readJson } from './body.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
+import { UNSTORABLE } from './unstorable.ts'
 
 /** 12 §18; `config.revision.discarded` and `config.revision.withdrawn` are Grant's own additions (12 D-12.30). */
 export type ConfigEvent = {
@@ -90,9 +91,6 @@ const draftBody = z.strictObject({
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
 const MAX_SCHEMA_VERSION = 2_147_483_647
-/** A string Postgres `jsonb` cannot hold: U+0000, or half of a surrogate pair. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: U+0000 is what it looks for
-export const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const rejectBody = z.strictObject({
     reason: z
         .string()

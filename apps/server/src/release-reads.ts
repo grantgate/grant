@@ -8,10 +8,10 @@ import type { ReleaseRecord } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorText, cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
+import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
-import { UNSTORABLE } from './project-config.ts'
 import { releaseView } from './releases.ts'
+import { UNSTORABLE } from './unstorable.ts'
 
 export interface ReleaseReadOptions {
     auth: OrgAuth
@@ -51,7 +51,13 @@ type Filter =
     | { ok: false; errors: FilterError[] }
 
 /** What the dashboard calls each filter, so the person reads which one to change. */
-const FILTER_NAMES: Record<string, string> = { '/type': 'Type', '/status': 'Status', '/q': 'Tag' }
+const FILTER_NAMES: Record<string, string> = {
+    '/type': 'Type',
+    '/status': 'Status',
+    '/q': 'Tag',
+    '/limit': 'limit',
+    '/cursor': 'cursor'
+}
 
 /** U+0000 or half of a surrogate pair: Postgres cannot compare them, so no release has one. */
 const unreadable = (pointer: string, value: string | undefined): FilterError[] =>
@@ -72,7 +78,7 @@ function readFilter(c: Context): Filter {
     const search = c.req.query('q')
     const statuses = status === undefined ? undefined : status.split(',')
     const errors = [
-        ...(type !== undefined && cursorText(type) === null
+        ...(type !== undefined && (type.length < 1 || type.length > 200)
             ? [{ pointer: '/type', code: 'invalid', message: 'A release type id, 1 to 200 characters.' }]
             : []),
         ...(statuses?.some((value) => !(RELEASE_STATUSES as readonly string[]).includes(value))
@@ -84,7 +90,8 @@ function readFilter(c: Context): Filter {
                   }
               ]
             : []),
-        ...(search !== undefined && search.length > MAX_SEARCH
+        // What is searched for: spaces around a tag are no part of it.
+        ...(search !== undefined && search.trim().length > MAX_SEARCH
             ? [{ pointer: '/q', code: 'invalid', message: `At most ${MAX_SEARCH} characters.` }]
             : []),
         ...unreadable('/type', type),
@@ -115,14 +122,6 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
             return allowed.response
         }
 
-        const scope = { orgId: allowed.access.orgId }
-        const ref = c.req.param('project')
-        const project = await projects.findProject(scope.orgId, ref)
-
-        if (!project) {
-            return notFound(c, `There is no project ${ref} in this organization.`)
-        }
-
         const filter = readFilter(c)
         const page = readPage(c, ([createdAt, id]) => {
             const at = cursorTime(createdAt)
@@ -131,20 +130,27 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
             return at && after ? { createdAt: at, id: after } : null
         })
 
-        if (!page.ok) {
-            return page.response
-        }
+        // Everything wrong with the request at once, so it is fixed in one go.
+        if (!page.ok || !filter.ok) {
+            const errors = [...(page.ok ? [] : page.errors), ...(filter.ok ? [] : filter.errors)]
 
-        if (!filter.ok) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'Invalid filter',
-                detail: `Change ${filter.errors
+                detail: `Change ${errors
                     .map((error) => `${FILTER_NAMES[error.pointer]} (${error.message.replace(/\.$/, '')})`)
                     .join(' and ')}, then list again.`,
-                errors: filter.errors
+                errors
             })
+        }
+
+        const scope = { orgId: allowed.access.orgId }
+        const ref = c.req.param('project')
+        const project = await projects.findProject(scope.orgId, ref)
+
+        if (!project) {
+            return notFound(c, `There is no project ${ref} in this organization.`)
         }
 
         const { ok: _ok, ...query } = filter

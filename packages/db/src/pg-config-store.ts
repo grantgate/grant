@@ -126,7 +126,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         getProject,
 
         async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
-            if (!isUuid(orgId)) {
+            // No slug holds U+0000, which Postgres cannot compare: nothing follows such a position.
+            if (!isUuid(orgId) || after?.includes('\u0000')) {
                 return []
             }
 
