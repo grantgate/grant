@@ -41,8 +41,8 @@ export const server = {
     publish: 'published' as 'published' | 'pending' | Problem,
     /** A proxy that drops the ETag header. */
     stripEtag: false,
-    /** A proxy that weakens the ETag (`W/`), as compression can. */
-    weakEtag: false,
+    /** A proxy that rewrites the ETag, as compression can (`W/` from nginx, `-gzip` from Apache). */
+    proxyEtag: null as ((etag: string) => string) | null,
     /** What approving answers next. */
     approve: 'published' as 'published' | 'pending' | Problem,
     /** What creating a project answers, when not created. */
@@ -60,6 +60,8 @@ export const server = {
     inOrganization: true,
     /** How `/me` answers: as usual, down, or with the session ended. */
     me: 'ok' as 'ok' | 'down' | 'ended',
+    /** The organization the session works in, shared by every tab. */
+    working: 'o-1',
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
@@ -73,7 +75,7 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
         headers: {
             'content-type': 'application/json',
             ...rest,
-            ...(etag && !server.stripEtag && { etag: server.weakEtag ? `W/${etag}` : etag })
+            ...(etag && !server.stripEtag && { etag: server.proxyEtag ? server.proxyEtag(etag) : etag })
         }
     })
 }
@@ -146,6 +148,13 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
                   })
                 : null
 
+    const noDraft = () =>
+        json(404, {
+            code: 'config.no_draft',
+            detail: 'Project web has no draft configuration.',
+            hint: 'Write one with PUT …/config/draft.'
+        })
+
     if (url === '/api/v1/meta') {
         return json(200, { version: 't', edition: 'node', setupRequired: false, configSchemaVersion: 1 })
     }
@@ -159,9 +168,14 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     if (url === '/api/v1/me') {
         return json(200, {
             user: { id: server.userId, email: 'a@acme.test' },
-            organizations: server.inOrganization ? [{ id: 'o-1', name: 'Acme', slug: 'acme' }] : [],
-            activeOrganizationId: server.inOrganization ? 'o-1' : null,
-            workingOrganizationId: server.inOrganization ? 'o-1' : null,
+            organizations: server.inOrganization
+                ? [
+                      { id: 'o-1', name: 'Acme', slug: 'acme' },
+                      { id: 'o-2', name: 'Beta', slug: 'beta' }
+                  ]
+                : [],
+            activeOrganizationId: server.inOrganization ? server.working : null,
+            workingOrganizationId: server.inOrganization ? server.working : null,
             permissions: server.permissions
         })
     }
@@ -223,6 +237,12 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url === `${config}/draft` && method === 'DELETE') {
+        const refused = draft ? stale() : noDraft()
+
+        if (refused) {
+            return refused
+        }
+
         server.draft = null
         return new Response(null, { status: 204 })
     }
@@ -231,12 +251,29 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(200, server.check)
     }
 
-    if ((url === `${config}/publish` || (url === `${config}/draft` && method === 'DELETE')) && !draft) {
-        return json(404, {
-            code: 'config.no_draft',
-            detail: 'Project web has no draft configuration.',
-            hint: 'Write one with PUT …/config/draft.'
-        })
+    if (url === `${config}/publish` && !draft) {
+        return noDraft()
+    }
+
+    // Approving and sending back act on the pending revision at the version read.
+    if (url.startsWith(`${config}/revisions/r-1/`)) {
+        const refused =
+            draft?.status !== 'pending_approval'
+                ? json(404, {
+                      code: 'not_found',
+                      detail: 'This project has no revision with that id waiting for approval.'
+                  })
+                : ifMatch !== etagOf(draft)
+                  ? json(412, {
+                        code: 'config.draft_conflict',
+                        detail: 'The revision changed.',
+                        draftVersion: draft.draftVersion
+                    })
+                  : null
+
+        if (refused) {
+            return refused
+        }
     }
 
     if (url === `${config}/publish`) {
@@ -406,7 +443,7 @@ export const draftAt = (draftVersion: number, document: unknown = { v: draftVers
 export const alert = () => container.querySelector('[role="alert"]')?.textContent ?? ''
 export const refetchDraft = async () => {
     await act(async () => {
-        void queries.invalidateQueries({ queryKey: ['draft', 'web'] })
+        void queries.invalidateQueries({ queryKey: ['draft'] })
     })
     await settle()
 }
@@ -423,7 +460,7 @@ export function scriptedPages() {
             check: { valid: true, errors: [], warnings: [] },
             publish: 'published',
             stripEtag: false,
-            weakEtag: false,
+            proxyEtag: null,
             approve: 'published',
             createProblem: null,
             projectsStatus: 200,
@@ -433,6 +470,7 @@ export function scriptedPages() {
             once: null,
             inOrganization: true,
             me: 'ok',
+            working: 'o-1',
             holdDraftGet: null,
             requests: []
         })

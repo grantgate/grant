@@ -199,20 +199,23 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
     /** An answer that must carry an ETag: without one, nothing can be written over it safely. */
     function tagged<T>({ body, etag }: { body: T; etag: string | null }): { draft: T; etag: string } {
-        // A weak ETag (`W/`) is one a proxy rewrote, often when it compressed the answer; Grant compares
-        // ETags strongly, so it would refuse every write made with it.
-        if (!etag || etag.startsWith('W/')) {
+        // Grant's own ETag, `"<revision>.<version>"`, as a compressing proxy may hand it on: weakened
+        // (`W/`, nginx) or with a suffix (`-gzip`, Apache). Its value is still the version Grant sent, which
+        // Grant compares strongly, so the page sends that back.
+        const own = etag?.match(/^(?:W\/)?"([^"]+\.\d+)(?:-[a-z]+)?"$/)
+
+        if (!own) {
             throw new ApiError(
                 0,
                 'etag.missing',
                 etag
-                    ? 'A proxy changed Grant’s ETag into a weak one, so the draft cannot be changed safely.'
+                    ? `A proxy changed Grant’s ETag (${etag}), so the draft cannot be changed safely.`
                     : 'Grant answered without an ETag, so the draft cannot be changed safely.',
                 'Check that no proxy between you and Grant removes or rewrites the ETag header (compression can).'
             )
         }
 
-        return { draft: body, etag }
+        return { draft: body, etag: `"${own[1]}"` }
     }
 
     const configPath = (project: string, rest = '') =>

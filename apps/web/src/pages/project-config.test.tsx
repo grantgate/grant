@@ -337,7 +337,7 @@ describe('a project configuration, kept honest', () => {
 
         // Someone else saves, and the page refetches in the background (window focus, say).
         server.draft = draftAt(2, { v: 'theirs' })
-        await act(async () => queries.invalidateQueries({ queryKey: ['draft', 'web'] }))
+        await act(async () => queries.invalidateQueries({ queryKey: ['draft'] }))
         await settle()
         expect(JSON.parse(editor().value)).toEqual({ v: 'mine' })
         expect(container.textContent).toContain('Someone saved a newer version of the draft')
@@ -499,7 +499,7 @@ describe('a project configuration, when others act first', () => {
             release = resolve
         })
         await act(async () => {
-            void queries.invalidateQueries({ queryKey: ['draft', 'web'] })
+            void queries.invalidateQueries({ queryKey: ['draft'] })
         })
         await press('Save')
         await act(async () => release())
@@ -598,12 +598,28 @@ describe('a project configuration, when others act first', () => {
         expect(container.textContent).not.toContain('No errors.')
     })
 
-    it('refuses an ETag a proxy weakened, and says to check the proxy', async () => {
+    it.each([
+        ['weakened by nginx', (etag: string) => `W/${etag}`],
+        ['suffixed by Apache', (etag: string) => `${etag.slice(0, -1)}-gzip"`]
+    ])('sends back Grant’s own ETag when a proxy %s it', async (_, proxy) => {
         server.draft = draftAt(1)
-        server.weakEtag = true
+        server.proxyEtag = proxy
         await render('/projects/web')
 
-        expect(container.querySelector('[role="alert"]')?.textContent).toContain('weak')
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(container.textContent).toContain('Saved.')
+    })
+
+    it('refuses an ETag a proxy made unrecognisable, and says to check the proxy', async () => {
+        server.draft = draftAt(1)
+        server.proxyEtag = () => '"5d41402abc4b2a76"'
+        await render('/projects/web')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'A proxy changed Grant’s ETag'
+        )
         // The draft could not be read, not found missing: starting another would fail or clash with it.
         expect(button('Start a draft')).toBeUndefined()
         expect(button('Edit in a draft')).toBeUndefined()
@@ -802,6 +818,152 @@ describe('a project configuration, when others act first', () => {
         expect(reason().value).toBe('')
     })
 
+    it('stops, and keeps what was written, when another tab switches the organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.working = 'o-2'
+        await refetchDraft()
+        expect(alert()).toContain('You now work in Beta, chosen in another tab')
+        expect(alert()).toContain('project web of Acme')
+        expect(button('Save')).toBeUndefined()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('writes nothing once the session works in another organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        await press('Publish')
+        expect(sent('POST', '/config/publish')).toEqual([])
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('says a lapsed session did nothing, and that the page stays', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.once = { status: 401, body: { code: 'auth.unauthenticated', detail: 'Sign in to continue.' } }
+        server.me = 'ended'
+        await press('Save')
+        expect(container.textContent).toContain('Your session ended, so this was not done.')
+        expect(container.textContent).toContain('Your session ended. Nothing here can be saved until you')
+        expect(editor().value).toBe('{"v": 2}')
+    })
+
+    it('forgets that the project seemed gone once a later step finds it', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.gone = true
+        await press('Save')
+        expect(container.textContent).toContain('It may have been renamed by a publish')
+
+        server.gone = false
+        server.draft = draftAt(2)
+        await press('Save')
+        expect(container.textContent).not.toContain('It may have been renamed by a publish')
+        expect(button('Load the latest configuration')).toBeDefined()
+    })
+
+    it('promises to keep edits only when there are some', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.draft = draftAt(2)
+        await press('Publish')
+        expect(alert()).toContain('Someone else changed the draft')
+        expect(alert()).not.toContain('your edits')
+    })
+
+    it('shows a newer version that landed while the latest was loading', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2, { v: 'two' })
+        await refetchDraft()
+
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await press('Load the latest configuration')
+        server.draft = draftAt(3, { v: 'three' })
+        await refetchDraft()
+        await act(async () => release())
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 'three' })
+    })
+
+    it('says a save was stored when its answer has no ETag to go on from', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.stripEtag = true
+        await press('Save')
+        const alerts = [...container.querySelectorAll('[role="alert"]')].map((each) => each.textContent)
+        expect(alerts).toContainEqual(expect.stringContaining('Saved. Grant answered without an ETag'))
+    })
+
+    it('asks before leaving edits behind, and not otherwise', async () => {
+        const answers: boolean[] = []
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+        const leave = async () => {
+            await act(async () =>
+                (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click()
+            )
+            await settle()
+        }
+
+        await type(editor(), '{"v": 2}')
+        answers.push(false)
+        await leave()
+        expect(router.state.location.pathname).toBe('/projects/web')
+        expect(editor().value).toBe('{"v": 2}')
+
+        answers.push(true)
+        await leave()
+        expect(router.state.location.pathname).toBe('/projects')
+        expect(answers).toEqual([])
+    })
+
+    it('leaves a page with nothing unsaved without asking', async () => {
+        Object.defineProperty(window, 'confirm', {
+            value: () => {
+                throw new Error('asked')
+            },
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await act(async () => (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click())
+        await settle()
+        expect(router.state.location.pathname).toBe('/projects')
+    })
+
     it('keeps every set of edits set aside, until each is dismissed', async () => {
         server.draft = draftAt(1)
         await render('/projects/web')
@@ -872,6 +1034,17 @@ describe('a project configuration, when others act first', () => {
     })
 
     it('keeps the edits set aside when a publish renames the project', async () => {
+        // Moving them to the new URL, and clearing them from its history entry, is not leaving them.
+        Object.defineProperty(window, 'confirm', {
+            value: () => {
+                throw new Error('asked')
+            },
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
         server.draft = draftAt(1)
         server.renamedTo = 'shop'
         const router = await render('/projects/web')

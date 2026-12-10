@@ -5,8 +5,8 @@
 // first published configuration until then.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { Link, useBlocker, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
 import {
     ApiError,
     api,
@@ -72,7 +72,7 @@ type Standing = 'approving' | 'drafting' | 'starting'
  * The server's words, for someone using this page rather than the API: what happened, and which control on
  * the page fixes it. Answers with nothing page-specific to say are shown as they are.
  */
-function forPeople(caught: unknown, standing: Standing): unknown {
+function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown {
     if (!(caught instanceof ApiError)) {
         return caught
     }
@@ -102,7 +102,9 @@ function forPeople(caught: unknown, standing: Standing): unknown {
                   )
                 : say(
                       'Someone else changed the draft since you loaded it.',
-                      'Load the latest configuration; your edits are kept beside it to copy.'
+                      dirty
+                          ? 'Load the latest configuration; your edits are kept beside it to copy.'
+                          : 'Load the latest configuration.'
                   )
         case 'config.pending_approval':
             return say(
@@ -131,6 +133,11 @@ function forPeople(caught: unknown, standing: Standing): unknown {
                       'Another revision was published after this draft was opened, so publishing it would undo that one.',
                       'Copy your changes, discard this draft, and start a new one from what is published.'
                   )
+        case 'auth.unauthenticated':
+            return say(
+                'Your session ended, so this was not done.',
+                'Sign in again in another tab, then try again here: what is on this page stays as it is.'
+            )
         case 'config.invalid':
             // Whoever approves cannot change the revision; its author can.
             return standing === 'approving'
@@ -181,13 +188,47 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const navigate = useNavigate()
     const canConfigure = me.permissions.includes('project.configure')
     const canPublish = me.permissions.includes('project.publish')
+    // The organization the page opened in. The session's organization is shared by every tab: one switched
+    // elsewhere would have this page read and write another organization's project of the same slug.
+    const [org] = useState(me.workingOrganizationId as string)
+    const switched = me.workingOrganizationId !== org
+    const configKey = ['config', org, project]
+    const draftKey = ['draft', org, project]
+    /** Refuses to go on once the session works in another organization than the page shows. */
+    const sameOrganization = async () => {
+        const now = await api.me()
+
+        if (now && now.workingOrganizationId !== org) {
+            // The gate learns of it too, and the page stops (see `switched`).
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+            throw new ApiError(
+                0,
+                'organization.changed',
+                'You switched to another organization in another tab, so this page stopped.',
+                'Switch back on the home page to go on here.'
+            )
+        }
+    }
+    /** A read the page shows only if it was answered for the organization it opened in. */
+    const ours =
+        <T,>(read: () => Promise<T>) =>
+        async () => {
+            const answer = await read()
+
+            await sameOrganization()
+            return answer
+        }
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
     const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
-    const published = useQuery({ queryKey: ['config', project], queryFn: () => api.config(project) })
+    const published = useQuery({
+        queryKey: configKey,
+        queryFn: ours(() => api.config(project)),
+        enabled: !switched
+    })
     const open = useQuery({
-        queryKey: ['draft', project],
-        queryFn: () => api.draft(project),
-        enabled: canConfigure
+        queryKey: draftKey,
+        queryFn: ours(() => api.draft(project)),
+        enabled: canConfigure && !switched
     })
     // The version the editor's text was loaded from. Every action sends its ETag, never that of a newer
     // version fetched in the background, so the server refuses what this person has not seen.
@@ -224,6 +265,17 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const reason = reasonFor?.key === revision ? reasonFor.text : ''
     const setReason = (value: string) => setReasonFor({ key: revision, text: value })
 
+    // Leaving drops edits not saved and those set aside: ask first, in the page and when the tab closes. The
+    // page's own moves (to a renamed project, carrying what it set aside) are not leaving.
+    const moving = useRef(false)
+    const unsaved = dirty || mine.length > 0
+
+    useBlocker({
+        shouldBlockFn: () =>
+            unsaved && !moving.current && !window.confirm('Leave this page? Edits not saved here are lost.'),
+        enableBeforeUnload: () => unsaved
+    })
+
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
         if (carried || carriedKept) {
@@ -236,8 +288,19 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
         // A fetch started before this answer would land after it and bring the older version back.
-        await queryClient.cancelQueries({ queryKey: ['draft', project] })
-        queryClient.setQueryData(['draft', project], next)
+        await queryClient.cancelQueries({ queryKey: draftKey })
+
+        // One that already landed may hold a newer version of the same revision: keep it, so the page says so.
+        const cached = queryClient.getQueryData<Loaded | null>(draftKey)
+        const kept =
+            cached &&
+            next &&
+            cached.draft.id === next.draft.id &&
+            cached.draft.draftVersion > next.draft.draftVersion
+                ? cached
+                : next
+
+        queryClient.setQueryData(draftKey, kept)
         setBase(next)
         setText(next ? pretty(next.draft.document) : '')
         setDirty(false)
@@ -267,15 +330,22 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         setBusy(true)
         setError(null)
         setNotice(null)
+        setGone(false)
 
         try {
+            await sameOrganization()
             await step()
         } catch (caught) {
-            setError(forPeople(caught, standing))
+            setError(forPeople(caught, standing, dirty))
+
+            // The gate says so above the page, with where to sign in again.
+            if (caught instanceof ApiError && caught.status === 401) {
+                void queryClient.invalidateQueries({ queryKey: ['me'] })
+            }
 
             // Someone published meanwhile: what the page shows (and starts drafts from) is out of date.
             if (caught instanceof ApiError && caught.code === 'config.rebase_required') {
-                await queryClient.invalidateQueries({ queryKey: ['config', project] })
+                await queryClient.invalidateQueries({ queryKey: configKey })
             }
 
             // A refused publish says why: the findings are in the answer.
@@ -311,7 +381,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         try {
             await adopt(await api.draft(project))
         } catch (caught) {
-            void queryClient.invalidateQueries({ queryKey: ['draft', project] })
+            void queryClient.invalidateQueries({ queryKey: draftKey })
             throw new ApiError(
                 caught instanceof ApiError ? caught.status : 0,
                 'reload',
@@ -321,6 +391,23 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         }
 
         setNotice(done)
+    }
+
+    /**
+     * A draft the server stored, as `done` says, though its answer may carry no ETag to go on from (a proxy
+     * removed it): the page says it was stored rather than that it failed, so nobody writes it twice.
+     */
+    const stored = async (write: Promise<Loaded>, done: string) => {
+        try {
+            return await write
+        } catch (caught) {
+            if (caught instanceof ApiError && caught.code === 'etag.missing') {
+                void queryClient.invalidateQueries({ queryKey: draftKey })
+                throw new ApiError(0, caught.code, `${done} ${caught.message}`, caught.hint)
+            }
+
+            throw caught
+        }
     }
 
     /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
@@ -334,7 +421,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         }
 
         await adopt(latest)
-        await queryClient.invalidateQueries({ queryKey: ['config', project] })
+        await queryClient.invalidateQueries({ queryKey: configKey })
     }
 
     /** After a publish: the draft is gone, and the document may have renamed the project. */
@@ -350,6 +437,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         // A URL with the project's id keeps working; one with its old slug does not.
         if (slug && slug !== project && project.toLowerCase() !== found?.id) {
             // The old URL leads nowhere now: replace it rather than leave it to go Back to.
+            moving.current = true
             await navigate({
                 to: '/projects/$project',
                 params: { project: slug },
@@ -359,7 +447,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             return
         }
 
-        await queryClient.invalidateQueries({ queryKey: ['config', project] })
+        await queryClient.invalidateQueries({ queryKey: configKey })
     }
 
     /** The editor's text as a document, or an error that says what to fix. */
@@ -392,6 +480,36 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     // A revision published meanwhile is not fixed by loading: the message says what does.
     const stale = !gone && code !== undefined && STALE.includes(code)
     const newer = dirty && fetched !== undefined && !sameLoad(fetched, base)
+
+    if (switched) {
+        const named = (id: string | null) =>
+            me.organizations.find((each) => each.id === id)?.name ?? 'another organization'
+        const left = [...(dirty ? [text] : []), ...mine]
+
+        // Nothing here acts any more; what was written stays to copy.
+        return (
+            <section className="space-y-3">
+                <p role="alert">
+                    You now work in {named(me.workingOrganizationId)}, chosen in another tab. This page showed
+                    project {project} of {named(org)}, so it stopped. Switch back on the{' '}
+                    <Link to="/" className="underline">
+                        home page
+                    </Link>{' '}
+                    to go on here.
+                </p>
+                {left.map((edits, index) => (
+                    <textarea
+                        // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were written
+                        key={index}
+                        readOnly
+                        aria-label="Your edits, not saved"
+                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                        value={edits}
+                    />
+                ))}
+            </section>
+        )
+    }
 
     return (
         <>
@@ -440,9 +558,12 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                                 )
 
                             await adopt(
-                                await api.saveDraft(project, document, {
-                                    baseRevisionId: published.data?.revisionId ?? null
-                                })
+                                await stored(
+                                    api.saveDraft(project, document, {
+                                        baseRevisionId: published.data?.revisionId ?? null
+                                    }),
+                                    'The draft was started.'
+                                )
                             )
                         })
                     }
@@ -486,7 +607,9 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onAcknowledged={setAcknowledged}
                     onSave={() =>
                         run(async () => {
-                            await adopt(await api.saveDraft(project, parsed(), { etag: base.etag }))
+                            await adopt(
+                                await stored(api.saveDraft(project, parsed(), { etag: base.etag }), 'Saved.')
+                            )
                             setNotice('Saved.')
                         })
                     }
