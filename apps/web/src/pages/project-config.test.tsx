@@ -1,0 +1,1426 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// The project configuration page against a scripted server that keeps the API's ETag and approval rules
+// (09 D-09.26, 12 §17).
+
+import { act } from 'react'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import {
+    alert,
+    button,
+    container,
+    draftAt,
+    editor,
+    type OpenRevision,
+    press,
+    queries,
+    refetchDraft,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type
+} from './project-pages.fixtures.tsx'
+
+scriptedPages()
+
+describe('a project configuration', () => {
+    it('starts a first draft on nothing published, from a document that announces releases', async () => {
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Nothing is published yet')
+        await press('Start a draft')
+
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({
+            baseRevisionId: null,
+            document: {
+                schemaVersion: 1,
+                project: { slug: 'web', name: 'Web' },
+                environments: [{ id: 'production', name: 'Production' }],
+                releaseTypes: [
+                    {
+                        id: 'release',
+                        name: 'Release',
+                        detection: { sources: [{ kind: 'api' }] },
+                        matching: { tagPattern: { value: 'v*' } }
+                    }
+                ]
+            }
+        })
+        expect(JSON.parse(editor().value)).toMatchObject({ project: { slug: 'web' } })
+    })
+
+    it('edits the published document in a draft opened on that revision', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 3,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 3 }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Published revision 3')
+        await press('Edit in a draft')
+
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ baseRevisionId: 'r-0', document: { v: 3 } })
+    })
+
+    it('saves over the ETag it read, and says where the text stops being JSON', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 2,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: { reason: 'Rename it', by: 'u-admin', at: '2026-12-10T09:00:00.000Z' },
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        await render('/projects/web')
+
+        expect(container.querySelector('[role="note"]')?.textContent).toContain('Rename it')
+        expect(button('Save')?.disabled).toBe(true)
+
+        await type(editor(), '{"v": ')
+        expect(button('Publish')?.disabled).toBe(true)
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('The document is not JSON')
+        expect(sent('PUT', '/config/draft')).toEqual([])
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]).toMatchObject({
+            ifMatch: '"r-1.2"',
+            body: { document: { v: 2 } }
+        })
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved.')
+        expect(button('Publish')?.disabled).toBe(false)
+    })
+
+    it('offers to load the latest draft when someone saved first', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        await render('/projects/web')
+        // Someone else saves meanwhile.
+        server.draft = { ...server.draft, draftVersion: 2, document: { v: 'theirs' } }
+
+        await type(editor(), '{"v": "mine"}')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'Someone else changed the draft since you loaded it'
+        )
+
+        await press('Load the latest configuration')
+        expect(JSON.parse(editor().value)).toEqual({ v: 'theirs' })
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('shows what the checks found, and publishes once its warnings are acknowledged', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        server.check = {
+            valid: false,
+            errors: [
+                {
+                    code: 'TPL-110',
+                    severity: 'error',
+                    path: 'rules[hotfix].reason',
+                    message: '`actor` is not available here'
+                }
+            ],
+            warnings: []
+        }
+        await render('/projects/web')
+
+        await press('Check')
+        expect(container.textContent).toContain('rules[hotfix].reason')
+        expect(container.textContent).toContain('(TPL-110)')
+
+        const warning = {
+            code: 'CFG-711',
+            severity: 'warning',
+            path: 'project.defaultChannel',
+            message: 'No channel gets cards'
+        }
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.unacknowledged_warnings',
+                detail: 'Read the warnings first.',
+                warnings: [warning]
+            }
+        }
+        await press('Publish')
+        expect(container.textContent).toContain('No channel gets cards')
+        expect(sent('POST', '/config/publish')[0]).toMatchObject({
+            ifMatch: '"r-1.1"',
+            body: { acknowledgeWarnings: false }
+        })
+
+        server.publish = 'published'
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[1]?.body).toEqual({ acknowledgeWarnings: true })
+        expect(container.textContent).toContain('Published as revision 1.')
+        expect(container.textContent).toContain('Published revision 1')
+    })
+
+    it('sends a protected change for approval, which its author may withdraw', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        server.publish = 'pending'
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('Sent for approval.')
+        expect(container.textContent).toContain('Waiting for approval')
+        expect(button('Approve and publish')).toBeUndefined()
+
+        await press('Withdraw to edit it')
+        expect(sent('POST', '/revisions/r-1/reject')[0]).toMatchObject({ ifMatch: '"r-1.1"', body: {} })
+        expect(editor()).not.toBeNull()
+    })
+
+    it('lets someone else send it back with what to change', async () => {
+        const pending: OpenRevision = {
+            id: 'r-1',
+            status: 'pending_approval',
+            draftVersion: 4,
+            document: { v: 1 },
+            editors: ['u-author'],
+            rejection: null,
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true },
+            baseRevisionId: null
+        }
+        server.draft = pending
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('1 added, 0 removed, 0 changed')
+        expect(button('Send back')?.disabled).toBe(true)
+        await type(container.querySelector('textarea') as HTMLTextAreaElement, 'Needs two approvals')
+        await press('Send back')
+        expect(sent('POST', '/revisions/r-1/reject')[0]).toMatchObject({
+            ifMatch: '"r-1.4"',
+            body: { reason: 'Needs two approvals' }
+        })
+    })
+
+    it('lets someone else approve it, once they have read its warnings', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'pending_approval',
+            draftVersion: 4,
+            document: { v: 1 },
+            editors: ['u-author'],
+            rejection: null,
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true },
+            baseRevisionId: null
+        }
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                {
+                    code: 'CFG-711',
+                    severity: 'warning',
+                    path: 'project.defaultChannel',
+                    message: 'No channel gets cards'
+                }
+            ]
+        }
+        await render('/projects/web')
+
+        // The approver reads what the checks find in this very version before approving it.
+        expect(sent('POST', '/config/validate')[0]?.body).toEqual({ document: { v: 1 } })
+        expect(container.textContent).toContain('No channel gets cards')
+        expect(button('Approve and publish')?.disabled).toBe(true)
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Approve and publish')
+        expect(sent('POST', '/revisions/r-1/approve')[0]).toMatchObject({
+            ifMatch: '"r-1.4"',
+            body: { acknowledgeWarnings: true }
+        })
+        expect(container.textContent).toContain('Published as revision 1.')
+    })
+
+    it('asks before discarding everyone’s edits', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        const answers = [false, true]
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        await render('/projects/web')
+
+        server.once = { status: 409, body: { code: 'config.rebase_required', detail: 'Rebase.' } }
+        await press('Publish')
+        const said = container.querySelector('[role="alert"]')?.textContent
+
+        // Cancelling changes nothing, not even what the page was saying.
+        await press('Discard')
+        expect(sent('DELETE', '/config/draft')).toEqual([])
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe(said)
+        expect(said).toContain('discard this draft')
+        await press('Discard')
+        expect(sent('DELETE', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(button('Start a draft')).toBeDefined()
+        // What was discarded stays to copy into the next draft, apart from edits of this person's, of which
+        // there were none: leaving asks nothing.
+        expect(
+            (container.querySelector('textarea[aria-label="The discarded draft"]') as HTMLTextAreaElement)
+                ?.value
+        ).toBe('{\n  "v": 1\n}')
+        expect(container.querySelector('textarea[aria-label="Your edits, not saved"]')).toBeNull()
+    })
+
+    it('shows a member what is published, and nothing to change', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('can read the configuration, not change it')
+        expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
+        expect(sent('GET', '/config/draft')).toEqual([])
+        expect(container.querySelectorAll('button')).toHaveLength(0)
+    })
+})
+
+describe('a project configuration, kept honest', () => {
+    it('saves over the version it showed, even when a newer one arrives while editing', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        // Someone else saves, and the page refetches in the background (window focus, say).
+        server.draft = draftAt(2, { v: 'theirs' })
+        await act(async () => queries.invalidateQueries({ queryKey: ['draft'] }))
+        await settle()
+        expect(JSON.parse(editor().value)).toEqual({ v: 'mine' })
+        expect(container.textContent).toContain('Someone saved a newer version of the draft')
+
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(server.draft?.document).toEqual({ v: 'theirs' })
+    })
+
+    it('shows the saved text at once, without a stale moment', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const reads = sent('GET', '/config/draft').length
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(JSON.parse(editor().value)).toEqual({ v: 2 })
+        // One read after it, to learn whether anyone acted since; the text came from the save's answer.
+        expect(sent('GET', '/config/draft')).toHaveLength(reads + 1)
+    })
+
+    it('forgets an acknowledgement once the document changes', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                {
+                    code: 'CFG-711',
+                    severity: 'warning',
+                    path: 'project.defaultChannel',
+                    message: 'No channel'
+                }
+            ]
+        }
+        await render('/projects/web')
+        await press('Check')
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[0]?.body).toEqual({ acknowledgeWarnings: false })
+    })
+
+    it('follows the project to its new slug when publishing renames it', async () => {
+        server.draft = draftAt(1, { project: { slug: 'shop', name: 'Shop' } })
+        server.renamedTo = 'shop'
+        const router = await render('/projects/web')
+
+        await press('Publish')
+        expect(router.state.location.pathname).toBe('/projects/shop')
+        expect(container.textContent).toContain('Published as revision 1.')
+        // Shown once: the old URL is replaced, and a reload of the new one does not carry the notice again.
+        expect(router.history.length).toBe(1)
+        expect(router.state.location.state.notice).toBeUndefined()
+    })
+
+    it('names a first draft after the project, even from a URL with its id', async () => {
+        await render('/projects/p-1')
+
+        await press('Start a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toMatchObject({
+            document: { project: { slug: 'web', name: 'Web' } }
+        })
+    })
+
+    it('offers nothing to start when the project cannot be read', async () => {
+        await render('/projects/typo')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('There is no project typo')
+        expect(container.textContent).not.toContain('Nothing is published yet')
+        expect(button('Start a draft')).toBeUndefined()
+    })
+
+    it('offers the latest when the draft went for approval meanwhile', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+        server.draft = { ...draftAt(1), status: 'pending_approval', editors: ['u-author'] }
+
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'The draft was sent for approval meanwhile'
+        )
+        await press('Load the latest configuration')
+        expect(container.textContent).toContain('Waiting for approval')
+    })
+
+    it('says who approves a change that does not touch a protected environment', async () => {
+        server.draft = {
+            ...draftAt(1),
+            status: 'pending_approval',
+            editors: ['u-author'],
+            changeSummary: { added: 0, removed: 0, changed: 1, touchesProtected: false }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain(
+            'Someone else who can publish approves it (0 added, 0 removed, 1 changed).'
+        )
+        expect(container.textContent).not.toContain('protected')
+    })
+
+    it('says what to do when the text is no document, or the ETag never arrives', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        await type(editor(), '[]')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('must be a JSON object')
+
+        server.stripEtag = true
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('without an ETag')
+    })
+})
+
+describe('a project configuration, when others act first', () => {
+    it('shows the approval view when someone submits the draft, at the same version', async () => {
+        server.draft = draftAt(3)
+        await render('/projects/web')
+
+        server.draft = { ...draftAt(3), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        // Said, not swapped in: the editor shows what was read until the person asks for the latest.
+        expect(container.textContent).toContain('The draft was sent for approval meanwhile')
+        expect(editor()).not.toBeNull()
+        await press('Load the latest configuration')
+        expect(container.textContent).toContain('Waiting for approval')
+        expect(editor()).toBeNull()
+    })
+
+    it('says the draft is gone when someone published it, and loads what is published', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.draft = null
+
+        await press('Publish')
+        expect(alert()).toContain('published or discarded by someone else')
+        expect(alert()).not.toContain('PUT')
+        await press('Load the latest configuration')
+        expect(button('Start a draft')).toBeDefined()
+    })
+
+    it('says so when the draft goes away while editing', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.draft = null
+        await refetchDraft()
+        expect(container.textContent).toContain('The draft was published or discarded meanwhile')
+    })
+
+    it('keeps the saved text when an older fetch lands after the save', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => {
+            void queries.invalidateQueries({ queryKey: ['draft'] })
+        })
+        await press('Save')
+        await act(async () => release())
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 2 })
+    })
+
+    it('sends a renamed project back to the list instead of reloading it forever', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.gone = true
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(alert()).toContain('There is no project web')
+        expect(button('Load the latest configuration')).toBeUndefined()
+        expect(container.textContent).toContain('It may have been renamed by a publish')
+    })
+
+    it('says why a first draft cannot be started', async () => {
+        server.projectsStatus = 500
+        await render('/projects/web')
+        expect(alert()).toContain('The project list could not be read')
+    })
+
+    it('says so when the project is not in the list', async () => {
+        server.projects = []
+        await render('/projects/web')
+        expect(container.textContent).toContain("not in the organization's list")
+    })
+
+    it('matches a project id in any case', async () => {
+        await render('/projects/P-1')
+        await press('Start a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toMatchObject({
+            document: { project: { slug: 'web' } }
+        })
+    })
+
+    it('shows the findings of a refused approval, and an approval that still waits', async () => {
+        server.draft = {
+            ...draftAt(4),
+            status: 'pending_approval',
+            editors: ['u-author'],
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true }
+        }
+        server.approve = {
+            status: 422,
+            body: {
+                code: 'config.unacknowledged_warnings',
+                detail: 'The configuration has warnings.',
+                hint: 'Read them, then send acknowledgeWarnings: true.',
+                warnings: [
+                    { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+                ]
+            }
+        }
+        await render('/projects/web')
+
+        await press('Approve and publish')
+        expect(container.textContent).toContain('environments[qa]')
+        // Said for someone at the dashboard, not to an API client.
+        expect(alert()).toContain('tick the box')
+        expect(alert()).not.toContain('acknowledgeWarnings')
+        expect(container.querySelector('input[type="checkbox"]')).not.toBeNull()
+
+        server.approve = 'pending'
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Approve and publish')
+        expect(container.textContent).toContain('A second approval is needed.')
+    })
+
+    it('lists the errors of a refused publish', async () => {
+        server.draft = draftAt(1)
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.invalid',
+                detail: '1 error must be fixed before it can be published.',
+                errors: [
+                    {
+                        code: 'CFG-204',
+                        severity: 'error',
+                        path: 'actions[ship].availability',
+                        message: 'Unknown release type'
+                    }
+                ],
+                warnings: []
+            }
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('actions[ship].availability')
+        expect(container.textContent).not.toContain('No errors.')
+    })
+
+    it.each([
+        ['weakened by nginx', (etag: string) => `W/${etag}`],
+        ['suffixed by Apache', (etag: string) => `${etag.slice(0, -1)}-gzip"`]
+    ])('sends back Grant’s own ETag when a proxy %s it', async (_, proxy) => {
+        server.draft = draftAt(1)
+        server.proxyEtag = proxy
+        await render('/projects/web')
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(container.textContent).toContain('Saved.')
+    })
+
+    it('refuses an ETag a proxy made unrecognisable, and says to check the proxy', async () => {
+        server.draft = draftAt(1)
+        server.proxyEtag = () => '"5d41402abc4b2a76"'
+        await render('/projects/web')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'A proxy changed Grant’s ETag'
+        )
+        // The draft could not be read, not found missing: starting another would fail or clash with it.
+        expect(button('Start a draft')).toBeUndefined()
+        expect(button('Edit in a draft')).toBeUndefined()
+    })
+
+    it('shows no findings made for text the editor has moved on from', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+
+        let release = () => {}
+        server.holdCheck = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => button('Check')?.click())
+        await type(editor(), '{"v": 2}')
+        await act(async () => release())
+        await settle()
+        expect(container.textContent).not.toContain('environments[qa]')
+    })
+
+    it('shows no findings made for an older version of the same text', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+
+        // The same text in a newer version of the draft: the version, not only the text, was checked.
+        await press('Check')
+        expect(container.textContent).toContain('environments[qa]')
+        server.draft = draftAt(2, { v: 1 })
+        await refetchDraft()
+        await press('Load the latest configuration')
+        expect(container.textContent).not.toContain('environments[qa]')
+    })
+
+    it('does not carry an acknowledgement over to a newer version of the draft', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+        await press('Check')
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+
+        // Someone saves a version with other warnings, and the person loads it.
+        server.draft = draftAt(2)
+        await refetchDraft()
+        await press('Load the latest configuration')
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[0]?.body).toEqual({ acknowledgeWarnings: false })
+    })
+
+    it('sets edits aside before a new draft can start over them', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.draft = null
+        await refetchDraft()
+        expect(button('Start a draft')).toBeUndefined()
+
+        await press('Load the latest configuration')
+        expect(button('Start a draft')).toBeDefined()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('keeps the page and its edits when checking who is signed in fails, or finds the session ended', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.me = 'down'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(alert()).toContain('Down.')
+        expect(editor().value).toBe('{"v": "mine"}')
+
+        server.me = 'ended'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(alert()).toContain('Your session ended')
+        expect(editor().value).toBe('{"v": "mine"}')
+    })
+
+    it('says the draft is gone when a conflict comes without a version', async () => {
+        server.draft = draftAt(1)
+        server.once = {
+            status: 412,
+            body: { code: 'config.draft_conflict', detail: 'The draft you read is gone.' }
+        }
+        await render('/projects/web')
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(alert()).toContain('published or discarded by someone else')
+    })
+
+    it('says someone else opened a draft when starting one finds it there', async () => {
+        await render('/projects/web')
+        server.draft = draftAt(1, { v: 'theirs' })
+
+        await press('Start a draft')
+        expect(alert()).toContain('Someone else opened a draft meanwhile')
+        expect(alert()).not.toContain('your edits')
+        await press('Load the latest configuration')
+        expect(JSON.parse(editor().value)).toEqual({ v: 'theirs' })
+    })
+
+    it('tells whoever approves an invalid revision to send it back', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        server.approve = {
+            status: 422,
+            body: {
+                code: 'config.invalid',
+                detail: '1 error must be fixed before it can be published.',
+                errors: [{ code: 'CFG-204', severity: 'error', path: 'actions[ship]', message: 'Unknown' }],
+                warnings: []
+            }
+        }
+        await render('/projects/web')
+
+        await press('Approve and publish')
+        expect(alert()).toContain('It cannot be approved as it is.')
+        expect(alert()).toContain('Send it back with what to change')
+        expect(container.textContent).toContain('actions[ship]')
+    })
+
+    it('says a write went through when the page cannot show its result', async () => {
+        server.draft = draftAt(1)
+        server.publish = 'pending'
+        await render('/projects/web')
+
+        server.stripEtag = true
+        await press('Publish')
+        const alerts = [...container.querySelectorAll('[role="alert"]')].map((each) => each.textContent)
+        expect(alerts).toContainEqual(
+            expect.stringContaining(
+                'Sent for approval. Someone else approves it. The page could not show the result'
+            )
+        )
+    })
+
+    it('keeps set-aside edits while a step is on its way', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2)
+        await press('Save')
+        await press('Load the latest configuration')
+
+        let release = () => {}
+        server.holdCheck = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => button('Check')?.click())
+        expect(button('Dismiss')?.disabled).toBe(true)
+        await act(async () => release())
+        await settle()
+        expect(button('Dismiss')?.disabled).toBe(false)
+    })
+
+    it('starts a reason afresh for another revision', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+        const reason = () =>
+            [...container.querySelectorAll('textarea')].find((field) =>
+                field.closest('label')?.textContent?.startsWith('What to change')
+            ) as HTMLTextAreaElement
+
+        await type(reason(), 'Name the channel')
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        await press('Load the latest configuration')
+        expect(reason().value).toBe('')
+    })
+
+    it('stops, and keeps what was written, when another tab switches the organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.working = 'o-2'
+        await refetchDraft()
+        expect(alert()).toContain('You now work in Beta, chosen in another tab')
+        expect(alert()).toContain('this page for Acme stopped. Choose Acme again on')
+        expect(button('Save')).toBeUndefined()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('writes nothing once the session works in another organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[0]).toBeDefined()
+        expect(server.published).toBeNull()
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('says a lapsed session did nothing, and that the page stays', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.once = { status: 401, body: { code: 'auth.unauthenticated', detail: 'Sign in to continue.' } }
+        server.me = 'ended'
+        await press('Save')
+        expect(container.textContent).toContain('Your session ended, so this was not done.')
+        expect(container.textContent).toContain('Your session ended. Nothing here can be saved until you')
+        expect(editor().value).toBe('{"v": 2}')
+    })
+
+    it('forgets that the project seemed gone once a later step finds it', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.gone = true
+        await press('Save')
+        expect(container.textContent).toContain('It may have been renamed by a publish')
+
+        server.gone = false
+        server.draft = draftAt(2)
+        await press('Save')
+        expect(container.textContent).not.toContain('It may have been renamed by a publish')
+        expect(button('Load the latest configuration')).toBeDefined()
+    })
+
+    it('promises to keep edits only when there are some', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.draft = draftAt(2)
+        await press('Publish')
+        expect(alert()).toContain('Someone else changed the draft')
+        expect(alert()).not.toContain('your edits')
+    })
+
+    it('says a newer version landed while the latest was loading', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2, { v: 'two' })
+        await refetchDraft()
+
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await press('Load the latest configuration')
+        server.draft = draftAt(3, { v: 'three' })
+        await refetchDraft()
+        await act(async () => release())
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 'two' })
+        expect(container.textContent).toContain('Someone saved a newer version of the draft')
+    })
+
+    it('says a save was stored when its answer has no ETag to go on from', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.stripEtag = true
+        await press('Save')
+        const alerts = [...container.querySelectorAll('[role="alert"]')].map((each) => each.textContent)
+        expect(alerts).toContainEqual(expect.stringContaining('Saved. Grant answered without an ETag'))
+    })
+
+    it('asks before leaving edits behind, and not otherwise', async () => {
+        const answers: boolean[] = []
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+        const leave = async () => {
+            await act(async () =>
+                (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click()
+            )
+            await settle()
+        }
+
+        await type(editor(), '{"v": 2}')
+        answers.push(false)
+        await leave()
+        expect(router.state.location.pathname).toBe('/projects/web')
+        expect(editor().value).toBe('{"v": 2}')
+
+        answers.push(true)
+        await leave()
+        expect(router.state.location.pathname).toBe('/projects')
+        expect(answers).toEqual([])
+    })
+
+    it('leaves a page with nothing unsaved without asking', async () => {
+        Object.defineProperty(window, 'confirm', {
+            value: () => {
+                throw new Error('asked')
+            },
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await act(async () => (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click())
+        await settle()
+        expect(router.state.location.pathname).toBe('/projects')
+    })
+
+    it('keeps the page when the session comes back working in no organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.working = null
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('This session works in no organization now')
+        expect(container.textContent).toContain('this page for Acme stopped. Choose Acme on')
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('says so when the person was removed from the organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        server.memberOf = ['o-2']
+        server.working = 'o-2'
+        await refetchDraft()
+        expect(container.textContent).toContain('You are no longer a member of Acme')
+        expect(container.textContent).not.toContain('chosen in another tab')
+    })
+
+    it('acts on the version shown, not on one fetched in the background', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.draft = { ...draftAt(6, { v: 'changed' }), status: 'pending_approval', editors: ['u-author'] }
+        await refetchDraft()
+        expect(container.textContent).toContain('The revision waiting for approval was changed meanwhile')
+        await press('Approve and publish')
+        expect(sent('POST', '/approve')[0]?.ifMatch).toBe('"r-1.4"')
+        expect(server.published).toBeNull()
+    })
+
+    it('does not offer a new draft while the one just started cannot be read', async () => {
+        await render('/projects/web')
+
+        server.stripEtag = true
+        await press('Start a draft')
+        expect(container.textContent).toContain('The draft was started. Grant answered without an ETag')
+        expect(button('Start a draft')).toBeUndefined()
+    })
+
+    it('keeps edits in view when the role stops allowing changes', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.permissions = []
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('saves without asking who is signed in, so a failing check of that does not stop it', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const asked = sent('GET', '/api/v1/me').length
+
+        server.me = 'down'
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(container.textContent).toContain('Saved.')
+        expect(sent('GET', '/api/v1/me')).toHaveLength(asked)
+    })
+
+    it('says the starter’s warnings are expected', async () => {
+        await render('/projects/web')
+        expect(container.textContent).toContain('both are expected until you add them')
+    })
+
+    it('stops, rather than loading forever, when the organization switched to allows more', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: {}
+        }
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        server.permissions = ['project.create', 'project.configure', 'project.publish']
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('You now work in Beta')
+        expect(container.textContent).not.toContain('Loading…')
+    })
+
+    it('fills the editor from a read made for this visit, not from an earlier one', async () => {
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await act(async () => router.navigate({ to: '/projects' }))
+        await settle()
+        server.draft = draftAt(2, { v: 'two' })
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 'two' })
+        expect(container.textContent).not.toContain('Someone saved a newer version')
+    })
+
+    it('starts a draft from what is published now, not from what an earlier visit read', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: { v: 0 }
+        }
+        const router = await render('/projects/web')
+
+        await act(async () => router.navigate({ to: '/projects' }))
+        await settle()
+        server.published = {
+            revisionId: 'r-9',
+            number: 2,
+            publishedAt: '2026-12-10T11:00:00.000Z',
+            document: { v: 9 }
+        }
+        let release = () => {}
+        server.holdConfigGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+        expect(button('Edit in a draft')).toBeUndefined()
+
+        await act(async () => release())
+        await settle()
+        await press('Edit in a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ document: { v: 9 }, baseRevisionId: 'r-9' })
+    })
+
+    it('keeps working in the organization it opened in when its URL changes', async () => {
+        server.draft = draftAt(1)
+        server.renamedTo = 'shop'
+        const router = await render('/projects/web')
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'shop' } }))
+        await settle()
+        expect(container.textContent).toContain('this page for Acme stopped')
+        expect(editor()).toBeNull()
+    })
+
+    it('asks again who is signed in when the role no longer allows an action', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.once = {
+            status: 403,
+            body: { code: 'auth.forbidden', detail: 'Your role in this organization cannot change it.' }
+        }
+        server.permissions = []
+        await press('Save')
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('says how to go on when a write was refused for another organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.working = 'o-2'
+        server.me = 'down'
+        await press('Save')
+        expect(container.textContent).toContain('so nothing was done.')
+        expect(container.textContent).toContain('Choose that organization again on the home page')
+    })
+
+    it('keeps a discarded draft until it is dismissed or the person agrees to leave', async () => {
+        const answers = [true, false]
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await press('Discard')
+        await act(async () => (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click())
+        await settle()
+        expect(router.state.location.pathname).toBe('/projects/web')
+        expect(answers).toEqual([])
+    })
+
+    it('keeps every discarded draft until each is dismissed', async () => {
+        Object.defineProperty(window, 'confirm', { value: () => true, configurable: true, writable: true })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1, { v: 'first' })
+        await render('/projects/web')
+        await press('Discard')
+        await press('Start a draft')
+        await type(editor(), '{"v": "second"}')
+        await press('Save')
+        await press('Discard')
+
+        const discardedTexts = () =>
+            [...container.querySelectorAll('textarea[aria-label="The discarded draft"]')].map((field) =>
+                JSON.parse((field as HTMLTextAreaElement).value)
+            )
+        expect(discardedTexts()).toEqual([{ v: 'first' }, { v: 'second' }])
+
+        let release = () => {}
+        server.holdCheck = new Promise((resolve) => {
+            release = resolve
+        })
+        await press('Start a draft')
+        await act(async () => button('Check')?.click())
+        expect(button('Dismiss')?.disabled).toBe(true)
+        await act(async () => release())
+        await settle()
+        await press('Dismiss')
+        expect(discardedTexts()).toEqual([{ v: 'second' }])
+    })
+
+    it('stops when the approver’s check is refused for another organization', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['check'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('stops when the read after a write is refused for another organization', async () => {
+        server.draft = draftAt(1)
+        server.publish = 'pending'
+        server.afterPublish = () => {
+            server.working = 'o-2'
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('Sent for approval.')
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('says a revision waiting for approval was sent back or withdrawn', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.draft = draftAt(3)
+        await refetchDraft()
+        expect(container.textContent).toContain('was sent back or withdrawn meanwhile')
+    })
+
+    it('stops when someone else signs in, keeping what was written', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.userId = 'u-other'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain(
+            'u-other@acme.test signed in since this page opened for u-owner@acme.test, so it stopped.'
+        )
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('tries a failed read again, as the dashboard does, but not a refusal', async () => {
+        server.configFailures = 1
+        server.published = {
+            revisionId: 'r-0',
+            number: 3,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: {}
+        }
+        await render('/projects/web')
+        expect(container.textContent).toContain('Published revision 3')
+
+        server.working = 'o-2'
+        const before = sent('GET', '/config/draft').length
+        await refetchDraft()
+        expect(sent('GET', '/config/draft')).toHaveLength(before + 1)
+    })
+
+    it('keeps every set of edits set aside, until each is dismissed', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const keptAside = () =>
+            [...container.querySelectorAll('textarea[aria-label="Your edits, not saved"]')].map(
+                (field) => (field as HTMLTextAreaElement).value
+            )
+
+        for (const [version, edits] of [
+            [2, '{"v": "first"}'],
+            [3, '{"v": "second"}']
+        ] as const) {
+            server.draft = draftAt(version, { v: 'theirs' })
+            await type(editor(), edits)
+            await press('Save')
+            await press('Load the latest configuration')
+        }
+        expect(keptAside()).toEqual(['{"v": "first"}', '{"v": "second"}'])
+
+        await press('Dismiss')
+        expect(keptAside()).toEqual(['{"v": "second"}'])
+    })
+
+    it('offers the latest when a revision is not found but the project is', async () => {
+        server.draft = draftAt(1)
+        server.once = { status: 404, body: { code: 'not_found', detail: 'There is no revision r-1.' } }
+        await render('/projects/web')
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(button('Load the latest configuration')).toBeDefined()
+        expect(container.textContent).not.toContain('It may have been renamed by a publish')
+    })
+
+    it('does not offer to load again what a rebase needs, but says what to do', async () => {
+        server.draft = draftAt(1)
+        server.once = {
+            status: 409,
+            body: { code: 'config.rebase_required', detail: 'Send baseRevisionId again.' }
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(alert()).toContain('start a new one from what is published')
+        expect(alert()).not.toContain('baseRevisionId')
+        expect(button('Load the latest configuration')).toBeUndefined()
+    })
+
+    it('starts again from what someone published meanwhile', async () => {
+        await render('/projects/web')
+
+        server.published = {
+            revisionId: 'r-9',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: { v: 'theirs' }
+        }
+        server.once = { status: 409, body: { code: 'config.rebase_required', detail: 'Rebase.' } }
+        await press('Start a draft')
+        expect(alert()).toContain('Someone published a configuration meanwhile')
+        expect(alert()).not.toContain('discard this draft')
+
+        await press('Edit in a draft')
+        expect(sent('PUT', '/config/draft')[1]?.body).toEqual({
+            document: { v: 'theirs' },
+            baseRevisionId: 'r-9'
+        })
+    })
+
+    it('keeps the edits set aside when a publish renames the project', async () => {
+        // Moving them to the new URL, and clearing them from its history entry, is not leaving them.
+        Object.defineProperty(window, 'confirm', {
+            value: () => {
+                throw new Error('asked')
+            },
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        server.renamedTo = 'shop'
+        const router = await render('/projects/web')
+
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2, { project: { slug: 'shop', name: 'Shop' } })
+        await press('Save')
+        await press('Load the latest configuration')
+        await press('Publish')
+
+        expect(router.state.location.pathname).toBe('/projects/shop')
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                ?.value
+        ).toBe('{"v": "mine"}')
+        expect(router.state.location.state.kept).toBeUndefined()
+    })
+
+    it('sets nothing aside when the latest could not be loaded', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2)
+        await press('Save')
+        server.stripEtag = true
+        await press('Load the latest configuration')
+
+        expect(alert()).toContain('without an ETag')
+        expect(editor().value).toBe('{"v": "mine"}')
+        expect(container.querySelector('textarea[aria-label="Your edits, not saved"]')).toBeNull()
+    })
+
+    it('keeps a reason to what the server stores, and counts it', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        const reason = [...container.querySelectorAll('textarea')].find((field) =>
+            field.closest('label')?.textContent?.startsWith('What to change')
+        ) as HTMLTextAreaElement
+        expect(reason.maxLength).toBe(2000)
+        await type(reason, 'Name the channel')
+        expect(container.textContent).toContain('16 of 2,000 characters')
+    })
+})

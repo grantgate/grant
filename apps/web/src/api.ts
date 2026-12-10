@@ -2,20 +2,65 @@
 // Calls to Grant's API and Better Auth's routes from the dashboard. Errors are RFC 9457 problems (09 §14);
 // ApiError carries what the person needs to read: what is wrong and what to do.
 
+import type { ChangeSummary, ConfigIssue, Permission } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
 export class ApiError extends Error {
     readonly status: number
     readonly code: string
     readonly hint?: string
+    /** The whole problem document, for what a page shows beyond the message (`errors`, `warnings`). */
+    readonly body: Record<string, unknown>
 
-    constructor(status: number, code: string, message: string, hint?: string) {
+    constructor(
+        status: number,
+        code: string,
+        message: string,
+        hint?: string,
+        body: Record<string, unknown> = {}
+    ) {
         super(message)
         this.status = status
         this.code = code
         this.hint = hint
+        this.body = body
     }
 }
+
+/** A finding of the configuration checks (03 §15) and what a change touches, as the server sends them. */
+export type { ChangeSummary, ConfigIssue }
+
+export interface PublishedConfig {
+    revisionId: string
+    number: number
+    publishedBy: string | null
+    publishedAt: string | null
+    document: Record<string, unknown>
+}
+
+export interface Draft {
+    id: string
+    status: 'draft' | 'pending_approval'
+    draftVersion: number
+    baseRevisionId: string | null
+    editors: string[]
+    changeSummary: ChangeSummary | null
+    rejection: { reason: string; by: string; at: string } | null
+    document: unknown
+}
+
+export interface ConfigCheck {
+    valid: boolean
+    errors: ConfigIssue[]
+    warnings: ConfigIssue[]
+    summary?: ChangeSummary
+    requiresApproval?: boolean
+}
+
+/** What publishing or approving did: published now, or waiting for someone else's approval. */
+export type PublishOutcome =
+    | { status: 'published'; revisionId: string; number: number }
+    | { status: 'pending_approval'; revisionId: string; detail: string }
 
 export interface LoginProvider {
     id: string
@@ -25,6 +70,8 @@ export interface LoginProvider {
 export interface Meta {
     version: string
     edition: string
+    /** The config document version this server writes (03 §20). */
+    configSchemaVersion: number
     setupRequired?: boolean
     auth?: { providers: LoginProvider[]; passkey: boolean }
 }
@@ -36,7 +83,7 @@ export interface Me {
     /** The organization the dashboard works in, as the server decides it (09 D-09.7). */
     workingOrganizationId: string | null
     /** What the person may do there (12 §12.3). */
-    permissions: string[]
+    permissions: Permission[]
 }
 
 export interface Project {
@@ -67,6 +114,22 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/** 4xx answers that may pass when asked again: a timeout, and too many requests. */
+const PASSING = [408, 429]
+
+/**
+ * Whether a query tries again: not after an answer that will not change by asking again (a 4xx such as not
+ * found, forbidden or invalid), nor after one the client itself refused (status 0, such as an ETag a proxy
+ * removed), so the page says so at once instead of after several seconds. A network failure is no
+ * `ApiError` and is tried again.
+ */
+export const retryUnlessRefused = (failures: number, error: unknown) =>
+    failures < 3 &&
+    !(
+        error instanceof ApiError &&
+        (error.status === 0 || (error.status >= 400 && error.status < 500 && !PASSING.includes(error.status)))
+    )
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
 /** The error a response carries: a problem from Grant, Better Auth's `{code, message}`, or the status alone. */
@@ -74,7 +137,12 @@ export async function errorOf(response: Response): Promise<ApiError> {
     let body: { code?: unknown; detail?: unknown; message?: unknown; hint?: unknown } = {}
 
     try {
-        body = await response.json()
+        const parsed: unknown = await response.json()
+
+        // `null`, a list or a bare value is no problem document either.
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            body = parsed
+        }
     } catch {
         // Not JSON: say what the server answered.
     }
@@ -85,12 +153,18 @@ export async function errorOf(response: Response): Promise<ApiError> {
         response.status,
         text(body.code) ?? `http.${response.status}`,
         text(body.detail) ?? text(body.message) ?? `The server answered ${response.status}. Try again.`,
-        text(body.hint)
+        text(body.hint),
+        body as Record<string, unknown>
     )
 }
 
 export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) {
     async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+        return (await send<T>(path, init)).body
+    }
+
+    /** The answer and its ETag, for the revisions written with If-Match (09 D-09.26). */
+    async function send<T>(path: string, init: RequestInit = {}): Promise<{ body: T; etag: string | null }> {
         const response = await fetcher(path, {
             ...init,
             credentials: 'same-origin',
@@ -104,8 +178,48 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             throw await errorOf(response)
         }
 
-        return (response.status === 204 ? undefined : await response.json()) as T
+        return {
+            body: (response.status === 204 ? undefined : await response.json()) as T,
+            etag: response.headers.get('etag')
+        }
     }
+
+    /** The answer, or null when the server says there is none (`code`). */
+    async function orNull<T>(code: string, read: () => Promise<T>): Promise<T | null> {
+        try {
+            return await read()
+        } catch (error) {
+            if (error instanceof ApiError && error.code === code) {
+                return null
+            }
+
+            throw error
+        }
+    }
+
+    /** An answer that must carry an ETag: without one, nothing can be written over it safely. */
+    function tagged<T>({ body, etag }: { body: T; etag: string | null }): { draft: T; etag: string } {
+        // Grant's own ETag, `"<revision>.<version>"`, as a compressing proxy may hand it on: weakened
+        // (`W/`, nginx) or with a suffix (`-gzip`, Apache). Its value is still the version Grant sent, which
+        // Grant compares strongly, so the page sends that back.
+        const own = etag?.match(/^(?:W\/)?"([^"]+\.\d+)(?:-[a-z]+)?"$/)
+
+        if (!own) {
+            throw new ApiError(
+                0,
+                'etag.missing',
+                etag
+                    ? `A proxy changed Grant’s ETag (${etag}), so the draft cannot be changed safely.`
+                    : 'Grant answered without an ETag, so the draft cannot be changed safely.',
+                'Check that no proxy between you and Grant removes or rewrites the ETag header (compression can).'
+            )
+        }
+
+        return { draft: body, etag: `"${own[1]}"` }
+    }
+
+    const configPath = (project: string, rest = '') =>
+        `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/config${rest}`
 
     const post = <T>(path: string, body: unknown, headers: Record<string, string> = {}) =>
         call<T>(path, { method: 'POST', body: JSON.stringify(body), headers })
@@ -169,6 +283,57 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return all
         },
+        createProject: (project: { slug: string; name: string }) =>
+            post<Project>(`${API_BASE_PATH}/projects`, project),
+        /** The published configuration, or null before the first publish. */
+        config: (project: string) =>
+            orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        /** The open revision (a draft, or one waiting for approval) and its ETag, or null when there is none. */
+        draft: (project: string) =>
+            orNull('config.no_draft', async () => tagged(await send<Draft>(configPath(project, '/draft')))),
+        /**
+         * Writes the draft: over the ETag read, or, with none, opens one on the published revision the
+         * document was built from (null before the first publish).
+         */
+        async saveDraft(
+            project: string,
+            document: unknown,
+            from: { etag: string } | { baseRevisionId: string | null }
+        ) {
+            return tagged(
+                await send<Draft>(configPath(project, '/draft'), {
+                    method: 'PUT',
+                    body: JSON.stringify(
+                        'etag' in from ? { document } : { document, baseRevisionId: from.baseRevisionId }
+                    ),
+                    headers: 'etag' in from ? { 'if-match': from.etag } : {}
+                })
+            )
+        },
+        discardDraft: (project: string, etag: string) =>
+            call<void>(configPath(project, '/draft'), { method: 'DELETE', headers: { 'if-match': etag } }),
+        /** Checks a document the way publishing would. */
+        checkConfig: (project: string, document: unknown) =>
+            post<ConfigCheck>(configPath(project, '/validate'), { document }),
+        publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
+            post<PublishOutcome>(
+                configPath(project, '/publish'),
+                { acknowledgeWarnings },
+                { 'if-match': etag }
+            ),
+        approveRevision: (project: string, revisionId: string, etag: string, acknowledgeWarnings: boolean) =>
+            post<PublishOutcome>(
+                configPath(project, `/revisions/${encodeURIComponent(revisionId)}/approve`),
+                { acknowledgeWarnings },
+                { 'if-match': etag }
+            ),
+        /** Sends a revision back with a reason; its author may send none, to withdraw it. */
+        rejectRevision: (project: string, revisionId: string, etag: string, reason?: string) =>
+            post<{ status: 'draft'; withdrawn: boolean }>(
+                configPath(project, `/revisions/${encodeURIComponent(revisionId)}/reject`),
+                reason === undefined ? {} : { reason },
+                { 'if-match': etag }
+            ),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(
@@ -197,3 +362,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 export type Api = ReturnType<typeof createApi>
 
 export const api = createApi()
+
+/**
+ * The API for a page that acts for one organization. The session, and the organization it works in, is
+ * shared by every tab; the server refuses these requests (`auth.organization_changed`) once it works in
+ * another, so the page never reads or writes another organization's project of the same slug.
+ */
+export const apiFor = (organizationId: string) =>
+    createApi((input, init = {}) =>
+        fetch(input, {
+            ...init,
+            headers: { ...(init.headers as Record<string, string>), 'x-grant-organization': organizationId }
+        })
+    )

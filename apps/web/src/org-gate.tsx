@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// What every organization page checks first, as the server decides it (09 D-09.7, 12 §12.3): someone is
+// signed in, the dashboard works in an organization, and their role there allows the page. The page then
+// works in that organization for as long as it is open (09 D-09.27): every tab shares the session, and a
+// switch made in another one must not move this page to another organization's projects.
+
+import type { Permission } from '@grantgate/config-model'
+import { useQuery } from '@tanstack/react-query'
+import { Link, Navigate } from '@tanstack/react-router'
+import { type ReactNode, useRef } from 'react'
+import { api, apiFor, type Me } from './api.ts'
+import { ErrorNote, Page } from './ui.tsx'
+
+/** The organization a page opened in, which it keeps working in. */
+export interface PinnedOrganization {
+    id: string
+    name: string
+    /** The API for it: the server refuses these requests once the session works in another. */
+    client: ReturnType<typeof apiFor>
+    /**
+     * The session works in another organization now, or in none, or the person left this one, or someone
+     * else signed in.
+     */
+    stopped: boolean
+}
+
+export function OrgGate({
+    title,
+    permission,
+    denied,
+    wide,
+    children
+}: {
+    title: string
+    /** Needed to see the page at all. */
+    permission?: Permission
+    /** Why the page is not for this person, and whom to ask. */
+    denied?: ReactNode
+    wide?: boolean
+    /**
+     * The page, given who is signed in as of the organization it opened in (their role there, not in one
+     * chosen since) and that organization. A stopped page keeps what was written on it in view.
+     */
+    children: (me: Me, organization: PinnedOrganization) => ReactNode
+}) {
+    const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+    // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
+    // not take the page (and edits not saved on it) away: it says so above the page instead.
+    const known = useRef<Me | null>(null)
+    // The organization the page opened in, and who was signed in as of the last time the session worked in it.
+    const pinned = useRef<{ organization: Omit<PinnedOrganization, 'stopped'>; me: Me } | null>(null)
+
+    if (me.data) {
+        known.current = me.data
+    }
+
+    if (me.isPending) {
+        return <Page title={title}>Loading…</Page>
+    }
+
+    const shown = me.data ?? known.current
+
+    if (!shown) {
+        return me.isError ? (
+            <Page title={title}>
+                <ErrorNote error={me.error} />
+            </Page>
+        ) : (
+            <Navigate to="/login" />
+        )
+    }
+
+    // Once the page opened, it stays: what changed since is said above it, and the page decides what it can
+    // still do (the configuration page stops, keeping what was written).
+    if (!pinned.current) {
+        if (shown.organizations.length === 0) {
+            return (
+                <Page title={title}>
+                    <p>
+                        You are not in an organization yet. Ask an admin of your organization to invite you.
+                    </p>
+                </Page>
+            )
+        }
+
+        if (!shown.workingOrganizationId) {
+            return (
+                <Page title={title}>
+                    <p>
+                        Choose the organization to work in on the{' '}
+                        <Link to="/" className="underline">
+                            home page
+                        </Link>{' '}
+                        first.
+                    </p>
+                </Page>
+            )
+        }
+
+        if (permission && !shown.permissions.includes(permission)) {
+            return (
+                <Page title={title}>
+                    {denied ?? (
+                        <p>
+                            Your role in this organization does not allow this page (it needs {permission}).
+                        </p>
+                    )}
+                </Page>
+            )
+        }
+
+        const id = shown.workingOrganizationId
+
+        pinned.current = {
+            organization: {
+                id,
+                name: shown.organizations.find((each) => each.id === id)?.name ?? 'its organization',
+                client: apiFor(id)
+            },
+            me: shown
+        }
+    }
+
+    const { organization } = pinned.current
+    // The person too: someone else signing in (after this session ended, say) must not act on what the
+    // previous person wrote here.
+    const someoneElse = shown.user.id !== pinned.current.me.user.id
+    const stopped = someoneElse || shown.workingOrganizationId !== organization.id
+
+    if (!stopped) {
+        pinned.current.me = shown
+    }
+
+    const as = pinned.current.me
+    const home = (
+        <a href="/" target="_blank" rel="noopener" className="underline">
+            the home page
+        </a>
+    )
+    const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
+
+    return (
+        <Page title={title} wide={wide}>
+            {me.isError ? (
+                <ErrorNote error={me.error} />
+            ) : me.data === null ? (
+                <p role="alert" className="text-sm">
+                    Your session ended. Nothing here can be saved until you{' '}
+                    <a href="/login" target="_blank" rel="noopener" className="underline">
+                        sign in again
+                    </a>{' '}
+                    in another tab; edits on this page stay as they are.
+                </p>
+            ) : someoneElse ? (
+                <p role="alert" className="text-sm">
+                    {shown.user.email} signed in since this page opened for {pinned.current.me.user.email}, so
+                    it stopped. Sign in again as {pinned.current.me.user.email} to go on here.
+                </p>
+            ) : !stopped ? (
+                permission &&
+                !as.permissions.includes(permission) && (
+                    <p role="alert" className="text-sm">
+                        Your role in this organization no longer allows this page (it needs {permission}).
+                    </p>
+                )
+            ) : !shown.organizations.some((each) => each.id === organization.id) ? (
+                <p role="alert" className="text-sm">
+                    You are no longer a member of {organization.name}, so this page stopped. Ask an admin of{' '}
+                    {organization.name} to invite you again.
+                </p>
+            ) : now ? (
+                <p role="alert" className="text-sm">
+                    You now work in {now.name}, chosen in another tab, so this page for {organization.name}{' '}
+                    stopped. Choose {organization.name} again on {home} to go on here.
+                </p>
+            ) : (
+                <p role="alert" className="text-sm">
+                    This session works in no organization now (signing in again starts one with none chosen),
+                    so this page for {organization.name} stopped. Choose {organization.name} on {home} to go
+                    on here.
+                </p>
+            )}
+            {children(as, { ...organization, stopped })}
+        </Page>
+    )
+}

@@ -550,7 +550,7 @@ describe('home', () => {
         server.organizations = [{ id: 'o-1', name: 'Acme', slug: 'acme' }]
         const router = await render('/tokens')
         await settle()
-        expect(queries.getQueryData(['projects'])).toBeDefined()
+        expect(queries.getQueryData(['projects', 'o-1'])).toBeDefined()
 
         await act(async () => router.navigate({ to: '/' }))
         await settle()
@@ -558,7 +558,7 @@ describe('home', () => {
         await act(async () => button('Sign out').click())
         await settle()
 
-        expect(queries.getQueryData(['projects'])).toBeUndefined()
+        expect(queries.getQueryData(['projects', 'o-1'])).toBeUndefined()
         expect(router.state.location.pathname).toBe('/login')
     })
 })

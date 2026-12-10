@@ -165,6 +165,32 @@ describe('API tokens over HTTP', () => {
             detail: expect.stringMatching(/choose one/)
         })
 
+        // A page that says which organization it acts for is refused once the session works in another one,
+        // or in none.
+        const both = person({ [org]: 'owner', [otherOrg]: 'owner' }, otherOrg)
+        const elsewhereNow = await create(
+            { ...both, 'x-grant-organization': org.toUpperCase() },
+            { project: 'web', name: 'ci' }
+        )
+        expect(elsewhereNow.status).toBe(409)
+        expect(await elsewhereNow.json()).toMatchObject({
+            code: 'auth.organization_changed',
+            organizationId: otherOrg
+        })
+        const noneNow = await create(
+            { ...person({ [org]: 'owner', [otherOrg]: 'owner' }, null), 'x-grant-organization': org },
+            { project: 'web', name: 'ci' }
+        )
+        expect(await noneNow.json()).toMatchObject({
+            code: 'auth.organization_changed',
+            organizationId: null
+        })
+        const same = await create(
+            { ...person({ [org]: 'owner' }), 'x-grant-organization': org.toUpperCase() },
+            { project: 'web', name: 'ci' }
+        )
+        expect(same.status).toBe(201)
+
         // With one organization and none active, that one is used.
         expect((await create(person({ [org]: 'owner' }, null), { project: 'web', name: 'ci' })).status).toBe(
             201

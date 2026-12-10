@@ -36,7 +36,11 @@ export function Tokens() {
 
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     const allowed = me.data?.workingOrganizationId != null && me.data.permissions.includes('token.manage')
-    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: allowed })
+    const projects = useQuery({
+        queryKey: ['projects', me.data?.workingOrganizationId],
+        queryFn: api.projects,
+        enabled: allowed
+    })
     const project = picked ?? projects.data?.[0]?.id ?? null
     const tokens = useInfiniteQuery({
         queryKey: ['tokens', project],
@@ -118,8 +122,11 @@ export function Tokens() {
         return (
             <Page title="API tokens">
                 <p>
-                    This organization has no project yet, and a CI token belongs to a project. Grant cannot
-                    create or import projects from the dashboard yet: project import comes in a later release.
+                    This organization has no project yet, and a CI token belongs to a project.{' '}
+                    <Link to="/projects" className="underline">
+                        Create a project
+                    </Link>{' '}
+                    first.
                 </p>
             </Page>
         )
