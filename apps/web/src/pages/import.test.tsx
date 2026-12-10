@@ -42,7 +42,7 @@ const checked = (change: Record<string, unknown> = {}) => ({
             pattern: '^\\w+/\\w+$',
             multiple: false,
             optional: false,
-            uses: []
+            uses: ['document.x']
         },
         {
             name: 'REGION',
@@ -52,7 +52,7 @@ const checked = (change: Record<string, unknown> = {}) => ({
             default: 'eu',
             multiple: false,
             optional: false,
-            uses: []
+            uses: ['document.x']
         },
         {
             name: 'RUNNERS',
@@ -61,9 +61,25 @@ const checked = (change: Record<string, unknown> = {}) => ({
             format: 'email',
             multiple: true,
             optional: true,
+            uses: ['document.x']
+        },
+        {
+            name: 'NOTE',
+            type: 'value',
+            description: '',
+            multiple: false,
+            optional: true,
+            uses: ['document.x']
+        },
+        {
+            name: 'UNUSED',
+            type: 'value',
+            description: 'Never used',
+            multiple: false,
+            optional: false,
             uses: []
         },
-        { name: 'NOTE', type: 'value', description: '', multiple: false, optional: true, uses: [] }
+        { name: 'SPARE_CONNECTION', type: 'connection', description: 'Never used', uses: [] }
     ],
     secrets: [{ name: 'DEPLOY_TOKEN', description: 'Deploy hook token' }],
     risks: {
@@ -113,7 +129,7 @@ describe('importing a project', () => {
         expect(container.textContent).toContain('Connection CONNECTION_GITHUB: GitHub')
         expect(container.textContent).toContain('Secret DEPLOY_TOKEN: Deploy hook token')
         expect(container.textContent).toContain(
-            'Deploy (dangerous): github.workflow_dispatch, workflow deploy.yml in production. Who may press it: role deployer, ${RUNNERS}.'
+            'Deploy (dangerous): github.workflow_dispatch, workflow deploy.yml in production. Who may press it: role deployer.'
         )
         expect(container.textContent).toContain(
             'deploy runs in protected production without asking to confirm.'
@@ -132,6 +148,11 @@ describe('importing a project', () => {
         await type(field('REPO') as HTMLInputElement, ' acme/shop\n')
         await type(field('RUNNERS') as HTMLTextAreaElement, 'a@acme.test\n\n b@acme.test ')
         await choose(field('REGION') as HTMLSelectElement, 'us')
+        // The people a placeholder stands for, as typed, not its name.
+        expect(container.textContent).toContain('Who may press it: role deployer, a@acme.test, b@acme.test.')
+        // Nothing is asked, or listed to set later, for what the document never uses.
+        expect(container.textContent).not.toContain('UNUSED')
+        expect(container.textContent).not.toContain('SPARE_CONNECTION')
 
         expect(button('Create the project with this draft')?.disabled).toBe(true)
         await act(async () =>
@@ -153,7 +174,7 @@ describe('importing a project', () => {
         })
         expect(router.state.location.pathname).toBe('/projects/shop')
         expect(container.textContent).toContain(
-            'Imported Shop as a draft. Publishing it reports the connections and secrets still to set. Review it, then publish it.'
+            'Imported Shop as a draft. Publishing it reports the connections still to bind. Grant cannot store the secrets it names yet, so actions that use them fail when run. Review it, then publish it.'
         )
     })
 
@@ -278,5 +299,39 @@ describe('importing a project', () => {
         await settle()
         expect(alert()).toContain('The slug is lowercase letters')
         expect(container.textContent).toContain('project.slug')
+    })
+
+    it('offers a box per option when several may be chosen', async () => {
+        server.importCheck = checked({
+            placeholders: [
+                {
+                    name: 'APPROVERS',
+                    type: 'value',
+                    description: 'Who approves',
+                    options: ['a@acme.test', 'b@acme.test'],
+                    format: 'email',
+                    multiple: true,
+                    optional: false,
+                    uses: ['document.actions[deploy].guards.approve.users[0]']
+                }
+            ]
+        })
+        await render('/import')
+
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+        const boxes = [...container.querySelectorAll('fieldset input[type="checkbox"]')] as HTMLInputElement[]
+        expect(boxes).toHaveLength(2)
+        await act(async () => boxes[0]?.click())
+        await act(async () => boxes[1]?.click())
+        await act(async () =>
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(sent('POST', '/projects/import')[0]?.body).toMatchObject({
+            bindings: { APPROVERS: ['a@acme.test', 'b@acme.test'] }
+        })
     })
 })

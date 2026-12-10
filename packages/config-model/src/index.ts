@@ -39,6 +39,7 @@ export {
     readExport
 } from './export.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
+export { cloneJson, type WalkStep, walkJson } from './json.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { type ParseResult, parseConfig } from './parse.ts'
 export {

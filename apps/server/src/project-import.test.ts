@@ -392,4 +392,32 @@ describe('importing a project over HTTP', () => {
         expect((await post('/import', person('owner').headers, importing())).status).toBe(500)
         expect(created).toEqual([])
     })
+
+    it('answers an export far over the document limit quickly, without walking all of it', async () => {
+        const owner = person('owner')
+        let wide = `[${Array(1_800_000).fill('0').join(',')}]`
+
+        for (let level = 0; level < 30; level++) {
+            wide = `{"a":${wide}}`
+        }
+
+        const envelope = JSON.stringify(exported()).replace('"document":{', `"document":{"wrap":${wide},`)
+        const started = Date.now()
+        const response = await post('/import/check', owner.headers, `{"envelope":${envelope}}`)
+
+        expect(response.status).toBe(200)
+        expect((await json(response)).errors).toMatchObject([{ code: 'CFG-407', path: 'document' }])
+        expect(Date.now() - started).toBeLessThan(3000)
+    })
+
+    it('takes at most one binding per placeholder an export may declare', async () => {
+        const bindings = Object.fromEntries(Array.from({ length: 101 }, (_, at) => [`X${at}`, null]))
+        const refused = await post('/import', person('owner').headers, importing({ bindings }))
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ path: 'bindings' }]
+        })
+    })
 })

@@ -118,7 +118,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             const bindings: Record<string, string | string[] | null> = {}
 
             for (const placeholder of shown.result.placeholders) {
-                if (placeholder.type === 'value') {
+                if (placeholder.type === 'value' && placeholder.uses.length > 0) {
                     bindings[placeholder.name] = bindingOf(placeholder, values[placeholder.name])
                 }
             }
@@ -129,15 +129,23 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 bindings,
                 reviewedRisks: true
             })
-            const later = imported.unboundConnections.length + imported.secrets.length
 
             await navigate({
                 to: '/projects/$project',
                 params: { project: imported.project.slug },
                 state: {
-                    notice: `Imported ${imported.project.name} as a draft. ${
-                        later > 0 ? 'Publishing it reports the connections and secrets still to set. ' : ''
-                    }Review it, then publish it.`
+                    notice: [
+                        `Imported ${imported.project.name} as a draft.`,
+                        imported.unboundConnections.length > 0
+                            ? 'Publishing it reports the connections still to bind.'
+                            : '',
+                        imported.secrets.length > 0
+                            ? 'Grant cannot store the secrets it names yet, so actions that use them fail when run.'
+                            : '',
+                        'Review it, then publish it.'
+                    ]
+                        .filter((part) => part !== '')
+                        .join(' ')
                 }
             })
         } catch (caught) {
@@ -154,9 +162,23 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     }
 
     const result = shown?.result
-    const valuesNeeded =
-        result?.placeholders.filter((each): each is ValuePlaceholder => each.type === 'value') ?? []
-    const connections = result?.placeholders.filter((each) => each.type === 'connection') ?? []
+    // Only what the document uses: a placeholder it never uses needs nothing.
+    const used = result?.placeholders.filter((each) => each.uses.length > 0) ?? []
+    const valuesNeeded = used.filter((each): each is ValuePlaceholder => each.type === 'value')
+    const connections = used.filter((each) => each.type === 'connection')
+    /** A `${NAME}` among a button's users, as the values typed so far make it. */
+    const resolve = (user: string): string[] => {
+        const name = /^\s*\$\{([A-Z][A-Z0-9_]*)\}\s*$/.exec(user)?.[1]
+        const placeholder = valuesNeeded.find((each) => each.name === name)
+
+        if (!placeholder) {
+            return [user]
+        }
+
+        const bound = bindingOf(placeholder, values[placeholder.name])
+
+        return bound === null ? [] : Array.isArray(bound) ? bound : [bound]
+    }
 
     return (
         <div className="space-y-4">
@@ -240,8 +262,10 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         <section className="space-y-1 text-sm">
                             <h2 className="text-xl font-semibold">Set later</h2>
                             <p>
-                                Grant cannot store connections or secret values yet. The draft keeps these as
-                                they are, and publishing it reports each one until it is set.
+                                Grant cannot store connections or secret values yet. The draft keeps each
+                                connection as it is, and publishing reports it until it is bound. Publishing
+                                does not check secrets: actions that use one fail when run until Grant can
+                                store it.
                             </p>
                             <ul className="list-disc pl-6">
                                 {connections.map((placeholder) => (
@@ -260,7 +284,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         </section>
                     )}
 
-                    <Risks risks={result.risks} />
+                    <Risks risks={result.risks} resolve={resolve} />
                     <label className="flex gap-2 text-sm">
                         <input
                             type="checkbox"
@@ -293,9 +317,9 @@ function PlaceholderField({
     const hint = [
         placeholder.description,
         placeholder.optional ? 'Optional.' : '',
-        placeholder.multiple
+        placeholder.multiple && !placeholder.options
             ? 'One email per line.'
-            : placeholder.format === 'email'
+            : placeholder.format === 'email' && !placeholder.multiple
               ? 'An email address.'
               : '',
         placeholder.pattern ? `Expected to match ${placeholder.pattern}.` : ''
@@ -304,6 +328,36 @@ function PlaceholderField({
         .join(' ')
 
     const id = useId()
+
+    // Several of a list: one box each; what is ticked is kept one per line, as typed lists are.
+    if (placeholder.options && placeholder.multiple) {
+        const chosen = value.split('\n').filter((line) => line !== '')
+        const toggle = (option: string, on: boolean) =>
+            onValue(
+                (on ? [...chosen, option] : chosen.filter((each) => each !== option))
+                    .filter((each, at, all) => all.indexOf(each) === at)
+                    .join('\n')
+            )
+
+        return (
+            <fieldset>
+                <legend className="text-sm font-medium">
+                    <code>{placeholder.name}</code>
+                </legend>
+                {placeholder.options.map((option) => (
+                    <label key={option} className="flex gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            checked={chosen.includes(option)}
+                            onChange={(event) => toggle(option, event.target.checked)}
+                        />
+                        {option}
+                    </label>
+                ))}
+                {hint && <p className="text-sm">{hint}</p>}
+            </fieldset>
+        )
+    }
 
     return (
         <div>
@@ -347,14 +401,21 @@ function PlaceholderField({
 }
 
 /** What the configuration would do, for the person to read before creating it (13 §5.5). */
-function Risks({ risks }: { risks: NonNullable<ImportCheck['risks']> }) {
+function Risks({
+    risks,
+    resolve
+}: {
+    risks: NonNullable<ImportCheck['risks']>
+    /** The people a `${NAME}` stands for, with the values typed so far. */
+    resolve: (user: string) => string[]
+}) {
     const runnersOf = (action: string) => {
         const runners = risks.runners.find((each) => each.action === action)
 
         return runners
             ? [
                   ...runners.roles.map((role) => `role ${role}`),
-                  ...runners.users,
+                  ...runners.users.flatMap(resolve),
                   ...runners.groups.map((group) => `group ${group}`)
               ]
             : []

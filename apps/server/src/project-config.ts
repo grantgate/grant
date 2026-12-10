@@ -10,7 +10,8 @@ import {
     LIMITS,
     type Permission,
     projectConfig,
-    SCHEMA_VERSION
+    SCHEMA_VERSION,
+    walkJson
 } from '@grantgate/config-model'
 import {
     type Clock,
@@ -132,44 +133,35 @@ async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
 
 /**
  * What a draft has that the database cannot store, and where: a bad character, or more nesting than any
- * document has.
+ * document has. One walk, with no path copied but the one returned.
  */
 export function unstorable(
     document: unknown
 ): { reason: 'character' | 'depth'; pointer: Array<string | number> } | undefined {
-    const pending: Array<{ value: unknown; pointer: Array<string | number> }> = [
-        { value: document, pointer: [] }
-    ]
+    let found: { reason: 'character' | 'depth'; pointer: Array<string | number> } | undefined
 
-    while (pending.length > 0) {
-        const { value, pointer } = pending.pop() as { value: unknown; pointer: Array<string | number> }
+    walkJson(document, (value, path) => {
+        const key = path[path.length - 1]
+
+        if (
+            (typeof key === 'string' && UNSTORABLE.test(key)) ||
+            (typeof value === 'string' && UNSTORABLE.test(value))
+        ) {
+            found = { reason: 'character', pointer: [...path] }
+            return 'stop'
+        }
 
         // An object or list deeper than LIMITS.depth is refused at publish anyway (CFG-407), as parseConfig
         // counts it; deeper still overflows the stack.
-        if (pointer.length > LIMITS.depth && value !== null && typeof value === 'object') {
-            return { reason: 'depth', pointer }
+        if (value !== null && typeof value === 'object' && path.length > LIMITS.depth) {
+            found = { reason: 'depth', pointer: [...path] }
+            return 'stop'
         }
 
-        if (typeof value === 'string') {
-            if (UNSTORABLE.test(value)) {
-                return { reason: 'character', pointer }
-            }
-        } else if (Array.isArray(value)) {
-            value.forEach((item, index) => {
-                pending.push({ value: item, pointer: [...pointer, index] })
-            })
-        } else if (value !== null && typeof value === 'object') {
-            for (const [key, item] of Object.entries(value)) {
-                if (UNSTORABLE.test(key)) {
-                    return { reason: 'character', pointer: [...pointer, key] }
-                }
+        return undefined
+    })
 
-                pending.push({ value: item, pointer: [...pointer, key] })
-            }
-        }
-    }
-
-    return undefined
+    return found
 }
 
 export const draftView = (revision: RevisionRow) => ({

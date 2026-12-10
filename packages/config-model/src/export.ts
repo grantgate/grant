@@ -5,7 +5,7 @@
 
 import { z } from 'zod'
 import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
-import { cloneJson } from './json.ts'
+import { cloneJson, walkJson } from './json.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
 import { iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import { LIMITS } from './schema.ts'
@@ -43,7 +43,10 @@ const valuePlaceholder = z.strictObject({
     format: z.literal('email').optional(),
     /** Only in `guards.*.users[]`: one element becomes every email chosen. */
     multiple: z.boolean().default(false),
-    /** Skipped: a list element is removed, a single field takes `default`. */
+    /**
+     * May be left empty, which removes its element from `guards.*.users[]`. A single field cannot be left
+     * empty; `default` fills a value that is not given at all.
+     */
     optional: z.boolean().default(false)
 })
 
@@ -154,31 +157,22 @@ export interface PlaceholderUse {
  */
 export function findPlaceholders(document: unknown): PlaceholderUse[] {
     const uses: PlaceholderUse[] = []
-    const stack: [unknown, Segment[]][] = [[document, []]]
 
-    while (stack.length > 0) {
-        const [value, pointer] = stack.pop() as [unknown, Segment[]]
-
-        if (pointer.length > LIMITS.depth + 1) {
-            continue
+    walkJson(document, (value, path) => {
+        if (path.length > LIMITS.depth + 1) {
+            return 'skip'
         }
 
         if (typeof value === 'string') {
             const match = PLACEHOLDER.exec(value.trim())
 
             if (match) {
-                uses.push({ name: match[1] as string, pointer, slot: placeholderSlot(pointer) })
-            }
-        } else if (Array.isArray(value)) {
-            for (let index = value.length - 1; index >= 0; index--) {
-                stack.push([value[index], [...pointer, index]])
-            }
-        } else if (value !== null && typeof value === 'object') {
-            for (const key of Object.keys(value).reverse()) {
-                stack.push([(value as Record<string, unknown>)[key], [...pointer, key]])
+                uses.push({ name: match[1] as string, pointer: [...path], slot: placeholderSlot(path) })
             }
         }
-    }
+
+        return undefined
+    })
 
     return uses
 }
@@ -212,6 +206,8 @@ export function isNewerVersion(a: string, b: string) {
 
 /** At most this many placeholder issues are listed: the first ones say what to fix. */
 const MAX_PLACEHOLDER_ISSUES = 100
+/** At most this many places a placeholder is used are listed. */
+const MAX_USES_LISTED = 20
 const EMAIL = z.email()
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\u0000-\u001f\u007f]/
@@ -313,7 +309,13 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
     }
 
     // Too large or too deep: its placeholders are not worth finding.
-    const scanned = !parsed.issues.some((issue) => issue.code === 'CFG-407')
+    // Only a document read within its limits: anything else is refused anyway, and walking it would cost.
+    const document = envelope.document
+    const scanned =
+        document !== null &&
+        typeof document === 'object' &&
+        !Array.isArray(document) &&
+        !parsed.issues.some((issue) => issue.code === 'CFG-407')
     const uses = scanned ? findPlaceholders(envelope.document) : []
     const used = new Map<string, string[]>()
     const problems: ConfigIssue[] = []
@@ -324,10 +326,11 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         const path = at('', pointer, '').path
         const paths = used.get(use.name)
 
-        if (paths) {
-            paths.push(path)
-        } else {
+        // Where it is used, as far as anyone reads: a few places say enough.
+        if (!paths) {
             used.set(use.name, [path])
+        } else if (paths.length < MAX_USES_LISTED) {
+            paths.push(path)
         }
 
         if (problems.length >= MAX_PLACEHOLDER_ISSUES) {
@@ -445,9 +448,11 @@ export function bindExport(
     bindings: Readonly<Record<string, Binding | undefined>>
 ): BoundExport {
     const envelope = read.envelope
+    const errors = read.issues.filter((issue) => issue.severity === 'error')
 
-    if (!envelope) {
-        return { unboundConnections: [], issues: read.issues }
+    // A read with errors may have placeholders where values must never go (CEL, a template, an id).
+    if (!envelope || errors.length > 0) {
+        return { unboundConnections: [], issues: errors }
     }
 
     const issues: ConfigIssue[] = []
@@ -455,6 +460,10 @@ export function bindExport(
         configIssue(envelope, code, pointer, message, params)
 
     for (const name of Object.keys(bindings)) {
+        if (issues.length >= MAX_PLACEHOLDER_ISSUES) {
+            break
+        }
+
         const declaration = Object.hasOwn(envelope.placeholders, name)
             ? envelope.placeholders[name]
             : undefined
@@ -487,12 +496,19 @@ export function bindExport(
         }
 
         const given = bindings[name]
-        const values = given === undefined || given === null ? [] : Array.isArray(given) ? given : [given]
         const pointer = ['placeholders', name]
 
+        // Not given at all: the default, if any. Given empty: skipped, which only an optional one may be.
+        if (given === undefined && declaration.default !== undefined) {
+            chosen.set(name, [declaration.default])
+            continue
+        }
+
+        const values = given === undefined || given === null ? [] : Array.isArray(given) ? given : [given]
+
         if (values.length === 0 || values.every((value) => value === '')) {
-            if (declaration.optional || declaration.default !== undefined) {
-                chosen.set(name, declaration.default !== undefined ? [declaration.default] : null)
+            if (declaration.optional) {
+                chosen.set(name, null)
                 continue
             }
 
@@ -516,7 +532,7 @@ export function bindExport(
     }
 
     if (issues.length > 0) {
-        return { unboundConnections: [], issues }
+        return { unboundConnections: [], issues: issues.slice(0, MAX_PLACEHOLDER_ISSUES) }
     }
 
     const document = cloneJson(envelope.document)
@@ -540,13 +556,14 @@ export function bindExport(
     }
 
     if (issues.length > 0) {
-        return { unboundConnections: [], issues }
+        return { unboundConnections: [], issues: issues.slice(0, MAX_PLACEHOLDER_ISSUES) }
     }
 
     for (const use of uses) {
         const values = chosen.get(use.name)
 
-        if (values === undefined) {
+        // Values go only where a value placeholder may stand (03 §21.2).
+        if (values === undefined || use.slot === null || use.slot === 'connection') {
             continue
         }
 
@@ -567,9 +584,9 @@ export function bindExport(
 
     return {
         document,
-        unboundConnections: Object.entries(envelope.placeholders)
-            .filter(([, declaration]) => declaration.type === 'connection')
-            .map(([name]) => name),
+        unboundConnections: read.placeholders
+            .filter((each) => each.declaration.type === 'connection' && each.uses.length > 0)
+            .map((each) => each.name),
         issues: []
     }
 }

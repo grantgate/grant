@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
 import { bindExport, findPlaceholders, isNewerVersion, placeholderSlot, readExport } from './export.ts'
 import { cloneJson } from './json.ts'
+import { parseConfig } from './parse.ts'
 
 const envelope = (overrides: Record<string, unknown> = {}, document: unknown = minimal) => ({
     kind: 'grant.project',
@@ -216,6 +217,23 @@ describe('readExport', () => {
         expect(nested.issues[0]?.path).toMatch(/^document\.deep\[0\]/)
         expect(codes(many.issues)).toEqual(['CFG-407 document'])
         expect(findPlaceholders({ a: deep })).toEqual([])
+
+        // Wide rather than deep: the walk stops once the document is surely too large.
+        let wide: unknown = Array(1_900_000).fill(0)
+
+        for (let level = 0; level < 30; level++) {
+            wide = { a: wide }
+        }
+
+        const before = Date.now()
+        expect(codes(readExport(envelope({}, { ...(minimal as object), wrap: wide })).issues)).toEqual([
+            'CFG-407 document'
+        ])
+        expect(Date.now() - before).toBeLessThan(500)
+
+        // Too large is said first, before anything else a walk to its end would find.
+        const forbidden = JSON.parse(`{"big": [${Array(300_000).fill('0').join(',')}], "__proto__": 1}`)
+        expect(codes(parseConfig(forbidden).issues)).toEqual(['CFG-407 '])
     })
 
     it('lists at most 100 placeholder issues', () => {
@@ -345,7 +363,7 @@ describe('bindExport', () => {
         ])
     })
 
-    it('refuses to skip a single field that has no default', () => {
+    it('refuses to leave a single field empty, and binds nothing for a read with errors', () => {
         const document = cloneJson(minimal) as Record<string, any>
 
         document.sources[0].repo = '${REPO}'
@@ -354,14 +372,93 @@ describe('bindExport', () => {
                 {
                     placeholders: {
                         CONNECTION_GITHUB: { type: 'connection' },
-                        REPO: { type: 'value', optional: true }
+                        REPO: { type: 'value', optional: true, default: 'acme/app' }
                     }
                 },
                 document
             )
         )
 
-        expect(codes(bindExport(read, {}).issues)).toEqual(['CFG-604 document.sources[repo].repo'])
+        expect(codes(bindExport(read, { REPO: null }).issues)).toEqual([
+            'CFG-604 document.sources[repo].repo'
+        ])
+        expect((bindExport(read, {}).document as Record<string, any>).sources[0].repo).toBe('acme/app')
+
+        // A placeholder in a rule's CEL: the read refuses it, and binding writes nothing anywhere.
+        document.rules = [{ id: 'r', name: 'R', when: '${REPO}', reason: 'x', then: { warn: ['deploy'] } }]
+        const unsafe = readExport(
+            envelope(
+                { placeholders: { CONNECTION_GITHUB: { type: 'connection' }, REPO: { type: 'value' } } },
+                document
+            )
+        )
+
+        expect(bindExport(unsafe, { REPO: 'true || x' })).toEqual({
+            unboundConnections: [],
+            issues: unsafe.issues.filter((issue) => issue.severity === 'error')
+        })
+        expect(codes(unsafe.issues)).toContain('CFG-605 document.rules[r].when')
+    })
+
+    it('removes an optional user left empty, even with a default; the default only fills one not given', () => {
+        const document = cloneJson(minimal) as Record<string, any>
+
+        document.actions[0].guards = { run: { users: ['${EXTRA}'] } }
+        const read = readExport(
+            envelope(
+                {
+                    placeholders: {
+                        CONNECTION_GITHUB: { type: 'connection' },
+                        EXTRA: { type: 'value', optional: true, format: 'email', default: 'author@acme.test' }
+                    }
+                },
+                document
+            )
+        )
+        const users = (bindings: Record<string, string | null>) =>
+            (bindExport(read, bindings).document as Record<string, any>).actions[0].guards.run.users
+
+        expect(users({ EXTRA: null })).toEqual([])
+        expect(users({ EXTRA: '' })).toEqual([])
+        expect(users({})).toEqual(['author@acme.test'])
+    })
+
+    it('lists only connections the document uses as still to bind', () => {
+        const read = readExport(
+            envelope({
+                placeholders: { CONNECTION_GITHUB: { type: 'connection' }, SPARE: { type: 'connection' } }
+            })
+        )
+
+        expect(bindExport(read, {}).unboundConnections).toEqual(['CONNECTION_GITHUB'])
+    })
+
+    it('reports at most 100 bindings it cannot place', () => {
+        const read = readExport(templated())
+        const many = Object.fromEntries(Array.from({ length: 500 }, (_, at) => [`X${at}`, null]))
+
+        expect(bindExport(read, many).issues.length).toBeLessThanOrEqual(100)
+    })
+
+    it('scans no document that is not an object, and lists only the first places a placeholder is used', () => {
+        const array = readExport(
+            envelope({ placeholders: { A: { type: 'value' } } }, Array(50_000).fill('${A}'))
+        )
+
+        expect(codes(array.issues)).toEqual(['CFG-100 document'])
+        expect(array.placeholders[0]?.uses).toEqual([])
+
+        const document = cloneJson(minimal) as Record<string, any>
+
+        document.variables = Array.from({ length: 60 }, (_, at) => ({ key: `V${at}`, value: '${A}' }))
+        const read = readExport(
+            envelope(
+                { placeholders: { CONNECTION_GITHUB: { type: 'connection' }, A: { type: 'value' } } },
+                document
+            )
+        )
+
+        expect(read.placeholders.find((each) => each.name === 'A')?.uses).toHaveLength(20)
     })
 
     it('asks no value for a placeholder the document never uses', () => {

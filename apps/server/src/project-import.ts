@@ -8,6 +8,7 @@ import {
     bindExport,
     type ConfigIssue,
     configIssue,
+    EXPORT_LIMITS,
     label,
     type ProjectConfig,
     type ReadExport,
@@ -43,7 +44,13 @@ const binding = z.union([z.string().max(1000), z.array(z.string().max(1000)).max
 const importBody = z.strictObject({
     envelope,
     project: z.strictObject({ slug, name: label }),
-    bindings: z.record(z.string().max(100), binding).default({}),
+    // At most one per placeholder an export may declare.
+    bindings: z
+        .record(z.string().max(100), binding)
+        .refine((all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders, {
+            message: `At most ${EXPORT_LIMITS.placeholders} bindings`
+        })
+        .default({}),
     /** The person read what the configuration would run (04 §17.2 step 5): the server does not guess it. */
     reviewedRisks: z.literal(true).optional()
 })
@@ -84,7 +91,8 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
 function readImport(envelope: Record<string, unknown>, grantVersion: string): ReadExport {
     const read = readExport(envelope, { grantVersion })
 
-    return read.envelope
+    // A document refused as too large or too deep is not walked again.
+    return read.envelope && !read.issues.some((issue) => issue.code === 'CFG-407')
         ? { ...read, issues: [...read.issues, ...storable(envelope, read.envelope.document)] }
         : read
 }
