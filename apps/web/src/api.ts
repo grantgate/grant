@@ -2,6 +2,7 @@
 // Calls to Grant's API and Better Auth's routes from the dashboard. Errors are RFC 9457 problems (09 §14);
 // ApiError carries what the person needs to read: what is wrong and what to do.
 
+import type { Permission } from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
 export class ApiError extends Error {
@@ -94,7 +95,7 @@ export interface Me {
     /** The organization the dashboard works in, as the server decides it (09 D-09.7). */
     workingOrganizationId: string | null
     /** What the person may do there (12 §12.3). */
-    permissions: string[]
+    permissions: Permission[]
 }
 
 export interface Project {
@@ -132,7 +133,12 @@ export async function errorOf(response: Response): Promise<ApiError> {
     let body: { code?: unknown; detail?: unknown; message?: unknown; hint?: unknown } = {}
 
     try {
-        body = await response.json()
+        const parsed: unknown = await response.json()
+
+        // `null`, a list or a bare value is no problem document either.
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            body = parsed
+        }
     } catch {
         // Not JSON: say what the server answered.
     }
@@ -185,6 +191,20 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             throw error
         }
+    }
+
+    /** An answer that must carry an ETag: without one, nothing can be written over it safely. */
+    function tagged<T>({ body, etag }: { body: T; etag: string | null }): { draft: T; etag: string } {
+        if (!etag) {
+            throw new ApiError(
+                0,
+                'etag.missing',
+                'Grant answered without an ETag, so the draft cannot be changed safely.',
+                'Check that no proxy between you and Grant removes the ETag header.'
+            )
+        }
+
+        return { draft: body, etag }
     }
 
     const configPath = (project: string, rest = '') =>
@@ -259,11 +279,7 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
         /** The open revision (a draft, or one waiting for approval) and its ETag, or null when there is none. */
         draft: (project: string) =>
-            orNull('config.no_draft', async () => {
-                const { body, etag } = await send<Draft>(configPath(project, '/draft'))
-
-                return { draft: body, etag: etag as string }
-            }),
+            orNull('config.no_draft', async () => tagged(await send<Draft>(configPath(project, '/draft')))),
         /**
          * Writes the draft: over the ETag read, or, with none, opens one on the published revision the
          * document was built from (null before the first publish).
@@ -273,15 +289,15 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             document: unknown,
             from: { etag: string } | { baseRevisionId: string | null }
         ) {
-            const { body, etag } = await send<Draft>(configPath(project, '/draft'), {
-                method: 'PUT',
-                body: JSON.stringify(
-                    'etag' in from ? { document } : { document, baseRevisionId: from.baseRevisionId }
-                ),
-                headers: 'etag' in from ? { 'if-match': from.etag } : {}
-            })
-
-            return { draft: body, etag: etag as string }
+            return tagged(
+                await send<Draft>(configPath(project, '/draft'), {
+                    method: 'PUT',
+                    body: JSON.stringify(
+                        'etag' in from ? { document } : { document, baseRevisionId: from.baseRevisionId }
+                    ),
+                    headers: 'etag' in from ? { 'if-match': from.etag } : {}
+                })
+            )
         },
         discardDraft: (project: string, etag: string) =>
             call<void>(configPath(project, '/draft'), { method: 'DELETE', headers: { 'if-match': etag } }),

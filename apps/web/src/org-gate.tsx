@@ -2,6 +2,7 @@
 // What every organization page checks first, as the server decides it (09 D-09.7, 12 §12.3): someone is
 // signed in, the dashboard works in an organization, and their role there allows the page.
 
+import type { Permission } from '@grantgate/config-model'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -17,7 +18,7 @@ export function OrgGate({
 }: {
     title: string
     /** Needed to see the page at all. */
-    permission?: string
+    permission?: Permission
     /** Why the page is not for this person, and whom to ask. */
     denied?: ReactNode
     wide?: boolean

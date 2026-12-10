@@ -5,14 +5,22 @@
 // first published configuration until then.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useParams } from '@tanstack/react-router'
+import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { ApiError, api, type ConfigCheck, type ConfigIssue, type Draft, type Me } from '../api.ts'
+import {
+    ApiError,
+    api,
+    type ConfigCheck,
+    type ConfigIssue,
+    type Draft,
+    type Me,
+    type Project
+} from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
-export function starterDocument(schemaVersion: number, project: { slug: string; name: string }) {
+export function starterDocument(schemaVersion: number, project: Pick<Project, 'slug' | 'name'>) {
     return {
         schemaVersion,
         project: { slug: project.slug, name: project.name },
@@ -28,15 +36,23 @@ export function starterDocument(schemaVersion: number, project: { slug: string; 
     }
 }
 
+type Loaded = { draft: Draft; etag: string }
+
 const pretty = (document: unknown) => JSON.stringify(document, null, 2)
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '')
+/** The slug a document gives its project when published (03 §5). */
+const slugOf = (document: unknown) =>
+    (document as { project?: { slug?: unknown } } | null)?.project?.slug as string | undefined
+
+/** Answers that mean the page shows an older state than the server's: loading the latest helps. */
+const STALE = ['config.draft_conflict', 'config.pending_approval', 'not_found']
 
 export function ProjectConfig() {
     const { project } = useParams({ from: '/projects/$project' })
 
     return (
         <OrgGate title={`Project ${project}`} wide>
-            {(me) => <ConfigEditor project={project} me={me} />}
+            {(me) => <ConfigEditor key={project} project={project} me={me} />}
         </OrgGate>
     )
 }
@@ -50,8 +66,10 @@ function Issues({ title, issues }: { title: string; issues: ConfigIssue[] }) {
         <section>
             <h3 className="font-semibold">{title}</h3>
             <ul className="list-disc pl-6 text-sm">
-                {issues.map((issue) => (
-                    <li key={`${issue.code} ${issue.path} ${issue.message}`}>
+                {issues.map((issue, index) => (
+                    // Two findings can read the same; their place in the list tells them apart.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: the list is replaced whole, never reordered
+                    <li key={index}>
                         <code>{issue.path || '(document)'}</code> {issue.message} <span>({issue.code})</span>
                     </li>
                 ))}
@@ -62,6 +80,7 @@ function Issues({ title, issues }: { title: string; issues: ConfigIssue[] }) {
 
 function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const queryClient = useQueryClient()
+    const navigate = useNavigate()
     const canConfigure = me.permissions.includes('project.configure')
     const canPublish = me.permissions.includes('project.publish')
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
@@ -72,23 +91,43 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         queryFn: () => api.draft(project),
         enabled: canConfigure
     })
+    // The version the editor's text was loaded from. Every action sends its ETag, never that of a newer
+    // version fetched in the background, so the server refuses what this person has not seen.
+    const [base, setBase] = useState<Loaded | null>(null)
     const [text, setText] = useState('')
     const [dirty, setDirty] = useState(false)
+    // Edits set aside when the latest version was loaded over them, to copy back.
+    const [mine, setMine] = useState<string | null>(null)
     const [check, setCheck] = useState<ConfigCheck | null>(null)
     const [acknowledged, setAcknowledged] = useState(false)
     const [reason, setReason] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
-    const draft = open.data?.draft
-    const etag = open.data?.etag
+    const fetched = canConfigure ? open.data : undefined
+    const found = projects.data?.find((each) => each.slug === project || each.id === project)
 
-    // A draft read from the server replaces the editor, unless there are edits not saved yet.
+    /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
+    const adopt = (next: Loaded | null) => {
+        queryClient.setQueryData(['draft', project], next)
+        setBase(next)
+        setText(next ? pretty(next.draft.document) : '')
+        setDirty(false)
+        setCheck(null)
+        setAcknowledged(false)
+    }
+
+    // A version fetched in the background replaces the editor only while it holds no edits.
     useEffect(() => {
-        if (draft && !dirty) {
-            setText(pretty(draft.document))
+        if (fetched === undefined || dirty || fetched?.etag === base?.etag) {
+            return
         }
-    }, [draft, dirty])
+
+        setBase(fetched)
+        setText(fetched ? pretty(fetched.draft.document) : '')
+        setCheck(null)
+        setAcknowledged(false)
+    }, [fetched, base, dirty])
 
     async function run(step: () => Promise<void>) {
         setBusy(true)
@@ -113,28 +152,65 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         }
     }
 
-    const reload = async () => {
-        setDirty(false)
-        setCheck(null)
-        await queryClient.invalidateQueries({ queryKey: ['draft', project] })
+    /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
+    const loadLatest = async () => {
+        if (dirty) {
+            setMine(text)
+        }
+
+        adopt(await api.draft(project))
         await queryClient.invalidateQueries({ queryKey: ['config', project] })
     }
 
-    /** The editor's text as a document, or an error that says where it stops being JSON. */
+    /** After a publish: the draft is gone, and the document may have renamed the project. */
+    const published_ = async (document: unknown, number: number) => {
+        const slug = slugOf(document)
+
+        adopt(null)
+        setNotice(`Published as revision ${number}.`)
+        await queryClient.invalidateQueries({ queryKey: ['projects'] })
+
+        // A URL with the project's id keeps working; one with its old slug does not.
+        if (slug && slug !== project && project !== found?.id) {
+            await navigate({ to: '/projects/$project', params: { project: slug } })
+            return
+        }
+
+        await queryClient.invalidateQueries({ queryKey: ['config', project] })
+    }
+
+    /** The editor's text as a document, or an error that says what to fix. */
     const parsed = () => {
+        let document: unknown
+
         try {
-            return JSON.parse(text) as unknown
+            document = JSON.parse(text)
         } catch (caught) {
             throw new ApiError(0, 'json', `The document is not JSON: ${(caught as Error).message}`)
         }
+
+        if (document === null || typeof document !== 'object' || Array.isArray(document)) {
+            throw new ApiError(
+                0,
+                'json',
+                'The document must be a JSON object: { "schemaVersion": …, "project": … }.'
+            )
+        }
+
+        return document
     }
 
     if (published.isPending || (canConfigure && open.isPending)) {
         return <p>Loading…</p>
     }
 
-    const conflict =
-        error instanceof ApiError && ['config.draft_conflict', 'config.rebase_required'].includes(error.code)
+    const draft = base?.draft
+    const code = error instanceof ApiError ? error.code : undefined
+    // An approver told the project was published meanwhile sends the revision back instead (the hint).
+    const stale =
+        (code && STALE.includes(code)) ||
+        (code === 'config.rebase_required' && draft?.status !== 'pending_approval')
+    const newer = dirty && fetched !== undefined && fetched?.etag !== base?.etag
 
     return (
         <>
@@ -144,11 +220,12 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </Link>
             </p>
             <ErrorNote error={published.error ?? open.error} />
-            {published.data ? (
+            {published.data && (
                 <p>
                     Published revision {published.data.number}, {when(published.data.publishedAt)}.
                 </p>
-            ) : (
+            )}
+            {published.data === null && (
                 <p>Nothing is published yet: announced releases are refused until a configuration is.</p>
             )}
 
@@ -165,25 +242,24 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </>
             )}
 
-            {canConfigure && !draft && (
+            {canConfigure && !draft && published.data !== undefined && (
                 <Button
-                    disabled={busy || meta.isPending}
+                    // A first draft names the project as it is: wait until it is known.
+                    disabled={busy || (published.data === null && !(meta.data && found))}
                     onClick={() =>
                         run(async () => {
-                            const name = projects.data?.find(
-                                (each) => each.slug === project || each.id === project
-                            )?.name
                             const document =
                                 published.data?.document ??
-                                starterDocument(meta.data?.configSchemaVersion ?? 1, {
-                                    slug: project,
-                                    name: name ?? project
-                                })
+                                starterDocument(
+                                    (meta.data as { configSchemaVersion: number }).configSchemaVersion,
+                                    found as Project
+                                )
 
-                            await api.saveDraft(project, document, {
-                                baseRevisionId: published.data?.revisionId ?? null
-                            })
-                            await reload()
+                            adopt(
+                                await api.saveDraft(project, document, {
+                                    baseRevisionId: published.data?.revisionId ?? null
+                                })
+                            )
                         })
                     }
                 >
@@ -191,7 +267,14 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </Button>
             )}
 
-            {canConfigure && draft?.status === 'draft' && (
+            {newer && (
+                <p role="status" className="text-sm">
+                    Someone saved a newer version of the draft. Saving yours will be refused: load the latest,
+                    and your edits are kept beside it to copy.
+                </p>
+            )}
+
+            {canConfigure && base && draft?.status === 'draft' && (
                 <DraftForm
                     draft={draft}
                     text={text}
@@ -199,6 +282,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                         setText(value)
                         setDirty(true)
                         setCheck(null)
+                        setAcknowledged(false)
                     }}
                     dirty={dirty}
                     busy={busy}
@@ -207,30 +291,33 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onAcknowledged={setAcknowledged}
                     onSave={() =>
                         run(async () => {
-                            await api.saveDraft(project, parsed(), { etag: etag as string })
-                            await reload()
+                            adopt(await api.saveDraft(project, parsed(), { etag: base.etag }))
                             setNotice('Saved.')
                         })
                     }
-                    onCheck={() => run(async () => setCheck(await api.checkConfig(project, parsed())))}
+                    onCheck={() =>
+                        run(async () => {
+                            setAcknowledged(false)
+                            setCheck(await api.checkConfig(project, parsed()))
+                        })
+                    }
                     onPublish={() =>
                         run(async () => {
-                            const outcome = await api.publishConfig(project, etag as string, acknowledged)
+                            const outcome = await api.publishConfig(project, base.etag, acknowledged)
 
-                            await reload()
-                            setAcknowledged(false)
-                            setNotice(
-                                outcome.status === 'published'
-                                    ? `Published as revision ${outcome.number}.`
-                                    : `Sent for approval. ${outcome.detail}`
-                            )
+                            if (outcome.status === 'published') {
+                                await published_(draft.document, outcome.number)
+                            } else {
+                                adopt(await api.draft(project))
+                                setNotice(`Sent for approval. ${outcome.detail}`)
+                            }
                         })
                     }
                     onDiscard={() =>
                         run(async () => {
                             if (window.confirm('Discard the draft, with everyone’s edits in it?')) {
-                                await api.discardDraft(project, etag as string)
-                                await reload()
+                                await api.discardDraft(project, base.etag)
+                                adopt(null)
                                 setNotice('Discarded.')
                             }
                         })
@@ -238,9 +325,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 />
             )}
 
-            {canConfigure && draft?.status === 'pending_approval' && (
+            {canConfigure && base && draft?.status === 'pending_approval' && (
                 <Pending
-                    draft={draft}
+                    project={project}
+                    loaded={base}
                     me={me}
                     canPublish={canPublish}
                     busy={busy}
@@ -253,17 +341,13 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             const outcome = await api.approveRevision(
                                 project,
                                 draft.id,
-                                etag as string,
+                                base.etag,
                                 acknowledged
                             )
 
-                            await reload()
-                            setAcknowledged(false)
-                            setNotice(
-                                outcome.status === 'published'
-                                    ? `Published as revision ${outcome.number}.`
-                                    : null
-                            )
+                            if (outcome.status === 'published') {
+                                await published_(draft.document, outcome.number)
+                            }
                         })
                     }
                     onReject={(withdraw) =>
@@ -271,10 +355,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             await api.rejectRevision(
                                 project,
                                 draft.id,
-                                etag as string,
+                                base.etag,
                                 withdraw ? undefined : reason
                             )
-                            await reload()
+                            adopt(await api.draft(project))
                             setReason('')
                             setNotice(
                                 withdraw ? 'Withdrawn: it is a draft again.' : 'Sent back to its author.'
@@ -290,10 +374,22 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </p>
             )}
             <ErrorNote error={error} />
-            {conflict && (
-                <Button onClick={() => run(reload)} disabled={busy}>
+            {(stale || newer) && (
+                <Button onClick={() => run(loadLatest)} disabled={busy}>
                     Load the latest configuration
                 </Button>
+            )}
+            {mine !== null && (
+                <section className="space-y-2">
+                    <h3 className="font-semibold">Your edits, not saved</h3>
+                    <p className="text-sm">Copy what you need into the draft above, then save.</p>
+                    <textarea
+                        readOnly
+                        aria-label="Your edits, not saved"
+                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                        value={mine}
+                    />
+                </section>
             )}
         </>
     )
@@ -328,6 +424,8 @@ function DraftForm(props: {
                 className="h-96 w-full rounded-md border p-3 font-mono text-sm"
                 value={props.text}
                 onChange={(event) => props.onText(event.target.value)}
+                // Not while a save is on its way: an edit made then would be written over the saved text.
+                disabled={busy}
                 spellCheck={false}
             />
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -373,7 +471,8 @@ function DraftForm(props: {
 }
 
 function Pending(props: {
-    draft: Draft
+    project: string
+    loaded: Loaded
     me: Me
     canPublish: boolean
     busy: boolean
@@ -384,17 +483,29 @@ function Pending(props: {
     onApprove: () => void
     onReject: (withdraw: boolean) => void
 }) {
-    const { draft, me, busy } = props
+    const { loaded, me, busy } = props
+    const { draft } = loaded
     const wrote = draft.editors.includes(me.user.id)
+    // What the approver is asked to read: the findings for this very version.
+    const check = useQuery({
+        queryKey: ['check', props.project, loaded.etag],
+        queryFn: () => api.checkConfig(props.project, draft.document),
+        enabled: !wrote && props.canPublish
+    })
+    const summary = draft.changeSummary
+    const warnings = check.data?.warnings ?? []
+    const errors = check.data?.errors ?? []
 
     return (
         <section className="space-y-3">
             <h2 className="text-xl font-semibold">Waiting for approval</h2>
             <p>
-                It touches a protected environment
-                {draft.changeSummary &&
-                    ` (${draft.changeSummary.added} added, ${draft.changeSummary.removed} removed, ${draft.changeSummary.changed} changed)`}
-                , so someone who can publish and did not write it approves it.
+                {summary?.touchesProtected
+                    ? 'It touches a protected environment, so someone who can publish and did not write it approves it'
+                    : 'Someone who can publish approves it'}
+                {summary &&
+                    ` (${summary.added} added, ${summary.removed} removed, ${summary.changed} changed)`}
+                .
             </p>
             <pre className="max-h-96 overflow-auto rounded-md border p-3 text-sm">
                 {pretty(draft.document)}
@@ -405,15 +516,29 @@ function Pending(props: {
                 </Button>
             ) : props.canPublish ? (
                 <>
-                    <label className="flex items-center gap-2 text-sm">
-                        <input
-                            type="checkbox"
-                            checked={props.acknowledged}
-                            onChange={(event) => props.onAcknowledged(event.target.checked)}
-                        />
-                        I have read its warnings.
-                    </label>
-                    <Button onClick={props.onApprove} disabled={busy}>
+                    {check.isPending && <p className="text-sm">Checking it…</p>}
+                    <ErrorNote error={check.error} />
+                    <Issues title="Errors" issues={errors} />
+                    <Issues title="Warnings" issues={warnings} />
+                    {warnings.length > 0 && (
+                        <label className="flex items-center gap-2 text-sm">
+                            <input
+                                type="checkbox"
+                                checked={props.acknowledged}
+                                onChange={(event) => props.onAcknowledged(event.target.checked)}
+                            />
+                            I have read its warnings.
+                        </label>
+                    )}
+                    <Button
+                        onClick={props.onApprove}
+                        disabled={
+                            busy ||
+                            !check.data ||
+                            errors.length > 0 ||
+                            (warnings.length > 0 && !props.acknowledged)
+                        }
+                    >
                         Approve and publish
                     </Button>
                     <label className="block">

@@ -31,6 +31,13 @@ describe('errorOf', () => {
             code: 'INVALID_ID',
             message: 'Bad id.'
         })
+        // JSON that is no problem document reads like no body at all.
+        for (const body of ['null', '[]', '"x"']) {
+            expect(await errorOf(new Response(body, { status: 500 }))).toMatchObject({
+                message: 'The server answered 500. Try again.',
+                body: {}
+            })
+        }
         expect(await errorOf(new Response('<html>', { status: 502 }))).toMatchObject({
             code: 'http.502',
             message: 'The server answered 502. Try again.'

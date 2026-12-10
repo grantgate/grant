@@ -39,18 +39,25 @@ const server = {
     check: { valid: true, errors: [], warnings: [] } as Record<string, unknown>,
     /** What publishing answers next: published, sent for approval, or a problem. */
     publish: 'published' as 'published' | 'pending' | Problem,
+    /** A proxy that drops the ETag header. */
+    stripEtag: false,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
 }
 
-const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-    new Response(JSON.stringify(body), {
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+    const { etag, ...rest } = headers
+
+    return new Response(JSON.stringify(body), {
         status,
-        headers: { 'content-type': 'application/json', ...headers }
+        headers: { 'content-type': 'application/json', ...rest, ...(etag && !server.stripEtag && { etag }) }
     })
+}
 
 const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
 
-function respond(url: string, init: RequestInit = {}): Response {
+function respond(given: string, init: RequestInit = {}): Response {
+    // The project's id names it as its slug does.
+    const url = given.replace('/api/v1/projects/p-1/', '/api/v1/projects/web/')
     const method = init.method ?? 'GET'
     const headers = new Headers(init.headers)
     const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
@@ -61,9 +68,11 @@ function respond(url: string, init: RequestInit = {}): Response {
     server.requests.push({ method, url, body, ifMatch })
 
     const stale = () =>
-        draft && ifMatch !== etagOf(draft)
-            ? json(412, { code: 'config.draft_conflict', detail: 'The draft changed: load it again.' })
-            : null
+        draft?.status === 'pending_approval'
+            ? json(409, { code: 'config.pending_approval', detail: 'The revision is waiting for approval.' })
+            : draft && ifMatch !== etagOf(draft)
+              ? json(412, { code: 'config.draft_conflict', detail: 'The draft changed: load it again.' })
+              : null
 
     if (url === '/api/v1/meta') {
         return json(200, { version: 't', edition: 'node', setupRequired: false, configSchemaVersion: 1 })
@@ -191,11 +200,16 @@ function respond(url: string, init: RequestInit = {}): Response {
         return json(200, { status: 'draft', withdrawn: reason === undefined })
     }
 
+    if (url.startsWith('/api/v1/projects/typo/')) {
+        return json(404, { code: 'not_found', detail: 'There is no project typo in this organization.' })
+    }
+
     return json(404, {})
 }
 
 let container: HTMLDivElement
 let root: Root
+let queries: QueryClient
 
 async function render(path: string) {
     const rootRoute = createRootRoute()
@@ -212,7 +226,7 @@ async function render(path: string) {
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
-    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     await act(async () => {
         root.render(
@@ -275,6 +289,7 @@ beforeEach(() => {
         draft: null,
         check: { valid: true, errors: [], warnings: [] },
         publish: 'published',
+        stripEtag: false,
         requests: []
     })
     vi.stubGlobal(
@@ -412,6 +427,10 @@ describe('a project configuration', () => {
 
         await press('Load the latest configuration')
         expect(JSON.parse(editor().value)).toEqual({ v: 'theirs' })
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
     })
 
     it('shows what the checks found, and publishes once its warnings are acknowledged', async () => {
@@ -531,8 +550,24 @@ describe('a project configuration', () => {
             changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true },
             baseRevisionId: null
         }
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                {
+                    code: 'CFG-711',
+                    severity: 'warning',
+                    path: 'project.defaultChannel',
+                    message: 'No channel gets cards'
+                }
+            ]
+        }
         await render('/projects/web')
 
+        // The approver reads what the checks find in this very version before approving it.
+        expect(sent('POST', '/config/validate')[0]?.body).toEqual({ document: { v: 1 } })
+        expect(container.textContent).toContain('No channel gets cards')
+        expect(button('Approve and publish')?.disabled).toBe(true)
         await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
         await press('Approve and publish')
         expect(sent('POST', '/revisions/r-1/approve')[0]).toMatchObject({
@@ -585,5 +620,136 @@ describe('a project configuration', () => {
         expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
         expect(sent('GET', '/config/draft')).toEqual([])
         expect(container.querySelectorAll('button')).toHaveLength(0)
+    })
+})
+
+describe('a project configuration, kept honest', () => {
+    const draftAt = (draftVersion: number, document: unknown = { v: draftVersion }): OpenRevision => ({
+        id: 'r-1',
+        status: 'draft',
+        draftVersion,
+        document,
+        editors: ['u-owner'],
+        rejection: null,
+        changeSummary: null,
+        baseRevisionId: null
+    })
+
+    it('saves over the version it showed, even when a newer one arrives while editing', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        // Someone else saves, and the page refetches in the background (window focus, say).
+        server.draft = draftAt(2, { v: 'theirs' })
+        await act(async () => queries.invalidateQueries({ queryKey: ['draft', 'web'] }))
+        await settle()
+        expect(JSON.parse(editor().value)).toEqual({ v: 'mine' })
+        expect(container.textContent).toContain('Someone saved a newer version of the draft')
+
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(server.draft?.document).toEqual({ v: 'theirs' })
+    })
+
+    it('shows the saved text at once, without a stale moment', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const reads = sent('GET', '/config/draft').length
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(JSON.parse(editor().value)).toEqual({ v: 2 })
+        expect(sent('GET', '/config/draft')).toHaveLength(reads)
+    })
+
+    it('forgets an acknowledgement once the document changes', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                {
+                    code: 'CFG-711',
+                    severity: 'warning',
+                    path: 'project.defaultChannel',
+                    message: 'No channel'
+                }
+            ]
+        }
+        await render('/projects/web')
+        await press('Check')
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[0]?.body).toEqual({ acknowledgeWarnings: false })
+    })
+
+    it('follows the project to its new slug when publishing renames it', async () => {
+        server.draft = draftAt(1, { project: { slug: 'shop', name: 'Shop' } })
+        const router = await render('/projects/web')
+
+        await press('Publish')
+        expect(router.state.location.pathname).toBe('/projects/shop')
+    })
+
+    it('names a first draft after the project, even from a URL with its id', async () => {
+        await render('/projects/p-1')
+
+        await press('Start a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toMatchObject({
+            document: { project: { slug: 'web', name: 'Web' } }
+        })
+    })
+
+    it('offers nothing to start when the project cannot be read', async () => {
+        await render('/projects/typo')
+
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('There is no project typo')
+        expect(container.textContent).not.toContain('Nothing is published yet')
+        expect(button('Start a draft')).toBeUndefined()
+    })
+
+    it('offers the latest when the draft went for approval meanwhile', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+        server.draft = { ...draftAt(1), status: 'pending_approval', editors: ['u-author'] }
+
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('waiting for approval')
+        await press('Load the latest configuration')
+        expect(container.textContent).toContain('Waiting for approval')
+    })
+
+    it('says who approves a change that does not touch a protected environment', async () => {
+        server.draft = {
+            ...draftAt(1),
+            status: 'pending_approval',
+            editors: ['u-author'],
+            changeSummary: { added: 0, removed: 0, changed: 1, touchesProtected: false }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain(
+            'Someone who can publish approves it (0 added, 0 removed, 1 changed).'
+        )
+        expect(container.textContent).not.toContain('protected')
+    })
+
+    it('says what to do when the text is no document, or the ETag never arrives', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        await type(editor(), '[]')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('must be a JSON object')
+
+        server.stripEtag = true
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('without an ETag')
     })
 })
