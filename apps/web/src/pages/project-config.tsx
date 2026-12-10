@@ -6,18 +6,18 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useBlocker, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
     ApiError,
     api,
-    apiFor,
+    type apiFor,
     type ConfigCheck,
     type ConfigIssue,
     type Draft,
     type Me,
     type Project
 } from '../api.ts'
-import { OrgGate } from '../org-gate.tsx'
+import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
@@ -45,6 +45,8 @@ declare module '@tanstack/react-router' {
         notice?: string
         /** Edits set aside and not yet dismissed, carried with it. */
         kept?: string[]
+        /** The text of a draft discarded before, carried with it. */
+        discarded?: string
     }
 }
 
@@ -136,7 +138,8 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
                   )
         case 'auth.organization_changed':
             return say(
-                'This session now works in another organization than the one this page is for, so nothing was done.'
+                'This session now works in another organization than the one this page is for, so nothing was done.',
+                'Choose that organization again on the home page, then try again here.'
             )
         case 'auth.unauthenticated':
             return say(
@@ -161,8 +164,11 @@ export function ProjectConfig() {
 
     return (
         <OrgGate title={`Project ${project}`} wide>
-            {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept). */}
-            {(me) => <ConfigEditor key={project} project={project} me={me} />}
+            {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept).
+                The gate keeps the organization across it. */}
+            {(me, organization) => (
+                <ConfigEditor key={project} project={project} me={me} organization={organization} />
+            )}
         </OrgGate>
     )
 }
@@ -188,32 +194,36 @@ function Issues({ title, issues }: { title: string; issues: ConfigIssue[] }) {
     )
 }
 
-function ConfigEditor({ project, me }: { project: string; me: Me }) {
+function ConfigEditor({
+    project,
+    me,
+    organization
+}: {
+    project: string
+    /** As of the organization the page works in: their role there. */
+    me: Me
+    organization: PinnedOrganization
+}) {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const canConfigure = me.permissions.includes('project.configure')
     const canPublish = me.permissions.includes('project.publish')
-    // The organization the page opened in. The session's organization is shared by every tab, so every
-    // request says which one it is for, and the server refuses it once the session works in another.
-    const [org] = useState(me.workingOrganizationId as string)
-    const [orgName] = useState(
-        me.organizations.find((each) => each.id === me.workingOrganizationId)?.name ?? 'its organization'
-    )
-    const client = useMemo(() => apiFor(org), [org])
-    const switched = me.workingOrganizationId !== org
+    // Every request says which organization it is for, and the server refuses it once the session works in
+    // another (09 D-09.27); the gate then stops the page.
+    const { id: org, client, stopped } = organization
     const configKey = ['config', org, project]
     const draftKey = ['draft', org, project]
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
-    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
+    const projects = useQuery({ queryKey: ['projects', org], queryFn: client.projects, enabled: !stopped })
     const published = useQuery({
         queryKey: configKey,
         queryFn: () => client.config(project),
-        enabled: !switched
+        enabled: !stopped
     })
     const open = useQuery({
         queryKey: draftKey,
         queryFn: () => client.draft(project),
-        enabled: canConfigure && !switched
+        enabled: canConfigure && !stopped
     })
     // The version the editor's text was loaded from. Every action sends its ETag, never that of a newer
     // version fetched in the background, so the server refuses what this person has not seen.
@@ -243,6 +253,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const arrived = useRouterState({ select: (state) => state.resolvedLocation })
     const carried = arrived?.state.notice
     const carriedKept = arrived?.state.kept
+    const carriedDiscarded = arrived?.state.discarded
     // Ids compare without case, as the server's do.
     const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
 
@@ -257,7 +268,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     // Leaving drops edits not saved and those set aside: ask first, in the page and when the tab closes. The
     // page's own moves (to a renamed project, carrying what it set aside) are not leaving.
     const moving = useRef(false)
-    const unsaved = dirty || mine.length > 0
+    const unsaved = dirty || mine.length > 0 || discarded !== null
 
     useBlocker({
         shouldBlockFn: () =>
@@ -278,12 +289,13 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
-        if (carried || carriedKept) {
+        if (carried || carriedKept || carriedDiscarded) {
             setNotice(carried ?? null)
             setMine(carriedKept ?? [])
+            setDiscarded(carriedDiscarded ?? null)
             void navigate({ to: '/projects/$project', params: { project }, replace: true, state: {} })
         }
-    }, [carried, carriedKept, navigate, project])
+    }, [carried, carriedKept, carriedDiscarded, navigate, project])
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
@@ -304,14 +316,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     // The first version fetched fills the editor. A later one never replaces it unasked, edits or not: an
     // action sends the ETag of what the person read, and the page says that a newer version exists.
     useEffect(() => {
-        if (loaded || fetched === undefined) {
+        // Read for this visit, not a cached answer from an earlier one.
+        if (loaded || fetched === undefined || !open.isFetchedAfterMount || open.isError) {
             return
         }
 
         setLoaded(true)
         setBase(fetched)
         setText(fetched ? pretty(fetched.draft.document) : '')
-    }, [fetched, loaded])
+    }, [fetched, loaded, open.isFetchedAfterMount, open.isError])
 
     async function run(step: () => Promise<void>) {
         // What the editor showed when the step began: findings in its answer belong to that.
@@ -335,7 +348,9 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
             // The gate says so above the page, with where to sign in again; or the page stops, saying why.
             if (
                 caught instanceof ApiError &&
-                (caught.status === 401 || caught.code === 'auth.organization_changed')
+                (caught.status === 401 ||
+                    caught.code === 'auth.organization_changed' ||
+                    caught.code === 'auth.forbidden')
             ) {
                 void queryClient.invalidateQueries({ queryKey: ['me'] })
             }
@@ -439,7 +454,11 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 to: '/projects/$project',
                 params: { project: slug },
                 replace: true,
-                state: { notice: done, ...(mine.length > 0 && { kept: mine }) }
+                state: {
+                    notice: done,
+                    ...(mine.length > 0 && { kept: mine }),
+                    ...(discarded !== null && { discarded })
+                }
             })
             return
         }
@@ -468,7 +487,40 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         return document
     }
 
-    if (published.isPending || (canConfigure && open.isPending)) {
+    // What was written here and not saved, for the views that cannot edit any more.
+    const left = [...(dirty ? [text] : []), ...mine]
+    const keptInView = (
+        <>
+            {left.map((edits, index) => (
+                <textarea
+                    // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were written
+                    key={index}
+                    readOnly
+                    aria-label="Your edits, not saved"
+                    className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                    value={edits}
+                />
+            ))}
+            {discarded !== null && (
+                <textarea
+                    readOnly
+                    aria-label="The discarded draft"
+                    className="h-48 w-full rounded-md border p-3 font-mono text-sm"
+                    value={discarded}
+                />
+            )}
+        </>
+    )
+
+    // The gate says why above; nothing here acts any more, and what was written stays to copy. Choosing the
+    // organization again picks up where it stopped.
+    if (stopped) {
+        return <section className="space-y-3">{keptInView}</section>
+    }
+
+    // Until both were read for this visit: a cached answer from an earlier one may be out of date, and the
+    // editor and "Edit in a draft" start from what is read.
+    if (!published.isFetchedAfterMount || (canConfigure && !open.isFetchedAfterMount)) {
         return <p>Loading…</p>
     }
 
@@ -478,55 +530,6 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const stale = !gone && code !== undefined && STALE.includes(code)
     const newer = loaded && fetched !== undefined && !sameLoad(fetched, base)
     const keptBeside = dirty ? ' Your edits are kept beside it to copy.' : ''
-
-    // What was written here and not saved, for the views that cannot edit any more.
-    const left = [...(dirty ? [text] : []), ...mine]
-
-    if (switched) {
-        const now = me.organizations.find((each) => each.id === me.workingOrganizationId)
-        const member = me.organizations.some((each) => each.id === org)
-        const home = (
-            <a href="/" target="_blank" rel="noopener" className="underline">
-                the home page
-            </a>
-        )
-
-        // Nothing here acts any more; what was written stays to copy. Choosing the organization again picks
-        // up where it stopped.
-        return (
-            <section className="space-y-3">
-                <p role="alert">
-                    {!member ? (
-                        <>
-                            You are no longer a member of {orgName}, so this page about its project {project}{' '}
-                            stopped. Ask an admin of {orgName} to invite you again.
-                        </>
-                    ) : now ? (
-                        <>
-                            You now work in {now.name}, chosen in another tab, so this page about project{' '}
-                            {project} of {orgName} stopped. Choose {orgName} again on {home} to go on here.
-                        </>
-                    ) : (
-                        <>
-                            This session works in no organization now (signing in again starts one that has
-                            none chosen), so this page about project {project} of {orgName} stopped. Choose{' '}
-                            {orgName} on {home} to go on here.
-                        </>
-                    )}
-                </p>
-                {left.map((edits, index) => (
-                    <textarea
-                        // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were written
-                        key={index}
-                        readOnly
-                        aria-label="Your edits, not saved"
-                        className="h-48 w-full rounded-md border p-3 font-mono text-sm"
-                        value={edits}
-                    />
-                ))}
-            </section>
-        )
-    }
 
     return (
         <>

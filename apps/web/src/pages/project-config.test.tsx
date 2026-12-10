@@ -836,7 +836,7 @@ describe('a project configuration, when others act first', () => {
         server.working = 'o-2'
         await refetchDraft()
         expect(alert()).toContain('You now work in Beta, chosen in another tab')
-        expect(alert()).toContain('project web of Acme')
+        expect(alert()).toContain('this page for Acme stopped. Choose Acme again on')
         expect(button('Save')).toBeUndefined()
         expect(
             (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
@@ -986,9 +986,8 @@ describe('a project configuration, when others act first', () => {
             await queries.refetchQueries({ queryKey: ['me'] })
         })
         await settle()
-        // The gate says so above the page, and the page says how to go on with it.
-        expect(container.textContent).toContain('This session works in no organization now. Choose one on')
-        expect(container.textContent).toContain('Choose Acme on')
+        expect(container.textContent).toContain('This session works in no organization now')
+        expect(container.textContent).toContain('this page for Acme stopped. Choose Acme on')
         expect(
             (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
                 .value
@@ -1060,6 +1059,137 @@ describe('a project configuration, when others act first', () => {
     it('says the starter’s warnings are expected', async () => {
         await render('/projects/web')
         expect(container.textContent).toContain('both are expected until you add them')
+    })
+
+    it('stops, rather than loading forever, when the organization switched to allows more', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: {}
+        }
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        server.permissions = ['project.create', 'project.configure', 'project.publish']
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('You now work in Beta')
+        expect(container.textContent).not.toContain('Loading…')
+    })
+
+    it('fills the editor from a read made for this visit, not from an earlier one', async () => {
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await act(async () => router.navigate({ to: '/projects' }))
+        await settle()
+        server.draft = draftAt(2, { v: 'two' })
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+
+        expect(JSON.parse(editor().value)).toEqual({ v: 'two' })
+        expect(container.textContent).not.toContain('Someone saved a newer version')
+    })
+
+    it('starts a draft from what is published now, not from what an earlier visit read', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: { v: 0 }
+        }
+        const router = await render('/projects/web')
+
+        await act(async () => router.navigate({ to: '/projects' }))
+        await settle()
+        server.published = {
+            revisionId: 'r-9',
+            number: 2,
+            publishedAt: '2026-12-10T11:00:00.000Z',
+            document: { v: 9 }
+        }
+        let release = () => {}
+        server.holdConfigGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'web' } }))
+        await settle()
+        expect(button('Edit in a draft')).toBeUndefined()
+
+        await act(async () => release())
+        await settle()
+        await press('Edit in a draft')
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ document: { v: 9 }, baseRevisionId: 'r-9' })
+    })
+
+    it('keeps working in the organization it opened in when its URL changes', async () => {
+        server.draft = draftAt(1)
+        server.renamedTo = 'shop'
+        const router = await render('/projects/web')
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        await act(async () => router.navigate({ to: '/projects/$project', params: { project: 'shop' } }))
+        await settle()
+        expect(container.textContent).toContain('this page for Acme stopped')
+        expect(editor()).toBeNull()
+    })
+
+    it('asks again who is signed in when the role no longer allows an action', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.once = {
+            status: 403,
+            body: { code: 'auth.forbidden', detail: 'Your role in this organization cannot change it.' }
+        }
+        server.permissions = []
+        await press('Save')
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('says how to go on when a write was refused for another organization', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": 2}')
+
+        server.working = 'o-2'
+        server.me = 'down'
+        await press('Save')
+        expect(container.textContent).toContain('so nothing was done.')
+        expect(container.textContent).toContain('Choose that organization again on the home page')
+    })
+
+    it('keeps a discarded draft until it is dismissed or the person agrees to leave', async () => {
+        const answers = [true, false]
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1)
+        const router = await render('/projects/web')
+
+        await press('Discard')
+        await act(async () => (container.querySelector('a[href="/projects"]') as HTMLAnchorElement).click())
+        await settle()
+        expect(router.state.location.pathname).toBe('/projects/web')
+        expect(answers).toEqual([])
     })
 
     it('keeps every set of edits set aside, until each is dismissed', async () => {

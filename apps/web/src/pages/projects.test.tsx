@@ -93,4 +93,20 @@ describe('Projects', () => {
         expect(alert()).toContain('already has a project shop')
         expect(container.textContent).not.toContain('Created Shop.')
     })
+
+    it('stops when another tab switches the organization, and creates nothing there', async () => {
+        await render('/projects')
+        const [name, slug] = [...container.querySelectorAll('input')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+
+        server.working = 'o-2'
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(server.projects.map((project) => project.slug)).toEqual(['web'])
+        expect(container.textContent).toContain(
+            'You now work in Beta, chosen in another tab, so this page for Acme'
+        )
+        expect(container.querySelector('form')).toBeNull()
+    })
 })

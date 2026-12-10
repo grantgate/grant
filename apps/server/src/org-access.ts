@@ -43,7 +43,7 @@ export function workingOrganization(active: string | null, organizations: readon
 /**
  * The organization a page acts for, when it says so (`X-Grant-Organization`). Every tab shares the session,
  * and so its working organization: a page opened in one organization must not read or write another's
- * project of the same slug after a switch made elsewhere (04 D-04.14).
+ * project of the same slug after a switch made elsewhere (09 D-09.27).
  */
 export const ORGANIZATION_HEADER = 'x-grant-organization'
 

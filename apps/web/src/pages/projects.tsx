@@ -4,33 +4,57 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useState } from 'react'
-import { api } from '../api.ts'
-import { OrgGate } from '../org-gate.tsx'
+import { type FormEvent, useEffect, useState } from 'react'
+import { ApiError } from '../api.ts'
+import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
 
 export function Projects() {
     return (
         <OrgGate title="Projects">
-            {(me) => (
-                <ProjectList
-                    canCreate={me.permissions.includes('project.create')}
-                    canConfigure={me.permissions.includes('project.configure')}
-                />
-            )}
+            {(me, organization) =>
+                // The gate says why it stopped; the list and the form belong to the organization it opened in.
+                organization.stopped ? null : (
+                    <ProjectList
+                        organization={organization}
+                        canCreate={me.permissions.includes('project.create')}
+                        canConfigure={me.permissions.includes('project.configure')}
+                    />
+                )
+            }
         </OrgGate>
     )
 }
 
-function ProjectList({ canCreate, canConfigure }: { canCreate: boolean; canConfigure: boolean }) {
+function ProjectList({
+    organization,
+    canCreate,
+    canConfigure
+}: {
+    organization: PinnedOrganization
+    canCreate: boolean
+    canConfigure: boolean
+}) {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
-    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
+    const { client } = organization
+    const projects = useQuery({ queryKey: ['projects', organization.id], queryFn: client.projects })
     const [slug, setSlug] = useState('')
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [created, setCreated] = useState<string | null>(null)
+
+    // Refused because the session works in another organization now: the gate checks, and stops the page.
+    const moved = [projects.error, error].some(
+        (each) => each instanceof ApiError && each.code === 'auth.organization_changed'
+    )
+
+    useEffect(() => {
+        if (moved) {
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+        }
+    }, [moved, queryClient])
 
     const create = async (event: FormEvent) => {
         event.preventDefault()
@@ -39,7 +63,7 @@ function ProjectList({ canCreate, canConfigure }: { canCreate: boolean; canConfi
         setCreated(null)
 
         try {
-            const project = await api.createProject({ slug, name })
+            const project = await client.createProject({ slug, name })
 
             await queryClient.invalidateQueries({ queryKey: ['projects'] })
 

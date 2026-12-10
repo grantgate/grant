@@ -52,6 +52,8 @@ export const server = {
     gone: false,
     /** Another slug the project answers to, as after a publish renamed it. */
     renamedTo: null as string | null,
+    /** Holds a read of the published configuration, answered as it stood when asked, until released. */
+    holdConfigGet: null as Promise<void> | null,
     /** Holds a check of the document, answered when released. */
     holdCheck: null as Promise<void> | null,
     /** What the next change (not a read) answers instead, once. */
@@ -208,6 +210,16 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 
         server.projects.push(created)
         return json(201, created)
+    }
+
+    if (url === config && server.holdConfigGet) {
+        const held = server.holdConfigGet
+        const answer = server.published
+            ? json(200, { publishedBy: 'u-owner', ...server.published })
+            : json(404, { code: 'project.not_published', detail: 'Nothing is published.' })
+
+        server.holdConfigGet = null
+        return held.then(() => answer)
     }
 
     if (url === config) {
@@ -480,6 +492,7 @@ export function scriptedPages() {
             gone: false,
             renamedTo: null,
             holdCheck: null,
+            holdConfigGet: null,
             once: null,
             inOrganization: true,
             me: 'ok',

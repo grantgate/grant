@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // What every organization page checks first, as the server decides it (09 D-09.7, 12 §12.3): someone is
-// signed in, the dashboard works in an organization, and their role there allows the page.
+// signed in, the dashboard works in an organization, and their role there allows the page. The page then
+// works in that organization for as long as it is open (09 D-09.27): every tab shares the session, and a
+// switch made in another one must not move this page to another organization's projects.
 
 import type { Permission } from '@grantgate/config-model'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type ReactNode, useRef } from 'react'
-import { api, type Me } from './api.ts'
+import { api, apiFor, type Me } from './api.ts'
 import { ErrorNote, Page } from './ui.tsx'
+
+/** The organization a page opened in, which it keeps working in. */
+export interface PinnedOrganization {
+    id: string
+    name: string
+    /** The API for it: the server refuses these requests once the session works in another. */
+    client: ReturnType<typeof apiFor>
+    /** The session works in another organization now, or in none, or the person left this one. */
+    stopped: boolean
+}
 
 export function OrgGate({
     title,
@@ -22,13 +34,18 @@ export function OrgGate({
     /** Why the page is not for this person, and whom to ask. */
     denied?: ReactNode
     wide?: boolean
-    children: (me: Me) => ReactNode
+    /**
+     * The page, given who is signed in as of the organization it opened in (their role there, not in one
+     * chosen since) and that organization. A stopped page keeps what was written on it in view.
+     */
+    children: (me: Me, organization: PinnedOrganization) => ReactNode
 }) {
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
     // not take the page (and edits not saved on it) away: it says so above the page instead.
     const known = useRef<Me | null>(null)
-    const opened = useRef(false)
+    // The organization the page opened in, and who was signed in as of the last time the session worked in it.
+    const pinned = useRef<{ organization: Omit<PinnedOrganization, 'stopped'>; me: Me } | null>(null)
 
     if (me.data) {
         known.current = me.data
@@ -52,7 +69,7 @@ export function OrgGate({
 
     // Once the page opened, it stays: what changed since is said above it, and the page decides what it can
     // still do (the configuration page stops, keeping what was written).
-    if (!opened.current) {
+    if (!pinned.current) {
         if (shown.organizations.length === 0) {
             return (
                 <Page title={title}>
@@ -88,15 +105,33 @@ export function OrgGate({
                 </Page>
             )
         }
+
+        const id = shown.workingOrganizationId
+
+        pinned.current = {
+            organization: {
+                id,
+                name: shown.organizations.find((each) => each.id === id)?.name ?? 'its organization',
+                client: apiFor(id)
+            },
+            me: shown
+        }
     }
 
-    opened.current = true
+    const { organization } = pinned.current
+    const stopped = shown.workingOrganizationId !== organization.id
 
+    if (!stopped) {
+        pinned.current.me = shown
+    }
+
+    const as = pinned.current.me
     const home = (
         <a href="/" target="_blank" rel="noopener" className="underline">
             the home page
         </a>
     )
+    const now = shown.organizations.find((each) => each.id === shown.workingOrganizationId)
 
     return (
         <Page title={title} wide={wide}>
@@ -110,23 +145,31 @@ export function OrgGate({
                     </a>{' '}
                     in another tab; edits on this page stay as they are.
                 </p>
-            ) : shown.organizations.length === 0 ? (
-                <p role="alert" className="text-sm">
-                    You are not in an organization any more. Ask an admin to invite you again.
-                </p>
-            ) : !shown.workingOrganizationId ? (
-                <p role="alert" className="text-sm">
-                    This session works in no organization now. Choose one on {home} to go on.
-                </p>
-            ) : (
+            ) : !stopped ? (
                 permission &&
-                !shown.permissions.includes(permission) && (
+                !as.permissions.includes(permission) && (
                     <p role="alert" className="text-sm">
                         Your role in this organization no longer allows this page (it needs {permission}).
                     </p>
                 )
+            ) : !shown.organizations.some((each) => each.id === organization.id) ? (
+                <p role="alert" className="text-sm">
+                    You are no longer a member of {organization.name}, so this page stopped. Ask an admin of{' '}
+                    {organization.name} to invite you again.
+                </p>
+            ) : now ? (
+                <p role="alert" className="text-sm">
+                    You now work in {now.name}, chosen in another tab, so this page for {organization.name}{' '}
+                    stopped. Choose {organization.name} again on {home} to go on here.
+                </p>
+            ) : (
+                <p role="alert" className="text-sm">
+                    This session works in no organization now (signing in again starts one with none chosen),
+                    so this page for {organization.name} stopped. Choose {organization.name} on {home} to go
+                    on here.
+                </p>
             )}
-            {children(shown)}
+            {children(as, { ...organization, stopped })}
         </Page>
     )
 }
