@@ -18,6 +18,7 @@ import {
     type ReleaseWrite
 } from '@grantgate/core'
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { isUuid, sameId } from './config-store.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
 import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
@@ -472,6 +473,11 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
         async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]> {
             const { after } = query
+
+            // As on Postgres, where ids are uuids: Grant writes them lowercase, and compares them so.
+            if (after && !isUuid(after.id)) {
+                return []
+            }
             const at = after && iso(after.createdAt)
             const rows = await db
                 .select()
@@ -494,7 +500,10 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                             ? undefined
                             : or(
                                   sql`${release.createdAt} < ${at}`,
-                                  and(eq(release.createdAt, at as string), sql`${release.id} < ${after.id}`)
+                                  and(
+                                      eq(release.createdAt, at as string),
+                                      sql`${release.id} < ${sameId(after.id)}`
+                                  )
                               )
                     )
                 )

@@ -144,7 +144,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async findProject(orgId: string, ref: string) {
-            if (!isUuid(orgId)) {
+            // Postgres refuses U+0000 in text, and no slug holds one: not found, as on SQLite.
+            if (!isUuid(orgId) || ref.includes('\u0000')) {
                 return undefined
             }
 

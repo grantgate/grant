@@ -1058,6 +1058,20 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
             }
 
             expect(tags(walked)).toEqual(tags(all))
+
+            // An id in capitals is the same position, as Postgres compares uuids; one that is no id finds
+            // nothing, rather than what text order would give.
+            const tied = { createdAt: at, id: (b as string).toUpperCase() }
+            expect(
+                tags(await store.listReleases(scope, { projectId: project, limit: 10, after: tied }))
+            ).toEqual(tags(all).slice(1))
+            expect(
+                await store.listReleases(scope, {
+                    projectId: project,
+                    limit: 10,
+                    after: { createdAt: at, id: 'zzz' }
+                })
+            ).toEqual([])
             expect(
                 tags(await store.listReleases(scope, { projectId: project, releaseTypeId: 'web', limit: 10 }))
             ).toEqual(['web-v1.3.0', 'Web-V1.2.0', 'web-v1.1.0', 'web-v1.0.0'])

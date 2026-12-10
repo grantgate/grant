@@ -2,7 +2,13 @@
 // Calls to Grant's API and Better Auth's routes from the dashboard. Errors are RFC 9457 problems (09 §14);
 // ApiError carries what the person needs to read: what is wrong and what to do.
 
-import type { ChangeSummary, ConfigIssue, Permission, ReleaseStatus } from '@grantgate/config-model'
+import type {
+    ChangeSummary,
+    ConfigIssue,
+    Permission,
+    ReleaseEventType,
+    ReleaseStatus
+} from '@grantgate/config-model'
 import { API_BASE_PATH } from '@grantgate/sdk'
 
 export class ApiError extends Error {
@@ -143,7 +149,7 @@ export interface ReleaseView {
 
 export interface ReleaseEventView {
     id: number
-    type: string
+    type: ReleaseEventType
     actor: string
     payload: Record<string, unknown>
     createdAt: string
@@ -426,9 +432,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         /** One release, its project and its latest events, oldest first. */
         release: (id: string) =>
-            call<{ release: ReleaseView; project: Project; events: ReleaseEventView[] }>(
-                `${API_BASE_PATH}/releases/${encodeURIComponent(id)}`
-            ),
+            call<{
+                release: ReleaseView
+                project: Project
+                events: ReleaseEventView[]
+                olderEvents: boolean
+            }>(`${API_BASE_PATH}/releases/${encodeURIComponent(id)}`),
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),

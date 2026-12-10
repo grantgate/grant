@@ -28,6 +28,15 @@ export function cursorTime(value: unknown): Date | null {
         : null
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * A UUID part of a position, lowercase as Grant writes ids: compared as text on SQLite and as a uuid on
+ * Postgres, which agree only on lowercase UUIDs.
+ */
+export const cursorUuid = (value: unknown) =>
+    typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null
+
 /** A short text part of a position: an id or a slug. */
 export const cursorText = (value: unknown) =>
     typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : null

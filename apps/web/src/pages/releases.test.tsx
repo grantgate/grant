@@ -5,6 +5,7 @@
 
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
+import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import {
     alert,
     button,
@@ -18,7 +19,7 @@ import {
     settle,
     type
 } from './project-pages.fixtures.tsx'
-import { actorText, ageText, readReleaseSearch } from './releases.tsx'
+import { actorText, ageText, readReleaseSearch, timeText } from './releases.tsx'
 
 scriptedPages()
 
@@ -88,27 +89,49 @@ describe('the releases list', () => {
 
     it('keeps its filters in the URL, and sends only those it knows', async () => {
         server.published = published()
-        server.releases = [releaseAt('v1.2.0', { status: 'failed' }), releaseAt('v1.1.0')]
-        const router = await render('/projects/web/releases?status=failed&q=v1&extra=1')
+        server.releases = [releaseAt('v1.10.0', { status: 'failed' }), releaseAt('v1.1.0')]
+        // As typed or shared by hand: `1.10` is the text 1.10, not the number 1.1.
+        const router = await render('/projects/web/releases?status=failed&q=1.10&extra=1')
+        const box = () => container.querySelector('input[type="search"]') as HTMLInputElement
 
         expect(lastQuery().get('status')).toBe('failed')
-        expect(lastQuery().get('q')).toBe('v1')
-        expect(rows()).toEqual([expect.stringMatching(/^v1\.2\.0Build failed/)])
+        expect(lastQuery().get('q')).toBe('1.10')
+        expect(box().value).toBe('1.10')
+        expect(box().maxLength).toBe(255)
+        expect(rows()).toEqual([expect.stringMatching(/^v1\.10\.0Build failed/)])
 
         await choose(select('Status'), 'all')
         expect(lastQuery().has('status')).toBe(false)
-        expect(router.state.location.search).toEqual({ status: 'all', q: 'v1' })
+        expect(router.state.location.search).toEqual({ status: 'all', q: '1.10' })
+        expect(router.state.location.searchStr).toBe('?status=all&q=1.10')
 
         await choose(select('Type'), 'mobile')
         expect(lastQuery().get('type')).toBe('mobile')
         expect(container.textContent).toContain('No release matches these filters.')
 
         await choose(select('Type'), '')
-        await type(container.querySelector('input[type="search"]') as HTMLInputElement, '  1.1  ')
+        await type(box(), '  1.1.  ')
         await press('Find')
-        expect(lastQuery().get('q')).toBe('1.1')
+        expect(lastQuery().get('q')).toBe('1.1.')
         expect(rows()).toEqual([expect.stringMatching(/^v1\.1\.0/)])
-        expect(router.state.location.search).toEqual({ status: 'all', q: '1.1' })
+        expect(router.state.location.search).toEqual({ status: 'all', q: '1.1.' })
+
+        // Leaving the search by the project's Releases link empties the box with it.
+        await act(async () =>
+            (container.querySelector('nav a[href="/projects/web/releases"]') as HTMLElement).click()
+        )
+        await settle()
+        expect(router.state.location.searchStr).toBe('')
+        expect(box().value).toBe('')
+    })
+
+    it('reads search params as the text they are, and writes them so', () => {
+        const read = parsePlainSearch('?q=1.40&type=2&q=other&__proto__=x')
+
+        expect(read).toEqual({ q: '1.40', type: '2', ['__proto__']: 'x' })
+        expect(Object.getPrototypeOf(read)).toBe(Object.prototype)
+        expect(stringifyPlainSearch({ q: '1.4 & more', type: undefined })).toBe('?q=1.4+%26+more')
+        expect(stringifyPlainSearch({})).toBe('')
     })
 
     it('drops a status it does not know rather than sending it', () => {
@@ -137,6 +160,20 @@ describe('the releases list', () => {
         expect(rows()[1]).toContain('stablejavascript:alert(1)')
     })
 
+    it('tells types apart when a type the configuration no longer has is listed', async () => {
+        const current = published()
+        current.document.releaseTypes = current.document.releaseTypes.slice(0, 1)
+        server.published = current
+        server.releases = [releaseAt('v2.0.0'), releaseAt('l1.0.0', { type: 'legacy' })]
+        await render('/projects/web/releases')
+
+        expect(container.querySelector('thead')?.textContent).toBe('ReleaseTypeCommitAnnounced')
+        expect(rows()).toEqual([
+            expect.stringMatching(/^v2\.0\.0Web app/),
+            expect.stringMatching(/^l1\.0\.0legacy/)
+        ])
+    })
+
     it('loads the next page when asked', async () => {
         server.releases = Array.from({ length: 60 }, (_, at) => releaseAt(`v1.0.${59 - at}`))
         await render('/projects/web/releases')
@@ -161,13 +198,17 @@ describe('the releases list', () => {
     it('says when the project is not there', async () => {
         await render('/projects/typo/releases')
 
-        expect(container.textContent).toContain('There is no project typo in this organization.')
+        // Said once, though both the releases and the configuration are not found.
+        expect([...container.querySelectorAll('[role="alert"]')].map((note) => note.textContent)).toEqual([
+            'There is no project typo in this organization.'
+        ])
     })
 })
 
 describe('a release', () => {
     it('shows its fields by label, where it came from, and what happened to it', async () => {
-        server.published = published()
+        // A field named as a property every object has is shown only when the release has a value for it.
+        server.published = published([{ key: 'constructor', label: 'Constructor', type: 'text' }])
         server.releases = [
             releaseAt('v1.1.0', {
                 status: 'superseded',
@@ -202,7 +243,9 @@ describe('a release', () => {
         expect(text).toContain('Channelbeta')
         // A value the type no longer defines keeps its key.
         expect(text).toContain('removed{"size":3}')
-        expect(text).toContain('2026-12-10 09:00:00 Announced, by a CI token')
+        expect(text).not.toContain('Constructor')
+        expect(text).toContain(`${timeText('2026-12-10T09:00:00.000Z')} Announced, by a CI token`)
+        expect(text).not.toContain('Older events')
         expect(text).toContain('Superseded by a newer release, by Grant{"by":"rel-v1.2.0"}')
         expect(
             (container.querySelector('a[href="/projects/web/releases/rel-v1.2.0"]') as HTMLAnchorElement)
@@ -211,12 +254,29 @@ describe('a release', () => {
         expect(container.querySelector('a[href="https://ci.acme.test/run/9"]')).not.toBeNull()
     })
 
-    it('points to the project a release belongs to', async () => {
-        server.projects = [...server.projects, { id: 'p-2', slug: 'api', name: 'API' }]
-        server.releases = [releaseAt('v1.0.0', { projectId: 'p-2' })]
+    it('opens under the project’s slug now, from a link written before a rename', async () => {
+        server.releases = [releaseAt('v1.0.0')]
+        const router = await render('/projects/shop-old/releases/rel-v1.0.0')
+
+        expect(router.state.location.pathname).toBe('/projects/web/releases/rel-v1.0.0')
+        expect(container.querySelector('h2')?.textContent).toBe('v1.0.0')
+        expect(alert()).toBe('')
+    })
+
+    it('says when older events are left out', async () => {
+        server.releases = [releaseAt('v1.0.0')]
+        server.releaseEvents['rel-v1.0.0'] = Array.from({ length: 55 }, (_, at) => ({
+            id: at + 1,
+            type: at === 0 ? ('announced' as const) : ('reannounced' as const),
+            actor: 'token:t-1',
+            payload: { revision: at + 1 },
+            createdAt: '2026-12-10T09:00:00.000Z'
+        }))
         await render('/projects/web/releases/rel-v1.0.0')
 
-        expect(alert()).toBe('This release belongs to project API, not web.')
+        expect(container.textContent).toContain('Older events are not shown: these are the latest 50.')
+        expect(container.querySelectorAll('ol li')).toHaveLength(50)
+        expect(container.querySelector('ol li')?.textContent).toContain('{"revision":6}')
     })
 
     it('says when there is no such release', async () => {
@@ -257,5 +317,7 @@ describe('moving around a project', () => {
         expect(ageText('2026-12-10T09:55:00Z', now)).toBe('5 minutes ago')
         expect(ageText('2026-12-09T10:00:00Z', now)).toBe('yesterday')
         expect(ageText('2026-10-01T10:00:00Z', now)).toBe('2026-10-01')
+        // In the reader's zone, which it names.
+        expect(timeText('2026-12-10T09:00:00Z', 'Asia/Bangkok')).toBe('Dec 10, 2026, 16:00:00 GMT+7')
     })
 })

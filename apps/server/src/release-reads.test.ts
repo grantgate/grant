@@ -184,6 +184,33 @@ describe('reading releases over HTTP', () => {
         expect(await errors(`cursor=${Buffer.from('["yesterday","x"]').toString('base64url')}`)).toEqual([
             '/cursor'
         ])
+        // A position names a release by its UUID: text order would differ between the databases.
+        const at = '2026-12-10T10:00:00.000Z'
+        expect(
+            await errors(`cursor=${Buffer.from(JSON.stringify([at, 'zzz'])).toString('base64url')}`)
+        ).toEqual(['/cursor'])
+        // Postgres cannot compare U+0000 (or half of a surrogate pair), and no tag or type has one.
+        expect(await errors('q=v1%00')).toEqual(['/q'])
+        expect(await errors('type=web%00')).toEqual(['/type'])
+
+        // The answer names each filter to change, as the dashboard calls it.
+        const refused = await json(
+            await get(`/projects/shop/releases?status=shipped&q=${'a'.repeat(256)}`, member)
+        )
+        expect(refused.detail).toBe(
+            'Change Status (One or more of building, ready, failed, superseded, withdrawn, separated by commas) and Tag (At most 255 characters), then list again.'
+        )
+    })
+
+    it('takes a cursor whose id is in capitals as the same position', async () => {
+        await announce('v1.0.0')
+        await announce('v1.1.0')
+        const member = person('member')
+        const page = await json(await get('/projects/shop/releases?limit=1', member))
+        const [at, id] = JSON.parse(Buffer.from(page.nextCursor, 'base64url').toString()) as [string, string]
+        const shouted = Buffer.from(JSON.stringify([at, id.toUpperCase()])).toString('base64url')
+
+        expect(await tags(await get(`/projects/shop/releases?cursor=${shouted}`, member))).toEqual(['v1.0.0'])
     })
 
     it('shows a release with its project and its latest events, oldest first', async () => {
@@ -221,6 +248,12 @@ describe('reading releases over HTTP', () => {
             payload: { revision: 6 }
         })
         expect(body.events.at(-1)).toMatchObject({ payload: { revision: RELEASE_EVENTS_SHOWN + 5 } })
+        expect(body.olderEvents).toBe(true)
+
+        // All of a release's events, when they fit.
+        const fresh = await json(await get(`/releases/${await announce('v2.0.0')}`))
+        expect(fresh.events.map((event: { type: string }) => event.type)).toEqual(['announced'])
+        expect(fresh.olderEvents).toBe(false)
     })
 
     it('finds nothing of another organization, and asks who is reading', async () => {
@@ -231,6 +264,7 @@ describe('reading releases over HTTP', () => {
         expect((await get(`/releases/${id}`, outsider)).status).toBe(404)
         expect((await get('/releases/nope')).status).toBe(404)
         expect((await get('/projects/nope/releases')).status).toBe(404)
+        expect((await get('/projects/shop%00/releases')).status).toBe(404)
         expect((await get('/projects/shop/releases', {})).status).toBe(401)
         expect((await get(`/releases/${id}`, {})).status).toBe(401)
     })

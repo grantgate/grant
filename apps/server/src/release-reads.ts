@@ -8,8 +8,9 @@ import type { ReleaseRecord } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type OrgAuth, orgAccess } from './org-access.ts'
-import { cursorText, cursorTime, readPage, writeCursor } from './paging.ts'
+import { cursorText, cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import { UNSTORABLE } from './project-config.ts'
 import { releaseView } from './releases.ts'
 
 export interface ReleaseReadOptions {
@@ -18,7 +19,7 @@ export interface ReleaseReadOptions {
     releases: Pick<ReleaseStore, 'listReleases' | 'getRelease' | 'listReleaseEvents'>
 }
 
-/** Events a release's page shows: the latest, which is what anyone looks for. */
+/** Events a release's page shows: the latest, which is what anyone looks for; it says when there are more. */
 export const RELEASE_EVENTS_SHOWN = 50
 
 /** Longest part of a tag to search for: a tag is at most 255 characters (03 §7). */
@@ -43,9 +44,26 @@ const eventView = (event: ReleaseEventRow) => ({
 const notFound = (c: Context, detail: string) =>
     problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
 
+type FilterError = { pointer: string; code: string; message: string }
+
 type Filter =
     | { ok: true; releaseTypeId?: string; statuses?: ReleaseStatus[]; search?: string }
-    | { ok: false; errors: { pointer: string; code: string; message: string }[] }
+    | { ok: false; errors: FilterError[] }
+
+/** What the dashboard calls each filter, so the person reads which one to change. */
+const FILTER_NAMES: Record<string, string> = { '/type': 'Type', '/status': 'Status', '/q': 'Tag' }
+
+/** U+0000 or half of a surrogate pair: Postgres cannot compare them, so no release has one. */
+const unreadable = (pointer: string, value: string | undefined): FilterError[] =>
+    value !== undefined && UNSTORABLE.test(value)
+        ? [
+              {
+                  pointer,
+                  code: 'invalid',
+                  message: 'Has U+0000 or half of a surrogate pair, which no tag or type holds.'
+              }
+          ]
+        : []
 
 /** `?type=`, `?status=ready,building` and `?q=`, or what is wrong with them. */
 function readFilter(c: Context): Filter {
@@ -68,7 +86,9 @@ function readFilter(c: Context): Filter {
             : []),
         ...(search !== undefined && search.length > MAX_SEARCH
             ? [{ pointer: '/q', code: 'invalid', message: `At most ${MAX_SEARCH} characters.` }]
-            : [])
+            : []),
+        ...unreadable('/type', type),
+        ...unreadable('/q', search)
     ]
 
     if (errors.length > 0) {
@@ -106,7 +126,7 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
         const filter = readFilter(c)
         const page = readPage(c, ([createdAt, id]) => {
             const at = cursorTime(createdAt)
-            const after = cursorText(id)
+            const after = cursorUuid(id)
 
             return at && after ? { createdAt: at, id: after } : null
         })
@@ -120,7 +140,9 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
                 status: 422,
                 code: 'validation.failed',
                 title: 'Invalid filter',
-                detail: 'Fix the filters listed in errors and list again.',
+                detail: `Change ${filter.errors
+                    .map((error) => `${FILTER_NAMES[error.pointer]} (${error.message.replace(/\.$/, '')})`)
+                    .join(' and ')}, then list again.`,
                 errors: filter.errors
             })
         }
@@ -160,12 +182,14 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
             return notFound(c, 'There is no such release in this organization.')
         }
 
-        const events = await releases.listReleaseEvents(scope, release.id, { last: RELEASE_EVENTS_SHOWN })
+        // One more than shown, to know whether older ones are left out.
+        const events = await releases.listReleaseEvents(scope, release.id, { last: RELEASE_EVENTS_SHOWN + 1 })
 
         return c.json({
             release: readView(release),
             project: { id: project.id, slug: project.slug, name: project.name },
-            events: events.map(eventView)
+            events: events.slice(-RELEASE_EVENTS_SHOWN).map(eventView),
+            olderEvents: events.length > RELEASE_EVENTS_SHOWN
         })
     })
 

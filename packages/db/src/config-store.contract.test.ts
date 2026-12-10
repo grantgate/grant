@@ -194,6 +194,8 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             })
         ).rejects.toThrow()
         expect(await store.findProject(org, `i-${other.slice(-6)}`)).toBeUndefined()
+        // Postgres cannot compare U+0000, and no slug holds one.
+        expect(await store.findProject(org, 'web\u0000')).toBeUndefined()
     })
 
     it('opens one draft per project and saves it with compare-and-set', async () => {

@@ -16,6 +16,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import type { ReleaseEventView, ReleaseView } from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
+import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
@@ -460,7 +461,8 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             ? json(200, {
                   release,
                   project: server.projects.find((project) => project.id === release.projectId),
-                  events: server.releaseEvents[id] ?? []
+                  events: (server.releaseEvents[id] ?? []).slice(-50),
+                  olderEvents: (server.releaseEvents[id] ?? []).length > 50
               })
             : json(404, { code: 'not_found', detail: 'There is no such release in this organization.' })
     }
@@ -479,6 +481,8 @@ export let queries: QueryClient
 export async function render(path: string) {
     const rootRoute = createRootRoute()
     const router = createRouter({
+        parseSearch: parsePlainSearch,
+        stringifySearch: stringifyPlainSearch,
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),

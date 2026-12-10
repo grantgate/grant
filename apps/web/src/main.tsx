@@ -12,6 +12,7 @@ import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
+import { parsePlainSearch, stringifyPlainSearch } from './search-params.ts'
 import './styles.css'
 
 const rootRoute = createRootRoute()
@@ -45,6 +46,8 @@ const releaseRoute = createRoute({
 })
 
 const router = createRouter({
+    parseSearch: parsePlainSearch,
+    stringifySearch: stringifyPlainSearch,
     routeTree: rootRoute.addChildren([
         homeRoute,
         loginRoute,

@@ -3,11 +3,10 @@
 // shared, and one release with its fields and what happened to it. Buttons to run actions on a release come
 // with runs; this is what CI announced, as Grant read it.
 
-import type { ReleaseStatus } from '@grantgate/config-model'
-import { RELEASE_STATUSES } from '@grantgate/config-model'
+import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { type FormEvent, useState } from 'react'
+import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { type FormEvent, useEffect, useState } from 'react'
 import type { PublishedConfig, ReleaseEventView, ReleaseFilter, ReleaseView } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
@@ -21,6 +20,9 @@ export interface ReleaseSearch {
 }
 
 const DEFAULT_STATUSES: ReleaseStatus[] = ['ready', 'building']
+
+/** As long a tag search as the server takes. */
+const MAX_SEARCH = 255
 
 /** Only what the list understands: anything else in the URL is dropped, not sent. */
 export function readReleaseSearch(search: Record<string, unknown>): ReleaseSearch {
@@ -98,7 +100,7 @@ const STATUS_TEXT: Record<ReleaseStatus, string> = {
     withdrawn: 'Withdrawn'
 }
 
-const EVENT_TEXT: Record<string, string> = {
+const EVENT_TEXT: Record<ReleaseEventType, string> = {
     announced: 'Announced',
     reannounced: 'Announced again with another build',
     enriched: 'Commits and authors read',
@@ -144,6 +146,21 @@ export function ageText(at: string, now = Date.now()) {
     }
 
     return at.slice(0, 10)
+}
+
+/** A moment in the reader's own time zone, which it names. */
+export function timeText(at: string, timeZone?: string) {
+    return new Intl.DateTimeFormat('en', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+        timeZoneName: 'short',
+        ...(timeZone && { timeZone })
+    }).format(new Date(at))
 }
 
 /** A field's value as text, or a link for a URL field that is one. */
@@ -219,10 +236,19 @@ function ReleaseList({ project, organization }: { project: string; organization:
         enabled: !stopped
     })
     const [typed, setTyped] = useState(search.q ?? '')
+
+    // The box shows the search applied: the URL can change under it (a link without one, back, forward).
+    useEffect(() => {
+        setTyped(search.q ?? '')
+    }, [search.q])
     const types = releaseTypesOf(config.data)
     const items = releases.data?.pages.flatMap((page) => page.items) ?? []
     // The type column says nothing when there is one type (05 §5.2), or one is chosen.
-    const showType = types.size !== 1 && !search.type
+    // Releases of a type the configuration no longer has still need the column to be told apart.
+    const listedTypes = new Set(items.map((release) => release.type))
+    const showType =
+        !search.type &&
+        (types.size !== 1 || listedTypes.size > 1 || [...listedTypes].some((id) => !types.has(id)))
     const columns = items.length > 0 ? listColumns(types, items) : []
 
     const set = (change: Partial<ReleaseSearch>) =>
@@ -244,6 +270,7 @@ function ReleaseList({ project, organization }: { project: string; organization:
                         value={typed}
                         onChange={(event) => setTyped(event.target.value)}
                         placeholder="v1.4"
+                        maxLength={MAX_SEARCH}
                     />
                 </label>
                 <label className="block">
@@ -289,7 +316,8 @@ function ReleaseList({ project, organization }: { project: string; organization:
             </form>
             {releases.isPending && <p>Loading releases…</p>}
             <ErrorNote error={releases.error} />
-            <ErrorNote error={config.error} />
+            {/* A project that is not there fails both: say it once. */}
+            {!releases.error && <ErrorNote error={config.error} />}
             {releases.data && items.length === 0 && (
                 <p>
                     {search.q || search.type || search.status
@@ -328,12 +356,13 @@ function ReleaseList({ project, organization }: { project: string; organization:
                                 {showType && <td>{types.get(release.type)?.name ?? release.type}</td>}
                                 {columns.map((column) => (
                                     <td key={column.key}>
-                                        {release.type === column.typeId && column.key in release.fields && (
-                                            <FieldValue
-                                                value={release.fields[column.key]}
-                                                type={column.type}
-                                            />
-                                        )}
+                                        {release.type === column.typeId &&
+                                            Object.hasOwn(release.fields, column.key) && (
+                                                <FieldValue
+                                                    value={release.fields[column.key]}
+                                                    type={column.type}
+                                                />
+                                            )}
                                     </td>
                                 ))}
                                 <td className="font-mono">{release.commitSha?.slice(0, 9) ?? '—'}</td>
@@ -434,32 +463,24 @@ function ReleaseDetail({
         )
     }
 
-    const { release, project: owner, events } = detail.data
+    const { release, project: owner, events, olderEvents } = detail.data
 
-    // The id is the organization's: a link with another project's slug still names this release.
-    if (owner.slug !== project && owner.id !== project) {
+    // The id names the release in the whole organization: a link written before a rename, or with the
+    // project's id, opens it under the project's slug now.
+    if (owner.slug !== project) {
         return (
-            <>
-                <ProjectNav project={project} current="releases" />
-                <p role="alert">
-                    This release belongs to project{' '}
-                    <Link
-                        to="/projects/$project/releases/$releaseId"
-                        params={{ project: owner.slug, releaseId }}
-                        className="underline"
-                    >
-                        {owner.name}
-                    </Link>
-                    , not {project}.
-                </p>
-            </>
+            <Navigate
+                to="/projects/$project/releases/$releaseId"
+                params={{ project: owner.slug, releaseId: release.id }}
+                replace
+            />
         )
     }
 
     const type = releaseTypesOf(config.data).get(release.type)
     const defined = new Set(type?.fields.map((field) => field.key))
     const fields = [
-        ...(type?.fields ?? []).filter((field) => field.key in release.fields),
+        ...(type?.fields ?? []).filter((field) => Object.hasOwn(release.fields, field.key)),
         // Values of fields the type no longer defines are still shown, under their key.
         ...Object.keys(release.fields)
             .filter((key) => !defined.has(key))
@@ -519,6 +540,9 @@ function ReleaseDetail({
                 ))}
             </dl>
             <h3 className="text-lg font-semibold">What happened</h3>
+            {olderEvents && (
+                <p className="text-sm">Older events are not shown: these are the latest {events.length}.</p>
+            )}
             <Timeline events={events} />
         </>
     )
@@ -529,7 +553,7 @@ function Timeline({ events }: { events: ReleaseEventView[] }) {
         <ol className="space-y-1 text-sm">
             {events.map((event) => (
                 <li key={event.id}>
-                    <time dateTime={event.createdAt}>{event.createdAt.replace('T', ' ').slice(0, 19)}</time>{' '}
+                    <time dateTime={event.createdAt}>{timeText(event.createdAt)}</time>{' '}
                     {EVENT_TEXT[event.type] ?? event.type}, by {actorText(event.actor)}
                     {Object.keys(event.payload).length > 0 && (
                         <code className="ml-2 text-xs">{JSON.stringify(event.payload)}</code>

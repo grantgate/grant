@@ -92,7 +92,7 @@ const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional()
 const MAX_SCHEMA_VERSION = 2_147_483_647
 /** A string Postgres `jsonb` cannot hold: U+0000, or half of a surrogate pair. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: U+0000 is what it looks for
-const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+export const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const rejectBody = z.strictObject({
     reason: z
         .string()
