@@ -442,4 +442,21 @@ describe('importing a project over HTTP', () => {
         expect((await post('/import', person('member').headers, huge)).status).toBe(403)
         expect((await post('/import/check', person('owner').headers, huge)).status).toBe(413)
     })
+
+    it('says in words when what was pasted is no export at all', async () => {
+        const checked = await post('/import/check', person('owner').headers, { envelope: [] })
+
+        expect(checked.status).toBe(200)
+        expect((await json(checked)).errors).toMatchObject([
+            { code: 'CFG-100', message: 'An export must be a JSON object' }
+        ])
+    })
+
+    it('counts bindings before reading any, and answers a huge body with one issue', async () => {
+        const bindings = Object.fromEntries(Array.from({ length: 200_000 }, (_, at) => [`X${at}`, 0]))
+        const refused = await post('/import', person('owner').headers, importing({ bindings }))
+
+        expect(refused.status).toBe(422)
+        expect((await json(refused)).errors).toHaveLength(1)
+    })
 })

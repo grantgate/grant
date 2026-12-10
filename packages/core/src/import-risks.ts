@@ -16,12 +16,24 @@ export interface ImportRisks {
         danger: boolean
     }>
     /**
-     * Hosts Grant would call for it: `http.request` buttons, environment health checks, remote input options
-     * and webhook channels. One written as a template is shown as written.
+     * Hosts Grant would call for it: `http.request` buttons, environment health checks and remote input
+     * options. One whose host the text does not settle is shown as written. Webhook channels are in
+     * `webhooks`: their URL is in a secret.
      */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
     runners: Array<{ action: string; roles: string[]; users: string[]; groups: string[] }>
+    /**
+     * Who may approve: a button's own approvers (`guards.approve`) and an environment's
+     * (`policies.approvals.approvers`). Absent ones fall back to who may run, or publish, as 12 §17 says.
+     */
+    approvers: Array<{
+        scope: 'action' | 'environment'
+        id: string
+        roles: string[]
+        users: string[]
+        groups: string[]
+    }>
     /** Buttons that run in a protected environment with confirmation turned off. */
     unconfirmed: Array<{ action: string; environment: string }>
     /** Rules that hide buttons, which can keep a button from those who would expect it. */
@@ -76,6 +88,16 @@ export function hostOf(url: string) {
     }
 }
 
+const principalsOf = (principals: {
+    roles: readonly string[]
+    users: readonly string[]
+    groups: readonly string[]
+}) => ({
+    roles: [...principals.roles],
+    users: [...principals.users],
+    groups: [...principals.groups]
+})
+
 export function importRisks(config: ProjectConfig): ImportRisks {
     const protectedEnvironments = new Set(
         config.environments
@@ -124,6 +146,24 @@ export function importRisks(config: ProjectConfig): ImportRisks {
             users: [...action.guards.run.users],
             groups: [...action.guards.run.groups]
         })),
+        approvers: [
+            ...config.actions.flatMap((action) =>
+                action.guards.approve
+                    ? [{ scope: 'action' as const, id: action.id, ...principalsOf(action.guards.approve) }]
+                    : []
+            ),
+            ...config.environments.flatMap((environment) =>
+                environment.policies.approvals.approvers
+                    ? [
+                          {
+                              scope: 'environment' as const,
+                              id: environment.id,
+                              ...principalsOf(environment.policies.approvals.approvers)
+                          }
+                      ]
+                    : []
+            )
+        ],
         unconfirmed: config.actions.flatMap((action) =>
             action.guards.confirm === 'none'
                 ? action.availability.environments

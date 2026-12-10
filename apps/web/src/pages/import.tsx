@@ -168,8 +168,21 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     }
 
     const readFile = async (file: File | undefined) => {
-        if (file) {
+        if (!file) {
+            return
+        }
+
+        try {
             setText(await file.text())
+        } catch (caught) {
+            setError(
+                new ApiError(
+                    0,
+                    'file',
+                    `${file.name} could not be read: ${(caught as Error).message}`,
+                    'Choose the file again, or paste its text instead.'
+                )
+            )
         }
     }
 
@@ -455,6 +468,17 @@ function Risks({
             {risks.unconfirmed.map(({ action, environment }) => (
                 <p key={`${action}@${environment}`} className="text-sm">
                     <strong>{action}</strong> runs in protected {environment} without asking to confirm.
+                </p>
+            ))}
+            {risks.approvers.map(({ scope, id, ...principals }) => (
+                <p key={`${scope}:${id}`} className="text-sm">
+                    Who may approve {scope === 'action' ? 'button' : 'environment'} <strong>{id}</strong>:{' '}
+                    {[
+                        ...principals.roles.map((role) => `role ${role}`),
+                        ...principals.users.flatMap(resolve),
+                        ...principals.groups.map((group) => `group ${group}`)
+                    ].join(', ') || 'nobody'}
+                    .
                 </p>
             ))}
             {risks.webhooks.map(({ channel, secret }) => (

@@ -24,7 +24,8 @@ function parsed<T>(result: z.ZodSafeParseResult<T>) {
         ? { ok: true as const, value: result.data }
         : {
               ok: false as const,
-              issues: result.error.issues.map((issue) => ({
+              // The first ones say what to fix; a body of thousands of wrong items is not answered with all.
+              issues: result.error.issues.slice(0, 100).map((issue) => ({
                   pointer: issue.path.map((segment) => `/${String(segment)}`).join(''),
                   code: issue.code,
                   message: issue.message

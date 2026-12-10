@@ -38,18 +38,24 @@ export interface ImportRouteOptions {
 /** `GRANT_MAX_BODY_KB` for imports (09 §16): a document of 256 KB, a template's docs, and escaping. */
 export const IMPORT_BODY_LIMIT = 4096 * 1024
 
-const envelope = z.record(z.string(), z.unknown())
+// Any JSON: what is not an export, `readExport` says so in words for the person who pasted it (CFG-100).
+const envelope = z.unknown()
 const checkBody = z.strictObject({ envelope })
 const binding = z.union([z.string().max(1000), z.array(z.string().max(1000)).max(100), z.null()])
 const importBody = z.strictObject({
     envelope,
     project: z.strictObject({ slug, name: label }),
-    // At most one per placeholder an export may declare.
+    // At most one per placeholder an export may declare, counted before any is read.
     bindings: z
-        .record(z.string().max(100), binding)
-        .refine((all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders, {
-            message: `At most ${EXPORT_LIMITS.placeholders} bindings`
-        })
+        .custom<object>(
+            (value) =>
+                value !== null &&
+                typeof value === 'object' &&
+                !Array.isArray(value) &&
+                Object.keys(value).length <= EXPORT_LIMITS.placeholders,
+            { message: `Expected an object of at most ${EXPORT_LIMITS.placeholders} bindings` }
+        )
+        .pipe(z.record(z.string().max(100), binding))
         .default({}),
     /** The person read what the configuration would run (04 §17.2 step 5): the server does not guess it. */
     reviewedRisks: z.literal(true).optional()
@@ -92,7 +98,7 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
  * to be bound (04 §17.2 step 2: errors are fixed in the file, not after importing), and what the database
  * could not store of it.
  */
-function readImport(envelope: Record<string, unknown>, grantVersion: string): ReadExport {
+function readImport(envelope: unknown, grantVersion: string): ReadExport {
     const read = readExport(envelope, { grantVersion })
 
     // A document refused as too large or too deep is not walked again; one that did not parse has nothing

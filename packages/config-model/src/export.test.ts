@@ -302,6 +302,39 @@ describe('readExport', () => {
         ])
     })
 
+    it('refuses a huge envelope before reading it item by item, and lists at most 100 of its issues', () => {
+        const placeholders = Object.fromEntries(Array.from({ length: 400_000 }, (_, at) => [`A${at}`, 0]))
+        const started = Date.now()
+
+        expect(codes(readExport(envelope({ placeholders })).issues)).toEqual(['CFG-407 '])
+        expect(Date.now() - started).toBeLessThan(1000)
+
+        // Within the size, every wrong item is an issue: only the first 100 are told.
+        const many = Object.fromEntries(Array.from({ length: 300 }, (_, at) => [`A${at}`, 0]))
+        expect(readExport(envelope({ placeholders: many })).issues.length).toBeLessThanOrEqual(100)
+    })
+
+    it('takes placeholder names up to 64 characters, so each can be bound', () => {
+        const name = `A${'B'.repeat(64)}`
+
+        expect(codes(readExport(envelope({ placeholders: { [name]: { type: 'value' } } })).issues)).toEqual([
+            `CFG-104 placeholders.${name}`
+        ])
+    })
+
+    it('asks a template for its metadata, and a newer export for a newer Grant', () => {
+        expect(readExport(envelope({ kind: 'grant.template' })).issues).toMatchObject([
+            {
+                code: 'CFG-102',
+                path: 'metadata',
+                message: expect.stringContaining('id, name, version and description')
+            }
+        ])
+        expect(readExport(envelope({ exportVersion: 2 })).issues[0]?.message).toContain(
+            'upgrade Grant to import it'
+        )
+    })
+
     it('compares versions by major, minor and patch', () => {
         expect(isNewerVersion('0.10.0', '0.9.9')).toBe(true)
         expect(isNewerVersion('1.0.0-rc.1', '1.0.0')).toBe(false)

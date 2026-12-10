@@ -89,6 +89,14 @@ export interface ImportRisks {
     }>
     hosts: string[]
     runners: Array<{ action: string; roles: string[]; users: string[]; groups: string[] }>
+    /** Who may approve a button, or anything in an environment, besides those who may run or publish. */
+    approvers: Array<{
+        scope: 'action' | 'environment'
+        id: string
+        roles: string[]
+        users: string[]
+        groups: string[]
+    }>
     unconfirmed: Array<{ action: string; environment: string }>
     hidingRules: Array<{ rule: string; hides: string[] }>
     /** Channels posting to a URL kept in a secret: where they post is the secret's to say. */

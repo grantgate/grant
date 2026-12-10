@@ -114,6 +114,11 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
         const key = path[path.length - 1]
         const container = value !== null && typeof value === 'object'
 
+        // What JSON leaves out (an object input may hold it) counts for nothing, key and all.
+        if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+            return 'skip'
+        }
+
         bytes +=
             (typeof key === 'string' ? key.length + 3 : 0) +
             (typeof value === 'string' ? value.length + 2 : container ? 2 : String(value).length)

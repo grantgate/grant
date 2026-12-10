@@ -98,7 +98,16 @@ const checked = (change: Record<string, unknown> = {}) => ({
         runners: [{ action: 'deploy', roles: ['deployer'], users: ['${RUNNERS}'], groups: [] }],
         unconfirmed: [{ action: 'deploy', environment: 'production' }],
         hidingRules: [{ rule: 'quiet', hides: ['deploy'] }],
-        webhooks: [{ channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' }]
+        webhooks: [{ channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' }],
+        approvers: [
+            {
+                scope: 'environment',
+                id: 'production',
+                roles: [],
+                users: ['outsider@acme.test', '${RUNNERS}'],
+                groups: []
+            }
+        ]
     },
     errors: [],
     warnings: [],
@@ -140,6 +149,7 @@ describe('importing a project', () => {
         expect(container.textContent).toContain(
             'Channel hook posts to the URL kept in secret RELEASE_WEBHOOK_URL.'
         )
+        expect(container.textContent).toContain('Who may approve environment production: outsider@acme.test.')
         expect(container.textContent).toContain('Hosts it calls: cdn.acme.test.')
         // The pattern is a hint, never run.
         expect(container.textContent).toContain('Expected to match ^\\w+/\\w+$.')
@@ -372,5 +382,18 @@ describe('importing a project', () => {
         expect(bindings).not.toHaveProperty('REGION')
         expect(bindings).toMatchObject({ REPO: 'acme/shop', RUNNERS: null, NOTE: null })
         expect(queries.getQueryState(['projects', 'o-9'])?.isInvalidated).toBe(true)
+    })
+
+    it('says so when a chosen file cannot be read', async () => {
+        await render('/import')
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement
+        const file = new File(['{}'], 'export.json', { type: 'application/json' })
+
+        Object.defineProperty(file, 'text', { value: () => Promise.reject(new Error('The file was moved')) })
+        Object.defineProperty(input, 'files', { value: [file] })
+        await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+        await settle()
+        expect(alert()).toContain('export.json could not be read: The file was moved')
+        expect(alert()).toContain('Choose the file again')
     })
 })

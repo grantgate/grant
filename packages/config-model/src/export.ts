@@ -14,10 +14,17 @@ import { LIMITS } from './schema.ts'
 export const EXPORT_VERSION = 1
 export const EXPORT_KINDS = ['grant.project', 'grant.template'] as const
 
-const NAME = /^[A-Z][A-Z0-9_]*$/
+/** A placeholder's name: as long as a variable's at most, so every name an export may declare can be bound. */
+const NAME = /^[A-Z][A-Z0-9_]{0,63}$/
 const SEMVER = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 /** What an import accepts besides the document: placeholders, secrets and a template's docs. */
-export const EXPORT_LIMITS = { placeholders: 100, options: 50, readmeChars: 20_000 } as const
+export const EXPORT_LIMITS = {
+    placeholders: 100,
+    options: 50,
+    readmeChars: 20_000,
+    /** Everything but the document: placeholders, secrets, metadata and docs. */
+    envelopeBytes: 128 * 1024
+} as const
 
 /** A refinement's message and the code it reports under (as `toIssues` reads custom issues). */
 const cfg = (code: string, message: string) => ({ message, params: { cfg: code } })
@@ -55,63 +62,80 @@ const placeholder = z.discriminatedUnion('type', [connectionPlaceholder, valuePl
 
 export type PlaceholderDeclaration = z.output<typeof placeholder>
 
-const envelopeSchema = z.strictObject({
-    kind: z.enum(EXPORT_KINDS),
-    exportVersion: z.int().min(1),
-    grantVersion: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 0.1.0')),
-    exportedAt: z.iso.datetime({ offset: true }).optional(),
-    // Template-only (14 §2.2): read and kept, not used by the import itself.
-    metadata: z
-        .strictObject({
-            id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/),
-            name: label,
-            version: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 1.2.0')),
-            description: text(200),
-            tags: z.array(line(40, 1)).max(8).default([]),
-            icon: iconName.optional(),
-            author: line(100).optional(),
-            license: line(40).optional(),
-            requires: z
-                .strictObject({
-                    connectors: z.array(line(40, 1)).max(20).default([]),
-                    executorKinds: z.array(line(60, 1)).max(20).default([])
-                })
-                .optional()
-        })
-        .optional(),
-    docs: z
-        .strictObject({ summary: text(300).optional(), readme: text(EXPORT_LIMITS.readmeChars).optional() })
-        .optional(),
-    placeholders: z
-        .record(z.string(), placeholder)
-        .superRefine((all, context) => {
-            for (const name of Object.keys(all)) {
-                if (!NAME.test(name)) {
-                    context.addIssue({
-                        code: 'custom',
-                        path: [name],
-                        ...cfg('CFG-104', 'Expected a placeholder name such as REPO: capitals, digits and _')
+const envelopeSchema = z
+    .strictObject({
+        kind: z.enum(EXPORT_KINDS),
+        exportVersion: z.int().min(1),
+        grantVersion: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 0.1.0')),
+        exportedAt: z.iso.datetime({ offset: true }).optional(),
+        // Template-only (14 §2.2): read and kept, not used by the import itself.
+        metadata: z
+            .strictObject({
+                id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/),
+                name: label,
+                version: z.string().refine(isVersion, cfg('CFG-103', 'Expected a version such as 1.2.0')),
+                description: text(200),
+                tags: z.array(line(40, 1)).max(8).default([]),
+                icon: iconName.optional(),
+                author: line(100).optional(),
+                license: line(40).optional(),
+                requires: z
+                    .strictObject({
+                        connectors: z.array(line(40, 1)).max(20).default([]),
+                        executorKinds: z.array(line(60, 1)).max(20).default([])
                     })
+                    .optional()
+            })
+            .optional(),
+        docs: z
+            .strictObject({
+                summary: text(300).optional(),
+                readme: text(EXPORT_LIMITS.readmeChars).optional()
+            })
+            .optional(),
+        placeholders: z
+            .record(z.string(), placeholder)
+            .superRefine((all, context) => {
+                for (const name of Object.keys(all)) {
+                    if (!NAME.test(name)) {
+                        context.addIssue({
+                            code: 'custom',
+                            path: [name],
+                            ...cfg(
+                                'CFG-104',
+                                'Expected a placeholder name such as REPO: capitals, digits and _'
+                            )
+                        })
+                    }
                 }
-            }
-        })
-        .refine(
-            (all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders,
-            cfg('CFG-113', `At most ${EXPORT_LIMITS.placeholders} placeholders`)
-        )
-        .default({}),
-    secrets: z
-        .array(z.strictObject({ name: z.string().regex(VAR_NAME), description: text(300).default('') }))
-        .max(LIMITS.secrets)
-        .default([]),
-    // The document itself, never JSON text of it: what is bound and stored is this object.
-    document: z
-        .unknown()
-        .refine(
-            (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
-            cfg('CFG-100', 'The document must be a JSON object: { "schemaVersion": …, "project": … }')
-        )
-})
+            })
+            .refine(
+                (all) => Object.keys(all).length <= EXPORT_LIMITS.placeholders,
+                cfg('CFG-113', `At most ${EXPORT_LIMITS.placeholders} placeholders`)
+            )
+            .default({}),
+        secrets: z
+            .array(z.strictObject({ name: z.string().regex(VAR_NAME), description: text(300).default('') }))
+            .max(LIMITS.secrets)
+            .default([]),
+        // The document itself, never JSON text of it: what is bound and stored is this object.
+        document: z
+            .unknown()
+            .refine(
+                (value) => value !== null && typeof value === 'object' && !Array.isArray(value),
+                cfg('CFG-100', 'The document must be a JSON object: { "schemaVersion": …, "project": … }')
+            )
+    })
+    .superRefine((envelope, context) => {
+        // 14 §2.2: a template says what it is, so a gallery can list it and a project can be updated from it.
+        if (envelope.kind === 'grant.template' && !envelope.metadata) {
+            context.addIssue({
+                code: 'custom',
+                path: ['metadata'],
+                ...cfg('CFG-102', 'A template needs `metadata` with its id, name, version and description')
+            })
+        }
+    })
 
 export type ExportEnvelope = z.output<typeof envelopeSchema>
 
@@ -282,7 +306,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
             at(
                 'CFG-107',
                 ['exportVersion'],
-                `exportVersion ${exportVersion} is newer than this server reads`,
+                `exportVersion ${exportVersion} is newer than this server reads: upgrade Grant to import it`,
                 {
                     n: exportVersion
                 }
@@ -306,10 +330,42 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
         )
     }
 
+    // Everything but the document is small: measured before anything reads it item by item, so a huge
+    // list of placeholders costs no more than one at the limit.
+    let bytes = 0
+
+    walkJson(input, (value, path) => {
+        if (path.length === 1 && path[0] === 'document') {
+            return 'skip'
+        }
+
+        const key = path[path.length - 1]
+
+        bytes +=
+            (typeof key === 'string' ? key.length + 3 : 0) +
+            (typeof value === 'string' ? value.length + 2 : 1)
+        return bytes > EXPORT_LIMITS.envelopeBytes ? 'stop' : undefined
+    })
+
+    if (bytes > EXPORT_LIMITS.envelopeBytes) {
+        return refused(
+            at(
+                'CFG-407',
+                [],
+                `The export's placeholders, secrets and docs are larger than ${EXPORT_LIMITS.envelopeBytes / 1024} KB`
+            )
+        )
+    }
+
     const result = envelopeSchema.safeParse(input)
 
     if (!result.success) {
-        return { placeholders: [], issues: result.error.issues.flatMap((item) => toIssues(input, item)) }
+        return {
+            placeholders: [],
+            issues: result.error.issues
+                .slice(0, MAX_PLACEHOLDER_ISSUES)
+                .flatMap((item) => toIssues(input, item))
+        }
     }
 
     const envelope = result.data

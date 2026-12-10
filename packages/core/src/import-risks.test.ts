@@ -12,7 +12,8 @@ const document = {
             id: 'production',
             name: 'Production',
             protected: true,
-            health: { kind: 'http', url: 'https://status.acme.test/health' }
+            health: { kind: 'http', url: 'https://status.acme.test/health' },
+            policies: { approvals: { required: 1, approvers: { users: ['outsider@acme.test'] } } }
         }
     ],
     channels: [
@@ -38,7 +39,11 @@ const document = {
                 kind: 'github.workflow_dispatch',
                 config: { workflow: 'deploy.yml', repo: 'acme/web' }
             },
-            guards: { run: { roles: ['deployer'], users: ['lead@acme.test'] }, confirm: 'none' }
+            guards: {
+                run: { roles: ['deployer'], users: ['lead@acme.test'] },
+                approve: { roles: ['project_admin'] },
+                confirm: 'none'
+            }
         },
         {
             id: 'purge',
@@ -173,6 +178,11 @@ describe('importRisks', () => {
         })
         // The default runners are listed too, so nobody assumes a button is closed.
         expect(risks.runners[1]?.roles).toEqual(['deployer', 'project_admin'])
+        // Who may approve, from the buttons and from the environments.
+        expect(risks.approvers).toEqual([
+            { scope: 'action', id: 'deploy', roles: ['project_admin'], users: [], groups: [] },
+            { scope: 'environment', id: 'production', roles: [], users: ['outsider@acme.test'], groups: [] }
+        ])
         expect(risks.unconfirmed).toEqual([{ action: 'deploy', environment: 'production' }])
         expect(risks.hidingRules).toEqual([{ rule: 'hide-purge', hides: ['purge'] }])
     })
