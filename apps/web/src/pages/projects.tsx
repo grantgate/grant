@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+// The organization's projects (09 §13.3): open one to write and publish its configuration, or create one.
+// A new project starts empty: its configuration is a draft until someone publishes it.
+
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { type FormEvent, useState } from 'react'
+import { api } from '../api.ts'
+import { OrgGate } from '../org-gate.tsx'
+import { Button, ErrorNote } from '../ui.tsx'
+
+export function Projects() {
+    return (
+        <OrgGate title="Projects">
+            {(me) => <ProjectList canCreate={me.permissions.includes('project.create')} />}
+        </OrgGate>
+    )
+}
+
+function ProjectList({ canCreate }: { canCreate: boolean }) {
+    const queryClient = useQueryClient()
+    const navigate = useNavigate()
+    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
+    const [slug, setSlug] = useState('')
+    const [name, setName] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<unknown>(null)
+
+    const create = async (event: FormEvent) => {
+        event.preventDefault()
+        setBusy(true)
+        setError(null)
+
+        try {
+            const project = await api.createProject({ slug, name })
+
+            await queryClient.invalidateQueries({ queryKey: ['projects'] })
+            await navigate({ to: '/projects/$project', params: { project: project.slug } })
+        } catch (caught) {
+            setError(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <>
+            {projects.isPending && <p>Loading projects…</p>}
+            <ErrorNote error={projects.error} />
+            {projects.data?.length === 0 && <p>This organization has no project yet.</p>}
+            {projects.data && projects.data.length > 0 && (
+                <ul className="space-y-1">
+                    {projects.data.map((project) => (
+                        <li key={project.id}>
+                            <Link
+                                to="/projects/$project"
+                                params={{ project: project.slug }}
+                                className="underline"
+                            >
+                                {project.name}
+                            </Link>{' '}
+                            <span className="text-sm">({project.slug})</span>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {canCreate ? (
+                <form onSubmit={create} className="space-y-3">
+                    <h2 className="text-xl font-semibold">New project</h2>
+                    <label className="block">
+                        <span className="text-sm font-medium">Name</span>
+                        <input
+                            className="mt-1 w-full rounded-md border px-3 py-2"
+                            value={name}
+                            onChange={(event) => setName(event.target.value)}
+                            placeholder="Web app"
+                        />
+                    </label>
+                    <label className="block">
+                        <span className="text-sm font-medium">Slug</span>
+                        <input
+                            className="mt-1 w-full rounded-md border px-3 py-2"
+                            value={slug}
+                            onChange={(event) => setSlug(event.target.value)}
+                            placeholder="web-app"
+                        />
+                        <span className="text-sm">
+                            Lowercase letters, digits and dashes; used in URLs and the API.
+                        </span>
+                    </label>
+                    <Button type="submit" disabled={busy}>
+                        Create project
+                    </Button>
+                    <ErrorNote error={error} />
+                </form>
+            ) : (
+                <p className="text-sm">Your role in this organization cannot create projects.</p>
+            )}
+        </>
+    )
+}

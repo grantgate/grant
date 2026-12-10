@@ -90,6 +90,14 @@ export function Home() {
                     </ul>
                 </>
             )}
+            {working && (
+                <p>
+                    <Link to="/projects" className="underline">
+                        Projects
+                    </Link>{' '}
+                    and their configuration.
+                </p>
+            )}
             {working && permissions.includes('token.manage') && (
                 <p>
                     <Link to="/tokens" className="underline">

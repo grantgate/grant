@@ -4,9 +4,9 @@
 import type { ReactNode } from 'react'
 import type { ApiError, LoginProvider } from './api.ts'
 
-export function Page({ title, children }: { title: string; children: ReactNode }) {
+export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
     return (
-        <main className="mx-auto max-w-md px-6 py-16">
+        <main className={`mx-auto px-6 py-16 ${wide ? 'max-w-4xl' : 'max-w-md'}`}>
             <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
             <div className="mt-6 space-y-4">{children}</div>
         </main>

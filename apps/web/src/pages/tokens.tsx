@@ -118,8 +118,11 @@ export function Tokens() {
         return (
             <Page title="API tokens">
                 <p>
-                    This organization has no project yet, and a CI token belongs to a project. Grant cannot
-                    create or import projects from the dashboard yet: project import comes in a later release.
+                    This organization has no project yet, and a CI token belongs to a project.{' '}
+                    <Link to="/projects" className="underline">
+                        Create a project
+                    </Link>{' '}
+                    first.
                 </p>
             </Page>
         )

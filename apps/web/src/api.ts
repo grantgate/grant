@@ -8,14 +8,70 @@ export class ApiError extends Error {
     readonly status: number
     readonly code: string
     readonly hint?: string
+    /** The whole problem document, for what a page shows beyond the message (`errors`, `warnings`). */
+    readonly body: Record<string, unknown>
 
-    constructor(status: number, code: string, message: string, hint?: string) {
+    constructor(
+        status: number,
+        code: string,
+        message: string,
+        hint?: string,
+        body: Record<string, unknown> = {}
+    ) {
         super(message)
         this.status = status
         this.code = code
         this.hint = hint
+        this.body = body
     }
 }
+
+/** A finding of the configuration checks (03 §15): where it is, and what to do. */
+export interface ConfigIssue {
+    code: string
+    severity: 'error' | 'warning'
+    path: string
+    message: string
+}
+
+export interface ChangeSummary {
+    added: number
+    removed: number
+    changed: number
+    touchesProtected: boolean
+}
+
+export interface PublishedConfig {
+    revisionId: string
+    number: number
+    publishedBy: string | null
+    publishedAt: string | null
+    document: Record<string, unknown>
+}
+
+export interface Draft {
+    id: string
+    status: 'draft' | 'pending_approval'
+    draftVersion: number
+    baseRevisionId: string | null
+    editors: string[]
+    changeSummary: ChangeSummary | null
+    rejection: { reason: string; by: string; at: string } | null
+    document: unknown
+}
+
+export interface ConfigCheck {
+    valid: boolean
+    errors: ConfigIssue[]
+    warnings: ConfigIssue[]
+    summary?: ChangeSummary
+    requiresApproval?: boolean
+}
+
+/** What publishing or approving did: published now, or waiting for someone else's approval. */
+export type PublishOutcome =
+    | { status: 'published'; revisionId: string; number: number }
+    | { status: 'pending_approval'; revisionId: string; detail: string }
 
 export interface LoginProvider {
     id: string
@@ -25,6 +81,8 @@ export interface LoginProvider {
 export interface Meta {
     version: string
     edition: string
+    /** The config document version this server writes (03 §20). */
+    configSchemaVersion: number
     setupRequired?: boolean
     auth?: { providers: LoginProvider[]; passkey: boolean }
 }
@@ -85,12 +143,18 @@ export async function errorOf(response: Response): Promise<ApiError> {
         response.status,
         text(body.code) ?? `http.${response.status}`,
         text(body.detail) ?? text(body.message) ?? `The server answered ${response.status}. Try again.`,
-        text(body.hint)
+        text(body.hint),
+        body as Record<string, unknown>
     )
 }
 
 export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) {
     async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+        return (await send<T>(path, init)).body
+    }
+
+    /** The answer and its ETag, for the revisions written with If-Match (09 D-09.26). */
+    async function send<T>(path: string, init: RequestInit = {}): Promise<{ body: T; etag: string | null }> {
         const response = await fetcher(path, {
             ...init,
             credentials: 'same-origin',
@@ -104,8 +168,27 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             throw await errorOf(response)
         }
 
-        return (response.status === 204 ? undefined : await response.json()) as T
+        return {
+            body: (response.status === 204 ? undefined : await response.json()) as T,
+            etag: response.headers.get('etag')
+        }
     }
+
+    /** The answer, or null when the server says there is none (`code`). */
+    async function orNull<T>(code: string, read: () => Promise<T>): Promise<T | null> {
+        try {
+            return await read()
+        } catch (error) {
+            if (error instanceof ApiError && error.code === code) {
+                return null
+            }
+
+            throw error
+        }
+    }
+
+    const configPath = (project: string, rest = '') =>
+        `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/config${rest}`
 
     const post = <T>(path: string, body: unknown, headers: Record<string, string> = {}) =>
         call<T>(path, { method: 'POST', body: JSON.stringify(body), headers })
@@ -169,6 +252,61 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return all
         },
+        createProject: (project: { slug: string; name: string }) =>
+            post<Project>(`${API_BASE_PATH}/projects`, project),
+        /** The published configuration, or null before the first publish. */
+        config: (project: string) =>
+            orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        /** The open revision (a draft, or one waiting for approval) and its ETag, or null when there is none. */
+        draft: (project: string) =>
+            orNull('config.no_draft', async () => {
+                const { body, etag } = await send<Draft>(configPath(project, '/draft'))
+
+                return { draft: body, etag: etag as string }
+            }),
+        /**
+         * Writes the draft: over the ETag read, or, with none, opens one on the published revision the
+         * document was built from (null before the first publish).
+         */
+        async saveDraft(
+            project: string,
+            document: unknown,
+            from: { etag: string } | { baseRevisionId: string | null }
+        ) {
+            const { body, etag } = await send<Draft>(configPath(project, '/draft'), {
+                method: 'PUT',
+                body: JSON.stringify(
+                    'etag' in from ? { document } : { document, baseRevisionId: from.baseRevisionId }
+                ),
+                headers: 'etag' in from ? { 'if-match': from.etag } : {}
+            })
+
+            return { draft: body, etag: etag as string }
+        },
+        discardDraft: (project: string, etag: string) =>
+            call<void>(configPath(project, '/draft'), { method: 'DELETE', headers: { 'if-match': etag } }),
+        /** Checks a document the way publishing would. */
+        checkConfig: (project: string, document: unknown) =>
+            post<ConfigCheck>(configPath(project, '/validate'), { document }),
+        publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
+            post<PublishOutcome>(
+                configPath(project, '/publish'),
+                { acknowledgeWarnings },
+                { 'if-match': etag }
+            ),
+        approveRevision: (project: string, revisionId: string, etag: string, acknowledgeWarnings: boolean) =>
+            post<PublishOutcome>(
+                configPath(project, `/revisions/${encodeURIComponent(revisionId)}/approve`),
+                { acknowledgeWarnings },
+                { 'if-match': etag }
+            ),
+        /** Sends a revision back with a reason; its author may send none, to withdraw it. */
+        rejectRevision: (project: string, revisionId: string, etag: string, reason?: string) =>
+            post<{ status: 'draft'; withdrawn: boolean }>(
+                configPath(project, `/revisions/${encodeURIComponent(revisionId)}/reject`),
+                reason === undefined ? {} : { reason },
+                { 'if-match': etag }
+            ),
         /** A page of the project's tokens, newest first; `nextCursor` asks for the next. */
         tokens: (project: string, cursor?: string) =>
             call<{ items: ApiTokenView[]; nextCursor: string | null }>(

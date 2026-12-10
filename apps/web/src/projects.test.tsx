@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// The Projects and project configuration pages, rendered with the real router and queries against a
+// scripted server that keeps the API's ETag and approval rules (09 D-09.26, 12 §17).
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+    createMemoryHistory,
+    createRootRoute,
+    createRoute,
+    createRouter,
+    RouterProvider
+} from '@tanstack/react-router'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { ProjectConfig } from './pages/project-config.tsx'
+import { Projects } from './pages/projects.tsx'
+
+type Problem = { status: number; body: Record<string, unknown> }
+
+interface OpenRevision {
+    id: string
+    status: 'draft' | 'pending_approval'
+    draftVersion: number
+    document: unknown
+    editors: string[]
+    rejection: { reason: string; by: string; at: string } | null
+    changeSummary: null | { added: number; removed: number; changed: number; touchesProtected: boolean }
+    baseRevisionId: string | null
+}
+
+const server = {
+    userId: 'u-owner',
+    permissions: [] as string[],
+    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+    published: null as null | { revisionId: string; number: number; publishedAt: string; document: unknown },
+    draft: null as OpenRevision | null,
+    check: { valid: true, errors: [], warnings: [] } as Record<string, unknown>,
+    /** What publishing answers next: published, sent for approval, or a problem. */
+    publish: 'published' as 'published' | 'pending' | Problem,
+    requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
+}
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json', ...headers }
+    })
+
+const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
+
+function respond(url: string, init: RequestInit = {}): Response {
+    const method = init.method ?? 'GET'
+    const headers = new Headers(init.headers)
+    const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
+    const ifMatch = headers.get('if-match')
+    const config = '/api/v1/projects/web/config'
+    const draft = server.draft
+
+    server.requests.push({ method, url, body, ifMatch })
+
+    const stale = () =>
+        draft && ifMatch !== etagOf(draft)
+            ? json(412, { code: 'config.draft_conflict', detail: 'The draft changed: load it again.' })
+            : null
+
+    if (url === '/api/v1/meta') {
+        return json(200, { version: 't', edition: 'node', setupRequired: false, configSchemaVersion: 1 })
+    }
+
+    if (url === '/api/v1/me') {
+        return json(200, {
+            user: { id: server.userId, email: 'a@acme.test' },
+            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
+            activeOrganizationId: 'o-1',
+            workingOrganizationId: 'o-1',
+            permissions: server.permissions
+        })
+    }
+
+    if (url.startsWith('/api/v1/projects?')) {
+        return json(200, { items: server.projects, nextCursor: null })
+    }
+
+    if (url === '/api/v1/projects' && method === 'POST') {
+        const created = { id: `p-${server.projects.length + 1}`, ...(body as { slug: string; name: string }) }
+
+        server.projects.push(created)
+        return json(201, created)
+    }
+
+    if (url === config) {
+        return server.published
+            ? json(200, { publishedBy: 'u-owner', ...server.published })
+            : json(404, { code: 'project.not_published', detail: 'Nothing is published.' })
+    }
+
+    if (url === `${config}/draft` && method === 'GET') {
+        return draft
+            ? json(200, draft, { etag: etagOf(draft) })
+            : json(404, { code: 'config.no_draft', detail: 'No draft.' })
+    }
+
+    if (url === `${config}/draft` && method === 'PUT') {
+        const { document, baseRevisionId } = body as { document: unknown; baseRevisionId?: string | null }
+
+        if (!draft) {
+            server.draft = {
+                id: 'r-1',
+                status: 'draft',
+                draftVersion: 1,
+                document,
+                editors: [server.userId],
+                rejection: null,
+                changeSummary: null,
+                baseRevisionId: baseRevisionId ?? null
+            }
+        } else {
+            const refused = stale()
+
+            if (refused) {
+                return refused
+            }
+
+            server.draft = { ...draft, document, draftVersion: draft.draftVersion + 1 }
+        }
+
+        return json(200, server.draft, { etag: etagOf(server.draft as OpenRevision) })
+    }
+
+    if (url === `${config}/draft` && method === 'DELETE') {
+        server.draft = null
+        return new Response(null, { status: 204 })
+    }
+
+    if (url === `${config}/validate`) {
+        return json(200, server.check)
+    }
+
+    if (url === `${config}/publish`) {
+        const refused = stale()
+
+        if (refused) {
+            return refused
+        }
+
+        if (typeof server.publish === 'object') {
+            return json(server.publish.status, server.publish.body)
+        }
+
+        if (server.publish === 'pending') {
+            server.draft = { ...(draft as OpenRevision), status: 'pending_approval' }
+            return json(202, {
+                status: 'pending_approval',
+                revisionId: 'r-1',
+                detail: 'Someone else approves it.'
+            })
+        }
+
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: draft?.document
+        }
+        server.draft = null
+        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+    }
+
+    if (url === `${config}/revisions/r-1/approve`) {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: draft?.document
+        }
+        server.draft = null
+        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+    }
+
+    if (url === `${config}/revisions/r-1/reject`) {
+        const { reason } = body as { reason?: string }
+
+        server.draft = {
+            ...(draft as OpenRevision),
+            status: 'draft',
+            draftVersion: (draft as OpenRevision).draftVersion + 1,
+            rejection: reason ? { reason, by: server.userId, at: '2026-12-10T10:00:00.000Z' } : null
+        }
+        return json(200, { status: 'draft', withdrawn: reason === undefined })
+    }
+
+    return json(404, {})
+}
+
+let container: HTMLDivElement
+let root: Root
+
+async function render(path: string) {
+    const rootRoute = createRootRoute()
+    const router = createRouter({
+        routeTree: rootRoute.addChildren([
+            createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project',
+                component: ProjectConfig
+            })
+        ]),
+        history: createMemoryHistory({ initialEntries: [path] })
+    })
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    await act(async () => {
+        root.render(
+            <QueryClientProvider client={queries}>
+                <RouterProvider router={router} />
+            </QueryClientProvider>
+        )
+    })
+    await settle()
+
+    return router
+}
+
+async function settle() {
+    for (let round = 0; round < 10; round += 1) {
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5))
+        })
+    }
+}
+
+const button = (label: string) =>
+    [...container.querySelectorAll('button')].find((element) => element.textContent === label) as
+        | HTMLButtonElement
+        | undefined
+
+async function press(label: string) {
+    const target = button(label)
+
+    if (!target) {
+        throw new Error(`No button "${label}" in: ${container.textContent}`)
+    }
+
+    await act(async () => target.click())
+    await settle()
+}
+
+/** Types into a field as a person would, so React sees the change. */
+async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    await act(async () => {
+        const prototype =
+            field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+
+        Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+}
+
+const editor = () =>
+    container.querySelector('textarea[aria-label="Configuration document"]') as HTMLTextAreaElement
+const sent = (method: string, suffix: string) =>
+    server.requests.filter((request) => request.method === method && request.url.endsWith(suffix))
+
+beforeEach(() => {
+    Object.assign(server, {
+        userId: 'u-owner',
+        permissions: ['project.create', 'project.configure', 'project.publish'],
+        projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+        published: null,
+        draft: null,
+        check: { valid: true, errors: [], warnings: [] },
+        publish: 'published',
+        requests: []
+    })
+    vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string, init?: RequestInit) => respond(url, init))
+    )
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+})
+
+afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    vi.unstubAllGlobals()
+})
+
+describe('Projects', () => {
+    it('lists the projects, and creates one that opens on its configuration', async () => {
+        const router = await render('/projects')
+
+        expect(container.querySelector('a[href="/projects/web"]')?.textContent).toBe('Web')
+
+        const [name, slug] = [...container.querySelectorAll('input')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(sent('POST', '/api/v1/projects')[0]?.body).toEqual({ slug: 'shop', name: 'Shop' })
+        expect(router.state.location.pathname).toBe('/projects/shop')
+    })
+
+    it('tells someone who cannot create projects so, with no form', async () => {
+        server.permissions = []
+        await render('/projects')
+
+        expect(container.querySelector('form')).toBeNull()
+        expect(container.textContent).toContain('cannot create projects')
+    })
+})
+
+describe('a project configuration', () => {
+    it('starts a first draft on nothing published, from a document that announces releases', async () => {
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Nothing is published yet')
+        await press('Start a draft')
+
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({
+            baseRevisionId: null,
+            document: {
+                schemaVersion: 1,
+                project: { slug: 'web', name: 'Web' },
+                environments: [{ id: 'production', name: 'Production' }],
+                releaseTypes: [
+                    {
+                        id: 'release',
+                        name: 'Release',
+                        detection: { sources: [{ kind: 'api' }] },
+                        matching: { tagPattern: { value: 'v*' } }
+                    }
+                ]
+            }
+        })
+        expect(JSON.parse(editor().value)).toMatchObject({ project: { slug: 'web' } })
+    })
+
+    it('edits the published document in a draft opened on that revision', async () => {
+        server.published = {
+            revisionId: 'r-0',
+            number: 3,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 3 }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('Published revision 3')
+        await press('Edit in a draft')
+
+        expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ baseRevisionId: 'r-0', document: { v: 3 } })
+    })
+
+    it('saves over the ETag it read, and says where the text stops being JSON', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 2,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: { reason: 'Rename it', by: 'u-admin', at: '2026-12-10T09:00:00.000Z' },
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        await render('/projects/web')
+
+        expect(container.querySelector('[role="note"]')?.textContent).toContain('Rename it')
+        expect(button('Save')?.disabled).toBe(true)
+
+        await type(editor(), '{"v": ')
+        expect(button('Publish')?.disabled).toBe(true)
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('The document is not JSON')
+        expect(sent('PUT', '/config/draft')).toEqual([])
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(sent('PUT', '/config/draft')[0]).toMatchObject({
+            ifMatch: '"r-1.2"',
+            body: { document: { v: 2 } }
+        })
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved.')
+        expect(button('Publish')?.disabled).toBe(false)
+    })
+
+    it('offers to load the latest draft when someone saved first', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        await render('/projects/web')
+        // Someone else saves meanwhile.
+        server.draft = { ...server.draft, draftVersion: 2, document: { v: 'theirs' } }
+
+        await type(editor(), '{"v": "mine"}')
+        await press('Save')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain('The draft changed')
+
+        await press('Load the latest configuration')
+        expect(JSON.parse(editor().value)).toEqual({ v: 'theirs' })
+    })
+
+    it('shows what the checks found, and publishes once its warnings are acknowledged', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        server.check = {
+            valid: false,
+            errors: [
+                {
+                    code: 'TPL-110',
+                    severity: 'error',
+                    path: 'rules[hotfix].reason',
+                    message: '`actor` is not available here'
+                }
+            ],
+            warnings: []
+        }
+        await render('/projects/web')
+
+        await press('Check')
+        expect(container.textContent).toContain('rules[hotfix].reason')
+        expect(container.textContent).toContain('(TPL-110)')
+
+        const warning = {
+            code: 'CFG-711',
+            severity: 'warning',
+            path: 'project.defaultChannel',
+            message: 'No channel gets cards'
+        }
+        server.publish = {
+            status: 422,
+            body: {
+                code: 'config.unacknowledged_warnings',
+                detail: 'Read the warnings first.',
+                warnings: [warning]
+            }
+        }
+        await press('Publish')
+        expect(container.textContent).toContain('No channel gets cards')
+        expect(sent('POST', '/config/publish')[0]).toMatchObject({
+            ifMatch: '"r-1.1"',
+            body: { acknowledgeWarnings: false }
+        })
+
+        server.publish = 'published'
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[1]?.body).toEqual({ acknowledgeWarnings: true })
+        expect(container.textContent).toContain('Published as revision 1.')
+        expect(container.textContent).toContain('Published revision 1')
+    })
+
+    it('sends a protected change for approval, which its author may withdraw', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        server.publish = 'pending'
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('Sent for approval.')
+        expect(container.textContent).toContain('Waiting for approval')
+        expect(button('Approve and publish')).toBeUndefined()
+
+        await press('Withdraw to edit it')
+        expect(sent('POST', '/revisions/r-1/reject')[0]).toMatchObject({ ifMatch: '"r-1.1"', body: {} })
+        expect(editor()).not.toBeNull()
+    })
+
+    it('lets someone else send it back with what to change', async () => {
+        const pending: OpenRevision = {
+            id: 'r-1',
+            status: 'pending_approval',
+            draftVersion: 4,
+            document: { v: 1 },
+            editors: ['u-author'],
+            rejection: null,
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true },
+            baseRevisionId: null
+        }
+        server.draft = pending
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('1 added, 0 removed, 0 changed')
+        expect(button('Send back')?.disabled).toBe(true)
+        await type(container.querySelector('textarea') as HTMLTextAreaElement, 'Needs two approvals')
+        await press('Send back')
+        expect(sent('POST', '/revisions/r-1/reject')[0]).toMatchObject({
+            ifMatch: '"r-1.4"',
+            body: { reason: 'Needs two approvals' }
+        })
+    })
+
+    it('lets someone else approve it, once they have read its warnings', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'pending_approval',
+            draftVersion: 4,
+            document: { v: 1 },
+            editors: ['u-author'],
+            rejection: null,
+            changeSummary: { added: 1, removed: 0, changed: 0, touchesProtected: true },
+            baseRevisionId: null
+        }
+        await render('/projects/web')
+
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await press('Approve and publish')
+        expect(sent('POST', '/revisions/r-1/approve')[0]).toMatchObject({
+            ifMatch: '"r-1.4"',
+            body: { acknowledgeWarnings: true }
+        })
+        expect(container.textContent).toContain('Published as revision 1.')
+    })
+
+    it('asks before discarding everyone’s edits', async () => {
+        server.draft = {
+            id: 'r-1',
+            status: 'draft',
+            draftVersion: 1,
+            document: { v: 1 },
+            editors: ['u-owner'],
+            rejection: null,
+            changeSummary: null,
+            baseRevisionId: null
+        }
+        const answers = [false, true]
+        Object.defineProperty(window, 'confirm', {
+            value: () => answers.shift(),
+            configurable: true,
+            writable: true
+        })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        await render('/projects/web')
+
+        await press('Discard')
+        expect(sent('DELETE', '/config/draft')).toEqual([])
+        await press('Discard')
+        expect(sent('DELETE', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
+        expect(button('Start a draft')).toBeDefined()
+    })
+
+    it('shows a member what is published, and nothing to change', async () => {
+        server.permissions = []
+        server.published = {
+            revisionId: 'r-0',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        await render('/projects/web')
+
+        expect(container.textContent).toContain('can read the configuration, not change it')
+        expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
+        expect(sent('GET', '/config/draft')).toEqual([])
+        expect(container.querySelectorAll('button')).toHaveLength(0)
+    })
+})

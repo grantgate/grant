@@ -5,6 +5,8 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
+import { ProjectConfig } from './pages/project-config.tsx'
+import { Projects } from './pages/projects.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import './styles.css'
@@ -14,8 +16,21 @@ const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', comp
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
+const projectsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects })
+const projectRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project',
+    component: ProjectConfig
+})
 const router = createRouter({
-    routeTree: rootRoute.addChildren([homeRoute, loginRoute, setupRoute, tokensRoute])
+    routeTree: rootRoute.addChildren([
+        homeRoute,
+        loginRoute,
+        setupRoute,
+        tokensRoute,
+        projectsRoute,
+        projectRoute
+    ])
 })
 
 declare module '@tanstack/react-router' {
