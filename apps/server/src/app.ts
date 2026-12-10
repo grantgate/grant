@@ -21,6 +21,7 @@ import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
 import { importRoutes } from './project-import.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
+import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
@@ -48,6 +49,8 @@ export interface AppOptions {
             ids: IdGenerator
             onProjectEvent?: ProjectRouteOptions['onEvent']
             onConfigEvent?: ConfigRouteOptions['onEvent']
+            /** Reading releases with the session (09 §13.4); absent in tests that need none of it. */
+            releases?: ReleaseReadOptions['releases']
         }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
@@ -164,6 +167,17 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                     onEvent: identity.projects.onConfigEvent
                 })
             )
+
+            if (identity.projects.releases) {
+                app.route(
+                    '/api/v1',
+                    releaseReadRoutes({
+                        auth: identity.auth,
+                        projects: store,
+                        releases: identity.projects.releases
+                    })
+                )
+            }
         }
 
         if (identity.tokens) {

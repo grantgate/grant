@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reading releases, for anyone in the organization (.plan/09 §13.4, 05 §5–6): a project's releases a page at
+// a time, newest first, and one release with its latest events. Announcing is in releases.ts, with a CI
+// token; these are read with the session, like the rest of the dashboard.
+
+import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
+import type { ReleaseRecord } from '@grantgate/core'
+import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { type OrgAuth, orgAccess } from './org-access.ts'
+import { cursorText, cursorTime, readPage, writeCursor } from './paging.ts'
+import { problem } from './problem.ts'
+import { releaseView } from './releases.ts'
+
+export interface ReleaseReadOptions {
+    auth: OrgAuth
+    projects: Pick<ConfigStore, 'findProject'>
+    releases: Pick<ReleaseStore, 'listReleases' | 'getRelease' | 'listReleaseEvents'>
+}
+
+/** Events a release's page shows: the latest, which is what anyone looks for. */
+export const RELEASE_EVENTS_SHOWN = 50
+
+/** Longest part of a tag to search for: a tag is at most 255 characters (03 §7). */
+export const MAX_SEARCH = 255
+
+/** What a list or a release's page shows of a release: what it is, and who or what announced it. */
+const readView = (release: ReleaseRecord) => ({
+    ...releaseView(release),
+    source: release.source,
+    announcedBy: release.announcedBy,
+    supersededBy: release.supersededBy
+})
+
+const eventView = (event: ReleaseEventRow) => ({
+    id: event.id,
+    type: event.type,
+    actor: event.actor,
+    payload: event.payload,
+    createdAt: event.createdAt.toISOString()
+})
+
+const notFound = (c: Context, detail: string) =>
+    problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })
+
+type Filter =
+    | { ok: true; releaseTypeId?: string; statuses?: ReleaseStatus[]; search?: string }
+    | { ok: false; errors: { pointer: string; code: string; message: string }[] }
+
+/** `?type=`, `?status=ready,building` and `?q=`, or what is wrong with them. */
+function readFilter(c: Context): Filter {
+    const type = c.req.query('type')
+    const status = c.req.query('status')
+    const search = c.req.query('q')
+    const statuses = status === undefined ? undefined : status.split(',')
+    const errors = [
+        ...(type !== undefined && cursorText(type) === null
+            ? [{ pointer: '/type', code: 'invalid', message: 'A release type id, 1 to 200 characters.' }]
+            : []),
+        ...(statuses?.some((value) => !(RELEASE_STATUSES as readonly string[]).includes(value))
+            ? [
+                  {
+                      pointer: '/status',
+                      code: 'invalid',
+                      message: `One or more of ${RELEASE_STATUSES.join(', ')}, separated by commas.`
+                  }
+              ]
+            : []),
+        ...(search !== undefined && search.length > MAX_SEARCH
+            ? [{ pointer: '/q', code: 'invalid', message: `At most ${MAX_SEARCH} characters.` }]
+            : [])
+    ]
+
+    if (errors.length > 0) {
+        return { ok: false, errors }
+    }
+
+    const trimmed = search?.trim()
+
+    return {
+        ok: true,
+        ...(type !== undefined && { releaseTypeId: type }),
+        ...(statuses !== undefined && { statuses: statuses as ReleaseStatus[] }),
+        ...(trimmed && { search: trimmed })
+    }
+}
+
+export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptions): Hono {
+    const app = new Hono()
+
+    app.get('/projects/:project/releases', async (c) => {
+        const allowed = await orgAccess(c, auth)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        const scope = { orgId: allowed.access.orgId }
+        const ref = c.req.param('project')
+        const project = await projects.findProject(scope.orgId, ref)
+
+        if (!project) {
+            return notFound(c, `There is no project ${ref} in this organization.`)
+        }
+
+        const filter = readFilter(c)
+        const page = readPage(c, ([createdAt, id]) => {
+            const at = cursorTime(createdAt)
+            const after = cursorText(id)
+
+            return at && after ? { createdAt: at, id: after } : null
+        })
+
+        if (!page.ok) {
+            return page.response
+        }
+
+        if (!filter.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid filter',
+                detail: 'Fix the filters listed in errors and list again.',
+                errors: filter.errors
+            })
+        }
+
+        const { ok: _ok, ...query } = filter
+        // One more than asked, to know whether another page follows.
+        const rows = await releases.listReleases(scope, {
+            ...query,
+            projectId: project.id,
+            limit: page.limit + 1,
+            ...(page.after && { after: page.after })
+        })
+        const items = rows.slice(0, page.limit)
+        const last = items.at(-1)
+
+        return c.json({
+            items: items.map(readView),
+            nextCursor:
+                rows.length > page.limit && last ? writeCursor([last.createdAt.toISOString(), last.id]) : null
+        })
+    })
+
+    app.get('/releases/:releaseId', async (c) => {
+        const allowed = await orgAccess(c, auth)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        const scope = { orgId: allowed.access.orgId }
+        // Grant's ids are lowercase; one typed in capitals is the same release.
+        const id = c.req.param('releaseId').toLowerCase()
+        const release = await releases.getRelease(scope, id)
+        const project = release && (await projects.findProject(scope.orgId, release.projectId))
+
+        if (!release || !project) {
+            return notFound(c, 'There is no such release in this organization.')
+        }
+
+        const events = await releases.listReleaseEvents(scope, release.id, { last: RELEASE_EVENTS_SHOWN })
+
+        return c.json({
+            release: readView(release),
+            project: { id: project.id, slug: project.slug, name: project.name },
+            events: events.map(eventView)
+        })
+    })
+
+    return app
+}

@@ -8,6 +8,7 @@ import { ImportProject } from './pages/import.tsx'
 import { Login } from './pages/login.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
+import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
 import { Setup } from './pages/setup.tsx'
 import { Tokens } from './pages/tokens.tsx'
 import { createQueryClient } from './query-client.ts'
@@ -30,6 +31,19 @@ const projectRoute = createRoute({
     path: '/projects/$project',
     component: ProjectConfig
 })
+const releasesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/releases',
+    validateSearch: readReleaseSearch,
+    component: Releases
+})
+
+const releaseRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$project/releases/$releaseId',
+    component: Release
+})
+
 const router = createRouter({
     routeTree: rootRoute.addChildren([
         homeRoute,
@@ -38,7 +52,9 @@ const router = createRouter({
         tokensRoute,
         projectsRoute,
         importRoute,
-        projectRoute
+        projectRoute,
+        releasesRoute,
+        releaseRoute
     ])
 })
 

@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: Apache-2.0
+// A project's releases (05 §5–6, 09 §13.4): the list, newest first and filtered in the URL so it can be
+// shared, and one release with its fields and what happened to it. Buttons to run actions on a release come
+// with runs; this is what CI announced, as Grant read it.
+
+import type { ReleaseStatus } from '@grantgate/config-model'
+import { RELEASE_STATUSES } from '@grantgate/config-model'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { type FormEvent, useState } from 'react'
+import type { PublishedConfig, ReleaseEventView, ReleaseFilter, ReleaseView } from '../api.ts'
+import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { ErrorNote } from '../ui.tsx'
+
+/** The list's filters as the URL holds them (05 §2.2). */
+export interface ReleaseSearch {
+    type?: string
+    /** Statuses separated by commas, or `all`; ready and building when absent (05 §5.2). */
+    status?: string
+    q?: string
+}
+
+const DEFAULT_STATUSES: ReleaseStatus[] = ['ready', 'building']
+
+/** Only what the list understands: anything else in the URL is dropped, not sent. */
+export function readReleaseSearch(search: Record<string, unknown>): ReleaseSearch {
+    const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
+    const status = text(search.status)
+    const statuses = status?.split(',')
+    const known =
+        status === 'all' ||
+        statuses?.every((value) => (RELEASE_STATUSES as readonly string[]).includes(value)) === true
+
+    return {
+        ...(text(search.type) && { type: text(search.type) }),
+        ...(status && known && { status }),
+        ...(text(search.q) && { q: text(search.q) })
+    }
+}
+
+function filterOf(search: ReleaseSearch): ReleaseFilter {
+    return {
+        ...(search.type && { type: search.type }),
+        ...(search.status !== 'all' && {
+            status: search.status ? (search.status.split(',') as ReleaseStatus[]) : DEFAULT_STATUSES
+        }),
+        ...(search.q && { q: search.q })
+    }
+}
+
+/** What the page shows of a release type: its name, and the fields it defines. */
+interface TypeInfo {
+    name: string
+    fields: Array<{ key: string; label: string; type: string; showOnList: boolean }>
+}
+
+/**
+ * The release types of the published configuration, read loosely: only names and field labels, which the
+ * page can do without. A published document passed every check, so this is what it says.
+ */
+export function releaseTypesOf(config: PublishedConfig | null | undefined): Map<string, TypeInfo> {
+    const types = new Map<string, TypeInfo>()
+    const list = (value: unknown): Record<string, unknown>[] =>
+        Array.isArray(value)
+            ? value.filter(
+                  (item): item is Record<string, unknown> => item !== null && typeof item === 'object'
+              )
+            : []
+
+    for (const type of list(config?.document.releaseTypes)) {
+        if (typeof type.id === 'string') {
+            types.set(type.id, {
+                name: typeof type.name === 'string' ? type.name : type.id,
+                fields: list(type.fields).flatMap((field) =>
+                    typeof field.key === 'string'
+                        ? [
+                              {
+                                  key: field.key,
+                                  label: typeof field.label === 'string' ? field.label : field.key,
+                                  type: typeof field.type === 'string' ? field.type : 'text',
+                                  showOnList: field.showOnList === true
+                              }
+                          ]
+                        : []
+                )
+            })
+        }
+    }
+
+    return types
+}
+
+const STATUS_TEXT: Record<ReleaseStatus, string> = {
+    building: 'Building',
+    ready: 'Ready',
+    failed: 'Build failed',
+    superseded: 'Superseded',
+    withdrawn: 'Withdrawn'
+}
+
+const EVENT_TEXT: Record<string, string> = {
+    announced: 'Announced',
+    reannounced: 'Announced again with another build',
+    enriched: 'Commits and authors read',
+    failed: 'Build failed',
+    superseded: 'Superseded by a newer release',
+    restored: 'Restored: the release that superseded it left ready',
+    withdrawn: 'Withdrawn',
+    fields_updated: 'Fields updated'
+}
+
+/** Who or what an actor is, without ids that mean nothing to a reader. */
+export function actorText(actor: string) {
+    const [kind] = actor.split(':')
+    const names: Record<string, string> = {
+        token: 'a CI token',
+        user: 'a person',
+        connection: 'a connection',
+        system: 'Grant'
+    }
+
+    return names[kind as string] ?? actor
+}
+
+const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+
+/** `5 minutes ago`, `yesterday`, or the date once it is more than a month ago. */
+export function ageText(at: string, now = Date.now()) {
+    const seconds = Math.round((new Date(at).getTime() - now) / 1000)
+    const steps: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+        ['second', 60],
+        ['minute', 60],
+        ['hour', 24],
+        ['day', 30]
+    ]
+    let value = seconds
+
+    for (const [unit, size] of steps) {
+        if (Math.abs(value) < size) {
+            return unit === 'second' ? 'just now' : relative.format(value, unit)
+        }
+
+        value = Math.round(value / size)
+    }
+
+    return at.slice(0, 10)
+}
+
+/** A field's value as text, or a link for a URL field that is one. */
+function FieldValue({ value, type }: { value: unknown; type: string }) {
+    if (type === 'url' && typeof value === 'string' && /^https?:\/\//i.test(value)) {
+        return (
+            <a href={value} target="_blank" rel="noopener noreferrer" className="underline">
+                {value}
+            </a>
+        )
+    }
+
+    return <>{typeof value === 'string' || typeof value === 'number' ? value : JSON.stringify(value)}</>
+}
+
+/** Where to go within a project. */
+export function ProjectNav({ project, current }: { project: string; current: 'releases' | 'configuration' }) {
+    const item = (here: boolean) => (here ? 'font-semibold' : 'underline')
+
+    return (
+        <nav aria-label="Project" className="flex gap-4 text-sm">
+            {/* The router marks the link of the page shown as current: exactly, but for a release's page,
+                which is among the releases. */}
+            <Link to="/projects" className="underline" activeOptions={{ exact: true }}>
+                All projects
+            </Link>
+            <Link
+                to="/projects/$project/releases"
+                params={{ project }}
+                className={item(current === 'releases')}
+            >
+                Releases
+            </Link>
+            <Link
+                to="/projects/$project"
+                params={{ project }}
+                className={item(current === 'configuration')}
+                activeOptions={{ exact: true }}
+            >
+                Configuration
+            </Link>
+        </nav>
+    )
+}
+
+export function Releases() {
+    const { project } = useParams({ from: '/projects/$project/releases' })
+
+    return (
+        <OrgGate title={`Releases of ${project}`} wide>
+            {(_me, organization) => (
+                <ReleaseList key={project} project={project} organization={organization} />
+            )}
+        </OrgGate>
+    )
+}
+
+function ReleaseList({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const search = useSearch({ from: '/projects/$project/releases' })
+    const navigate = useNavigate({ from: '/projects/$project/releases' })
+    const { id: org, client, stopped } = organization
+    const filter = filterOf(search)
+    const config = useQuery({
+        queryKey: ['config', org, project],
+        queryFn: () => client.config(project),
+        enabled: !stopped
+    })
+    const releases = useInfiniteQuery({
+        queryKey: ['releases', org, project, filter],
+        queryFn: ({ pageParam }) => client.releases(project, filter, pageParam),
+        initialPageParam: null as string | null,
+        getNextPageParam: (page) => page.nextCursor,
+        enabled: !stopped
+    })
+    const [typed, setTyped] = useState(search.q ?? '')
+    const types = releaseTypesOf(config.data)
+    const items = releases.data?.pages.flatMap((page) => page.items) ?? []
+    // The type column says nothing when there is one type (05 §5.2), or one is chosen.
+    const showType = types.size !== 1 && !search.type
+    const columns = items.length > 0 ? listColumns(types, items) : []
+
+    const set = (change: Partial<ReleaseSearch>) =>
+        navigate({ search: (before) => readReleaseSearch({ ...before, ...change }), replace: true })
+    const find = (event: FormEvent) => {
+        event.preventDefault()
+        void set({ q: typed.trim() })
+    }
+
+    return (
+        <>
+            <ProjectNav project={project} current="releases" />
+            <form onSubmit={find} className="flex flex-wrap items-end gap-3" aria-label="Filter releases">
+                <label className="block">
+                    <span className="text-sm font-medium">Tag</span>
+                    <input
+                        type="search"
+                        className="mt-1 block rounded-md border px-3 py-2"
+                        value={typed}
+                        onChange={(event) => setTyped(event.target.value)}
+                        placeholder="v1.4"
+                    />
+                </label>
+                <label className="block">
+                    <span className="text-sm font-medium">Type</span>
+                    <select
+                        className="mt-1 block rounded-md border px-3 py-2"
+                        value={search.type ?? ''}
+                        onChange={(event) => void set({ type: event.target.value })}
+                    >
+                        <option value="">All types</option>
+                        {[...types].map(([id, type]) => (
+                            <option key={id} value={id}>
+                                {type.name}
+                            </option>
+                        ))}
+                        {search.type && !types.has(search.type) && (
+                            <option value={search.type}>{search.type}</option>
+                        )}
+                    </select>
+                </label>
+                <label className="block">
+                    <span className="text-sm font-medium">Status</span>
+                    <select
+                        className="mt-1 block rounded-md border px-3 py-2"
+                        value={search.status ?? ''}
+                        onChange={(event) => void set({ status: event.target.value })}
+                    >
+                        <option value="">Ready and building</option>
+                        <option value="all">Any status</option>
+                        {RELEASE_STATUSES.map((status) => (
+                            <option key={status} value={status}>
+                                {STATUS_TEXT[status]}
+                            </option>
+                        ))}
+                        {search.status && search.status !== 'all' && search.status.includes(',') && (
+                            <option value={search.status}>{search.status.split(',').join(', ')}</option>
+                        )}
+                    </select>
+                </label>
+                <button type="submit" className="rounded-md border px-3 py-2">
+                    Find
+                </button>
+            </form>
+            {releases.isPending && <p>Loading releases…</p>}
+            <ErrorNote error={releases.error} />
+            <ErrorNote error={config.error} />
+            {releases.data && items.length === 0 && (
+                <p>
+                    {search.q || search.type || search.status
+                        ? 'No release matches these filters.'
+                        : 'No release is ready or building. Announce one from CI, or show releases of any status.'}
+                </p>
+            )}
+            {items.length > 0 && (
+                <table className="w-full text-left text-sm">
+                    <thead>
+                        <tr>
+                            <th className="py-1">Release</th>
+                            {showType && <th>Type</th>}
+                            {columns.map((column) => (
+                                <th key={column.key}>{column.label}</th>
+                            ))}
+                            <th>Commit</th>
+                            <th>Announced</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {items.map((release) => (
+                            <tr key={release.id} className="border-t">
+                                <td className="py-1">
+                                    <Link
+                                        to="/projects/$project/releases/$releaseId"
+                                        params={{ project, releaseId: release.id }}
+                                        className="font-mono underline"
+                                    >
+                                        {release.tag}
+                                    </Link>
+                                    {release.status !== 'ready' && (
+                                        <span className="ml-2 text-xs">{STATUS_TEXT[release.status]}</span>
+                                    )}
+                                </td>
+                                {showType && <td>{types.get(release.type)?.name ?? release.type}</td>}
+                                {columns.map((column) => (
+                                    <td key={column.key}>
+                                        {release.type === column.typeId && column.key in release.fields && (
+                                            <FieldValue
+                                                value={release.fields[column.key]}
+                                                type={column.type}
+                                            />
+                                        )}
+                                    </td>
+                                ))}
+                                <td className="font-mono">{release.commitSha?.slice(0, 9) ?? '—'}</td>
+                                <td>
+                                    <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            )}
+            {releases.hasNextPage && (
+                <button
+                    type="button"
+                    className="rounded-md border px-3 py-2"
+                    disabled={releases.isFetchingNextPage}
+                    onClick={() => void releases.fetchNextPage()}
+                >
+                    {releases.isFetchingNextPage ? 'Loading…' : 'Load more'}
+                </button>
+            )}
+        </>
+    )
+}
+
+/**
+ * The fields shown as columns: the first two marked "show on list" (04 §8.3), of the one type listed, or of
+ * the only type the listed releases have. With several types, a column would hold one type's field only.
+ */
+function listColumns(types: Map<string, TypeInfo>, items: ReleaseView[]) {
+    const typeId = items[0]?.type
+
+    if (typeId === undefined || items.some((release) => release.type !== typeId)) {
+        return []
+    }
+
+    const type = types.get(typeId)
+
+    return (type?.fields ?? [])
+        .filter((field) => field.showOnList)
+        .slice(0, 2)
+        .map((field) => ({ ...field, typeId }))
+}
+
+export function Release() {
+    const { project, releaseId } = useParams({ from: '/projects/$project/releases/$releaseId' })
+
+    return (
+        <OrgGate title="Release" wide>
+            {(_me, organization) => (
+                <ReleaseDetail
+                    key={releaseId}
+                    project={project}
+                    releaseId={releaseId}
+                    organization={organization}
+                />
+            )}
+        </OrgGate>
+    )
+}
+
+function ReleaseDetail({
+    project,
+    releaseId,
+    organization
+}: {
+    project: string
+    releaseId: string
+    organization: PinnedOrganization
+}) {
+    const { id: org, client, stopped } = organization
+    const detail = useQuery({
+        queryKey: ['release', org, releaseId],
+        queryFn: () => client.release(releaseId),
+        enabled: !stopped
+    })
+    const config = useQuery({
+        queryKey: ['config', org, project],
+        queryFn: () => client.config(project),
+        enabled: !stopped
+    })
+
+    if (detail.isPending) {
+        return (
+            <>
+                <ProjectNav project={project} current="releases" />
+                <p>Loading the release…</p>
+            </>
+        )
+    }
+
+    if (!detail.data) {
+        return (
+            <>
+                <ProjectNav project={project} current="releases" />
+                <ErrorNote error={detail.error} />
+            </>
+        )
+    }
+
+    const { release, project: owner, events } = detail.data
+
+    // The id is the organization's: a link with another project's slug still names this release.
+    if (owner.slug !== project && owner.id !== project) {
+        return (
+            <>
+                <ProjectNav project={project} current="releases" />
+                <p role="alert">
+                    This release belongs to project{' '}
+                    <Link
+                        to="/projects/$project/releases/$releaseId"
+                        params={{ project: owner.slug, releaseId }}
+                        className="underline"
+                    >
+                        {owner.name}
+                    </Link>
+                    , not {project}.
+                </p>
+            </>
+        )
+    }
+
+    const type = releaseTypesOf(config.data).get(release.type)
+    const defined = new Set(type?.fields.map((field) => field.key))
+    const fields = [
+        ...(type?.fields ?? []).filter((field) => field.key in release.fields),
+        // Values of fields the type no longer defines are still shown, under their key.
+        ...Object.keys(release.fields)
+            .filter((key) => !defined.has(key))
+            .map((key) => ({ key, label: key, type: 'text' }))
+    ]
+
+    return (
+        <>
+            <ProjectNav project={project} current="releases" />
+            <h2 className="font-mono text-2xl font-semibold">{release.tag}</h2>
+            <p>
+                <span className="font-medium">{STATUS_TEXT[release.status]}</span> ·{' '}
+                {type?.name ?? release.type} · announced by {actorText(release.announcedBy)}{' '}
+                <time dateTime={release.createdAt}>{ageText(release.createdAt)}</time>
+                {release.revision > 1 && ` · build ${release.revision}`}
+            </p>
+            <ErrorNote error={config.error} />
+            {release.supersededBy && (
+                <p>
+                    Superseded by{' '}
+                    <Link
+                        to="/projects/$project/releases/$releaseId"
+                        params={{ project, releaseId: release.supersededBy }}
+                        className="underline"
+                    >
+                        a newer release
+                    </Link>
+                    .
+                </p>
+            )}
+            <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1 text-sm">
+                <dt className="font-medium">Version</dt>
+                <dd className="font-mono">{release.version}</dd>
+                <dt className="font-medium">Commit</dt>
+                <dd className="font-mono">{release.commitSha ?? '—'}</dd>
+                {release.ref && (
+                    <>
+                        <dt className="font-medium">Ref</dt>
+                        <dd className="font-mono">{release.ref}</dd>
+                    </>
+                )}
+                {release.url && (
+                    <>
+                        <dt className="font-medium">Build</dt>
+                        <dd>
+                            <FieldValue value={release.url} type="url" />
+                        </dd>
+                    </>
+                )}
+                {fields.map((field) => (
+                    <div key={field.key} className="contents">
+                        <dt className="font-medium">{field.label}</dt>
+                        <dd>
+                            <FieldValue value={release.fields[field.key]} type={field.type} />
+                        </dd>
+                    </div>
+                ))}
+            </dl>
+            <h3 className="text-lg font-semibold">What happened</h3>
+            <Timeline events={events} />
+        </>
+    )
+}
+
+function Timeline({ events }: { events: ReleaseEventView[] }) {
+    return (
+        <ol className="space-y-1 text-sm">
+            {events.map((event) => (
+                <li key={event.id}>
+                    <time dateTime={event.createdAt}>{event.createdAt.replace('T', ' ').slice(0, 19)}</time>{' '}
+                    {EVENT_TEXT[event.type] ?? event.type}, by {actorText(event.actor)}
+                    {Object.keys(event.payload).length > 0 && (
+                        <code className="ml-2 text-xs">{JSON.stringify(event.payload)}</code>
+                    )}
+                </li>
+            ))}
+        </ol>
+    )
+}

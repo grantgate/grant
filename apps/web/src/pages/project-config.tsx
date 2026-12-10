@@ -19,6 +19,7 @@ import {
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ProjectNav } from './releases.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
 export function starterDocument(schemaVersion: number, project: Pick<Project, 'slug' | 'name'>) {
@@ -167,7 +168,10 @@ export function ProjectConfig() {
             {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept).
                 The gate keeps the organization across it. */}
             {(me, organization) => (
-                <ConfigEditor key={project} project={project} me={me} organization={organization} />
+                <>
+                    <ProjectNav project={project} current="configuration" />
+                    <ConfigEditor key={project} project={project} me={me} organization={organization} />
+                </>
             )}
         </OrgGate>
     )

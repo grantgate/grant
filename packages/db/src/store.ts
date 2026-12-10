@@ -2,7 +2,7 @@
 // Run, release and job repositories (.plan/10 §8, §9, §11, §12.2). One contract, one implementation per dialect; the
 // contract tests run the same scenarios against SQLite, D1 and Postgres.
 
-import type { ReleaseEventType, RunEventType, RunStatus } from '@grantgate/config-model'
+import type { ReleaseEventType, ReleaseStatus, RunEventType, RunStatus } from '@grantgate/config-model'
 import type {
     ApiTokenRepository,
     NewJob,
@@ -120,8 +120,23 @@ export interface ReleaseEventRow {
  */
 export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
-    /** Oldest first. */
-    listReleaseEvents(scope: OrgScope, releaseId: string): Promise<ReleaseEventRow[]>
+    /** A project's releases, newest first (09 §13.4, 05 §5). */
+    listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]>
+    /** Oldest first; with `last`, only the latest that many, still oldest first. */
+    listReleaseEvents(scope: OrgScope, releaseId: string, page?: { last: number }): Promise<ReleaseEventRow[]>
+}
+
+/** Which of a project's releases to list, and the page: newest first, by creation then id. */
+export interface ReleaseListQuery {
+    projectId: string
+    releaseTypeId?: string
+    /** Any of these; all when absent. */
+    statuses?: readonly ReleaseStatus[]
+    /** Part of the tag. Letters A to Z match in either case, the same on every dialect. */
+    search?: string
+    limit: number
+    /** The last release of the page before. */
+    after?: { createdAt: Date; id: string }
 }
 
 /**

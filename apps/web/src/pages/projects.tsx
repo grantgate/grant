@@ -102,7 +102,15 @@ function ProjectList({
                             >
                                 {project.name}
                             </Link>{' '}
-                            <span className="text-sm">({project.slug})</span>
+                            <span className="text-sm">({project.slug})</span> ·{' '}
+                            <Link
+                                to="/projects/$project/releases"
+                                params={{ project: project.slug }}
+                                className="text-sm underline"
+                                aria-label={`Releases of ${project.name}`}
+                            >
+                                releases
+                            </Link>
                         </li>
                     ))}
                 </ul>
