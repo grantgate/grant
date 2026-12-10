@@ -176,6 +176,10 @@ export const configRevision = pgTable(
         requiresApproval: boolean('requires_approval').notNull().default(false),
         opToken: text('op_token'),
         authorId: text('author_id'),
+        /** Everyone who opened, saved or submitted the revision: none of them may approve it (12 §17.3). */
+        editors: jsonb('editors').$type<string[]>().notNull().default([]),
+        /** Why the revision came back from approval, by whom and when, until it is submitted again (12 §17.2). */
+        rejection: jsonb('rejection').$type<{ reason: string; by: string; at: string }>(),
         publishedBy: text('published_by'),
         publishedAt: timestamp('published_at', tz),
         createdAt: timestamp('created_at', tz).notNull(),

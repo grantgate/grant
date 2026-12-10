@@ -30,6 +30,16 @@ import {
 import type { SqliteDriver, Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
+
+const rejectionOf = ({ reason, by, at }: { reason: string; by: string; at: string }) => ({
+    reason,
+    by,
+    at: new Date(at)
+})
+
+/** The revision's editors with `id` added once. */
+const withEditor = (id: string) =>
+    sql`CASE WHEN EXISTS (SELECT 1 FROM json_each(editors) WHERE value = ${id}) THEN editors ELSE json_insert(editors, '$[#]', ${id}) END`
 const json = (value: unknown) => JSON.stringify(value)
 
 type RevisionRecord = typeof configRevision.$inferSelect
@@ -47,6 +57,8 @@ const toRevision = (row: RevisionRecord): RevisionRow => ({
     changeSummary: row.changeSummary ? JSON.parse(row.changeSummary) : null,
     requiresApproval: row.requiresApproval,
     authorId: row.authorId,
+    editors: JSON.parse(row.editors) as string[],
+    rejection: row.rejection ? rejectionOf(JSON.parse(row.rejection)) : null,
     publishedBy: row.publishedBy,
     publishedAt: row.publishedAt ? new Date(row.publishedAt) : null
 })
@@ -114,7 +126,12 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     const { db } = driver
 
     const getRevision = async (id: string) => {
-        const [row] = await db.select().from(configRevision).where(eq(configRevision.id, id)).limit(1)
+        // Ids compare without case, as on Postgres (`sameId`).
+        const [row] = await db
+            .select()
+            .from(configRevision)
+            .where(eq(configRevision.id, sameId(id)))
+            .limit(1)
         return row ? toRevision(row) : undefined
     }
 
@@ -225,9 +242,9 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 (db) =>
                     db.run(sql`
                         INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
-                                                     draft_version, author_id, created_at, updated_at)
+                                                     draft_version, author_id, editors, created_at, updated_at)
                         SELECT ${input.id}, ${input.orgId}, ${input.projectId}, 'draft', ${input.schemaVersion}, ${json(input.document)},
-                               published_revision_id, 1, ${input.authorId}, ${at}, ${at}
+                               published_revision_id, 1, ${input.authorId}, ${json([input.authorId])}, ${at}, ${at}
                         FROM project WHERE id = ${input.projectId} AND published_revision_id IS ${input.baseRevisionId}
                         ON CONFLICT DO NOTHING`)
             ])
@@ -251,7 +268,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
-        async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
+        async saveDraft({ id: given, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -260,6 +278,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             document: json(document),
                             schemaVersion,
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            editors: withEditor(editorId),
                             updatedAt: iso(now)
                         })
                         .where(
@@ -271,21 +290,38 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         )
             ])
 
-            return changes === 1 ? getRevision(id) : undefined
+            if (changes !== 1) {
+                return undefined
+            }
+
+            // Read after the write, not in it: a save that lands in between must not pass for this one.
+            const saved = (await getRevision(id)) as RevisionRow
+
+            return saved.draftVersion === expectedVersion + 1
+                ? saved
+                : { ...saved, document, schemaVersion, draftVersion: expectedVersion + 1 }
         },
 
-        async discardDraft(id, now) {
+        async discardDraft(given, expectedVersion, now) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
                         .update(configRevision)
                         .set({ status: 'discarded', updatedAt: iso(now) })
-                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'draft')))
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'draft'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
             ])
             return changes === 1
         },
 
-        async requestApproval(id, expectedVersion, summary, now) {
+        async requestApproval(given, expectedVersion, summary, now, submittedBy) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -294,6 +330,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             status: 'pending_approval',
                             requiresApproval: true,
                             changeSummary: json(summary),
+                            editors: withEditor(submittedBy),
+                            rejection: null,
                             updatedAt: iso(now)
                         })
                         .where(
@@ -307,7 +345,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1
         },
 
-        async rejectApproval(id, now) {
+        async rejectApproval(given, expectedVersion, rejection, now) {
+            const id = sameId(given)
             const [changes] = await driver.atomic([
                 (db) =>
                     db
@@ -315,14 +354,25 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         .set({
                             status: 'draft',
                             draftVersion: sql`${configRevision.draftVersion} + 1`,
+                            rejection: rejection && json({ ...rejection, at: iso(now) }),
+                            changeSummary: null,
+                            requiresApproval: false,
                             updatedAt: iso(now)
                         })
-                        .where(and(eq(configRevision.id, id), eq(configRevision.status, 'pending_approval')))
+                        .where(
+                            and(
+                                eq(configRevision.id, id),
+                                eq(configRevision.status, 'pending_approval'),
+                                eq(configRevision.draftVersion, expectedVersion)
+                            )
+                        )
             ])
             return changes === 1
         },
 
-        async publish(input: PublishRevision): Promise<PublishResult> {
+        async publish(given: PublishRevision): Promise<PublishResult> {
+            // Ids compare without case, as on Postgres, in every statement below.
+            const input = { ...given, id: sameId(given.id) }
             const revision = await getRevision(input.id)
 
             if (!revision) {
@@ -363,7 +413,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             number = (SELECT revision_seq + 1 FROM project WHERE id = ${projectId}),
                             document = ${json(input.document)}, document_hash = ${input.documentHash},
                             schema_version = ${input.schemaVersion}, change_summary = ${json(input.changeSummary)},
-                            op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, updated_at = ${at}
+                            op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, rejection = NULL,
+                            updated_at = ${at}
                         WHERE id = ${input.id} AND project_id = ${projectId}
                           AND status IN ('draft', 'pending_approval') AND draft_version = ${input.expectedVersion}
                           AND base_revision_id IS (SELECT published_revision_id FROM project WHERE id = ${projectId})`),

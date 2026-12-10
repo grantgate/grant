@@ -144,7 +144,7 @@ export interface ChangeSummary {
     added: number
     removed: number
     changed: number
-    /** Touches an action, policy or guard of a protected environment, so publishing may need approval (12). */
+    /** Touches the protected scope of 12 §17.1, so publishing may need approval. */
     touchesProtected: boolean
 }
 
@@ -178,19 +178,62 @@ export function summarizeChanges(
             .map((rule) => rule.id)
     )
 
+    // 12 §17.1 items 4–5: which route, channel or card serves a protected environment's events depends on
+    // CEL and on events, and which secret an action reads on its templates, so while any environment is
+    // protected every change to them counts, as does a change to where cards go by default.
+    const DELIVERY = new Set(['routing', 'channels', 'cards'])
+    /** Release types a sensitive action ships: what makes a tag one of them decides what reaches production. */
+    const sensitiveTypes = new Set(
+        [...(before?.actions ?? []), ...after.actions]
+            .filter((action) => sensitiveActions.has(action.id))
+            .flatMap((action) => action.availability.releaseTypes)
+    )
+    const sensitiveIn = (collection: unknown, id: string) =>
+        (collection === 'environments' && protectedEnvs.has(id)) ||
+        (collection === 'actions' && sensitiveActions.has(id)) ||
+        (collection === 'rules' && sensitiveRules.has(id)) ||
+        (collection === 'releaseTypes' && sensitiveTypes.has(id))
+    /** Where a new order matters: which rule wins, what is offered first, beside a protected item. */
+    const orderMatters = (collection: unknown) =>
+        (collection === 'environments' && protectedEnvs.size > 0) ||
+        (collection === 'actions' && sensitiveActions.size > 0) ||
+        (collection === 'rules' && sensitiveRules.size > 0)
+
     const touches = (change: Change) => {
-        const [collection, item] = change.pointer
+        const [collection, item, field] = change.pointer
         const id = typeof item === 'object' ? item.id : undefined
+
+        if (protectedEnvs.size > 0) {
+            if (typeof collection === 'string' && DELIVERY.has(collection)) {
+                return true
+            }
+
+            // The default channel, and the zone freeze windows and business hours read when they name none (03 §4).
+            if (collection === 'project' && (item === 'defaultChannel' || item === 'timezone')) {
+                return true
+            }
+        }
+
+        // What sensitive actions and rules read without naming it by id: secrets, and `project.vars`.
+        if ((collection === 'secrets' || collection === 'variables') && sensitiveActions.size > 0) {
+            return true
+        }
+
+        if (change.op === 'reorder') {
+            // A list inside one item (an action's inputs) matters only if that item does.
+            return id === undefined ? orderMatters(collection) : sensitiveIn(collection, id)
+        }
 
         if (id === undefined) {
             return false
         }
 
-        return (
-            (collection === 'environments' && protectedEnvs.has(id)) ||
-            (collection === 'actions' && sensitiveActions.has(id)) ||
-            (collection === 'rules' && sensitiveRules.has(id))
-        )
+        // An `order` moves an item beside the protected ones as surely as a new array position does.
+        if (field === 'order' && change.pointer.length === 3 && orderMatters(collection)) {
+            return true
+        }
+
+        return sensitiveIn(collection, id)
     }
 
     return {

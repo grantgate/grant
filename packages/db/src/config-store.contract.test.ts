@@ -175,9 +175,21 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             document: { v: 2 },
             schemaVersion: 1,
             expectedVersion: 1,
+            editorId: 'bob',
             now: clock.now()
         })
-        expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 } })
+        // Everyone who touched it, once each: the opener first (12 §17.3).
+        expect(saved).toMatchObject({ draftVersion: 2, document: { v: 2 }, editors: ['alice', 'bob'] })
+        expect(
+            await store.saveDraft({
+                id: draft.id,
+                document: { v: 3 },
+                schemaVersion: 1,
+                expectedVersion: 2,
+                editorId: 'bob',
+                now: clock.now()
+            })
+        ).toMatchObject({ draftVersion: 3, editors: ['alice', 'bob'] })
 
         // An editor still on version 1 loses (HTTP 412) and the winner's document stays.
         expect(
@@ -186,10 +198,14 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 document: { v: 'old' },
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'carol',
                 now: clock.now()
             })
         ).toBeUndefined()
-        expect((await store.getRevision(draft.id))?.document).toEqual({ v: 2 })
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            document: { v: 3 },
+            editors: ['alice', 'bob']
+        })
     })
 
     it('lets only one of many simultaneous editors open the draft', async () => {
@@ -276,6 +292,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             document: doc(),
             schemaVersion: 1,
             expectedVersion: 1,
+            editorId: 'alice',
             now: clock.now()
         })
 
@@ -323,13 +340,15 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         const draft = draftOf(opened)
         const summary = { added: 1, removed: 0, changed: 0, touchesProtected: true }
 
-        expect(await store.requestApproval(draft.id, 1, summary, clock.now())).toBe(true)
+        expect(await store.requestApproval(draft.id, 1, summary, clock.now(), 'dave')).toBe(true)
+        expect((await store.getRevision(draft.id))?.editors).toEqual(['alice', 'dave'])
         expect(
             await store.saveDraft({
                 id: draft.id,
                 document: {},
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'alice',
                 now: clock.now()
             })
         ).toBeUndefined()
@@ -338,22 +357,73 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             existing: { id: draft.id, status: 'pending_approval', requiresApproval: true }
         })
 
-        expect(await store.rejectApproval(draft.id, clock.now())).toBe(true)
-        expect(await store.getRevision(draft.id)).toMatchObject({ status: 'draft', draftVersion: 2 })
+        // Only the version the rejecter reviewed; the reason stays with the draft, the old summary does not.
+        expect(await store.rejectApproval(draft.id, 2, { reason: 'No', by: 'erin' }, clock.now())).toBe(false)
+        expect(
+            await store.rejectApproval(
+                draft.id.toUpperCase(),
+                1,
+                { reason: 'Two approvals', by: 'erin' },
+                clock.now()
+            )
+        ).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            status: 'draft',
+            draftVersion: 2,
+            rejection: { reason: 'Two approvals', by: 'erin', at: clock.now() },
+            changeSummary: null,
+            requiresApproval: false
+        })
 
-        expect(await store.requestApproval(draft.id, 2, summary, clock.now())).toBe(true)
-        expect(await store.publish(await publishInput(draft.id, 2, doc()))).toEqual({
+        expect(await store.requestApproval(draft.id, 2, summary, clock.now(), 'dave')).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            editors: ['alice', 'dave'],
+            rejection: null
+        })
+
+        // Withdrawn by its author: back to draft with no rejection to show.
+        expect(await store.rejectApproval(draft.id, 2, null, clock.now())).toBe(true)
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            status: 'draft',
+            draftVersion: 3,
+            rejection: null
+        })
+        expect(await store.rejectApproval(draft.id, 3, { reason: 'Later', by: 'erin' }, clock.now())).toBe(
+            false
+        )
+        expect(await store.requestApproval(draft.id, 3, summary, clock.now(), 'dave')).toBe(true)
+        expect(await store.rejectApproval(draft.id, 3, { reason: 'Stale', by: 'erin' }, clock.now())).toBe(
+            true
+        )
+
+        // Ids in capitals reach the same revision on every dialect; published straight from the draft it came
+        // back as, it no longer carries that rejection.
+        expect(await store.publish(await publishInput(draft.id.toUpperCase(), 4, doc()))).toEqual({
             published: true,
             number: 1
         })
+        expect((await store.getRevision(draft.id))?.rejection).toBeNull()
     })
 
     it('lets a discarded draft make way for a new one', async () => {
         const opened = await openDraft()
         const draft = draftOf(opened)
 
-        expect(await store.discardDraft(draft.id, clock.now())).toBe(true)
-        expect(await store.discardDraft(draft.id, clock.now())).toBe(false)
+        // An id in capitals is the same revision on every dialect.
+        expect((await store.getRevision(draft.id.toUpperCase()))?.id).toBe(draft.id)
+
+        // A save made since the caller looked is not thrown away.
+        await store.saveDraft({
+            id: draft.id,
+            document: { v: 2 },
+            schemaVersion: 1,
+            expectedVersion: 1,
+            editorId: 'bob',
+            now: clock.now()
+        })
+        expect(await store.discardDraft(draft.id, 1, clock.now())).toBe(false)
+        expect(await store.discardDraft(draft.id, 2, clock.now())).toBe(true)
+        expect(await store.discardDraft(draft.id, 2, clock.now())).toBe(false)
         expect(await openDraft()).toMatchObject({ created: true })
     })
 
@@ -483,11 +553,12 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
                 document: {},
                 schemaVersion: 1,
                 expectedVersion: 1,
+                editorId: 'alice',
                 now: clock.now()
             })
         ).toBeUndefined()
-        expect(await store.discardDraft('abc', clock.now())).toBe(false)
-        expect(await store.rejectApproval('abc', clock.now())).toBe(false)
+        expect(await store.discardDraft('abc', 1, clock.now())).toBe(false)
+        expect(await store.rejectApproval('abc', 1, { reason: 'x', by: 'erin' }, clock.now())).toBe(false)
         expect(await store.publish(await publishInput('abc', 1, doc()))).toEqual({
             published: false,
             reason: 'not_found'

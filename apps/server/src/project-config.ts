@@ -1,0 +1,924 @@
+// SPDX-License-Identifier: Apache-2.0
+// A project's configuration over HTTP (.plan/09 §13.3, 03 §19): the published document, the one shared
+// draft (D-03.1) written with `If-Match`, checks, and publishing, which goes through approval when the
+// change touches a protected environment (12 §17). Project roles arrive in Phase 2: until then the
+// organization role decides (owners and admins configure and publish).
+
+import {
+    type ChangeSummary,
+    documentHash,
+    LIMITS,
+    type Permission,
+    projectConfig,
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
+import {
+    type Clock,
+    DEFAULT_GUARDRAILS,
+    type IdGenerator,
+    type PreparedPublish,
+    preparePublish
+} from '@grantgate/core'
+import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody, readJson } from './body.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { problem } from './problem.ts'
+
+/** 12 §18; `config.revision.discarded` and `config.revision.withdrawn` are Grant's own additions (12 D-12.30). */
+export type ConfigEvent = {
+    type:
+        | 'config.revision.discarded'
+        | 'config.revision.withdrawn'
+        | 'config.revision.submitted'
+        | 'config.revision.approved'
+        | 'config.revision.changes_requested'
+        | 'config.revision.published'
+    projectId: string
+    orgId: string
+    revisionId: string
+    actor: string
+    /** Published: the revision's number. */
+    number?: number
+    /** Submitted and published: what the change touches. */
+    summary?: ChangeSummary
+    /** Changes requested: the comment. */
+    reason?: string
+}
+
+export interface ConfigRouteOptions {
+    auth: OrgAuth
+    store: Pick<
+        ConfigStore,
+        | 'findProject'
+        | 'getPublished'
+        | 'getOpenRevision'
+        | 'getRevision'
+        | 'openDraft'
+        | 'saveDraft'
+        | 'discardDraft'
+        | 'requestApproval'
+        | 'rejectApproval'
+        | 'publish'
+    >
+    clock: Clock
+    ids: IdGenerator
+    onEvent?: (event: ConfigEvent) => void
+}
+
+/** `GRANT_MAX_BODY_KB` default (09 §16): a document is at most 256 KB, with room for escaping. */
+export const CONFIG_BODY_LIMIT = 512 * 1024
+
+/** Until organizations store their own (12 §16), connections and guardrails are what Grant starts with. */
+const CHECK_CONTEXT = {
+    connections: new Map(),
+    guardrails: DEFAULT_GUARDRAILS,
+    requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope
+}
+
+const draftBody = z.strictObject({
+    document: z.record(z.string(), z.unknown()),
+    /**
+     * Opening a draft: the published revision the document was built from (`revisionId` of GET …/config),
+     * or null when the project has none. A later publish would otherwise undo it unseen (03 §19.2).
+     */
+    baseRevisionId: z.string().min(1).max(100).nullable().optional()
+})
+const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
+const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
+const MAX_SCHEMA_VERSION = 2_147_483_647
+/** A string Postgres `jsonb` cannot hold: U+0000, or half of a surrogate pair. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: U+0000 is what it looks for
+const UNSTORABLE = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const rejectBody = z.strictObject({
+    reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(2000)
+        .refine((reason) => !UNSTORABLE.test(reason), 'The reason has U+0000 or half of a surrogate pair')
+        .optional()
+})
+
+/**
+ * The ETag of a revision: its id and version. A new draft starts again at version 1, so the version alone
+ * would let an ETag of a discarded or published draft match the next one (03 §19.2).
+ */
+const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
+    `"${revision.id}.${revision.draftVersion}"`
+
+/** The revision and version an `If-Match` names; undefined when none is sent, null when it is not ours. */
+function readIfMatch(c: Context): { id: string; version: number } | null | undefined {
+    const header = c.req.header('if-match')
+
+    if (header === undefined) {
+        return undefined
+    }
+
+    // Strong comparison only (RFC 9110 §13.1.1): exactly the ETag Grant gave, no `W/`, no `*`.
+    const match = /^"([0-9a-f-]{36})\.(0|[1-9]\d{0,8})"$/i.exec(header.trim())
+
+    return match ? { id: (match[1] as string).toLowerCase(), version: Number(match[2]) } : null
+}
+
+/** A body nothing in which is required: none at all reads as `{}`. */
+async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
+    const text = await c.req.text()
+
+    return readJson(text.trim() === '' ? '{}' : text, schema)
+}
+
+/** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
+function unstorable(document: unknown): 'character' | 'depth' | undefined {
+    const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }]
+
+    while (pending.length > 0) {
+        const { value, depth } = pending.pop() as { value: unknown; depth: number }
+
+        // An object or list deeper than LIMITS.depth is refused at publish anyway (CFG-407), as parseConfig
+        // counts it; deeper still overflows the stack.
+        if (depth > LIMITS.depth && value !== null && typeof value === 'object') {
+            return 'depth'
+        }
+
+        if (typeof value === 'string') {
+            if (UNSTORABLE.test(value)) {
+                return 'character'
+            }
+        } else if (Array.isArray(value)) {
+            for (const item of value) {
+                pending.push({ value: item, depth: depth + 1 })
+            }
+        } else if (value !== null && typeof value === 'object') {
+            for (const [key, item] of Object.entries(value)) {
+                if (UNSTORABLE.test(key)) {
+                    return 'character'
+                }
+
+                pending.push({ value: item, depth: depth + 1 })
+            }
+        }
+    }
+
+    return undefined
+}
+
+const draftView = (revision: RevisionRow) => ({
+    id: revision.id,
+    status: revision.status,
+    draftVersion: revision.draftVersion,
+    baseRevisionId: revision.baseRevisionId,
+    editors: revision.editors,
+    changeSummary: revision.changeSummary,
+    rejection: revision.rejection && { ...revision.rejection, at: revision.rejection.at.toISOString() },
+    document: revision.document
+})
+
+/** What the draft says it is written in, when the column can hold it; checked properly at publish. */
+const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
+    Number.isInteger(schemaVersion) &&
+    (schemaVersion as number) >= 1 &&
+    (schemaVersion as number) <= MAX_SCHEMA_VERSION
+        ? (schemaVersion as number)
+        : SCHEMA_VERSION
+
+export function configRoutes(options: ConfigRouteOptions): Hono {
+    const app = new Hono()
+    const { store } = options
+
+    const limit = bodyLimit({
+        maxSize: CONFIG_BODY_LIMIT,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: `A configuration request can be at most ${CONFIG_BODY_LIMIT / 1024} KB.`
+            })
+    })
+
+    /** The caller, the project they name in their organization, and whether they hold `permission`. */
+    async function projectFor(
+        c: Context,
+        permission?: Permission
+    ): Promise<{ ok: true; access: OrgAccess; project: ProjectRow } | { ok: false; response: Response }> {
+        const allowed = await orgAccess(c, options.auth)
+
+        if (!allowed.ok) {
+            return allowed
+        }
+
+        const ref = c.req.param('project') ?? ''
+        const project = await store.findProject(allowed.access.orgId, ref)
+
+        if (!project) {
+            return {
+                ok: false,
+                response: problem(c, {
+                    status: 404,
+                    code: 'not_found',
+                    title: 'Project not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
+            }
+        }
+
+        if (permission && !allowed.access.permissions.has(permission)) {
+            return {
+                ok: false,
+                response: forbidden(
+                    c,
+                    permission,
+                    `Your role in this organization cannot ${permission === 'project.publish' ? 'publish' : 'change'} project configuration.`
+                )
+            }
+        }
+
+        return { ok: true, access: allowed.access, project }
+    }
+
+    const noDraft = (c: Context, project: ProjectRow) =>
+        problem(c, {
+            status: 404,
+            code: 'config.no_draft',
+            title: 'No draft',
+            detail: `Project ${project.slug} has no draft configuration.`,
+            hint: 'Write one with PUT …/config/draft.'
+        })
+
+    const conflict = (c: Context, current: RevisionRow | undefined) =>
+        problem(
+            c,
+            {
+                status: 412,
+                code: 'config.draft_conflict',
+                title: 'The draft changed',
+                detail: current
+                    ? `The draft is now ${etagOf(current)}, not the one you read. Load it again and reapply your change.`
+                    : 'The draft you read is gone: it was published or discarded. Load the configuration again.',
+                ...(current && { draftVersion: current.draftVersion })
+            },
+            current ? { etag: etagOf(current) } : {}
+        )
+
+    const rebaseRequired = (c: Context) =>
+        problem(c, {
+            status: 409,
+            code: 'config.rebase_required',
+            title: 'Published since you read it',
+            detail: 'Another revision was published after the document was read, so writing or publishing it would undo that one unseen.',
+            hint: 'Read GET …/config again, reapply your change, and write it as a new draft.'
+        })
+
+    /** A write that lost a race: the revision moved on, or was submitted for approval meanwhile. */
+    async function lostRace(c: Context, projectId: string) {
+        const now = await store.getOpenRevision(projectId)
+
+        return now?.status === 'pending_approval' ? pendingApproval(c) : conflict(c, now)
+    }
+
+    const pendingApproval = (c: Context) =>
+        problem(c, {
+            status: 409,
+            code: 'config.pending_approval',
+            title: 'Waiting for approval',
+            detail: 'The revision was submitted for approval and cannot change until someone who can publish approves or rejects it.'
+        })
+
+    const badIfMatch = (c: Context) =>
+        problem(c, {
+            status: 400,
+            code: 'validation.failed',
+            title: 'If-Match not understood',
+            detail: 'Send If-Match with exactly the ETag Grant answered for the revision, such as "0193….3": not a weak (W/) one, and not *, which would act on an edit nobody read.'
+        })
+
+    /**
+     * The caller must name the revision and version they read: none sent is 428, one that is not ours is
+     * 400, another revision or version is 412. Undefined when it matches.
+     */
+    function precondition(c: Context, current: RevisionRow): Response | undefined {
+        const tag = readIfMatch(c)
+
+        if (tag === undefined) {
+            return problem(
+                c,
+                {
+                    status: 428,
+                    code: 'config.draft_conflict',
+                    title: 'If-Match required',
+                    detail: `Send If-Match with the ETag you read (now ${etagOf(current)}), so nobody acts on an edit they have not seen.`,
+                    draftVersion: current.draftVersion
+                },
+                { etag: etagOf(current) }
+            )
+        }
+
+        if (tag === null) {
+            return badIfMatch(c)
+        }
+
+        return tag.id === current.id && tag.version === current.draftVersion
+            ? undefined
+            : conflict(c, current)
+    }
+
+    const warningsToAcknowledge = (
+        c: Context,
+        prepared: Extract<PreparedPublish, { ok: true }>,
+        what: string
+    ) =>
+        problem(c, {
+            status: 422,
+            code: 'config.unacknowledged_warnings',
+            title: 'Warnings to acknowledge',
+            detail: `The configuration has warnings. Read them, then ${what} again with "acknowledgeWarnings": true.`,
+            warnings: prepared.warnings
+        })
+
+    const invalid = (c: Context, prepared: Extract<PreparedPublish, { ok: false }>) =>
+        problem(c, {
+            status: 422,
+            code: 'config.invalid',
+            title: 'The configuration has errors',
+            detail: `${prepared.errors.length} error${prepared.errors.length === 1 ? '' : 's'} must be fixed before it can be published.`,
+            errors: prepared.errors,
+            warnings: prepared.warnings
+        })
+
+    /** Publishes a checked revision; answers what came of it. */
+    async function publishRevision(
+        c: Context,
+        project: ProjectRow,
+        revision: RevisionRow,
+        prepared: Extract<PreparedPublish, { ok: true }>,
+        actor: { orgId: string; userId: string },
+        approved: boolean
+    ) {
+        const { config } = prepared
+        const result = await store.publish({
+            id: revision.id,
+            expectedVersion: revision.draftVersion,
+            document: config,
+            documentHash: await documentHash(config),
+            schemaVersion: SCHEMA_VERSION,
+            changeSummary: prepared.summary,
+            projections: projectConfig(config),
+            project: {
+                slug: config.project.slug,
+                name: config.project.name,
+                icon: config.project.icon,
+                color: config.project.color,
+                description: config.project.description
+            },
+            publishedBy: actor.userId,
+            now: options.clock.now()
+        })
+
+        if (result.published) {
+            const event = {
+                projectId: project.id,
+                orgId: actor.orgId,
+                revisionId: revision.id,
+                actor: `user:${actor.userId}`
+            }
+
+            if (approved) {
+                options.onEvent?.({ type: 'config.revision.approved', ...event })
+            }
+
+            options.onEvent?.({
+                type: 'config.revision.published',
+                ...event,
+                number: result.number,
+                summary: prepared.summary
+            })
+            return c.json({ status: 'published', revisionId: revision.id, number: result.number })
+        }
+
+        switch (result.reason) {
+            case 'slug_taken':
+                return problem(c, {
+                    status: 409,
+                    code: 'project.slug_taken',
+                    title: 'Slug taken',
+                    detail: `Another project in this organization is ${config.project.slug}.`,
+                    hint: approved
+                        ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
+                        : 'Change project.slug in the draft.'
+                })
+            case 'rebase':
+                return approved
+                    ? problem(c, {
+                          status: 409,
+                          code: 'config.rebase_required',
+                          title: 'Published since it was submitted',
+                          detail: 'Another revision was published after this one was written, so approving it would undo that one unseen.',
+                          hint: 'Reject it with that reason, so its author writes it again from the published configuration.'
+                      })
+                    : rebaseRequired(c)
+            default:
+                return conflict(c, await store.getOpenRevision(project.id))
+        }
+    }
+
+    app.get('/:project/config', async (c) => {
+        const found = await projectFor(c)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const published = found.project.publishedRevisionId
+            ? await store.getPublished(found.project.id)
+            : undefined
+
+        if (!published) {
+            return problem(c, {
+                status: 404,
+                code: 'project.not_published',
+                title: 'Project not published',
+                detail: `Project ${found.project.slug} has no published configuration yet.`
+            })
+        }
+
+        return c.json({
+            revisionId: published.id,
+            number: published.number,
+            publishedBy: published.publishedBy,
+            publishedAt: published.publishedAt?.toISOString() ?? null,
+            document: published.document
+        })
+    })
+
+    app.get('/:project/config/draft', async (c) => {
+        const found = await projectFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const draft = await store.getOpenRevision(found.project.id)
+
+        return draft ? c.json(draftView(draft), 200, { etag: etagOf(draft) }) : noDraft(c, found.project)
+    })
+
+    app.put('/:project/config/draft', limit, async (c) => {
+        const found = await projectFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const tag = readIfMatch(c)
+
+        if (tag === null) {
+            return badIfMatch(c)
+        }
+
+        const body = await readBody(c, draftBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The draft is not valid',
+                detail: 'Send {"document": {…}} with the whole configuration document.',
+                errors: body.issues
+            })
+        }
+
+        const { project, access } = found
+        const { document } = body.value
+
+        const cannot = unstorable(document)
+
+        if (cannot) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The draft cannot be stored',
+                detail:
+                    cannot === 'depth'
+                        ? `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
+                        : 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
+            })
+        }
+
+        const now = options.clock.now()
+        const current = await store.getOpenRevision(project.id)
+
+        if (current) {
+            const refused = precondition(c, current)
+
+            if (refused) {
+                return refused
+            }
+
+            if (current.status === 'pending_approval') {
+                return problem(c, {
+                    status: 409,
+                    code: 'config.pending_approval',
+                    title: 'Waiting for approval',
+                    detail: 'The draft was submitted for approval and cannot change until it is approved or rejected.'
+                })
+            }
+
+            const saved = await store.saveDraft({
+                id: current.id,
+                document,
+                schemaVersion: schemaVersionOf(document),
+                expectedVersion: current.draftVersion,
+                editorId: access.session.user.id,
+                now
+            })
+
+            return saved ? c.json(draftView(saved), 200, { etag: etagOf(saved) }) : lostRace(c, project.id)
+        }
+
+        if (tag !== undefined) {
+            // The draft the caller edited is gone.
+            return conflict(c, undefined)
+        }
+
+        const base = body.value.baseRevisionId
+
+        if (base === undefined) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Say what the draft starts from',
+                detail: 'Opening a draft needs "baseRevisionId": the revisionId GET …/config answered, or null when nothing is published.',
+                errors: [
+                    { pointer: '/baseRevisionId', code: 'required', message: 'Required to open a draft' }
+                ]
+            })
+        }
+
+        if ((base?.toLowerCase() ?? null) !== project.publishedRevisionId) {
+            return rebaseRequired(c)
+        }
+
+        const opened = await store.openDraft({
+            id: options.ids.next(),
+            orgId: access.orgId,
+            projectId: project.id,
+            document,
+            baseRevisionId: project.publishedRevisionId,
+            schemaVersion: schemaVersionOf(document),
+            authorId: access.session.user.id,
+            now
+        })
+
+        if (opened.created) {
+            return c.json(draftView(opened.draft), 201, { etag: etagOf(opened.draft) })
+        }
+
+        // Someone opened one in between: like any write over an open draft, it needs its ETag.
+        if (opened.reason === 'open') {
+            return precondition(c, opened.existing) as Response
+        }
+
+        // Someone published in between: the caller reads the configuration again.
+        return rebaseRequired(c)
+    })
+
+    app.delete('/:project/config/draft', async (c) => {
+        const found = await projectFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const draft = await store.getOpenRevision(found.project.id)
+
+        if (!draft) {
+            return noDraft(c, found.project)
+        }
+
+        if (draft.status === 'pending_approval') {
+            return problem(c, {
+                status: 409,
+                code: 'config.pending_approval',
+                title: 'Waiting for approval',
+                detail: 'Reject the submitted revision first; it then becomes a draft that can be discarded.'
+            })
+        }
+
+        // Discarding drops everyone's edits: only the version the caller saw.
+        const refused = precondition(c, draft)
+
+        if (refused) {
+            return refused
+        }
+
+        if (!(await store.discardDraft(draft.id, draft.draftVersion, options.clock.now()))) {
+            return lostRace(c, found.project.id)
+        }
+
+        options.onEvent?.({
+            type: 'config.revision.discarded',
+            projectId: found.project.id,
+            orgId: found.access.orgId,
+            revisionId: draft.id,
+            actor: `user:${found.access.session.user.id}`
+        })
+        return c.body(null, 204)
+    })
+
+    app.post('/:project/config/validate', limit, async (c) => {
+        const found = await projectFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        // No body checks the draft; a body brings its own document.
+        const body = await readOptional(c, validateBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Not a document to check',
+                detail: 'Send {"document": {…}}, or nothing to check the draft.',
+                errors: body.issues
+            })
+        }
+
+        const draft = body.value.document ? undefined : await store.getOpenRevision(found.project.id)
+        const document = body.value.document ?? draft?.document
+
+        if (document === undefined) {
+            return noDraft(c, found.project)
+        }
+
+        const published = found.project.publishedRevisionId
+            ? await store.getPublished(found.project.id)
+            : undefined
+        const prepared = preparePublish(document, published?.document, CHECK_CONTEXT)
+
+        return c.json(
+            prepared.ok
+                ? {
+                      valid: true,
+                      errors: [],
+                      warnings: prepared.warnings,
+                      summary: prepared.summary,
+                      requiresApproval: prepared.requiresApproval
+                  }
+                : { valid: false, errors: prepared.errors, warnings: prepared.warnings }
+        )
+    })
+
+    app.post('/:project/config/publish', limit, async (c) => {
+        const found = await projectFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const body = await readOptional(c, publishBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The request is not valid',
+                detail: 'Send {} or {"acknowledgeWarnings": true}.',
+                errors: body.issues
+            })
+        }
+
+        const { project, access } = found
+        const draft = await store.getOpenRevision(project.id)
+
+        if (!draft) {
+            return noDraft(c, project)
+        }
+
+        if (draft.status === 'pending_approval') {
+            return problem(c, {
+                status: 409,
+                code: 'config.pending_approval',
+                title: 'Waiting for approval',
+                detail: 'This revision is waiting for approval: someone who can publish approves or rejects it.'
+            })
+        }
+
+        // Publishing what the caller has not seen would publish someone else's edit in their name.
+        const refused = precondition(c, draft)
+
+        if (refused) {
+            return refused
+        }
+
+        const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
+        const prepared = preparePublish(draft.document, published?.document, CHECK_CONTEXT)
+
+        if (!prepared.ok) {
+            return invalid(c, prepared)
+        }
+
+        if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
+            return warningsToAcknowledge(c, prepared, 'publish')
+        }
+
+        const userId = access.session.user.id
+
+        // 12 §17.2: a protected change, or one by someone who cannot publish, waits for someone who can.
+        if (prepared.requiresApproval || !access.permissions.has('project.publish')) {
+            const submitted = await store.requestApproval(
+                draft.id,
+                draft.draftVersion,
+                prepared.summary,
+                options.clock.now(),
+                userId
+            )
+
+            if (!submitted) {
+                return lostRace(c, project.id)
+            }
+
+            options.onEvent?.({
+                type: 'config.revision.submitted',
+                projectId: project.id,
+                orgId: access.orgId,
+                revisionId: draft.id,
+                actor: `user:${userId}`,
+                summary: prepared.summary
+            })
+            return c.json(
+                {
+                    status: 'pending_approval',
+                    revisionId: draft.id,
+                    detail: prepared.requiresApproval
+                        ? 'It touches a protected environment, so someone else who can publish must approve it.'
+                        : 'Someone who can publish must approve it.'
+                },
+                202
+            )
+        }
+
+        return publishRevision(c, project, draft, prepared, { orgId: access.orgId, userId }, false)
+    })
+
+    /** A revision waiting for approval, for someone who may decide on it. */
+    async function pendingFor(c: Context, permission: Permission = 'project.publish') {
+        const found = await projectFor(c, permission)
+
+        if (!found.ok) {
+            return found
+        }
+
+        const revision = await store.getRevision(c.req.param('revisionId') ?? '')
+
+        if (!revision || revision.projectId !== found.project.id || revision.status !== 'pending_approval') {
+            return {
+                ok: false as const,
+                response: problem(c, {
+                    status: 404,
+                    code: 'not_found',
+                    title: 'Nothing to approve',
+                    detail: 'This project has no revision with that id waiting for approval.'
+                })
+            }
+        }
+
+        return { ...found, revision }
+    }
+
+    app.post('/:project/config/revisions/:revisionId/approve', limit, async (c) => {
+        const found = await pendingFor(c)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const { project, access, revision } = found
+        const userId = access.session.user.id
+
+        // What is approved is the version the approver reviewed, not whatever is pending now.
+        const refused = precondition(c, revision)
+
+        if (refused) {
+            return refused
+        }
+
+        const body = await readOptional(c, publishBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The request is not valid',
+                detail: 'Send {} or {"acknowledgeWarnings": true}.',
+                errors: body.issues
+            })
+        }
+
+        // No option turns this off (12 §17.3).
+        if (revision.editors.includes(userId)) {
+            return problem(c, {
+                status: 403,
+                code: 'approval.self_approval',
+                title: 'Cannot approve your own change',
+                detail: 'You wrote or submitted this revision. Someone else who can publish must approve it.'
+            })
+        }
+
+        // Checked again: the organization may have changed since it was submitted.
+        const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
+        const prepared = preparePublish(revision.document, published?.document, CHECK_CONTEXT)
+
+        if (!prepared.ok) {
+            return invalid(c, prepared)
+        }
+
+        if (prepared.warnings.length > 0 && !body.value.acknowledgeWarnings) {
+            return warningsToAcknowledge(c, prepared, 'approve')
+        }
+
+        return publishRevision(c, project, revision, prepared, { orgId: access.orgId, userId }, true)
+    })
+
+    const rejectLimit = bodyLimit({
+        // 2,000 characters, each up to 12 bytes when a client escapes it as a `\uXXXX` pair.
+        maxSize: 24 * 1024,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: 'A rejection can be at most 24 KB: say what to change in up to 2,000 characters.'
+            })
+    })
+
+    // Someone who can publish sends it back with a reason; someone who wrote it may withdraw it instead.
+    app.post('/:project/config/revisions/:revisionId/reject', rejectLimit, async (c) => {
+        const found = await pendingFor(c, 'project.configure')
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const withdrawn = found.revision.editors.includes(found.access.session.user.id)
+
+        if (!withdrawn && !found.access.permissions.has('project.publish')) {
+            return forbidden(
+                c,
+                'project.publish',
+                'Only someone who can publish, or who wrote the revision, can send it back.'
+            )
+        }
+
+        const refused = precondition(c, found.revision)
+
+        if (refused) {
+            return refused
+        }
+
+        const body = await readOptional(c, rejectBody)
+
+        if (!body.ok || (!withdrawn && body.value.reason === undefined)) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'A reason is needed',
+                detail: 'Say what to change: {"reason": "…"} (up to 2,000 characters, without U+0000).',
+                errors: body.ok
+                    ? [{ pointer: '/reason', code: 'required', message: 'Required to reject' }]
+                    : body.issues
+            })
+        }
+
+        const { project, access, revision } = found
+        const { reason } = body.value
+
+        // A withdrawal is not a review: the draft carries no rejection, and the event says what happened.
+        const rejected = await store.rejectApproval(
+            revision.id,
+            revision.draftVersion,
+            withdrawn ? null : { reason: reason as string, by: access.session.user.id },
+            options.clock.now()
+        )
+
+        if (!rejected) {
+            return conflict(c, await store.getOpenRevision(project.id))
+        }
+
+        options.onEvent?.({
+            type: withdrawn ? 'config.revision.withdrawn' : 'config.revision.changes_requested',
+            projectId: project.id,
+            orgId: access.orgId,
+            revisionId: revision.id,
+            actor: `user:${access.session.user.id}`,
+            ...(reason !== undefined && { reason })
+        })
+        return c.json({ status: 'draft', revisionId: revision.id, withdrawn })
+    })
+
+    return app
+}

@@ -21,10 +21,18 @@ export {
     mergeConfig
 } from './diff.ts'
 export * from './enums.ts'
-export { type ConfigIssue, formatPath, type Segment, type Severity } from './issues.ts'
+export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { type ParseResult, parseConfig } from './parse.ts'
-export { isCron, isTimeZone, PLACEHOLDER, parseDuration, RESERVED_SLUGS } from './primitives.ts'
+export {
+    isCron,
+    isTimeZone,
+    label,
+    PLACEHOLDER,
+    parseDuration,
+    RESERVED_SLUGS,
+    slug
+} from './primitives.ts'
 export {
     type ChangeSummary,
     type Projections,

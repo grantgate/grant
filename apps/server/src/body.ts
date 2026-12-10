@@ -16,16 +16,34 @@ export async function readBody<T>(c: Context, schema: z.ZodType<T>) {
         }
     }
 
-    const parsed = schema.safeParse(raw)
+    return parsed(schema.safeParse(raw))
+}
 
-    return parsed.success
-        ? { ok: true as const, value: parsed.data }
+function parsed<T>(result: z.ZodSafeParseResult<T>) {
+    return result.success
+        ? { ok: true as const, value: result.data }
         : {
               ok: false as const,
-              issues: parsed.error.issues.map((issue) => ({
+              issues: result.error.issues.map((issue) => ({
                   pointer: issue.path.map((segment) => `/${String(segment)}`).join(''),
                   code: issue.code,
                   message: issue.message
               }))
           }
+}
+
+/** The same, for a body already read as text. */
+export function readJson<T>(text: string, schema: z.ZodType<T>) {
+    let raw: unknown
+
+    try {
+        raw = JSON.parse(text)
+    } catch {
+        return {
+            ok: false as const,
+            issues: [{ pointer: '', code: 'invalid_json', message: 'Send a JSON body.' }]
+        }
+    }
+
+    return parsed(schema.safeParse(raw))
 }

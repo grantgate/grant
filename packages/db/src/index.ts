@@ -4,6 +4,7 @@
 
 export {
     type ConfigStore,
+    isSlugClash,
     type NewProject,
     type OpenDraft,
     type OpenDraftResult,

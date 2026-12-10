@@ -3,14 +3,22 @@
 
 import { type Auth, sessionCookieName } from '@grantgate/auth'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
-import type { AnnouncePorts, ApiTokenPorts, CallbackPorts, IdGenerator, SetupPorts } from '@grantgate/core'
+import type {
+    AnnouncePorts,
+    ApiTokenPorts,
+    CallbackPorts,
+    Clock,
+    IdGenerator,
+    SetupPorts
+} from '@grantgate/core'
 import type { ConfigStore } from '@grantgate/db'
 import { Hono } from 'hono'
 import type { ClientIp } from './client-ip.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { problem } from './problem.ts'
-import { projectRoutes } from './projects.ts'
+import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
+import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
 import { releaseRoutes } from './releases.ts'
 import { runCallbackRoutes } from './runs.ts'
@@ -32,10 +40,18 @@ export interface AppOptions {
         setupLimit?: RateLimit
         onSetupCompleted?: (event: { userId: string; organizationId: string }) => void
         onActivationFailed?: (error: unknown) => void
+        /** Projects and their configuration (09 §13.3). */
+        projects?: {
+            store: ConfigRouteOptions['store'] & ProjectRouteOptions['projects']
+            clock: Clock
+            ids: IdGenerator
+            onProjectEvent?: ProjectRouteOptions['onEvent']
+            onConfigEvent?: ConfigRouteOptions['onEvent']
+        }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
-            projects: Pick<ConfigStore, 'findProject' | 'listProjects' | 'getPublished'>
+            projects: Pick<ConfigStore, 'findProject' | 'getPublished'>
             onEvent?: TokenRouteOptions['onEvent']
             /** Announcing releases with a CI token (09 §7.1); absent in tests that need none of it. */
             releases?: AnnouncePorts
@@ -113,9 +129,32 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
         )
         app.route('/api/v1/me', meRoutes(identity.auth))
 
-        if (identity.tokens) {
-            app.route('/api/v1/projects', projectRoutes(identity.auth, identity.tokens.projects))
+        if (identity.projects) {
+            const { store, clock, ids } = identity.projects
 
+            app.route(
+                '/api/v1/projects',
+                projectRoutes({
+                    auth: identity.auth,
+                    projects: store,
+                    clock,
+                    ids,
+                    onEvent: identity.projects.onProjectEvent
+                })
+            )
+            app.route(
+                '/api/v1/projects',
+                configRoutes({
+                    auth: identity.auth,
+                    store,
+                    clock,
+                    ids,
+                    onEvent: identity.projects.onConfigEvent
+                })
+            )
+        }
+
+        if (identity.tokens) {
             if (identity.tokens.releases) {
                 app.route(
                     '/api/v1/projects',

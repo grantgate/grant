@@ -1,15 +1,95 @@
 // SPDX-License-Identifier: Apache-2.0
 // The organization's projects by slug, a page at a time, for anyone in it (.plan/09 §13): what the dashboard
-// lists and picks from.
-// Creating and importing projects comes later.
+// lists and picks from. Creating one makes an empty project: its configuration is a draft to write and
+// publish (09 §13.3). Importing an export comes later.
 
-import type { ConfigStore } from '@grantgate/db'
+import { label, slug } from '@grantgate/config-model'
+import type { Clock, IdGenerator } from '@grantgate/core'
+import { type ConfigStore, isSlugClash } from '@grantgate/db'
 import { Hono } from 'hono'
-import { type OrgAuth, orgAccess } from './org-access.ts'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorText, readPage, writeCursor } from './paging.ts'
+import { problem } from './problem.ts'
 
-export function projectRoutes(auth: OrgAuth, projects: Pick<ConfigStore, 'listProjects'>): Hono {
+export interface ProjectRouteOptions {
+    auth: OrgAuth
+    projects: Pick<ConfigStore, 'listProjects' | 'createProject'>
+    clock: Clock
+    ids: IdGenerator
+    onEvent?: (event: { type: 'project.created'; projectId: string; orgId: string; actor: string }) => void
+}
+
+/** The slug and name a published document can later change (03 §5): the same rules apply here. */
+const createBody = z.strictObject({ slug, name: label })
+
+export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRouteOptions): Hono {
     const app = new Hono()
+
+    app.post(
+        '/',
+        bodyLimit({
+            maxSize: 4 * 1024,
+            onError: (c) =>
+                problem(c, {
+                    status: 413,
+                    code: 'request.too_large',
+                    title: 'Body too large',
+                    detail: 'Send only {"slug": "…", "name": "…"}.'
+                })
+        }),
+        async (c) => {
+            const allowed = await orgAccess(c, auth)
+
+            if (!allowed.ok) {
+                return allowed.response
+            }
+
+            const { orgId, permissions, session } = allowed.access
+
+            if (!permissions.has('project.create')) {
+                return forbidden(
+                    c,
+                    'project.create',
+                    'Your role in this organization cannot create projects.'
+                )
+            }
+
+            const body = await readBody(c, createBody)
+
+            if (!body.ok) {
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'The project is not valid',
+                    detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                    errors: body.issues
+                })
+            }
+
+            const id = ids.next()
+
+            try {
+                await projects.createProject({ id, orgId, ...body.value, now: clock.now() })
+            } catch (error) {
+                if (isSlugClash(error)) {
+                    return problem(c, {
+                        status: 409,
+                        code: 'project.slug_taken',
+                        title: 'Slug taken',
+                        detail: `This organization already has a project ${body.value.slug}. Choose another slug.`
+                    })
+                }
+
+                throw error
+            }
+
+            onEvent?.({ type: 'project.created', projectId: id, orgId, actor: `user:${session.user.id}` })
+            return c.json({ id, ...body.value }, 201)
+        }
+    )
 
     app.get('/', async (c) => {
         const allowed = await orgAccess(c, auth)

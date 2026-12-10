@@ -178,6 +178,10 @@ export const configRevision = sqliteTable(
         requiresApproval: integer('requires_approval', { mode: 'boolean' }).notNull().default(false),
         opToken: text('op_token'),
         authorId: text('author_id'),
+        /** Everyone who opened, saved or submitted the revision: none of them may approve it (12 §17.3). */
+        editors: text('editors').notNull().default('[]'),
+        /** Why the revision came back from approval, by whom and when, until it is submitted again (12 §17.2). */
+        rejection: text('rejection'),
         publishedBy: text('published_by'),
         publishedAt: text('published_at'),
         createdAt: text('created_at').notNull(),
@@ -187,6 +191,8 @@ export const configRevision = sqliteTable(
         check('config_revision_status_check', revisionStatusCheck),
         check('config_revision_document_json', sql`json_valid(document)`),
         check('config_revision_summary_json', sql`change_summary IS NULL OR json_valid(change_summary)`),
+        check('config_revision_editors_json', sql`json_valid(editors) AND json_type(editors) = 'array'`),
+        check('config_revision_rejection_json', sql`rejection IS NULL OR json_valid(rejection)`),
         uniqueIndex('config_revision_number').on(t.projectId, t.number),
         uniqueIndex('config_revision_one_open').on(t.projectId).where(openRevisionPredicate),
         index('config_revision_history').on(t.projectId, t.number).where(sql`number IS NOT NULL`)

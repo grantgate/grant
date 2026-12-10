@@ -115,6 +115,13 @@ const app = createApp({
         passkey: login.passkey,
         clientIp: nodeClientIp(config.GRANT_TRUST_PROXY),
         onSetupCompleted: (event) => log.info({ event: 'setup.completed', ...event }, 'setup completed'),
+        projects: {
+            store,
+            clock,
+            ids,
+            onProjectEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+            onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type)
+        },
         tokens: {
             ports: {
                 apiTokens: store,

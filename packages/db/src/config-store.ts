@@ -35,8 +35,19 @@ export interface RevisionRow {
     changeSummary: ChangeSummary | null
     requiresApproval: boolean
     authorId: string | null
+    /** Who opened, saved or submitted it, in that order: none of them may approve it (12 §17.3). */
+    editors: string[]
+    /** Why it came back from approval, until it is submitted again (12 §17.2). */
+    rejection: RevisionRejection | null
     publishedBy: string | null
     publishedAt: Date | null
+}
+
+export interface RevisionRejection {
+    reason: string
+    /** The user who rejected it. */
+    by: string
+    at: Date
 }
 
 export interface OpenDraft {
@@ -99,6 +110,8 @@ export interface SaveDraft {
     schemaVersion: number
     /** The `draftVersion` the editor started from: the save fails if someone saved in between (HTTP 412). */
     expectedVersion: number
+    /** Who saves it: added to the revision's editors. */
+    editorId: string
     now: Date
 }
 
@@ -162,11 +175,26 @@ export interface ConfigStore {
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */
     saveDraft(save: SaveDraft): Promise<RevisionRow | undefined>
-    discardDraft(id: string, now: Date): Promise<boolean>
+    /** Only at `expectedVersion`: a save made since is not thrown away. */
+    discardDraft(id: string, expectedVersion: number, now: Date): Promise<boolean>
     /** draft → pending_approval when publishing needs approval (12). Edits are refused until it is decided. */
-    requestApproval(id: string, expectedVersion: number, summary: ChangeSummary, now: Date): Promise<boolean>
-    /** pending_approval → draft, so the author can keep editing. */
-    rejectApproval(id: string, now: Date): Promise<boolean>
+    requestApproval(
+        id: string,
+        expectedVersion: number,
+        summary: ChangeSummary,
+        now: Date,
+        submittedBy: string
+    ): Promise<boolean>
+    /**
+     * pending_approval → draft at `expectedVersion`, so the author can keep editing. A rejection is kept on
+     * it until it is submitted again; a revision its author withdraws carries none.
+     */
+    rejectApproval(
+        id: string,
+        expectedVersion: number,
+        rejection: { reason: string; by: string } | null,
+        now: Date
+    ): Promise<boolean>
     /**
      * Publishes a draft or an approved pending revision in one atomic group: numbers it, supersedes the
      * previous revision, moves the project pointer and rebuilds every projection.

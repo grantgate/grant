@@ -23,6 +23,14 @@ export {
     tokenAllows
 } from './api-tokens.ts'
 export {
+    type ConfigCheck,
+    type ConfigCheckContext,
+    checkConfig,
+    DEFAULT_GUARDRAILS,
+    type PreparedPublish,
+    preparePublish
+} from './config-check.ts'
+export {
     CORRELATION_INTERVAL_MS,
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,

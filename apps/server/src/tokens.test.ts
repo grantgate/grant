@@ -5,7 +5,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Auth } from '@grantgate/auth'
 import { createApiTokens } from '@grantgate/auth'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
@@ -13,70 +12,12 @@ import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
 import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-09T10:00:00Z')
 const clock = { now: () => now }
 const ids = uuidv7Generator(clock)
-
-interface Person {
-    id: string
-    active: string | null
-    roles: Record<string, string>
-}
-
-function fakeAuth(people: Map<string, Person>): Auth {
-    const personOf = (headers: Headers) => {
-        const id = /(?:^|; )__Host-grant_session=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1]
-
-        return id ? people.get(id) : undefined
-    }
-
-    return {
-        handler: async () => new Response(null, { status: 404 }),
-        async getSession(headers) {
-            const person = personOf(headers)
-
-            return {
-                session: person
-                    ? {
-                          user: {
-                              id: person.id,
-                              email: 'a@acme.test',
-                              name: 'A',
-                              emailVerified: true,
-                              isInstanceAdmin: false
-                          },
-                          session: {
-                              id: 's',
-                              createdAt: now,
-                              expiresAt: now,
-                              activeOrganizationId: person.active
-                          }
-                      }
-                    : null,
-                headers: new Headers()
-            }
-        },
-        async organizations(headers) {
-            const person = personOf(headers)
-
-            return person ? Object.keys(person.roles).map((id) => ({ id, name: id, slug: id })) : null
-        },
-        passkeyCount: async () => 1,
-        async setActiveOrganization(headers, organizationId) {
-            const person = personOf(headers)
-
-            if (!person) {
-                return null
-            }
-
-            person.active = organizationId
-            return new Headers({ 'x-active-set': organizationId })
-        },
-        memberRole: async (userId, organizationId) => people.get(userId)?.roles[organizationId] ?? null
-    }
-}
 
 describe('API tokens over HTTP', () => {
     let dir: string
@@ -109,7 +50,7 @@ describe('API tokens over HTTP', () => {
             version: '0.0.0-test',
             baseUrl: BASE,
             identity: {
-                auth: fakeAuth(people),
+                auth: fakeAuth(people, () => now),
                 setup: {
                     setup: store,
                     tokens: {
@@ -123,6 +64,7 @@ describe('API tokens over HTTP', () => {
                 },
                 providers: [],
                 passkey: false,
+                projects: { store, clock, ids },
                 tokens: {
                     ports: { apiTokens: store, tokens, clock, ids },
                     projects: store,

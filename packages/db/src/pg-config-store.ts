@@ -42,11 +42,17 @@ const toRevision = (row: RevisionRecord): RevisionRow => ({
     changeSummary: (row.changeSummary as RevisionRow['changeSummary']) ?? null,
     requiresApproval: row.requiresApproval,
     authorId: row.authorId,
+    editors: row.editors,
+    rejection: row.rejection ? { ...row.rejection, at: new Date(row.rejection.at) } : null,
     publishedBy: row.publishedBy,
     publishedAt: row.publishedAt
 })
 
 const OPEN = ['draft', 'pending_approval']
+
+/** The revision's editors with `id` added once. */
+const withEditor = (id: string) =>
+    sql`CASE WHEN editors @> jsonb_build_array(${id}::text) THEN editors ELSE editors || jsonb_build_array(${id}::text) END`
 
 export function createPgConfigStore(db: PgDb): ConfigStore {
     const getRevision = async (id: string) => {
@@ -151,9 +157,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
 
             const inserted = await db.execute<{ id: string }>(sql`
                 INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
-                                             draft_version, author_id, created_at, updated_at)
+                                             draft_version, author_id, editors, created_at, updated_at)
                 SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid, 'draft', ${input.schemaVersion},
                        ${JSON.stringify(input.document)}::jsonb, published_revision_id, 1, ${input.authorId},
+                       ${JSON.stringify([input.authorId])}::jsonb,
                        ${input.now}::timestamptz, ${input.now}::timestamptz
                 FROM project
                 WHERE id = ${input.projectId}::uuid
@@ -180,7 +187,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
 
-        async saveDraft({ id, document, schemaVersion, expectedVersion, now }: SaveDraft) {
+        async saveDraft({ id, document, schemaVersion, expectedVersion, editorId, now }: SaveDraft) {
             if (!isUuid(id)) {
                 return undefined
             }
@@ -191,6 +198,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     document,
                     schemaVersion,
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
+                    editors: withEditor(editorId),
                     updatedAt: now
                 })
                 .where(
@@ -204,7 +212,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return row ? toRevision(row) : undefined
         },
 
-        async discardDraft(id, now) {
+        async discardDraft(id, expectedVersion, now) {
             if (!isUuid(id)) {
                 return false
             }
@@ -212,12 +220,18 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             const rows = await db
                 .update(configRevision)
                 .set({ status: 'discarded', updatedAt: now })
-                .where(and(eq(configRevision.id, id), eq(configRevision.status, 'draft')))
+                .where(
+                    and(
+                        eq(configRevision.id, id),
+                        eq(configRevision.status, 'draft'),
+                        eq(configRevision.draftVersion, expectedVersion)
+                    )
+                )
                 .returning({ id: configRevision.id })
             return rows.length === 1
         },
 
-        async requestApproval(id, expectedVersion, summary, now) {
+        async requestApproval(id, expectedVersion, summary, now, submittedBy) {
             if (!isUuid(id)) {
                 return false
             }
@@ -228,6 +242,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     status: 'pending_approval',
                     requiresApproval: true,
                     changeSummary: summary,
+                    editors: withEditor(submittedBy),
+                    rejection: null,
                     updatedAt: now
                 })
                 .where(
@@ -241,7 +257,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return rows.length === 1
         },
 
-        async rejectApproval(id, now) {
+        async rejectApproval(id, expectedVersion, rejection, now) {
             if (!isUuid(id)) {
                 return false
             }
@@ -251,9 +267,18 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .set({
                     status: 'draft',
                     draftVersion: sql`${configRevision.draftVersion} + 1`,
+                    rejection: rejection && { ...rejection, at: now.toISOString() },
+                    changeSummary: null,
+                    requiresApproval: false,
                     updatedAt: now
                 })
-                .where(and(eq(configRevision.id, id), eq(configRevision.status, 'pending_approval')))
+                .where(
+                    and(
+                        eq(configRevision.id, id),
+                        eq(configRevision.status, 'pending_approval'),
+                        eq(configRevision.draftVersion, expectedVersion)
+                    )
+                )
                 .returning({ id: configRevision.id })
             return rows.length === 1
         },
@@ -311,6 +336,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             changeSummary: input.changeSummary,
                             publishedBy: input.publishedBy,
                             publishedAt: input.now,
+                            rejection: null,
                             updatedAt: input.now
                         })
                         .where(
