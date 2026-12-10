@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exporting a project (04 §17.1, 14 §2.4): its published configuration as a file another Grant, or this
+// one, imports. Connections always become placeholders; the person chooses which other values to leave out,
+// and a template leaves out every channel target and email. Secrets go by name only.
+
+import { useQuery } from '@tanstack/react-query'
+import { useParams } from '@tanstack/react-router'
+import { type FormEvent, useState } from 'react'
+import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
+import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ProjectNav } from './releases.tsx'
+
+export function ExportProject() {
+    const { project } = useParams({ from: '/projects/$project/export' })
+
+    return (
+        <OrgGate
+            title={`Export ${project}`}
+            permission="project.configure"
+            denied={
+                <p>
+                    Your role in this organization cannot see project configuration, so it cannot export it.
+                    Ask an owner or admin of the organization.
+                </p>
+            }
+            wide
+        >
+            {(_me, organization) => <Exporter key={project} project={project} organization={organization} />}
+        </OrgGate>
+    )
+}
+
+/** The variable keys and source ids a published document has, read loosely: only to offer them. */
+function choicesOf(document: Record<string, unknown> | undefined) {
+    const list = (value: unknown) =>
+        Array.isArray(value)
+            ? value.filter(
+                  (item): item is Record<string, unknown> => item !== null && typeof item === 'object'
+              )
+            : []
+    const strings = (items: Record<string, unknown>[], key: string) =>
+        items.flatMap((item) => (typeof item[key] === 'string' ? [item[key] as string] : []))
+
+    return {
+        variables: strings(list(document?.variables), 'key'),
+        repos: strings(list(document?.sources), 'id')
+    }
+}
+
+const field = 'mt-1 w-full rounded-md border px-3 py-2'
+
+function Exporter({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const { id: org, client, stopped } = organization
+    const config = useQuery({
+        queryKey: ['config', org, project],
+        queryFn: () => client.config(project),
+        enabled: !stopped
+    })
+    const [template, setTemplate] = useState(false)
+    const [channelTargets, setChannelTargets] = useState(false)
+    const [users, setUsers] = useState(false)
+    const [variables, setVariables] = useState<string[]>([])
+    const [repos, setRepos] = useState<string[]>([])
+    const [metadata, setMetadata] = useState({ id: project, name: '', version: '1.0.0', description: '' })
+    const [summary, setSummary] = useState('')
+    const [readme, setReadme] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<unknown>(null)
+    const [file, setFile] = useState<{ text: string; name: string } | null>(null)
+    const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
+    const offered = choicesOf(config.data?.document)
+
+    /** Any change makes the file shown no longer the one asked for. */
+    const changing =
+        <T,>(set: (value: T) => void) =>
+        (value: T) => {
+            set(value)
+            setFile(null)
+            setCopied(null)
+        }
+    const toggle = (list: string[], item: string, on: boolean) =>
+        on ? [...list, item] : list.filter((each) => each !== item)
+
+    const run = async (event: FormEvent) => {
+        event.preventDefault()
+        setBusy(true)
+        setError(null)
+        setFile(null)
+        setCopied(null)
+
+        const request: ExportRequest = template
+            ? {
+                  kind: 'grant.template',
+                  choices: { variables, repos },
+                  metadata: {
+                      id: metadata.id.trim(),
+                      name: metadata.name.trim(),
+                      version: metadata.version.trim(),
+                      description: metadata.description.trim()
+                  },
+                  ...((summary.trim() || readme.trim()) && {
+                      docs: {
+                          ...(summary.trim() && { summary: summary.trim() }),
+                          ...(readme.trim() && { readme })
+                      }
+                  })
+              }
+            : { kind: 'grant.project', choices: { channelTargets, users, variables, repos } }
+
+        try {
+            const envelope = await client.exportProject(project, request)
+
+            setFile({
+                text: `${JSON.stringify(envelope, null, 4)}\n`,
+                name: `${template ? metadata.id.trim() : project}.grant.json`
+            })
+        } catch (caught) {
+            setError(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(file?.text ?? '')
+            setCopied('yes')
+        } catch {
+            setCopied('failed')
+        }
+    }
+
+    const refused =
+        error instanceof ApiError && Array.isArray(error.body.errors)
+            ? (error.body.errors as ConfigIssue[])
+            : []
+
+    return (
+        <>
+            <ProjectNav project={project} current="export" />
+            {config.isPending && <p>Loading the configuration…</p>}
+            <ErrorNote error={config.error} />
+            {config.data === null && (
+                <p>
+                    This project has no published configuration yet. Publish it, then export what is
+                    published.
+                </p>
+            )}
+            {config.data && (
+                <form onSubmit={run} className="space-y-4">
+                    <p className="text-sm">
+                        Revision {config.data.number} as published. Every connection becomes a placeholder to
+                        choose when importing; secrets go by name only, never their values.
+                    </p>
+                    <fieldset className="space-y-1">
+                        <legend className="font-medium">Export as</legend>
+                        <label className="block">
+                            <input
+                                type="radio"
+                                name="kind"
+                                checked={!template}
+                                onChange={() => changing(setTemplate)(false)}
+                            />{' '}
+                            A project, to import into this or another Grant
+                        </label>
+                        <label className="block">
+                            <input
+                                type="radio"
+                                name="kind"
+                                checked={template}
+                                onChange={() => changing(setTemplate)(true)}
+                            />{' '}
+                            A template, for other teams to start from: no channel or email of yours stays in
+                            it
+                        </label>
+                    </fieldset>
+                    <fieldset className="space-y-1">
+                        <legend className="font-medium">Leave out, to be filled in when importing</legend>
+                        <label className="block">
+                            <input
+                                type="checkbox"
+                                checked={template || channelTargets}
+                                disabled={template}
+                                onChange={(event) => changing(setChannelTargets)(event.target.checked)}
+                            />{' '}
+                            Where each channel posts (a webhook’s names a secret and stays)
+                        </label>
+                        <label className="block">
+                            <input
+                                type="checkbox"
+                                checked={template || users}
+                                disabled={template}
+                                onChange={(event) => changing(setUsers)(event.target.checked)}
+                            />{' '}
+                            The emails of people who may run or approve a button
+                        </label>
+                        {offered.variables.map((key) => (
+                            <label key={`variable-${key}`} className="block">
+                                <input
+                                    type="checkbox"
+                                    checked={variables.includes(key)}
+                                    onChange={(event) =>
+                                        changing(setVariables)(toggle(variables, key, event.target.checked))
+                                    }
+                                />{' '}
+                                The value of variable <code>{key}</code>
+                            </label>
+                        ))}
+                        {offered.repos.map((id) => (
+                            <label key={`repo-${id}`} className="block">
+                                <input
+                                    type="checkbox"
+                                    checked={repos.includes(id)}
+                                    onChange={(event) =>
+                                        changing(setRepos)(toggle(repos, id, event.target.checked))
+                                    }
+                                />{' '}
+                                The repository of source <code>{id}</code>
+                            </label>
+                        ))}
+                    </fieldset>
+                    {template && (
+                        <fieldset className="space-y-2">
+                            <legend className="font-medium">About the template</legend>
+                            {(
+                                [
+                                    ['id', 'Id', 'Lowercase letters, digits and dashes, such as web-app.'],
+                                    ['name', 'Name', ''],
+                                    ['version', 'Version', 'Such as 1.0.0.'],
+                                    ['description', 'Description', 'One or two sentences.']
+                                ] as const
+                            ).map(([key, title, hint]) => (
+                                <label key={key} className="block">
+                                    <span className="text-sm font-medium">{title}</span>
+                                    <input
+                                        className={field}
+                                        value={metadata[key]}
+                                        onChange={(event) =>
+                                            changing(setMetadata)({ ...metadata, [key]: event.target.value })
+                                        }
+                                    />
+                                    {hint && <span className="text-sm">{hint}</span>}
+                                </label>
+                            ))}
+                            <label className="block">
+                                <span className="text-sm font-medium">Summary (optional)</span>
+                                <input
+                                    className={field}
+                                    value={summary}
+                                    onChange={(event) => changing(setSummary)(event.target.value)}
+                                />
+                            </label>
+                            <label className="block">
+                                <span className="text-sm font-medium">Readme (optional, Markdown)</span>
+                                <textarea
+                                    className={field}
+                                    rows={6}
+                                    value={readme}
+                                    onChange={(event) => changing(setReadme)(event.target.value)}
+                                />
+                            </label>
+                        </fieldset>
+                    )}
+                    <Button type="submit" disabled={busy || stopped}>
+                        {busy ? 'Exporting…' : 'Export'}
+                    </Button>
+                    {refused.length > 0 ? (
+                        <>
+                            <ErrorNote error={error} />
+                            <Issues title="What to fix" issues={refused} whole="(the export)" />
+                        </>
+                    ) : (
+                        <ErrorNote error={error} />
+                    )}
+                </form>
+            )}
+            {file && (
+                <section className="space-y-2" aria-label="The export">
+                    <h2 className="text-xl font-semibold">{file.name}</h2>
+                    <textarea
+                        className={`${field} font-mono text-xs`}
+                        rows={16}
+                        readOnly
+                        value={file.text}
+                        aria-label="Exported file"
+                    />
+                    <div className="flex gap-3">
+                        <a
+                            className="rounded-md border px-3 py-2"
+                            href={`data:application/json;charset=utf-8,${encodeURIComponent(file.text)}`}
+                            download={file.name}
+                        >
+                            Download
+                        </a>
+                        <button
+                            type="button"
+                            className="rounded-md border px-3 py-2"
+                            onClick={() => void copy()}
+                        >
+                            Copy
+                        </button>
+                    </div>
+                    {copied === 'yes' && <p role="status">Copied.</p>}
+                    {copied === 'failed' && (
+                        <p role="alert">
+                            The browser did not let the page copy: select the text above and copy it.
+                        </p>
+                    )}
+                </section>
+            )}
+        </>
+    )
+}

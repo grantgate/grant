@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// Exporting a project, against the scripted server (04 §17.1, 14 §2.4).
+
+import { act } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import {
+    alert,
+    container,
+    press,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type
+} from './project-pages.fixtures.tsx'
+
+scriptedPages()
+
+const document = {
+    schemaVersion: 1,
+    project: { slug: 'web', name: 'Web' },
+    sources: [
+        { id: 'repo', connection: '0193a3c4-0000-7000-8000-000000000001', kind: 'github', repo: 'acme/web' }
+    ],
+    variables: [{ key: 'REGION', value: 'ap-southeast-1' }]
+}
+
+const envelope = {
+    kind: 'grant.project',
+    exportVersion: 1,
+    placeholders: { CONNECTION_GITHUB: { type: 'connection' } },
+    document
+}
+
+const label = (text: string) =>
+    [...container.querySelectorAll('label')].find((each) =>
+        each.textContent?.includes(text)
+    ) as HTMLLabelElement
+const input = (text: string) => label(text).querySelector('input') as HTMLInputElement
+
+async function click(element: HTMLElement) {
+    await act(async () => element.click())
+    await settle()
+}
+
+function publish() {
+    server.published = { revisionId: 'r-1', number: 3, publishedAt: '2026-12-10T10:00:00.000Z', document }
+}
+
+describe('exporting a project', () => {
+    it('sends the values chosen to leave out, and offers the file to download or copy', async () => {
+        publish()
+        server.exportAnswer = envelope
+        const writeText = vi.fn(async () => {})
+        vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+        await render('/projects/web/export')
+
+        expect(container.textContent).toContain('Revision 3 as published.')
+        await click(input('The emails of people'))
+        await click(input('The value of variable REGION'))
+        await click(input('The repository of source repo'))
+        await press('Export')
+
+        expect(sent('POST', '/projects/web/export').map((request) => request.body)).toEqual([
+            {
+                kind: 'grant.project',
+                choices: { channelTargets: false, users: true, variables: ['REGION'], repos: ['repo'] }
+            }
+        ])
+
+        const text = `${JSON.stringify(envelope, null, 4)}\n`
+        const file = container.querySelector('textarea[aria-label="Exported file"]') as HTMLTextAreaElement
+        expect(file.value).toBe(text)
+
+        const download = [...container.querySelectorAll('a')].find((each) => each.textContent === 'Download')
+        expect(download?.getAttribute('download')).toBe('web.grant.json')
+        expect(download?.getAttribute('href')).toBe(
+            `data:application/json;charset=utf-8,${encodeURIComponent(text)}`
+        )
+
+        await press('Copy')
+        expect(writeText).toHaveBeenCalledWith(text)
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Copied.')
+
+        // Another choice: the file shown is no longer the one asked for.
+        await click(input('The value of variable REGION'))
+        expect(container.querySelector('textarea[aria-label="Exported file"]')).toBeNull()
+    })
+
+    it('exports a template with its metadata, leaving out every channel target and email', async () => {
+        publish()
+        server.exportAnswer = {
+            status: 422,
+            body: {
+                code: 'export.invalid',
+                detail: 'Fix what is listed in errors, then export again.',
+                errors: [
+                    {
+                        code: 'CFG-103',
+                        severity: 'error',
+                        path: 'metadata.version',
+                        pointer: ['metadata', 'version'],
+                        message: 'Expected a version such as 1.2.0'
+                    }
+                ]
+            }
+        }
+        await render('/projects/web/export')
+
+        await click(input('A template'))
+        expect(input('Where each channel posts')).toMatchObject({ checked: true, disabled: true })
+        expect(input('The emails of people')).toMatchObject({ checked: true, disabled: true })
+
+        await type(input('Name'), ' Web app ')
+        await type(input('Version'), '1')
+        await type(input('Description'), 'Ship a web app.')
+        await type(input('Summary'), ' On GitHub. ')
+        await press('Export')
+
+        expect(sent('POST', '/projects/web/export').at(-1)?.body).toEqual({
+            kind: 'grant.template',
+            choices: { variables: [], repos: [] },
+            metadata: { id: 'web', name: 'Web app', version: '1', description: 'Ship a web app.' },
+            docs: { summary: 'On GitHub.' }
+        })
+        expect(alert()).toContain('Fix what is listed in errors')
+        expect(container.textContent).toContain('metadata.version Expected a version such as 1.2.0')
+    })
+
+    it('says to publish the configuration before exporting it', async () => {
+        await render('/projects/web/export')
+
+        expect(container.textContent).toContain('This project has no published configuration yet.')
+        expect(container.querySelector('form')).toBeNull()
+    })
+
+    it('tells the person when the browser does not let the page copy', async () => {
+        publish()
+        server.exportAnswer = envelope
+        vi.stubGlobal('navigator', {
+            ...navigator,
+            clipboard: { writeText: async () => Promise.reject(new Error('denied')) }
+        })
+        await render('/projects/web/export')
+
+        await press('Export')
+        await press('Copy')
+        expect(alert()).toBe('The browser did not let the page copy: select the text above and copy it.')
+    })
+
+    it('is not for someone who cannot see the configuration', async () => {
+        server.permissions = ['project.create']
+        await render('/projects/web/export')
+
+        expect(container.textContent).toContain('cannot see project configuration, so it cannot export it')
+        expect(sent('POST', '/projects/web/export')).toEqual([])
+    })
+})

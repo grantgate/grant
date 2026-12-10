@@ -178,7 +178,13 @@ function FieldValue({ value, type }: { value: unknown; type: string }) {
 }
 
 /** Where to go within a project. */
-export function ProjectNav({ project, current }: { project: string; current: 'releases' | 'configuration' }) {
+export function ProjectNav({
+    project,
+    current
+}: {
+    project: string
+    current: 'releases' | 'configuration' | 'export'
+}) {
     const item = (here: boolean) => (here ? 'font-semibold' : 'underline')
 
     return (
@@ -202,6 +208,9 @@ export function ProjectNav({ project, current }: { project: string; current: 're
                 activeOptions={{ exact: true }}
             >
                 Configuration
+            </Link>
+            <Link to="/projects/$project/export" params={{ project }} className={item(current === 'export')}>
+                Export
             </Link>
         </nav>
     )

@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exporting a project over HTTP (03 §21, 09 D-09.30): the real SQLite store and checks, with Better Auth
+// replaced by a fake whose session is whatever the session cookie names. What it hands out imports back.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { EXPORT_BODY_LIMIT } from './project-export.ts'
+
+const BASE = 'https://grant.test'
+/** A JSON answer, read loosely: the tests say which fields they expect. */
+const json = async (response: Response) => (await response.json()) as Record<string, any>
+let now = new Date('2026-12-10T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+const GITHUB = ids.next()
+
+/** A project that ships with GitHub, run by two people, with a variable and a secret. */
+const shop = {
+    schemaVersion: SCHEMA_VERSION,
+    project: { slug: 'shop', name: 'Shop' },
+    sources: [{ id: 'repo', connection: GITHUB, kind: 'github', repo: 'acme/shop' }],
+    environments: [{ id: 'production', name: 'Production' }],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web',
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ],
+    actions: [
+        {
+            id: 'deploy',
+            label: 'Deploy',
+            availability: { releaseTypes: ['web'], environments: ['production'] },
+            executor: {
+                connection: GITHUB,
+                kind: 'github.workflow_dispatch',
+                config: { workflow: 'deploy.yml' }
+            },
+            guards: { run: { roles: ['deployer'], users: ['ann@acme.test'], groups: [] } }
+        }
+    ],
+    variables: [{ key: 'REGION', value: 'ap-southeast-1' }],
+    secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }]
+}
+
+describe('exporting a project over HTTP', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    const org = ids.next()
+
+    const person = (role: string) => {
+        const id = ids.next()
+
+        people.set(id, { id, active: org, roles: { [org]: role } })
+        return { cookie: `__Host-grant_session=${id}`, origin: BASE }
+    }
+
+    beforeEach(() => {
+        now = new Date('2026-12-10T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-export-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        app = createApp({
+            version: '0.1.0',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people, () => now),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                projects: { store, clock, ids }
+            }
+        })
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    /**
+     * The project, its document published as publish writes it. Straight to the store: the connection is
+     * one this organization would have, which publishing over HTTP cannot know of until connections exist.
+     */
+    async function published(document: unknown = shop) {
+        const { config } = parseConfig(document)
+        const draft = ids.next()
+
+        if (!config) {
+            throw new Error('The test document does not parse')
+        }
+
+        await store.createProject({
+            id: ids.next(),
+            orgId: org,
+            slug: 'shop',
+            name: 'Shop',
+            now,
+            draft: { id: draft, document, schemaVersion: SCHEMA_VERSION, authorId: 'u-1' }
+        })
+        await store.publish({
+            id: draft,
+            expectedVersion: 1,
+            document: config,
+            documentHash: await documentHash(config),
+            schemaVersion: SCHEMA_VERSION,
+            changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+            projections: projectConfig(config),
+            project: { slug: 'shop', name: 'Shop', icon: null, color: null, description: null },
+            publishedBy: 'u-1',
+            now
+        })
+    }
+
+    const exporting = (headers: Record<string, string>, body: unknown = {}, project = 'shop') =>
+        app.request(`${BASE}/api/v1/projects/${project}/export`, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: typeof body === 'string' ? body : JSON.stringify(body)
+        })
+
+    it('hands out the published configuration with its connections left to choose, which imports back', async () => {
+        await published()
+        const admin = person('admin')
+        const response = await exporting(admin, { choices: { users: true, variables: ['REGION'] } })
+        const envelope = await json(response)
+
+        expect(response.status).toBe(200)
+        expect(envelope).toMatchObject({
+            kind: 'grant.project',
+            exportVersion: 1,
+            grantVersion: '0.1.0',
+            exportedAt: '2026-12-10T10:00:00.000Z',
+            placeholders: {
+                CONNECTION_GITHUB: { type: 'connection', connectorKind: 'github' },
+                RUNNER_1: { type: 'value', format: 'email' },
+                VAR_REGION: { type: 'value' }
+            },
+            secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
+            document: { project: { slug: 'shop' }, sources: [{ repo: 'acme/shop' }] }
+        })
+        expect(JSON.stringify(envelope)).not.toMatch(new RegExp(`${GITHUB}|ann@acme\\.test|ap-southeast-1`))
+
+        // What it hands out is what import takes.
+        const check = await json(
+            await app.request(`${BASE}/api/v1/projects/import/check`, {
+                method: 'POST',
+                headers: { ...admin, 'content-type': 'application/json' },
+                body: JSON.stringify({ envelope })
+            })
+        )
+        expect(check.errors).toEqual([])
+        expect(check.placeholders.map((each: { name: string }) => each.name).sort()).toEqual([
+            'CONNECTION_GITHUB',
+            'RUNNER_1',
+            'VAR_REGION'
+        ])
+    })
+
+    it('says what a template lacks, as import would', async () => {
+        await published()
+        const admin = person('admin')
+        const bare = await exporting(admin, { kind: 'grant.template' })
+
+        expect(bare.status).toBe(422)
+        expect(await json(bare)).toMatchObject({
+            code: 'export.invalid',
+            errors: [{ code: 'CFG-102', path: 'metadata' }]
+        })
+
+        const wrong = await json(
+            await exporting(admin, {
+                kind: 'grant.template',
+                metadata: { id: 'Shop!', name: 'Shop', version: '1', description: 'A shop.' }
+            })
+        )
+        expect(wrong.errors.map((issue: { path: string }) => issue.path).sort()).toEqual([
+            'metadata.id',
+            'metadata.version'
+        ])
+
+        const template = await json(
+            await exporting(admin, {
+                kind: 'grant.template',
+                metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' },
+                docs: { summary: 'Ship a shop.' }
+            })
+        )
+        // A template carries no one's address, chosen or not.
+        expect(template).toMatchObject({
+            kind: 'grant.template',
+            metadata: { id: 'shop' },
+            docs: { summary: 'Ship a shop.' }
+        })
+        expect(JSON.stringify(template)).not.toContain('ann@acme.test')
+    })
+
+    it('exports only what is published, for those who may change it', async () => {
+        const admin = person('admin')
+
+        expect(await json(await exporting(admin))).toMatchObject({ status: 404, code: 'not_found' })
+
+        await store.createProject({ id: ids.next(), orgId: org, slug: 'shop', name: 'Shop', now })
+        expect(await json(await exporting(admin))).toMatchObject({
+            status: 409,
+            code: 'project.not_published'
+        })
+        expect(await json(await exporting(person('member')))).toMatchObject({
+            status: 403,
+            code: 'auth.forbidden'
+        })
+        expect((await exporting({ origin: BASE })).status).toBe(401)
+    })
+
+    it('checks who asks before reading the body, and says what in the request is wrong', async () => {
+        await published()
+
+        // Too large, from someone who may not export: refused for who they are.
+        const huge = 'x'.repeat(EXPORT_BODY_LIMIT + 1)
+        expect((await exporting(person('member'), huge)).status).toBe(403)
+
+        const admin = person('admin')
+        expect((await exporting(admin, huge)).status).toBe(413)
+
+        const wrong = await json(
+            await exporting(admin, { kind: 'grant.backup', choices: { variables: ['region'] } })
+        )
+        expect(wrong.status).toBe(422)
+        expect(wrong.errors.map((issue: { pointer: string }) => issue.pointer).sort()).toEqual([
+            '/choices/variables/0',
+            '/kind'
+        ])
+    })
+})

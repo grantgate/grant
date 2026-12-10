@@ -163,6 +163,15 @@ export interface ReleaseFilter {
     q?: string
 }
 
+/** What to leave out of an export, besides connections, which always are (04 §17.1). */
+export interface ExportRequest {
+    kind: 'grant.project' | 'grant.template'
+    choices: { channelTargets?: boolean; users?: boolean; variables?: string[]; repos?: string[] }
+    /** A template's (14 §2.2). */
+    metadata?: { id: string; name: string; version: string; description: string }
+    docs?: { summary?: string; readme?: string }
+}
+
 export interface Imported {
     project: Project
     unboundConnections: string[]
@@ -397,6 +406,12 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         createProject: (project: { slug: string; name: string }) =>
             post<Project>(`${API_BASE_PATH}/projects`, project),
+        /** The published configuration as an export (03 §21.1), which import reads. */
+        exportProject: (project: string, request: ExportRequest) =>
+            post<Record<string, unknown>>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/export`,
+                request
+            ),
         /** What an export holds and would run; nothing is imported. */
         checkImport: (envelope: unknown) =>
             post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),
