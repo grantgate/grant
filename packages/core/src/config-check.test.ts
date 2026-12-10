@@ -70,6 +70,16 @@ const codes = (issues: Array<{ code: string; path: string }>) =>
     issues.map((issue) => `${issue.code} ${issue.path}`)
 
 describe('checkConfig', () => {
+    it('leaves placeholders to be bound when asked to, as checking an export does', () => {
+        const document = documentOf((document) => {
+            document.variables = [{ key: 'REGION', value: '${REGION}' }]
+        })
+        const codes = (check: { errors: { code: string }[] }) => check.errors.map((issue) => issue.code)
+
+        expect(codes(checkConfig(document, context))).toContain('CFG-604')
+        expect(codes(checkConfig(document, { ...context, requireBound: false }))).not.toContain('CFG-604')
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

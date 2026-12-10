@@ -10,7 +10,8 @@ import {
     LIMITS,
     type Permission,
     projectConfig,
-    SCHEMA_VERSION
+    SCHEMA_VERSION,
+    walkJson
 } from '@grantgate/config-model'
 import {
     type Clock,
@@ -72,7 +73,7 @@ export interface ConfigRouteOptions {
 export const CONFIG_BODY_LIMIT = 512 * 1024
 
 /** Until organizations store their own (12 §16), connections and guardrails are what Grant starts with. */
-const CHECK_CONTEXT = {
+export const CHECK_CONTEXT = {
     connections: new Map(),
     guardrails: DEFAULT_GUARDRAILS,
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope
@@ -106,7 +107,7 @@ const rejectBody = z.strictObject({
  * The ETag of a revision: its id and version. A new draft starts again at version 1, so the version alone
  * would let an ETag of a discarded or published draft match the next one (03 §19.2).
  */
-const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
+export const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
     `"${revision.id}.${revision.draftVersion}"`
 
 /** The revision and version an `If-Match` names; undefined when none is sent, null when it is not ours. */
@@ -130,42 +131,40 @@ async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
     return readJson(text.trim() === '' ? '{}' : text, schema)
 }
 
-/** What a draft has that the database cannot store: a bad character, or more nesting than any document has. */
-function unstorable(document: unknown): 'character' | 'depth' | undefined {
-    const pending: Array<{ value: unknown; depth: number }> = [{ value: document, depth: 0 }]
+/**
+ * What a draft has that the database cannot store, and where: a bad character, or more nesting than any
+ * document has. One walk, with no path copied but the one returned.
+ */
+export function unstorable(
+    document: unknown
+): { reason: 'character' | 'depth'; pointer: Array<string | number> } | undefined {
+    let found: { reason: 'character' | 'depth'; pointer: Array<string | number> } | undefined
 
-    while (pending.length > 0) {
-        const { value, depth } = pending.pop() as { value: unknown; depth: number }
+    walkJson(document, (value, path) => {
+        const key = path[path.length - 1]
+
+        if (
+            (typeof key === 'string' && UNSTORABLE.test(key)) ||
+            (typeof value === 'string' && UNSTORABLE.test(value))
+        ) {
+            found = { reason: 'character', pointer: [...path] }
+            return 'stop'
+        }
 
         // An object or list deeper than LIMITS.depth is refused at publish anyway (CFG-407), as parseConfig
         // counts it; deeper still overflows the stack.
-        if (depth > LIMITS.depth && value !== null && typeof value === 'object') {
-            return 'depth'
+        if (value !== null && typeof value === 'object' && path.length > LIMITS.depth) {
+            found = { reason: 'depth', pointer: [...path] }
+            return 'stop'
         }
 
-        if (typeof value === 'string') {
-            if (UNSTORABLE.test(value)) {
-                return 'character'
-            }
-        } else if (Array.isArray(value)) {
-            for (const item of value) {
-                pending.push({ value: item, depth: depth + 1 })
-            }
-        } else if (value !== null && typeof value === 'object') {
-            for (const [key, item] of Object.entries(value)) {
-                if (UNSTORABLE.test(key)) {
-                    return 'character'
-                }
+        return undefined
+    })
 
-                pending.push({ value: item, depth: depth + 1 })
-            }
-        }
-    }
-
-    return undefined
+    return found
 }
 
-const draftView = (revision: RevisionRow) => ({
+export const draftView = (revision: RevisionRow) => ({
     id: revision.id,
     status: revision.status,
     draftVersion: revision.draftVersion,
@@ -177,7 +176,7 @@ const draftView = (revision: RevisionRow) => ({
 })
 
 /** What the draft says it is written in, when the column can hold it; checked properly at publish. */
-const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
+export const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
     Number.isInteger(schemaVersion) &&
     (schemaVersion as number) >= 1 &&
     (schemaVersion as number) <= MAX_SCHEMA_VERSION
@@ -501,7 +500,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 code: 'validation.failed',
                 title: 'The draft cannot be stored',
                 detail:
-                    cannot === 'depth'
+                    cannot.reason === 'depth'
                         ? `The document is nested more than ${LIMITS.depth} levels deep. Flatten it and save again.`
                         : 'The document has the character U+0000 or half of a surrogate pair in a value or key. Remove it and save again.'
             })

@@ -15,6 +15,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
+import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 
@@ -48,6 +49,10 @@ export const server = {
     approve: 'published' as 'published' | 'pending' | Problem,
     /** What creating a project answers, when not created. */
     createProblem: null as Problem | null,
+    /** What checking an export answers. */
+    importCheck: null as Record<string, unknown> | null,
+    /** What importing answers when it does not create the project. */
+    importProblem: null as Problem | null,
     projectsStatus: 200,
     /** The project was renamed away: its old URL answers not found. */
     gone: false,
@@ -204,6 +209,26 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.projectsStatus === 200
             ? json(200, { items: server.projects, nextCursor: null })
             : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
+    }
+
+    if (url === '/api/v1/projects/import/check' && method === 'POST') {
+        return json(200, server.importCheck)
+    }
+
+    if (url === '/api/v1/projects/import' && method === 'POST') {
+        if (server.importProblem) {
+            return json(server.importProblem.status, server.importProblem.body)
+        }
+
+        const { project } = body as { project: { slug: string; name: string } }
+        const created = { id: `p-${server.projects.length + 1}`, ...project }
+
+        server.projects.push(created)
+        return json(201, {
+            project: created,
+            unboundConnections: ['CONNECTION_GITHUB'],
+            secrets: ['DEPLOY_TOKEN']
+        })
     }
 
     if (url === '/api/v1/projects' && method === 'POST' && server.createProblem) {
@@ -396,6 +421,7 @@ export async function render(path: string) {
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/import', component: ImportProject }),
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/gate',
@@ -501,6 +527,8 @@ export function scriptedPages() {
             proxyEtag: null,
             approve: 'published',
             createProblem: null,
+            importCheck: null,
+            importProblem: null,
             projectsStatus: 200,
             gone: false,
             renamedTo: null,

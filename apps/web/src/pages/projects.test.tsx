@@ -123,4 +123,15 @@ describe('Projects', () => {
         await settle()
         expect(server.projects.map((project) => project.slug)).toEqual(['web', 'shop'])
     })
+
+    it('offers importing to whoever may create projects and write their configuration', async () => {
+        await render('/projects')
+        expect(container.querySelector('a[href="/import"]')?.textContent).toBe('Import a project')
+    })
+
+    it('does not offer importing to a member who may only create projects', async () => {
+        server.permissions = ['project.create']
+        await render('/projects')
+        expect(container.querySelector('a[href="/import"]')).toBeNull()
+    })
 })

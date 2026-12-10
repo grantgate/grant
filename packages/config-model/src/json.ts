@@ -10,3 +10,61 @@ const { TextEncoder: Encoder } = globalThis as unknown as {
 }
 
 export const utf8 = (text: string): Uint8Array => new Encoder().encode(text)
+
+/** What a visitor of `walkJson` answers: `skip` leaves a value's children out, `stop` ends the walk. */
+export type WalkStep = 'skip' | 'stop' | undefined
+
+/**
+ * Visits a JSON value and everything in it, depth first in document order, without recursion. The path
+ * given to `visit` is one shared array, changed as the walk moves: copy it to keep it. Nothing is copied
+ * per value, so the cost is the number of values visited, which a visitor can bound by stopping.
+ */
+export function walkJson(
+    root: unknown,
+    visit: (value: unknown, path: ReadonlyArray<string | number>) => WalkStep | void
+): void {
+    const path: Array<string | number> = []
+    const frames: Array<{ value: object; keys: string[] | null; next: number; length: number }> = []
+    const enter = (value: unknown) => {
+        if (value !== null && typeof value === 'object') {
+            const keys = Array.isArray(value) ? null : Object.keys(value)
+
+            frames.push({ value, keys, next: 0, length: keys ? keys.length : (value as unknown[]).length })
+            return true
+        }
+
+        return false
+    }
+
+    const first = visit(root, path)
+
+    if (first === 'stop' || first === 'skip' || !enter(root)) {
+        return
+    }
+
+    while (frames.length > 0) {
+        const frame = frames[frames.length - 1] as (typeof frames)[number]
+
+        if (frame.next >= frame.length) {
+            frames.pop()
+            path.pop()
+            continue
+        }
+
+        const at = frame.next++
+        const key = frame.keys ? (frame.keys[at] as string) : at
+        const child = (frame.value as Record<string | number, unknown>)[key]
+
+        path.push(key)
+
+        const step = visit(child, path)
+
+        if (step === 'stop') {
+            return
+        }
+
+        if (step === 'skip' || !enter(child)) {
+            path.pop()
+        }
+    }
+}

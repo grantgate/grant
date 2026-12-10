@@ -18,7 +18,7 @@ import {
     type Project
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
-import { Button, ErrorNote } from '../ui.tsx'
+import { Button, ErrorNote, Issues } from '../ui.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
 export function starterDocument(schemaVersion: number, project: Pick<Project, 'slug' | 'name'>) {
@@ -170,27 +170,6 @@ export function ProjectConfig() {
                 <ConfigEditor key={project} project={project} me={me} organization={organization} />
             )}
         </OrgGate>
-    )
-}
-
-function Issues({ title, issues }: { title: string; issues: ConfigIssue[] }) {
-    if (issues.length === 0) {
-        return null
-    }
-
-    return (
-        <section>
-            <h3 className="font-semibold">{title}</h3>
-            <ul className="list-disc pl-6 text-sm">
-                {issues.map((issue, index) => (
-                    // Two findings can read the same; their place in the list tells them apart.
-                    // biome-ignore lint/suspicious/noArrayIndexKey: the list is replaced whole, never reordered
-                    <li key={index}>
-                        <code>{issue.path || '(document)'}</code> {issue.message} <span>({issue.code})</span>
-                    </li>
-                ))}
-            </ul>
-        </section>
     )
 }
 

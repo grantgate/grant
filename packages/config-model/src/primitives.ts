@@ -184,6 +184,15 @@ export const connectionRef = z
 
 export const email = z.email().toLowerCase()
 
+/** A person by email, or a `${NAME}` placeholder in exports and templates (03 §21.2). */
+export const userRef = z
+    .string()
+    .refine(
+        (value) => PLACEHOLDER.test(value) || z.email().safeParse(value).success,
+        cfg('CFG-103', 'Expected an email address')
+    )
+    .transform((value) => (PLACEHOLDER.test(value) ? value : value.toLowerCase()))
+
 /** CEL source; compiled and type-checked by @grantgate/expression in the publish pipeline. */
 export const cel = z.string().max(2000)
 /** `{{ }}` template; parsed and checked by @grantgate/expression in the publish pipeline. */

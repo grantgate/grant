@@ -107,8 +107,20 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
     }
 
     return {
-        async createProject({ id, orgId, slug, name, now }: NewProject) {
-            await db.insert(project).values({ id, orgId, slug, name, createdAt: now, updatedAt: now })
+        async createProject({ id, orgId, slug, name, now, draft }: NewProject) {
+            await db.transaction(async (tx) => {
+                await tx.insert(project).values({ id, orgId, slug, name, createdAt: now, updatedAt: now })
+
+                if (draft) {
+                    await tx.execute(sql`
+                        INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document,
+                                                     base_revision_id, draft_version, author_id, editors, created_at,
+                                                     updated_at)
+                        VALUES (${draft.id}::uuid, ${orgId}::uuid, ${id}::uuid, 'draft', ${draft.schemaVersion},
+                                ${JSON.stringify(draft.document)}::jsonb, NULL, 1, ${draft.authorId},
+                                ${JSON.stringify([draft.authorId])}::jsonb, ${now}::timestamptz, ${now}::timestamptz)`)
+                }
+            })
         },
 
         getProject,

@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: Apache-2.0
+// Importing an export as a new project over HTTP (03 §21.3, 09 D-09.28): the real SQLite store and checks,
+// with Better Auth replaced by a fake whose session is whatever the session cookie names.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+
+const BASE = 'https://grant.test'
+/** A JSON answer, read loosely: the tests say which fields they expect. */
+const json = async (response: Response) => (await response.json()) as Record<string, any>
+let now = new Date('2026-12-10T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+
+/** An export of a project that ships with GitHub to a protected production, run by the people chosen. */
+function exported(change: (envelope: Record<string, any>) => void = () => {}) {
+    const envelope: Record<string, any> = {
+        kind: 'grant.template',
+        exportVersion: 1,
+        grantVersion: '0.1.0',
+        metadata: { id: 'web-app', name: 'Web app', version: '1.0.0', description: 'Ship a web app.' },
+        placeholders: {
+            CONNECTION_GITHUB: { type: 'connection', capability: 'executor', connectorKind: 'github' },
+            REPO: { type: 'value', description: 'Repository', example: 'acme/app' },
+            RUNNERS: { type: 'value', format: 'email', multiple: true, optional: true }
+        },
+        secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
+        document: {
+            schemaVersion: SCHEMA_VERSION,
+            project: { slug: 'template', name: 'Template' },
+            sources: [{ id: 'repo', connection: '${CONNECTION_GITHUB}', kind: 'github', repo: '${REPO}' }],
+            environments: [{ id: 'production', name: 'Production', protected: true }],
+            releaseTypes: [
+                {
+                    id: 'web',
+                    name: 'Web',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ],
+            actions: [
+                {
+                    id: 'deploy',
+                    label: 'Deploy',
+                    style: 'danger',
+                    availability: { releaseTypes: ['web'], environments: ['production'] },
+                    executor: {
+                        connection: '${CONNECTION_GITHUB}',
+                        kind: 'github.workflow_dispatch',
+                        config: { workflow: 'deploy.yml' }
+                    },
+                    guards: { run: { roles: ['deployer'], users: ['${RUNNERS}'] } }
+                }
+            ]
+        }
+    }
+
+    change(envelope)
+    return envelope
+}
+
+describe('importing a project over HTTP', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    let created: string[]
+    const org = ids.next()
+
+    const person = (role: string) => {
+        const id = ids.next()
+
+        people.set(id, { id, active: org, roles: { [org]: role } })
+        return { id, headers: { cookie: `__Host-grant_session=${id}`, origin: BASE } }
+    }
+
+    beforeEach(() => {
+        now = new Date('2026-12-10T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-import-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        created = []
+        app = build()
+    })
+
+    /** The app, with some store methods replaced to reach answers only a failure produces. */
+    function build(overrides: Partial<Store> = {}) {
+        return createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people, () => now),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                projects: {
+                    store: new Proxy(store, {
+                        get: (target, key) =>
+                            key in overrides ? overrides[key as keyof Store] : target[key as keyof Store]
+                    }),
+                    clock,
+                    ids,
+                    onProjectEvent: (event) => created.push(event.projectId)
+                }
+            }
+        })
+    }
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    const post = (path: string, headers: Record<string, string>, body: unknown) =>
+        app.request(`${BASE}/api/v1/projects${path}`, {
+            method: 'POST',
+            headers: { ...headers, 'content-type': 'application/json' },
+            body: typeof body === 'string' ? body : JSON.stringify(body)
+        })
+    const importing = (overrides: Record<string, unknown> = {}) => ({
+        envelope: exported(),
+        project: { slug: 'shop', name: 'Shop' },
+        bindings: { REPO: 'acme/shop', RUNNERS: ['a@acme.test', 'b@acme.test'] },
+        reviewedRisks: true,
+        ...overrides
+    })
+
+    it('checks an export: its placeholders, secrets, and what it would run', async () => {
+        const owner = person('owner')
+        const response = await post('/import/check', owner.headers, { envelope: exported() })
+
+        expect(response.status).toBe(200)
+        const body = await json(response)
+        expect(body).toMatchObject({
+            kind: 'grant.template',
+            metadata: { id: 'web-app', name: 'Web app' },
+            project: { slug: 'template', name: 'Template' },
+            secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
+            errors: [],
+            // What publishing would warn of too: it has no channel yet.
+            warnings: [{ code: 'CFG-711', path: 'document.project.defaultChannel' }]
+        })
+        expect(body.placeholders).toEqual([
+            {
+                name: 'CONNECTION_GITHUB',
+                type: 'connection',
+                capability: 'executor',
+                connectorKind: 'github',
+                description: '',
+                uses: ['document.sources[repo].connection', 'document.actions[deploy].executor.connection']
+            },
+            {
+                name: 'REPO',
+                type: 'value',
+                description: 'Repository',
+                example: 'acme/app',
+                multiple: false,
+                optional: false,
+                uses: ['document.sources[repo].repo']
+            },
+            {
+                name: 'RUNNERS',
+                type: 'value',
+                description: '',
+                format: 'email',
+                multiple: true,
+                optional: true,
+                uses: ['document.actions[deploy].guards.run.users[0]']
+            }
+        ])
+        expect(body.risks).toMatchObject({
+            executors: [
+                {
+                    action: 'deploy',
+                    kind: 'github.workflow_dispatch',
+                    target: 'workflow deploy.yml',
+                    danger: true
+                }
+            ],
+            unconfirmed: [],
+            runners: [{ action: 'deploy', roles: ['deployer'], users: ['${RUNNERS}'] }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('shows what is wrong with an export, without importing anything', async () => {
+        const owner = person('owner')
+        const body = await json(
+            await post('/import/check', owner.headers, {
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].label = '${REPO}'
+                })
+            })
+        )
+
+        expect(body.errors).toMatchObject([{ code: 'CFG-605', path: 'document.actions[deploy].label' }])
+        expect(body.risks).not.toBeNull()
+
+        // Everything publishing would check, but the placeholders still to bind (04 §17.2 step 2).
+        const unconfirmed = await json(
+            await post('/import/check', owner.headers, {
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].guards.confirm = 'none'
+                })
+            })
+        )
+        expect(unconfirmed.errors).toMatchObject([
+            { code: 'CFG-602', path: 'document.actions[deploy].guards.confirm' }
+        ])
+        expect(unconfirmed.errors.some((issue: { code: string }) => issue.code === 'CFG-604')).toBe(false)
+
+        const notOne = await json(await post('/import/check', owner.headers, { envelope: { kind: 'x' } }))
+        expect(notOne.errors.length).toBeGreaterThan(0)
+        expect(notOne.risks).toBeNull()
+    })
+
+    it('creates the project and its draft with the values chosen, leaving connections to bind', async () => {
+        const owner = person('owner')
+        const response = await post('/import', owner.headers, importing())
+
+        expect(response.status).toBe(201)
+        const body = await json(response)
+        expect(body.project).toMatchObject({ slug: 'shop', name: 'Shop' })
+        expect(body.unboundConnections).toEqual(['CONNECTION_GITHUB'])
+        expect(body.secrets).toEqual(['DEPLOY_TOKEN'])
+        expect(response.headers.get('etag')).toBe(`"${body.draft.id}.1"`)
+        expect(body.draft.document.project).toEqual({ slug: 'shop', name: 'Shop' })
+        expect(body.draft.document.sources[0]).toMatchObject({
+            repo: 'acme/shop',
+            connection: '${CONNECTION_GITHUB}'
+        })
+        expect(body.draft.document.actions[0].guards.run.users).toEqual(['a@acme.test', 'b@acme.test'])
+        expect(created).toEqual([body.project.id])
+
+        // It is a draft like any other: never published by importing it.
+        const draft = await app.request(`${BASE}/api/v1/projects/shop/config/draft`, {
+            headers: owner.headers
+        })
+        expect(draft.status).toBe(200)
+        expect((await json(draft)).status).toBe('draft')
+        expect(
+            (await app.request(`${BASE}/api/v1/projects/shop/config`, { headers: owner.headers })).status
+        ).toBe(404)
+    })
+
+    it('imports only after the risks were reviewed, and every placeholder that needs one has a value', async () => {
+        const owner = person('owner')
+
+        const unreviewed = await post('/import', owner.headers, importing({ reviewedRisks: undefined }))
+        expect(unreviewed.status).toBe(422)
+        expect(await unreviewed.json()).toMatchObject({
+            code: 'import.risks_not_reviewed',
+            risks: { executors: [{ action: 'deploy' }] }
+        })
+
+        const unbound = await post('/import', owner.headers, importing({ bindings: {} }))
+        expect(unbound.status).toBe(422)
+        expect(await unbound.json()).toMatchObject({
+            code: 'import.unbound',
+            errors: [{ code: 'CFG-604', path: 'placeholders.REPO' }]
+        })
+
+        const wrong = await post('/import', owner.headers, importing({ bindings: { REPO: 'not a repo' } }))
+        expect(wrong.status).toBe(422)
+        expect(await wrong.json()).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ path: 'document.sources[repo].repo' }]
+        })
+
+        const broken = await post(
+            '/import',
+            owner.headers,
+            importing({
+                envelope: exported((envelope) => {
+                    envelope.document.actions[0].label = '${REPO}'
+                })
+            })
+        )
+        expect(broken.status).toBe(422)
+        expect(await broken.json()).toMatchObject({ code: 'import.invalid', errors: [{ code: 'CFG-605' }] })
+        expect(created).toEqual([])
+    })
+
+    it('refuses a slug the organization has, and a body too large', async () => {
+        const owner = person('owner')
+
+        expect((await post('/import', owner.headers, importing())).status).toBe(201)
+        const again = await post('/import', owner.headers, importing())
+        expect(again.status).toBe(409)
+        expect(await again.json()).toMatchObject({ code: 'project.slug_taken' })
+
+        const huge = await post(
+            '/import/check',
+            owner.headers,
+            `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
+        )
+        expect(huge.status).toBe(413)
+
+        const malformed = await post('/import', owner.headers, { envelope: exported(), extra: true })
+        expect(malformed.status).toBe(422)
+        expect(await malformed.json()).toMatchObject({ code: 'validation.failed' })
+    })
+
+    it('is for whoever may create projects and write their configuration', async () => {
+        const member = person('member')
+
+        for (const path of ['/import/check', '/import']) {
+            const refused = await post(path, member.headers, importing())
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({ code: 'auth.forbidden' })
+            expect((await post(path, { origin: BASE }, importing())).status).toBe(401)
+        }
+
+        expect((await post('/import', person('admin').headers, importing())).status).toBe(201)
+    })
+
+    it('names a character the database cannot store when checking, not when importing', async () => {
+        const owner = person('owner')
+        const withNull = exported((envelope) => {
+            envelope.document.variables = [{ key: 'A', value: 'x\u0000y' }]
+        })
+
+        const checked = await json(await post('/import/check', owner.headers, { envelope: withNull }))
+        expect(checked.errors).toMatchObject([
+            {
+                code: 'CFG-103',
+                path: 'document.variables[A].value',
+                message: expect.stringContaining('U+0000')
+            }
+        ])
+        expect((await post('/import', owner.headers, importing({ envelope: withNull }))).status).toBe(422)
+        expect(created).toEqual([])
+    })
+
+    it('refuses a project name the database cannot store, at its path', async () => {
+        const refused = await post(
+            '/import',
+            person('owner').headers,
+            importing({ project: { slug: 'shop', name: 'Shop \ud800' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ code: 'CFG-103', path: 'document.project.name' }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('says what a slug and a name may be, at their fields', async () => {
+        const owner = person('owner')
+        const refused = await post(
+            '/import',
+            owner.headers,
+            importing({ project: { slug: 'My App', name: 'Shop' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            detail: expect.stringContaining('The slug is lowercase letters, digits and dashes'),
+            errors: [{ path: 'project.slug' }]
+        })
+    })
+
+    it('refuses a value for a connection placeholder', async () => {
+        const owner = person('owner')
+        const refused = await post(
+            '/import',
+            owner.headers,
+            importing({
+                bindings: { REPO: 'acme/shop', CONNECTION_GITHUB: '0193f2c4-0000-7000-8000-00000000c0de' }
+            })
+        )
+
+        // A value given that does not fit is said as such, not as a value missing.
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            title: 'The values chosen do not fit',
+            errors: [{ code: 'CFG-608', path: 'placeholders.CONNECTION_GITHUB' }]
+        })
+    })
+
+    it('announces a project only once it was created with its draft', async () => {
+        app = build({
+            createProject: async () => {
+                throw new Error('the draft could not be written')
+            }
+        })
+
+        expect((await post('/import', person('owner').headers, importing())).status).toBe(500)
+        expect(created).toEqual([])
+    })
+
+    it('answers an export far over the document limit quickly, without walking all of it', async () => {
+        const owner = person('owner')
+        let wide = `[${Array(1_800_000).fill('0').join(',')}]`
+
+        for (let level = 0; level < 30; level++) {
+            wide = `{"a":${wide}}`
+        }
+
+        const envelope = JSON.stringify(exported()).replace('"document":{', `"document":{"wrap":${wide},`)
+        const response = await post('/import/check', owner.headers, `{"envelope":${envelope}}`)
+
+        expect(response.status).toBe(200)
+        expect((await json(response)).errors).toMatchObject([{ code: 'CFG-407', path: 'document' }])
+    })
+
+    it('takes at most one binding per placeholder an export may declare', async () => {
+        const bindings = Object.fromEntries(Array.from({ length: 101 }, (_, at) => [`X${at}`, null]))
+        const refused = await post('/import', person('owner').headers, importing({ bindings }))
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ path: 'bindings' }]
+        })
+    })
+
+    it('refuses whoever may not import before reading the body', async () => {
+        const huge = `{"envelope": {"x": "${'a'.repeat(4200 * 1024)}"}}`
+
+        expect((await post('/import/check', { origin: BASE }, huge)).status).toBe(401)
+        expect((await post('/import', person('member').headers, huge)).status).toBe(403)
+        expect((await post('/import/check', person('owner').headers, huge)).status).toBe(413)
+    })
+
+    it('says in words when what was pasted is no export at all', async () => {
+        const checked = await post('/import/check', person('owner').headers, { envelope: [] })
+
+        expect(checked.status).toBe(200)
+        expect((await json(checked)).errors).toMatchObject([
+            { code: 'CFG-100', message: 'An export must be a JSON object' }
+        ])
+    })
+
+    it('counts bindings before reading any, and answers a huge body with one issue', async () => {
+        const bindings = Object.fromEntries(Array.from({ length: 200_000 }, (_, at) => [`X${at}`, 0]))
+        const refused = await post('/import', person('owner').headers, importing({ bindings }))
+
+        expect(refused.status).toBe(422)
+        expect((await json(refused)).errors).toHaveLength(1)
+    })
+
+    it('checks the bound document itself, however close the envelope is to its limit', async () => {
+        // An envelope just under 128 KB, which grows past it once its defaults are filled in.
+        const placeholders = Object.fromEntries(
+            Array.from({ length: 95 }, (_, at) => [
+                `SPARE_${at}`,
+                { type: 'value', description: 'd'.repeat(300), example: 'x'.repeat(1000) }
+            ])
+        )
+        const envelope = exported((envelope) => {
+            Object.assign(envelope.placeholders, placeholders)
+        })
+        const refused = await post(
+            '/import',
+            person('owner').headers,
+            importing({ envelope, bindings: { REPO: 'not a repo at all !!' } })
+        )
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'import.invalid',
+            errors: [{ path: 'document.sources[repo].repo' }]
+        })
+        expect(created).toEqual([])
+    })
+
+    it('refuses a reserved key among the bindings', async () => {
+        const body = JSON.stringify(importing()).replace('"bindings":{', '"bindings":{"__proto__":"x",')
+        const refused = await post('/import', person('owner').headers, body)
+
+        expect(refused.status).toBe(422)
+        expect(await json(refused)).toMatchObject({
+            code: 'validation.failed',
+            errors: [{ path: 'bindings' }]
+        })
+    })
+})

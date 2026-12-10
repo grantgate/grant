@@ -284,4 +284,14 @@ describe('JSON Schema', () => {
         expect(schema.required).toEqual(['schemaVersion', 'project', 'environments', 'releaseTypes'])
         expect(schema.properties.environments.items.properties.id.pattern).toBe('^[a-z][a-z0-9-]{0,39}$')
     })
+
+    it('counts what JSON leaves out of an object input as nothing towards the size', () => {
+        const document = JSON.parse(JSON.stringify(minimal)) as Record<string, unknown>
+
+        for (let at = 0; at < 30_000; at++) {
+            document[`unset${at}`] = undefined
+        }
+
+        expect(parseConfig(document).issues.map((issue) => issue.code)).not.toContain('CFG-407')
+    })
 })

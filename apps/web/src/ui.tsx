@@ -2,7 +2,7 @@
 // Small pieces the sign-in and setup pages share, until packages/ui has its components (06).
 
 import type { ReactNode } from 'react'
-import type { ApiError, LoginProvider } from './api.ts'
+import type { ApiError, ConfigIssue, LoginProvider } from './api.ts'
 
 export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
     return (
@@ -79,5 +79,36 @@ export function ProviderButtons({
                 </Button>
             ))}
         </div>
+    )
+}
+
+/** Errors or warnings of a configuration, each at its path. */
+export function Issues({
+    title,
+    issues,
+    whole = '(document)'
+}: {
+    title: string
+    issues: ConfigIssue[]
+    /** What an issue with no path is about: the document, or (importing) the whole export. */
+    whole?: string
+}) {
+    if (issues.length === 0) {
+        return null
+    }
+
+    return (
+        <section>
+            <h3 className="font-semibold">{title}</h3>
+            <ul className="list-disc pl-6 text-sm">
+                {issues.map((issue, index) => (
+                    // Two findings can read the same; their place in the list tells them apart.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: the list is replaced whole, never reordered
+                    <li key={index}>
+                        <code>{issue.path || whole}</code> {issue.message} <span>({issue.code})</span>
+                    </li>
+                ))}
+            </ul>
+        </section>
     )
 }

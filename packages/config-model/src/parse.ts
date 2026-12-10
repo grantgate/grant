@@ -5,7 +5,7 @@
 
 import type { z } from 'zod'
 import { type ConfigIssue, configIssue, identityOf, type Segment, valueAt } from './issues.ts'
-import { utf8 } from './json.ts'
+import { utf8, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { DURATION, FORBIDDEN_KEYS, INPUT_KEY, SLUG, VAR_NAME } from './primitives.ts'
 import { LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
@@ -30,7 +30,8 @@ const PATTERN_CODES: [RegExp, string, string][] = [
 
 type ZodIssue = z.core.$ZodIssue
 
-function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
+/** A schema error as configuration issues, rooted at `raw`. */
+export function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
     const pointer = zodIssue.path as Segment[]
     const at = (code: string, message: string, params?: Record<string, unknown>) =>
         configIssue(raw, code, pointer, message, params)
@@ -97,55 +98,61 @@ function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
 }
 
 /**
- * Walks the whole raw document without recursion: forbidden keys (`__proto__`, `constructor`, `prototype`)
- * are refused at any depth (§3.3), and nesting beyond LIMITS.depth is refused before anything recursive
- * (JSON.stringify, the schema) can run out of stack. Cycles in an object input count as too deep.
+ * Walks the raw document once, without recursion and without copying paths: forbidden keys (`__proto__`,
+ * `constructor`, `prototype`) are refused at any depth (§3.3), nesting beyond LIMITS.depth is refused before
+ * anything recursive (JSON.stringify, the schema) can run out of stack, and the walk stops as soon as the
+ * document is surely larger than LIMITS.documentBytes. So a huge input costs no more than a document at the
+ * limit. Cycles in an object input count as too deep.
  */
 function inspectRaw(raw: unknown): ConfigIssue[] {
     const issues: ConfigIssue[] = []
-    const stack: [unknown, Segment[]][] = [[raw, []]]
+    // A lower bound of the compact JSON's UTF-8 size: quotes, colons and brackets, never commas or escapes.
+    let bytes = 0
+    let refused: ConfigIssue | null = null
 
-    while (stack.length > 0) {
-        const [value, pointer] = stack.pop() as [unknown, Segment[]]
+    walkJson(raw, (value, path) => {
+        const key = path[path.length - 1]
+        const container = value !== null && typeof value === 'object'
 
-        if (value === null || typeof value !== 'object') {
-            continue
+        // What JSON leaves out (an object input may hold it) counts for nothing, key and all.
+        if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
+            return 'skip'
         }
 
-        if (pointer.length > LIMITS.depth) {
-            return [
-                configIssue(
-                    raw,
-                    'CFG-407',
-                    pointer.slice(0, LIMITS.depth),
-                    `Document is nested more than ${LIMITS.depth} levels deep`,
-                    {
-                        max: LIMITS.depth
-                    }
-                )
-            ]
+        bytes +=
+            (typeof key === 'string' ? key.length + 3 : 0) +
+            (typeof value === 'string' ? value.length + 2 : container ? 2 : String(value).length)
+
+        if (bytes > LIMITS.documentBytes) {
+            refused = configIssue(
+                null,
+                'CFG-407',
+                [],
+                `Document is larger than ${LIMITS.documentBytes / 1024} KB`
+            )
+            return 'stop'
         }
 
-        if (Array.isArray(value)) {
-            value.forEach((item, index) => {
-                stack.push([item, [...pointer, index]])
-            })
-            continue
+        if (container && path.length > LIMITS.depth) {
+            refused = configIssue(
+                raw,
+                'CFG-407',
+                path.slice(0, LIMITS.depth),
+                `Document is nested more than ${LIMITS.depth} levels deep`,
+                { max: LIMITS.depth }
+            )
+            return 'stop'
         }
 
-        for (const key of Object.keys(value)) {
-            if ((FORBIDDEN_KEYS as readonly string[]).includes(key)) {
-                issues.push(
-                    configIssue(raw, 'CFG-114', [...pointer, key], `Reserved key \`${key}\``, { key })
-                )
-            } else {
-                stack.push([(value as Record<string, unknown>)[key], [...pointer, key]])
-            }
+        // Reported, and still walked: what is under it counts towards the size like the rest.
+        if (typeof key === 'string' && (FORBIDDEN_KEYS as readonly string[]).includes(key)) {
+            issues.push(configIssue(raw, 'CFG-114', [...path], `Reserved key \`${key}\``, { key }))
         }
-    }
 
-    // The stack visits later keys first; report in document order.
-    return issues.reverse()
+        return undefined
+    })
+
+    return refused ? [refused] : issues
 }
 
 /** Arrays whose items must have distinct ids (§3.2, CFG-105). */
