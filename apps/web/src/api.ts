@@ -114,6 +114,13 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/**
+ * Whether a query tries again: not after an answer that will not change by asking again (a 4xx: not
+ * found, forbidden, invalid), so the page says so at once instead of after several seconds.
+ */
+export const retryUnlessRefused = (failures: number, error: unknown) =>
+    failures < 3 && !(error instanceof ApiError && error.status >= 400 && error.status < 500)
+
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
 /** The error a response carries: a problem from Grant, Better Auth's `{code, message}`, or the status alone. */

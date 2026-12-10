@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { ApiError, createApi, errorOf } from './api.ts'
+import { ApiError, createApi, errorOf, retryUnlessRefused } from './api.ts'
 
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -81,5 +81,18 @@ describe('createApi', () => {
                 { provider: 'oidc', callbackURL: '/setup', errorCallbackURL: '/setup' }
             ]
         ])
+    })
+})
+
+describe('retryUnlessRefused', () => {
+    it('asks again after a failure that may pass, but not after a refusal, and not forever', () => {
+        expect(retryUnlessRefused(0, new ApiError(503, 'unavailable', 'Down'))).toBe(true)
+        expect(retryUnlessRefused(0, new TypeError('Failed to fetch'))).toBe(true)
+        expect(retryUnlessRefused(2, new ApiError(500, 'internal', 'Broken'))).toBe(true)
+        expect(retryUnlessRefused(3, new ApiError(500, 'internal', 'Broken'))).toBe(false)
+
+        for (const status of [400, 403, 404, 412, 499]) {
+            expect(retryUnlessRefused(0, new ApiError(status, 'refused', 'No'))).toBe(false)
+        }
     })
 })

@@ -42,6 +42,14 @@ export function OrgGate({
         return <Navigate to="/login" />
     }
 
+    if (me.data.organizations.length === 0) {
+        return (
+            <Page title={title}>
+                <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
+            </Page>
+        )
+    }
+
     if (!me.data.workingOrganizationId) {
         return (
             <Page title={title}>

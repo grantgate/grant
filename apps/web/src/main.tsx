@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { retryUnlessRefused } from './api.ts'
 import { Home } from './home.tsx'
 import { Login } from './pages/login.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
@@ -39,7 +40,7 @@ declare module '@tanstack/react-router' {
     }
 }
 
-const queryClient = new QueryClient()
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: retryUnlessRefused } } })
 const root = document.getElementById('root')
 
 if (root) {

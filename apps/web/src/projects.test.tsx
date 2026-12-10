@@ -51,6 +51,14 @@ const server = {
     projectsStatus: 200,
     /** The project was renamed away: its old URL answers not found. */
     gone: false,
+    /** Another slug the project answers to, as after a publish renamed it. */
+    renamedTo: null as string | null,
+    /** Holds a check of the document, answered when released. */
+    holdCheck: null as Promise<void> | null,
+    /** What the next change (not a read) answers instead, once. */
+    once: null as Problem | null,
+    /** Whether the signed-in person belongs to any organization. */
+    inOrganization: true,
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
@@ -72,8 +80,11 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
 
 function respond(given: string, init: RequestInit = {}): Response | Promise<Response> {
-    // The project's id names it as its slug does, in any case.
-    const url = given.replace(/\/api\/v1\/projects\/p-1\//i, '/api/v1/projects/web/')
+    // The project's id names it as its slug does, in any case, and so does the slug a publish gave it.
+    const url = given.replace(
+        new RegExp(`/api/v1/projects/(p-1|${server.renamedTo ?? 'p-1'})/`, 'i'),
+        '/api/v1/projects/web/'
+    )
     const method = init.method ?? 'GET'
     const headers = new Headers(init.headers)
     const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
@@ -89,6 +100,21 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             title: 'Project not found',
             detail: 'There is no project web in this organization.'
         })
+    }
+
+    if (server.once && method !== 'GET' && url.startsWith(config)) {
+        const { status, body: problem } = server.once
+
+        server.once = null
+        return json(status, problem)
+    }
+
+    if (url === `${config}/validate` && server.holdCheck) {
+        const held = server.holdCheck
+        const answer = json(200, server.check)
+
+        server.holdCheck = null
+        return held.then(() => answer)
     }
 
     if (url === `${config}/draft` && method === 'GET' && server.holdDraftGet) {
@@ -116,9 +142,9 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     if (url === '/api/v1/me') {
         return json(200, {
             user: { id: server.userId, email: 'a@acme.test' },
-            organizations: [{ id: 'o-1', name: 'Acme', slug: 'acme' }],
-            activeOrganizationId: 'o-1',
-            workingOrganizationId: 'o-1',
+            organizations: server.inOrganization ? [{ id: 'o-1', name: 'Acme', slug: 'acme' }] : [],
+            activeOrganizationId: server.inOrganization ? 'o-1' : null,
+            workingOrganizationId: server.inOrganization ? 'o-1' : null,
             permissions: server.permissions
         })
     }
@@ -365,6 +391,10 @@ beforeEach(() => {
         createProblem: null,
         projectsStatus: 200,
         gone: false,
+        renamedTo: null,
+        holdCheck: null,
+        once: null,
+        inOrganization: true,
         holdDraftGet: null,
         requests: []
     })
@@ -499,7 +529,9 @@ describe('a project configuration', () => {
 
         await type(editor(), '{"v": "mine"}')
         await press('Save')
-        expect(container.querySelector('[role="alert"]')?.textContent).toContain('The draft changed')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'Someone else changed the draft since you loaded it'
+        )
 
         await press('Load the latest configuration')
         expect(JSON.parse(editor().value)).toEqual({ v: 'theirs' })
@@ -765,11 +797,15 @@ describe('a project configuration, kept honest', () => {
 
     it('follows the project to its new slug when publishing renames it', async () => {
         server.draft = draftAt(1, { project: { slug: 'shop', name: 'Shop' } })
+        server.renamedTo = 'shop'
         const router = await render('/projects/web')
 
         await press('Publish')
         expect(router.state.location.pathname).toBe('/projects/shop')
         expect(container.textContent).toContain('Published as revision 1.')
+        // Shown once: the old URL is replaced, and a reload of the new one does not carry the notice again.
+        expect(router.history.length).toBe(1)
+        expect(router.state.location.state.notice).toBeUndefined()
     })
 
     it('names a first draft after the project, even from a URL with its id', async () => {
@@ -796,7 +832,9 @@ describe('a project configuration, kept honest', () => {
         server.draft = { ...draftAt(1), status: 'pending_approval', editors: ['u-author'] }
 
         await press('Save')
-        expect(container.querySelector('[role="alert"]')?.textContent).toContain('waiting for approval')
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+            'The draft was sent for approval meanwhile'
+        )
         await press('Load the latest configuration')
         expect(container.textContent).toContain('Waiting for approval')
     })
@@ -811,7 +849,7 @@ describe('a project configuration, kept honest', () => {
         await render('/projects/web')
 
         expect(container.textContent).toContain(
-            'Someone who can publish approves it (0 added, 0 removed, 1 changed).'
+            'Someone else who can publish approves it (0 added, 0 removed, 1 changed).'
         )
         expect(container.textContent).not.toContain('protected')
     })
@@ -945,6 +983,7 @@ describe('a project configuration, when others act first', () => {
             body: {
                 code: 'config.unacknowledged_warnings',
                 detail: 'The configuration has warnings.',
+                hint: 'Read them, then send acknowledgeWarnings: true.',
                 warnings: [
                     { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
                 ]
@@ -954,6 +993,9 @@ describe('a project configuration, when others act first', () => {
 
         await press('Approve and publish')
         expect(container.textContent).toContain('environments[qa]')
+        // Said for someone at the dashboard, not to an API client.
+        expect(alert()).toContain('tick the box')
+        expect(alert()).not.toContain('acknowledgeWarnings')
         expect(container.querySelector('input[type="checkbox"]')).not.toBeNull()
 
         server.approve = 'pending'
@@ -993,6 +1035,9 @@ describe('a project configuration, when others act first', () => {
         await render('/projects/web')
 
         expect(container.querySelector('[role="alert"]')?.textContent).toContain('weak')
+        // The draft could not be read, not found missing: starting another would fail or clash with it.
+        expect(button('Start a draft')).toBeUndefined()
+        expect(button('Edit in a draft')).toBeUndefined()
     })
 
     it('says why a project was not created', async () => {
@@ -1008,6 +1053,140 @@ describe('a project configuration, when others act first', () => {
         await settle()
 
         expect(alert()).toContain('already has a project web')
+    })
+
+    it('shows no findings made for text the editor has moved on from', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+
+        let release = () => {}
+        server.holdCheck = new Promise((resolve) => {
+            release = resolve
+        })
+        await act(async () => button('Check')?.click())
+        await type(editor(), '{"v": 2}')
+        await act(async () => release())
+        await settle()
+        expect(container.textContent).not.toContain('environments[qa]')
+    })
+
+    it('shows no findings made for an older version of the same text', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+
+        // The same text in a newer version of the draft: the version, not only the text, was checked.
+        await press('Check')
+        expect(container.textContent).toContain('environments[qa]')
+        server.draft = draftAt(2, { v: 1 })
+        await refetchDraft()
+        expect(container.textContent).not.toContain('environments[qa]')
+    })
+
+    it('does not carry an acknowledgement over to a newer version of the draft', async () => {
+        server.draft = draftAt(1)
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [
+                { code: 'CFG-704', severity: 'warning', path: 'environments[qa]', message: 'Not used' }
+            ]
+        }
+        await render('/projects/web')
+        await press('Check')
+        await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+
+        // Someone saves a version with other warnings; the editor, holding no edits, shows it.
+        server.draft = draftAt(2)
+        await refetchDraft()
+        await press('Publish')
+        expect(sent('POST', '/config/publish')[0]?.body).toEqual({ acknowledgeWarnings: false })
+    })
+
+    it('keeps every set of edits set aside, until each is dismissed', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        const keptAside = () =>
+            [...container.querySelectorAll('textarea[aria-label="Your edits, not saved"]')].map(
+                (field) => (field as HTMLTextAreaElement).value
+            )
+
+        for (const [version, edits] of [
+            [2, '{"v": "first"}'],
+            [3, '{"v": "second"}']
+        ] as const) {
+            server.draft = draftAt(version, { v: 'theirs' })
+            await type(editor(), edits)
+            await press('Save')
+            await press('Load the latest configuration')
+        }
+        expect(keptAside()).toEqual(['{"v": "first"}', '{"v": "second"}'])
+
+        await press('Dismiss')
+        expect(keptAside()).toEqual(['{"v": "second"}'])
+    })
+
+    it('offers the latest when a revision is not found but the project is', async () => {
+        server.draft = draftAt(1)
+        server.once = { status: 404, body: { code: 'not_found', detail: 'There is no revision r-1.' } }
+        await render('/projects/web')
+
+        await type(editor(), '{"v": 2}')
+        await press('Save')
+        expect(button('Load the latest configuration')).toBeDefined()
+        expect(container.textContent).not.toContain('It may have been renamed by a publish')
+    })
+
+    it('does not offer to load again what a rebase needs, but says what to do', async () => {
+        server.draft = draftAt(1)
+        server.once = {
+            status: 409,
+            body: { code: 'config.rebase_required', detail: 'Send baseRevisionId again.' }
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(alert()).toContain('start a new one from what is published')
+        expect(alert()).not.toContain('baseRevisionId')
+        expect(button('Load the latest configuration')).toBeUndefined()
+    })
+
+    it('tells a member who created a project who configures it, and stays on the list', async () => {
+        server.permissions = ['project.create']
+        const router = await render('/projects')
+
+        const [name, slug] = [...container.querySelectorAll('input')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+
+        expect(router.state.location.pathname).toBe('/projects')
+        expect(container.textContent).toContain(
+            'Created Shop. An owner or admin of the organization configures it before it takes releases.'
+        )
+        expect(container.querySelector('a[href="/projects/shop"]')?.textContent).toBe('Shop')
+    })
+
+    it('tells someone in no organization to ask for an invitation', async () => {
+        server.inOrganization = false
+        await render('/gate')
+
+        expect(container.textContent).toContain('You are not in an organization yet')
+        expect(container.textContent).not.toContain('inside')
     })
 
     it('tells whoever lacks a page’s permission which one it needs', async () => {

@@ -5,7 +5,7 @@
 // first published configuration until then.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router'
+import { Link, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import {
     ApiError,
@@ -61,9 +61,53 @@ const slugOf = (document: unknown) =>
 /** Answers that mean the page shows an older state than the server's: loading the latest helps. */
 const STALE = ['config.draft_conflict', 'config.pending_approval', 'config.no_draft', 'not_found']
 
-/** A project that is not there any more (renamed, say): loading it again cannot help. */
-const projectGone = (error: unknown) =>
-    error instanceof ApiError && error.code === 'not_found' && error.body.title === 'Project not found'
+/**
+ * The server's words, for someone using this page rather than the API: what happened, and which control on
+ * the page fixes it. Answers with nothing page-specific to say are shown as they are.
+ */
+function forPeople(caught: unknown, approving: boolean): unknown {
+    if (!(caught instanceof ApiError)) {
+        return caught
+    }
+
+    const say = (message: string, hint?: string) =>
+        new ApiError(caught.status, caught.code, message, hint, caught.body)
+
+    switch (caught.code) {
+        case 'config.no_draft':
+            return say(
+                'The draft was published or discarded by someone else meanwhile.',
+                'Load the latest configuration to see what is published now.'
+            )
+        case 'config.draft_conflict':
+            return say(
+                'Someone else changed the draft since you loaded it.',
+                'Load the latest configuration; your edits are kept beside it to copy.'
+            )
+        case 'config.pending_approval':
+            return say(
+                'The draft was sent for approval meanwhile, so it cannot change now.',
+                'Load the latest configuration.'
+            )
+        case 'config.unacknowledged_warnings':
+            return say(
+                'The configuration has warnings.',
+                'Read them below, tick the box that says you have read them, and try again.'
+            )
+        case 'config.rebase_required':
+            return approving
+                ? say(
+                      'Another revision was published after this one was written, so approving it would undo that one.',
+                      'Send it back with that reason, so its author writes it again from what is published.'
+                  )
+                : say(
+                      'Another revision was published after this draft was opened, so publishing it would undo that one.',
+                      'Copy your changes, discard this draft, and start a new one from what is published.'
+                  )
+        default:
+            return caught
+    }
+}
 
 export function ProjectConfig() {
     const { project } = useParams({ from: '/projects/$project' })
@@ -115,24 +159,37 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const [text, setText] = useState('')
     const [dirty, setDirty] = useState(false)
     // Edits set aside when the latest version was loaded over them, to copy back.
-    const [mine, setMine] = useState<string | null>(null)
-    const [check, setCheck] = useState<ConfigCheck | null>(null)
-    const [acknowledged, setAcknowledged] = useState(false)
+    const [mine, setMine] = useState<string[]>([])
+    // Findings and an acknowledgement belong to the text and version they were made for: an answer that
+    // lands after the editor moved on, or a tick given before, says nothing about what is shown now.
+    const [check, setCheckFor] = useState<{ key: string; result: ConfigCheck } | null>(null)
+    const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null)
+    // The project itself is gone (renamed by a publish, say): loading it again cannot help.
+    const [gone, setGone] = useState(false)
     const [reason, setReason] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
     const fetched = canConfigure ? open.data : undefined
-    const location = useLocation()
+    // Where the router has arrived, not where it is going: the location moves before the page for it
+    // mounts, and this page must not take (and clear) a notice carried to the next one.
+    const arrived = useRouterState({ select: (state) => state.resolvedLocation })
+    const carried = arrived?.state.notice
     // Ids compare without case, as the server's do.
     const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
 
-    // A notice the page carried here from the project's old URL.
+    const key = `${base?.etag ?? ''}|${base?.draft.status ?? ''}|${text}`
+    const shown = check?.key === key ? check.result : null
+    const acknowledged = acknowledgedFor === key
+    const setAcknowledged = (value: boolean) => setAcknowledgedFor(value ? key : null)
+
+    // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
-        if (location.state.notice) {
-            setNotice(location.state.notice)
+        if (carried) {
+            setNotice(carried)
+            void navigate({ to: '/projects/$project', params: { project }, replace: true, state: {} })
         }
-    }, [location.state.notice])
+    }, [carried, navigate, project])
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
@@ -142,8 +199,8 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         setBase(next)
         setText(next ? pretty(next.draft.document) : '')
         setDirty(false)
-        setCheck(null)
-        setAcknowledged(false)
+        setCheckFor(null)
+        setAcknowledgedFor(null)
     }
 
     // A version fetched in the background replaces the editor only while it holds no edits.
@@ -154,11 +211,13 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
         setBase(fetched)
         setText(fetched ? pretty(fetched.draft.document) : '')
-        setCheck(null)
-        setAcknowledged(false)
     }, [fetched, base, dirty])
 
     async function run(step: () => Promise<void>) {
+        // What the editor showed when the step began: findings in its answer belong to that.
+        const startedFor = key
+        const approving = base?.draft.status === 'pending_approval'
+
         setBusy(true)
         setError(null)
         setNotice(null)
@@ -166,25 +225,27 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         try {
             await step()
         } catch (caught) {
-            // The API's own advice (PUT …/config/draft) means nothing here: say what happened.
-            setError(
-                caught instanceof ApiError && caught.code === 'config.no_draft'
-                    ? new ApiError(
-                          404,
-                          caught.code,
-                          'The draft was published or discarded by someone else meanwhile.',
-                          'Load the latest configuration to see what is published now.'
-                      )
-                    : caught
-            )
+            setError(forPeople(caught, approving))
 
             // A refused publish says why: the findings are in the answer.
             if (caught instanceof ApiError && Array.isArray(caught.body.warnings)) {
-                setCheck({
-                    valid: !Array.isArray(caught.body.errors) || caught.body.errors.length === 0,
-                    errors: (caught.body.errors as ConfigIssue[] | undefined) ?? [],
-                    warnings: caught.body.warnings as ConfigIssue[]
+                setCheckFor({
+                    key: startedFor,
+                    result: {
+                        valid: !Array.isArray(caught.body.errors) || caught.body.errors.length === 0,
+                        errors: (caught.body.errors as ConfigIssue[] | undefined) ?? [],
+                        warnings: caught.body.warnings as ConfigIssue[]
+                    }
                 })
+            }
+
+            // Not found: the revision, or the project itself? Asking for the project tells them apart.
+            if (caught instanceof ApiError && caught.code === 'not_found') {
+                try {
+                    await api.config(project)
+                } catch (again) {
+                    setGone(again instanceof ApiError && again.code === 'not_found')
+                }
             }
         } finally {
             setBusy(false)
@@ -194,7 +255,8 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
     const loadLatest = async () => {
         if (dirty) {
-            setMine(text)
+            // Added to what was set aside before, not over it.
+            setMine((kept) => [...kept, text])
         }
 
         await adopt(await api.draft(project))
@@ -213,7 +275,13 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
         // A URL with the project's id keeps working; one with its old slug does not.
         if (slug && slug !== project && project.toLowerCase() !== found?.id) {
-            await navigate({ to: '/projects/$project', params: { project: slug }, state: { notice: done } })
+            // The old URL leads nowhere now: replace it rather than leave it to go Back to.
+            await navigate({
+                to: '/projects/$project',
+                params: { project: slug },
+                replace: true,
+                state: { notice: done }
+            })
             return
         }
 
@@ -247,11 +315,8 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     const draft = base?.draft
     const code = error instanceof ApiError ? error.code : undefined
-    // An approver told the project was published meanwhile sends the revision back instead (the hint).
-    const stale =
-        !projectGone(error) &&
-        ((code && STALE.includes(code)) ||
-            (code === 'config.rebase_required' && draft?.status !== 'pending_approval'))
+    // A revision published meanwhile is not fixed by loading: the message says what does.
+    const stale = !gone && code !== undefined && STALE.includes(code)
     const newer = dirty && fetched !== undefined && !sameLoad(fetched, base)
 
     return (
@@ -285,7 +350,8 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </>
             )}
 
-            {canConfigure && !draft && published.data !== undefined && (
+            {/* Only when the server said there is no draft: one it could not read may well exist. */}
+            {canConfigure && fetched === null && published.data !== undefined && (
                 <Button
                     // A first draft names the project as it is: wait until it is known.
                     disabled={busy || (published.data === null && !(meta.data && found))}
@@ -309,7 +375,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     {published.data ? 'Edit in a draft' : 'Start a draft'}
                 </Button>
             )}
-            {canConfigure && !draft && published.data === null && projects.data && !found && (
+            {canConfigure && fetched === null && published.data === null && projects.data && !found && (
                 <p className="text-sm">
                     This project is not in the organization's list, so a first draft cannot be named after it.
                     Open it from{' '}
@@ -337,12 +403,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     onText={(value) => {
                         setText(value)
                         setDirty(true)
-                        setCheck(null)
-                        setAcknowledged(false)
                     }}
                     dirty={dirty}
                     busy={busy}
-                    check={check}
+                    check={shown}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
                     onSave={() =>
@@ -353,8 +417,9 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     }
                     onCheck={() =>
                         run(async () => {
-                            setAcknowledged(false)
-                            setCheck(await api.checkConfig(project, parsed()))
+                            const forKey = key
+
+                            setCheckFor({ key: forKey, result: await api.checkConfig(project, parsed()) })
                         })
                     }
                     onPublish={() =>
@@ -385,7 +450,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 <Pending
                     project={project}
                     loaded={base}
-                    refused={check}
+                    refused={shown}
                     me={me}
                     canPublish={canPublish}
                     busy={busy}
@@ -435,7 +500,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </p>
             )}
             <ErrorNote error={error} />
-            {projectGone(error) && (
+            {gone && (
                 <p className="text-sm">
                     It may have been renamed by a publish. Open it from{' '}
                     <Link to="/projects" className="underline">
@@ -449,18 +514,24 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                     Load the latest configuration
                 </Button>
             )}
-            {mine !== null && (
-                <section className="space-y-2">
+            {mine.map((edits, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were set aside
+                <section key={index} className="space-y-2">
                     <h3 className="font-semibold">Your edits, not saved</h3>
-                    <p className="text-sm">Copy what you need into the draft above, then save.</p>
+                    <p className="text-sm">
+                        Copy what you need back into the draft and save it, then dismiss this.
+                    </p>
                     <textarea
                         readOnly
                         aria-label="Your edits, not saved"
                         className="h-48 w-full rounded-md border p-3 font-mono text-sm"
-                        value={mine}
+                        value={edits}
                     />
+                    <Button onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}>
+                        Dismiss
+                    </Button>
                 </section>
-            )}
+            ))}
         </>
     )
 }
@@ -575,7 +646,7 @@ function Pending(props: {
             <p>
                 {summary?.touchesProtected
                     ? 'It touches a protected environment, so someone who can publish and did not write it approves it'
-                    : 'Someone who can publish approves it'}
+                    : 'Someone else who can publish approves it'}
                 {summary &&
                     ` (${summary.added} added, ${summary.removed} removed, ${summary.changed} changed)`}
                 .

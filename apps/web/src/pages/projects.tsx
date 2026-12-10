@@ -12,12 +12,17 @@ import { Button, ErrorNote } from '../ui.tsx'
 export function Projects() {
     return (
         <OrgGate title="Projects">
-            {(me) => <ProjectList canCreate={me.permissions.includes('project.create')} />}
+            {(me) => (
+                <ProjectList
+                    canCreate={me.permissions.includes('project.create')}
+                    canConfigure={me.permissions.includes('project.configure')}
+                />
+            )}
         </OrgGate>
     )
 }
 
-function ProjectList({ canCreate }: { canCreate: boolean }) {
+function ProjectList({ canCreate, canConfigure }: { canCreate: boolean; canConfigure: boolean }) {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects })
@@ -25,6 +30,7 @@ function ProjectList({ canCreate }: { canCreate: boolean }) {
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
+    const [created, setCreated] = useState<string | null>(null)
 
     const create = async (event: FormEvent) => {
         event.preventDefault()
@@ -35,6 +41,16 @@ function ProjectList({ canCreate }: { canCreate: boolean }) {
             const project = await api.createProject({ slug, name })
 
             await queryClient.invalidateQueries({ queryKey: ['projects'] })
+
+            // Someone who cannot configure it would land on a page with nothing to do (project roles, which
+            // would make its creator its admin, arrive in Phase 2).
+            if (!canConfigure) {
+                setCreated(project.name)
+                setSlug('')
+                setName('')
+                return
+            }
+
             await navigate({ to: '/projects/$project', params: { project: project.slug } })
         } catch (caught) {
             setError(caught)
@@ -92,6 +108,12 @@ function ProjectList({ canCreate }: { canCreate: boolean }) {
                         Create project
                     </Button>
                     <ErrorNote error={error} />
+                    {created && (
+                        <p role="status" className="text-sm">
+                            Created {created}. An owner or admin of the organization configures it before it
+                            takes releases.
+                        </p>
+                    )}
                 </form>
             ) : (
                 <p className="text-sm">Your role in this organization cannot create projects.</p>
