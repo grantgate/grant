@@ -45,8 +45,8 @@ declare module '@tanstack/react-router' {
         notice?: string
         /** Edits set aside and not yet dismissed, carried with it. */
         kept?: string[]
-        /** The text of a draft discarded before, carried with it. */
-        discarded?: string
+        /** The texts of drafts discarded before, carried with it. */
+        discarded?: string[]
     }
 }
 
@@ -234,8 +234,8 @@ function ConfigEditor({
     const [dirty, setDirty] = useState(false)
     // Edits set aside when the latest version was loaded over them, to copy back.
     const [mine, setMine] = useState<string[]>([])
-    // The text of a draft discarded here, to copy into the next one: saved before, so nothing is lost.
-    const [discarded, setDiscarded] = useState<string | null>(null)
+    // The texts of drafts discarded here, to copy into the next one: the server keeps none of them.
+    const [discarded, setDiscarded] = useState<string[]>([])
     // Findings and an acknowledgement belong to the text and version they were made for: an answer that
     // lands after the editor moved on, or a tick given before, says nothing about what is shown now.
     const [check, setCheckFor] = useState<{ key: string; result: ConfigCheck } | null>(null)
@@ -268,7 +268,7 @@ function ConfigEditor({
     // Leaving drops edits not saved and those set aside: ask first, in the page and when the tab closes. The
     // page's own moves (to a renamed project, carrying what it set aside) are not leaving.
     const moving = useRef(false)
-    const unsaved = dirty || mine.length > 0 || discarded !== null
+    const unsaved = dirty || mine.length > 0 || discarded.length > 0
 
     useBlocker({
         shouldBlockFn: () =>
@@ -276,23 +276,12 @@ function ConfigEditor({
         enableBeforeUnload: () => unsaved
     })
 
-    // A read refused because the session works in another organization: the gate checks, and the page stops.
-    const refusedRead = [published.error, open.error].some(
-        (each) => each instanceof ApiError && each.code === 'auth.organization_changed'
-    )
-
-    useEffect(() => {
-        if (refusedRead) {
-            void queryClient.invalidateQueries({ queryKey: ['me'] })
-        }
-    }, [refusedRead, queryClient])
-
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
         if (carried || carriedKept || carriedDiscarded) {
             setNotice(carried ?? null)
             setMine(carriedKept ?? [])
-            setDiscarded(carriedDiscarded ?? null)
+            setDiscarded(carriedDiscarded ?? [])
             void navigate({ to: '/projects/$project', params: { project }, replace: true, state: {} })
         }
     }, [carried, carriedKept, carriedDiscarded, navigate, project])
@@ -345,15 +334,7 @@ function ConfigEditor({
         } catch (caught) {
             setError(forPeople(caught, standing, dirty))
 
-            // The gate says so above the page, with where to sign in again; or the page stops, saying why.
-            if (
-                caught instanceof ApiError &&
-                (caught.status === 401 ||
-                    caught.code === 'auth.organization_changed' ||
-                    caught.code === 'auth.forbidden')
-            ) {
-                void queryClient.invalidateQueries({ queryKey: ['me'] })
-            }
+            askAgainWhenRefused(caught)
 
             // Someone published meanwhile: what the page shows (and starts drafts from) is out of date.
             if (caught instanceof ApiError && caught.code === 'config.rebase_required') {
@@ -386,6 +367,21 @@ function ConfigEditor({
     }
 
     /**
+     * A refusal that says the session changed (ended, works in another organization, or its role no longer
+     * allows this): the gate asks again who is signed in, then says so above the page or stops it.
+     */
+    const askAgainWhenRefused = (caught: unknown) => {
+        if (
+            caught instanceof ApiError &&
+            (caught.status === 401 ||
+                caught.code === 'auth.organization_changed' ||
+                caught.code === 'auth.forbidden')
+        ) {
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+        }
+    }
+
+    /**
      * Shows the revision as the server has it after `done` went through. A read that fails says the write
      * did go through, so nobody repeats it.
      */
@@ -393,6 +389,7 @@ function ConfigEditor({
         try {
             await adopt(await client.draft(project))
         } catch (caught) {
+            // Asked again, a refusal reaches the gate through the query cache.
             void queryClient.invalidateQueries({ queryKey: draftKey })
             throw new ApiError(
                 caught instanceof ApiError ? caught.status : 0,
@@ -457,7 +454,7 @@ function ConfigEditor({
                 state: {
                     notice: done,
                     ...(mine.length > 0 && { kept: mine }),
-                    ...(discarded !== null && { discarded })
+                    ...(discarded.length > 0 && { discarded })
                 }
             })
             return
@@ -501,21 +498,34 @@ function ConfigEditor({
                     value={edits}
                 />
             ))}
-            {discarded !== null && (
+            {discarded.map((each, index) => (
                 <textarea
+                    // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were discarded
+                    key={index}
                     readOnly
                     aria-label="The discarded draft"
                     className="h-48 w-full rounded-md border p-3 font-mono text-sm"
-                    value={discarded}
+                    value={each}
                 />
-            )}
+            ))}
         </>
     )
 
     // The gate says why above; nothing here acts any more, and what was written stays to copy. Choosing the
     // organization again picks up where it stopped.
     if (stopped) {
-        return <section className="space-y-3">{keptInView}</section>
+        // With what the page said last: a write that went through just before it stopped, say.
+        return (
+            <section className="space-y-3">
+                {notice && (
+                    <p role="status" className="text-sm">
+                        {notice}
+                    </p>
+                )}
+                <ErrorNote error={error} />
+                {keptInView}
+            </section>
+        )
     }
 
     // Until both were read for this visit: a cached answer from an earlier one may be out of date, and the
@@ -627,9 +637,11 @@ function ConfigEditor({
                           : fetched?.draft.status === 'pending_approval' &&
                               draft?.status === 'pending_approval'
                             ? 'The revision waiting for approval was changed meanwhile, so acting on this one will be refused. Load the latest to read it.'
-                            : fetched?.draft.status === 'pending_approval'
-                              ? 'The draft was sent for approval meanwhile, so it cannot change now. Load the latest to see it.'
-                              : 'Someone saved a newer version of the draft, so acting on this one will be refused. Load the latest to see it.'}
+                            : draft?.status === 'pending_approval'
+                              ? 'The revision waiting for approval was sent back or withdrawn meanwhile, so it cannot be approved. Load the latest to see it.'
+                              : fetched?.draft.status === 'pending_approval'
+                                ? 'The draft was sent for approval meanwhile, so it cannot change now. Load the latest to see it.'
+                                : 'Someone saved a newer version of the draft, so acting on this one will be refused. Load the latest to see it.'}
                     {keptBeside}
                 </p>
             )}
@@ -686,7 +698,7 @@ function ConfigEditor({
                             await client.discardDraft(project, base.etag)
                             // Its saved text stays to copy into the next draft (after a refused publish, say);
                             // edits not saved go with the rest of what was set aside.
-                            setDiscarded(pretty(base.draft.document))
+                            setDiscarded((kept) => [...kept, pretty(base.draft.document)])
 
                             if (dirty) {
                                 setMine((kept) => [...kept, text])
@@ -765,18 +777,25 @@ function ConfigEditor({
                     Load the latest configuration
                 </Button>
             )}
-            {discarded !== null && (
-                <section className="space-y-2">
+            {discarded.map((each, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were discarded
+                <section key={index} className="space-y-2">
                     <h3 className="font-semibold">The discarded draft</h3>
                     <textarea
                         readOnly
                         aria-label="The discarded draft"
                         className="h-48 w-full rounded-md border p-3 font-mono text-sm"
-                        value={discarded}
+                        value={each}
                     />
-                    <Button onClick={() => setDiscarded(null)}>Dismiss</Button>
+                    <Button
+                        // A publish on its way carries these to a renamed project's page as they were.
+                        disabled={busy}
+                        onClick={() => setDiscarded((kept) => kept.filter((_, at) => at !== index))}
+                    >
+                        Dismiss
+                    </Button>
                 </section>
-            )}
+            ))}
             {mine.map((edits, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: kept in the order they were set aside
                 <section key={index} className="space-y-2">

@@ -1192,6 +1192,111 @@ describe('a project configuration, when others act first', () => {
         expect(answers).toEqual([])
     })
 
+    it('keeps every discarded draft until each is dismissed', async () => {
+        Object.defineProperty(window, 'confirm', { value: () => true, configurable: true, writable: true })
+        onTestFinished(() => {
+            Reflect.deleteProperty(window, 'confirm')
+        })
+        server.draft = draftAt(1, { v: 'first' })
+        await render('/projects/web')
+        await press('Discard')
+        await press('Start a draft')
+        await type(editor(), '{"v": "second"}')
+        await press('Save')
+        await press('Discard')
+
+        const discardedTexts = () =>
+            [...container.querySelectorAll('textarea[aria-label="The discarded draft"]')].map((field) =>
+                JSON.parse((field as HTMLTextAreaElement).value)
+            )
+        expect(discardedTexts()).toEqual([{ v: 'first' }, { v: 'second' }])
+
+        let release = () => {}
+        server.holdCheck = new Promise((resolve) => {
+            release = resolve
+        })
+        await press('Start a draft')
+        await act(async () => button('Check')?.click())
+        expect(button('Dismiss')?.disabled).toBe(true)
+        await act(async () => release())
+        await settle()
+        await press('Dismiss')
+        expect(discardedTexts()).toEqual([{ v: 'second' }])
+    })
+
+    it('stops when the approver’s check is refused for another organization', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.working = 'o-2'
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['check'] })
+        })
+        await settle()
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('stops when the read after a write is refused for another organization', async () => {
+        server.draft = draftAt(1)
+        server.publish = 'pending'
+        server.afterPublish = () => {
+            server.working = 'o-2'
+        }
+        await render('/projects/web')
+
+        await press('Publish')
+        expect(container.textContent).toContain('Sent for approval.')
+        expect(container.textContent).toContain('You now work in Beta')
+    })
+
+    it('says a revision waiting for approval was sent back or withdrawn', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        server.draft = draftAt(3)
+        await refetchDraft()
+        expect(container.textContent).toContain('was sent back or withdrawn meanwhile')
+    })
+
+    it('stops when someone else signs in, keeping what was written', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.userId = 'u-other'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.textContent).toContain(
+            'u-other@acme.test signed in since this page opened for u-owner@acme.test, so it stopped.'
+        )
+        expect(editor()).toBeNull()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
+    })
+
+    it('tries a failed read again, as the dashboard does, but not a refusal', async () => {
+        server.configFailures = 1
+        server.published = {
+            revisionId: 'r-0',
+            number: 3,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: {}
+        }
+        await render('/projects/web')
+        expect(container.textContent).toContain('Published revision 3')
+
+        server.working = 'o-2'
+        const before = sent('GET', '/config/draft').length
+        await refetchDraft()
+        expect(sent('GET', '/config/draft')).toHaveLength(before + 1)
+    })
+
     it('keeps every set of edits set aside, until each is dismissed', async () => {
         server.draft = draftAt(1)
         await render('/projects/web')

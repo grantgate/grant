@@ -6,7 +6,9 @@ import { act } from 'react'
 import { describe, expect, it } from 'vitest'
 import {
     alert,
+    button,
     container,
+    queries,
     render,
     scriptedPages,
     sent,
@@ -107,6 +109,18 @@ describe('Projects', () => {
         expect(container.textContent).toContain(
             'You now work in Beta, chosen in another tab, so this page for Acme'
         )
-        expect(container.querySelector('form')).toBeNull()
+        // What was typed stays, and goes on once the organization is chosen again.
+        expect(name?.value).toBe('Shop')
+        expect(button('Create project')?.disabled).toBe(true)
+
+        server.working = 'o-1'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(button('Create project')?.disabled).toBe(false)
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(server.projects.map((project) => project.slug)).toEqual(['web', 'shop'])
     })
 })

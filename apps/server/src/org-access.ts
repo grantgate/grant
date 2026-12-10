@@ -24,7 +24,6 @@ const notSignedIn = (c: Context) =>
         detail: 'Sign in to continue.'
     })
 
-/** The caller's access, or the response that refuses them. */
 /**
  * The organization a session works in: the active one while the person is still a member of it, else their
  * only one, else none (09 D-09.7). /me and every organization route decide the same way.

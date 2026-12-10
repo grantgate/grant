@@ -12,16 +12,15 @@ import { Button, ErrorNote } from '../ui.tsx'
 export function Projects() {
     return (
         <OrgGate title="Projects">
-            {(me, organization) =>
-                // The gate says why it stopped; the list and the form belong to the organization it opened in.
-                organization.stopped ? null : (
-                    <ProjectList
-                        organization={organization}
-                        canCreate={me.permissions.includes('project.create')}
-                        canConfigure={me.permissions.includes('project.configure')}
-                    />
-                )
-            }
+            {(me, organization) => (
+                // The gate says why it stopped; the list and the form belong to the organization it opened in,
+                // and stay (what was typed included) until it works there again.
+                <ProjectList
+                    organization={organization}
+                    canCreate={me.permissions.includes('project.create')}
+                    canConfigure={me.permissions.includes('project.configure')}
+                />
+            )}
         </OrgGate>
     )
 }
@@ -38,17 +37,20 @@ function ProjectList({
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const { client } = organization
-    const projects = useQuery({ queryKey: ['projects', organization.id], queryFn: client.projects })
+    const projects = useQuery({
+        queryKey: ['projects', organization.id],
+        queryFn: client.projects,
+        enabled: !organization.stopped
+    })
     const [slug, setSlug] = useState('')
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [created, setCreated] = useState<string | null>(null)
 
-    // Refused because the session works in another organization now: the gate checks, and stops the page.
-    const moved = [projects.error, error].some(
-        (each) => each instanceof ApiError && each.code === 'auth.organization_changed'
-    )
+    // A create refused because the session works in another organization now: the gate checks, and stops the
+    // page (the query cache does the same for the list).
+    const moved = error instanceof ApiError && error.code === 'auth.organization_changed'
 
     useEffect(() => {
         if (moved) {
@@ -129,7 +131,7 @@ function ProjectList({
                             Lowercase letters, digits and dashes; used in URLs and the API.
                         </span>
                     </label>
-                    <Button type="submit" disabled={busy}>
+                    <Button type="submit" disabled={busy || organization.stopped}>
                         Create project
                     </Button>
                     <ErrorNote error={error} />

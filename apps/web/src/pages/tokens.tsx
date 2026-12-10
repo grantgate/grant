@@ -36,7 +36,11 @@ export function Tokens() {
 
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
     const allowed = me.data?.workingOrganizationId != null && me.data.permissions.includes('token.manage')
-    const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects, enabled: allowed })
+    const projects = useQuery({
+        queryKey: ['projects', me.data?.workingOrganizationId],
+        queryFn: api.projects,
+        enabled: allowed
+    })
     const project = picked ?? projects.data?.[0]?.id ?? null
     const tokens = useInfiniteQuery({
         queryKey: ['tokens', project],

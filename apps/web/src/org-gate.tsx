@@ -17,7 +17,10 @@ export interface PinnedOrganization {
     name: string
     /** The API for it: the server refuses these requests once the session works in another. */
     client: ReturnType<typeof apiFor>
-    /** The session works in another organization now, or in none, or the person left this one. */
+    /**
+     * The session works in another organization now, or in none, or the person left this one, or someone
+     * else signed in.
+     */
     stopped: boolean
 }
 
@@ -119,7 +122,10 @@ export function OrgGate({
     }
 
     const { organization } = pinned.current
-    const stopped = shown.workingOrganizationId !== organization.id
+    // The person too: someone else signing in (after this session ended, say) must not act on what the
+    // previous person wrote here.
+    const someoneElse = shown.user.id !== pinned.current.me.user.id
+    const stopped = someoneElse || shown.workingOrganizationId !== organization.id
 
     if (!stopped) {
         pinned.current.me = shown
@@ -144,6 +150,11 @@ export function OrgGate({
                         sign in again
                     </a>{' '}
                     in another tab; edits on this page stay as they are.
+                </p>
+            ) : someoneElse ? (
+                <p role="alert" className="text-sm">
+                    {shown.user.email} signed in since this page opened for {pinned.current.me.user.email}, so
+                    it stopped. Sign in again as {pinned.current.me.user.email} to go on here.
                 </p>
             ) : !stopped ? (
                 permission &&

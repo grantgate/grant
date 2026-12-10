@@ -2,7 +2,7 @@
 // Test support for the project pages: the real router and queries against a scripted server that keeps
 // the API's ETag and approval rules (09 D-09.26, 12 §17). Imported by tests only.
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
     createMemoryHistory,
     createRootRoute,
@@ -14,6 +14,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
 import { OrgGate } from '../org-gate.tsx'
+import { createQueryClient } from '../query-client.ts'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
 
@@ -54,6 +55,10 @@ export const server = {
     renamedTo: null as string | null,
     /** Holds a read of the published configuration, answered as it stood when asked, until released. */
     holdConfigGet: null as Promise<void> | null,
+    /** Runs once, after the next publish went through (another tab acting, say). */
+    afterPublish: null as (() => void) | null,
+    /** How many reads of the published configuration fail (503) before one is answered. */
+    configFailures: 0,
     /** Holds a check of the document, answered when released. */
     holdCheck: null as Promise<void> | null,
     /** What the next change (not a read) answers instead, once. */
@@ -182,7 +187,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 
     if (url === '/api/v1/me') {
         return json(200, {
-            user: { id: server.userId, email: 'a@acme.test' },
+            user: { id: server.userId, email: `${server.userId}@acme.test` },
             organizations: server.inOrganization
                 ? [
                       { id: 'o-1', name: 'Acme', slug: 'acme' },
@@ -210,6 +215,11 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 
         server.projects.push(created)
         return json(201, created)
+    }
+
+    if (url === config && server.configFailures > 0) {
+        server.configFailures -= 1
+        return json(503, { code: 'unavailable', detail: 'Down for a moment.' })
     }
 
     if (url === config && server.holdConfigGet) {
@@ -314,6 +324,8 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
 
         if (server.publish === 'pending') {
             server.draft = { ...(draft as OpenRevision), status: 'pending_approval' }
+            server.afterPublish?.()
+            server.afterPublish = null
             return json(202, {
                 status: 'pending_approval',
                 revisionId: 'r-1',
@@ -401,7 +413,8 @@ export async function render(path: string) {
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
-    queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // As the app runs them, without waiting between tries.
+    queries = createQueryClient({ retryDelay: 0 })
 
     await act(async () => {
         root.render(
@@ -492,6 +505,8 @@ export function scriptedPages() {
             gone: false,
             renamedTo: null,
             holdCheck: null,
+            afterPublish: null,
+            configFailures: 0,
             holdConfigGet: null,
             once: null,
             inOrganization: true,
