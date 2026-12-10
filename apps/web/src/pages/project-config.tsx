@@ -42,6 +42,8 @@ declare module '@tanstack/react-router' {
     interface HistoryState {
         /** What the page just did, carried to the project's new URL after a rename. */
         notice?: string
+        /** Edits set aside and not yet dismissed, carried with it. */
+        kept?: string[]
     }
 }
 
@@ -60,12 +62,17 @@ const slugOf = (document: unknown) =>
 
 /** Answers that mean the page shows an older state than the server's: loading the latest helps. */
 const STALE = ['config.draft_conflict', 'config.pending_approval', 'config.no_draft', 'not_found']
+/** The longest reason the server keeps for sending a revision back (UTF-16 units, as `maxLength` counts). */
+const REASON_LIMIT = 2000
 
 /**
  * The server's words, for someone using this page rather than the API: what happened, and which control on
  * the page fixes it. Answers with nothing page-specific to say are shown as they are.
  */
-function forPeople(caught: unknown, approving: boolean): unknown {
+/** Where the page stood when the server refused: it decides what the person can do about it. */
+type Standing = 'approving' | 'drafting' | 'starting'
+
+function forPeople(caught: unknown, standing: Standing): unknown {
     if (!(caught instanceof ApiError)) {
         return caught
     }
@@ -95,7 +102,14 @@ function forPeople(caught: unknown, approving: boolean): unknown {
                 'Read them below, tick the box that says you have read them, and try again.'
             )
         case 'config.rebase_required':
-            return approving
+            if (standing === 'starting') {
+                return say(
+                    'Someone published a configuration meanwhile, so a draft cannot start from the one shown.',
+                    'The page now shows what is published: start the draft again from it.'
+                )
+            }
+
+            return standing === 'approving'
                 ? say(
                       'Another revision was published after this one was written, so approving it would undo that one.',
                       'Send it back with that reason, so its author writes it again from what is published.'
@@ -114,6 +128,7 @@ export function ProjectConfig() {
 
     return (
         <OrgGate title={`Project ${project}`} wide>
+            {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept). */}
             {(me) => <ConfigEditor key={project} project={project} me={me} />}
         </OrgGate>
     )
@@ -175,6 +190,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     // mounts, and this page must not take (and clear) a notice carried to the next one.
     const arrived = useRouterState({ select: (state) => state.resolvedLocation })
     const carried = arrived?.state.notice
+    const carriedKept = arrived?.state.kept
     // Ids compare without case, as the server's do.
     const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
 
@@ -185,11 +201,12 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
-        if (carried) {
-            setNotice(carried)
+        if (carried || carriedKept) {
+            setNotice(carried ?? null)
+            setMine(carriedKept ?? [])
             void navigate({ to: '/projects/$project', params: { project }, replace: true, state: {} })
         }
-    }, [carried, navigate, project])
+    }, [carried, carriedKept, navigate, project])
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
@@ -216,7 +233,11 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     async function run(step: () => Promise<void>) {
         // What the editor showed when the step began: findings in its answer belong to that.
         const startedFor = key
-        const approving = base?.draft.status === 'pending_approval'
+        const standing: Standing = !base
+            ? 'starting'
+            : base.draft.status === 'pending_approval'
+              ? 'approving'
+              : 'drafting'
 
         setBusy(true)
         setError(null)
@@ -225,7 +246,12 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         try {
             await step()
         } catch (caught) {
-            setError(forPeople(caught, approving))
+            setError(forPeople(caught, standing))
+
+            // Someone published meanwhile: what the page shows (and starts drafts from) is out of date.
+            if (caught instanceof ApiError && caught.code === 'config.rebase_required') {
+                await queryClient.invalidateQueries({ queryKey: ['config', project] })
+            }
 
             // A refused publish says why: the findings are in the answer.
             if (caught instanceof ApiError && Array.isArray(caught.body.warnings)) {
@@ -254,12 +280,15 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
     /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
     const loadLatest = async () => {
+        const latest = await api.draft(project)
+
+        // Set aside only once the latest arrived: a failed load leaves the edits where they are. Added to
+        // what was set aside before, not over it.
         if (dirty) {
-            // Added to what was set aside before, not over it.
             setMine((kept) => [...kept, text])
         }
 
-        await adopt(await api.draft(project))
+        await adopt(latest)
         await queryClient.invalidateQueries({ queryKey: ['config', project] })
     }
 
@@ -280,7 +309,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 to: '/projects/$project',
                 params: { project: slug },
                 replace: true,
-                state: { notice: done }
+                state: { notice: done, ...(mine.length > 0 && { kept: mine }) }
             })
             return
         }
@@ -434,15 +463,18 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             }
                         })
                     }
-                    onDiscard={() =>
-                        run(async () => {
-                            if (window.confirm('Discard the draft, with everyone’s edits in it?')) {
-                                await api.discardDraft(project, base.etag)
-                                await adopt(null)
-                                setNotice('Discarded.')
-                            }
+                    onDiscard={() => {
+                        // Asked before the step starts: cancelling leaves the page, and what it said, as it was.
+                        if (!window.confirm('Discard the draft, with everyone’s edits in it?')) {
+                            return
+                        }
+
+                        void run(async () => {
+                            await api.discardDraft(project, base.etag)
+                            await adopt(null)
+                            setNotice('Discarded.')
                         })
-                    }
+                    }}
                 />
             )}
 
@@ -690,8 +722,13 @@ function Pending(props: {
                         <textarea
                             className="mt-1 w-full rounded-md border px-3 py-2"
                             value={props.reason}
+                            // The server keeps up to 2,000 characters of it.
+                            maxLength={REASON_LIMIT}
                             onChange={(event) => props.onReason(event.target.value)}
                         />
+                        <span className="text-sm">
+                            {props.reason.length} of {REASON_LIMIT.toLocaleString('en')} characters
+                        </span>
                     </label>
                     <Button
                         onClick={() => props.onReject(false)}

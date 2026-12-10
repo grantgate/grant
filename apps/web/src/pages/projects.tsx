@@ -36,6 +36,7 @@ function ProjectList({ canCreate, canConfigure }: { canCreate: boolean; canConfi
         event.preventDefault()
         setBusy(true)
         setError(null)
+        setCreated(null)
 
         try {
             const project = await api.createProject({ slug, name })

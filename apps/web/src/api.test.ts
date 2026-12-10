@@ -91,7 +91,7 @@ describe('retryUnlessRefused', () => {
         expect(retryUnlessRefused(2, new ApiError(500, 'internal', 'Broken'))).toBe(true)
         expect(retryUnlessRefused(3, new ApiError(500, 'internal', 'Broken'))).toBe(false)
 
-        for (const status of [400, 403, 404, 412, 499]) {
+        for (const status of [0, 400, 403, 404, 412, 499]) {
             expect(retryUnlessRefused(0, new ApiError(status, 'refused', 'No'))).toBe(false)
         }
     })

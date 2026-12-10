@@ -707,8 +707,15 @@ describe('a project configuration', () => {
         })
         await render('/projects/web')
 
+        server.once = { status: 409, body: { code: 'config.rebase_required', detail: 'Rebase.' } }
+        await press('Publish')
+        const said = container.querySelector('[role="alert"]')?.textContent
+
+        // Cancelling changes nothing, not even what the page was saying.
         await press('Discard')
         expect(sent('DELETE', '/config/draft')).toEqual([])
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe(said)
+        expect(said).toContain('discard this draft')
         await press('Discard')
         expect(sent('DELETE', '/config/draft')[0]?.ifMatch).toBe('"r-1.1"')
         expect(button('Start a draft')).toBeDefined()
@@ -1179,6 +1186,95 @@ describe('a project configuration, when others act first', () => {
             'Created Shop. An owner or admin of the organization configures it before it takes releases.'
         )
         expect(container.querySelector('a[href="/projects/shop"]')?.textContent).toBe('Shop')
+    })
+
+    it('starts again from what someone published meanwhile', async () => {
+        await render('/projects/web')
+
+        server.published = {
+            revisionId: 'r-9',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: { v: 'theirs' }
+        }
+        server.once = { status: 409, body: { code: 'config.rebase_required', detail: 'Rebase.' } }
+        await press('Start a draft')
+        expect(alert()).toContain('Someone published a configuration meanwhile')
+        expect(alert()).not.toContain('discard this draft')
+
+        await press('Edit in a draft')
+        expect(sent('PUT', '/config/draft')[1]?.body).toEqual({
+            document: { v: 'theirs' },
+            baseRevisionId: 'r-9'
+        })
+    })
+
+    it('keeps the edits set aside when a publish renames the project', async () => {
+        server.draft = draftAt(1)
+        server.renamedTo = 'shop'
+        const router = await render('/projects/web')
+
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2, { project: { slug: 'shop', name: 'Shop' } })
+        await press('Save')
+        await press('Load the latest configuration')
+        await press('Publish')
+
+        expect(router.state.location.pathname).toBe('/projects/shop')
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                ?.value
+        ).toBe('{"v": "mine"}')
+        expect(router.state.location.state.kept).toBeUndefined()
+    })
+
+    it('sets nothing aside when the latest could not be loaded', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+
+        await type(editor(), '{"v": "mine"}')
+        server.draft = draftAt(2)
+        await press('Save')
+        server.stripEtag = true
+        await press('Load the latest configuration')
+
+        expect(alert()).toContain('without an ETag')
+        expect(editor().value).toBe('{"v": "mine"}')
+        expect(container.querySelector('textarea[aria-label="Your edits, not saved"]')).toBeNull()
+    })
+
+    it('keeps a reason to what the server stores, and counts it', async () => {
+        server.userId = 'u-approver'
+        server.draft = { ...draftAt(2), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+
+        const reason = [...container.querySelectorAll('textarea')].find((field) =>
+            field.closest('label')?.textContent?.startsWith('What to change')
+        ) as HTMLTextAreaElement
+        expect(reason.maxLength).toBe(2000)
+        await type(reason, 'Name the channel')
+        expect(container.textContent).toContain('16 of 2,000 characters')
+    })
+
+    it('forgets a project it created once the next one fails', async () => {
+        server.permissions = ['project.create']
+        await render('/projects')
+
+        const [name, slug] = [...container.querySelectorAll('input')] as HTMLInputElement[]
+        await type(name as HTMLInputElement, 'Shop')
+        await type(slug as HTMLInputElement, 'shop')
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(container.textContent).toContain('Created Shop.')
+
+        server.createProblem = {
+            status: 409,
+            body: { code: 'project.slug_taken', detail: 'This organization already has a project shop.' }
+        }
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(alert()).toContain('already has a project shop')
+        expect(container.textContent).not.toContain('Created Shop.')
     })
 
     it('tells someone in no organization to ask for an invitation', async () => {
