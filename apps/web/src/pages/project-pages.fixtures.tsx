@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: Apache-2.0
+// Test support for the project pages: the real router and queries against a scripted server that keeps
+// the API's ETag and approval rules (09 D-09.26, 12 §17). Imported by tests only.
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+    createMemoryHistory,
+    createRootRoute,
+    createRoute,
+    createRouter,
+    RouterProvider
+} from '@tanstack/react-router'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, vi } from 'vitest'
+import { OrgGate } from '../org-gate.tsx'
+import { ProjectConfig } from './project-config.tsx'
+import { Projects } from './projects.tsx'
+
+export type Problem = { status: number; body: Record<string, unknown> }
+
+export interface OpenRevision {
+    id: string
+    status: 'draft' | 'pending_approval'
+    draftVersion: number
+    document: unknown
+    editors: string[]
+    rejection: { reason: string; by: string; at: string } | null
+    changeSummary: null | { added: number; removed: number; changed: number; touchesProtected: boolean }
+    baseRevisionId: string | null
+}
+
+export const server = {
+    userId: 'u-owner',
+    permissions: [] as string[],
+    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+    published: null as null | { revisionId: string; number: number; publishedAt: string; document: unknown },
+    draft: null as OpenRevision | null,
+    check: { valid: true, errors: [], warnings: [] } as Record<string, unknown>,
+    /** What publishing answers next: published, sent for approval, or a problem. */
+    publish: 'published' as 'published' | 'pending' | Problem,
+    /** A proxy that drops the ETag header. */
+    stripEtag: false,
+    /** A proxy that weakens the ETag (`W/`), as compression can. */
+    weakEtag: false,
+    /** What approving answers next. */
+    approve: 'published' as 'published' | 'pending' | Problem,
+    /** What creating a project answers, when not created. */
+    createProblem: null as Problem | null,
+    projectsStatus: 200,
+    /** The project was renamed away: its old URL answers not found. */
+    gone: false,
+    /** Another slug the project answers to, as after a publish renamed it. */
+    renamedTo: null as string | null,
+    /** Holds a check of the document, answered when released. */
+    holdCheck: null as Promise<void> | null,
+    /** What the next change (not a read) answers instead, once. */
+    once: null as Problem | null,
+    /** Whether the signed-in person belongs to any organization. */
+    inOrganization: true,
+    /** How `/me` answers: as usual, down, or with the session ended. */
+    me: 'ok' as 'ok' | 'down' | 'ended',
+    /** Holds a GET of the draft, answered as the server had it when asked, until released. */
+    holdDraftGet: null as Promise<void> | null,
+    requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
+}
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+    const { etag, ...rest } = headers
+
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: {
+            'content-type': 'application/json',
+            ...rest,
+            ...(etag && !server.stripEtag && { etag: server.weakEtag ? `W/${etag}` : etag })
+        }
+    })
+}
+
+const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
+
+function respond(given: string, init: RequestInit = {}): Response | Promise<Response> {
+    // The project's id names it as its slug does, in any case, and so does the slug a publish gave it.
+    const url = given.replace(
+        new RegExp(`/api/v1/projects/(p-1|${server.renamedTo ?? 'p-1'})/`, 'i'),
+        '/api/v1/projects/web/'
+    )
+    const method = init.method ?? 'GET'
+    const headers = new Headers(init.headers)
+    const body = init.body === undefined ? undefined : JSON.parse(String(init.body))
+    const ifMatch = headers.get('if-match')
+    const config = '/api/v1/projects/web/config'
+    const draft = server.draft
+
+    server.requests.push({ method, url, body, ifMatch })
+
+    if (server.gone && url.startsWith('/api/v1/projects/web/')) {
+        return json(404, {
+            code: 'not_found',
+            title: 'Project not found',
+            detail: 'There is no project web in this organization.'
+        })
+    }
+
+    if (server.once && method !== 'GET' && url.startsWith(config)) {
+        const { status, body: problem } = server.once
+
+        server.once = null
+        return json(status, problem)
+    }
+
+    if (url === `${config}/validate` && server.holdCheck) {
+        const held = server.holdCheck
+        const answer = json(200, server.check)
+
+        server.holdCheck = null
+        return held.then(() => answer)
+    }
+
+    if (url === `${config}/draft` && method === 'GET' && server.holdDraftGet) {
+        const held = server.holdDraftGet
+        // Answered as things stood when it was asked, however late it arrives.
+        const answer = draft
+            ? json(200, draft, { etag: etagOf(draft) })
+            : json(404, { code: 'config.no_draft', detail: 'No draft.' })
+
+        server.holdDraftGet = null
+        return held.then(() => answer)
+    }
+
+    const stale = () =>
+        draft?.status === 'pending_approval'
+            ? json(409, { code: 'config.pending_approval', detail: 'The revision is waiting for approval.' })
+            : draft && !ifMatch
+              ? json(428, {
+                    code: 'config.draft_conflict',
+                    detail: 'Send If-Match with the ETag you read.',
+                    draftVersion: draft.draftVersion
+                })
+              : draft && ifMatch !== etagOf(draft)
+                ? json(412, {
+                      code: 'config.draft_conflict',
+                      detail: 'The draft changed: load it again.',
+                      draftVersion: draft.draftVersion
+                  })
+                : null
+
+    if (url === '/api/v1/meta') {
+        return json(200, { version: 't', edition: 'node', setupRequired: false, configSchemaVersion: 1 })
+    }
+
+    if (url === '/api/v1/me' && server.me !== 'ok') {
+        return server.me === 'down'
+            ? json(503, { code: 'unavailable', detail: 'Down.' })
+            : json(401, { code: 'unauthenticated', detail: 'Sign in.' })
+    }
+
+    if (url === '/api/v1/me') {
+        return json(200, {
+            user: { id: server.userId, email: 'a@acme.test' },
+            organizations: server.inOrganization ? [{ id: 'o-1', name: 'Acme', slug: 'acme' }] : [],
+            activeOrganizationId: server.inOrganization ? 'o-1' : null,
+            workingOrganizationId: server.inOrganization ? 'o-1' : null,
+            permissions: server.permissions
+        })
+    }
+
+    if (url.startsWith('/api/v1/projects?')) {
+        return server.projectsStatus === 200
+            ? json(200, { items: server.projects, nextCursor: null })
+            : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
+    }
+
+    if (url === '/api/v1/projects' && method === 'POST' && server.createProblem) {
+        return json(server.createProblem.status, server.createProblem.body)
+    }
+
+    if (url === '/api/v1/projects' && method === 'POST') {
+        const created = { id: `p-${server.projects.length + 1}`, ...(body as { slug: string; name: string }) }
+
+        server.projects.push(created)
+        return json(201, created)
+    }
+
+    if (url === config) {
+        return server.published
+            ? json(200, { publishedBy: 'u-owner', ...server.published })
+            : json(404, { code: 'project.not_published', detail: 'Nothing is published.' })
+    }
+
+    if (url === `${config}/draft` && method === 'GET') {
+        return draft
+            ? json(200, draft, { etag: etagOf(draft) })
+            : json(404, { code: 'config.no_draft', detail: 'No draft.' })
+    }
+
+    if (url === `${config}/draft` && method === 'PUT') {
+        const { document, baseRevisionId } = body as { document: unknown; baseRevisionId?: string | null }
+
+        if (!draft) {
+            server.draft = {
+                id: 'r-1',
+                status: 'draft',
+                draftVersion: 1,
+                document,
+                editors: [server.userId],
+                rejection: null,
+                changeSummary: null,
+                baseRevisionId: baseRevisionId ?? null
+            }
+        } else {
+            const refused = stale()
+
+            if (refused) {
+                return refused
+            }
+
+            server.draft = { ...draft, document, draftVersion: draft.draftVersion + 1 }
+        }
+
+        return json(200, server.draft, { etag: etagOf(server.draft as OpenRevision) })
+    }
+
+    if (url === `${config}/draft` && method === 'DELETE') {
+        server.draft = null
+        return new Response(null, { status: 204 })
+    }
+
+    if (url === `${config}/validate`) {
+        return json(200, server.check)
+    }
+
+    if ((url === `${config}/publish` || (url === `${config}/draft` && method === 'DELETE')) && !draft) {
+        return json(404, {
+            code: 'config.no_draft',
+            detail: 'Project web has no draft configuration.',
+            hint: 'Write one with PUT …/config/draft.'
+        })
+    }
+
+    if (url === `${config}/publish`) {
+        const refused = stale()
+
+        if (refused) {
+            return refused
+        }
+
+        if (typeof server.publish === 'object') {
+            return json(server.publish.status, server.publish.body)
+        }
+
+        if (server.publish === 'pending') {
+            server.draft = { ...(draft as OpenRevision), status: 'pending_approval' }
+            return json(202, {
+                status: 'pending_approval',
+                revisionId: 'r-1',
+                detail: 'Someone else approves it.'
+            })
+        }
+
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: draft?.document
+        }
+        server.draft = null
+        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+    }
+
+    if (url === `${config}/revisions/r-1/approve` && typeof server.approve === 'object') {
+        return json(server.approve.status, server.approve.body)
+    }
+
+    if (url === `${config}/revisions/r-1/approve` && server.approve === 'pending') {
+        return json(202, {
+            status: 'pending_approval',
+            revisionId: 'r-1',
+            detail: 'A second approval is needed.'
+        })
+    }
+
+    if (url === `${config}/revisions/r-1/approve`) {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-10T10:00:00.000Z',
+            document: draft?.document
+        }
+        server.draft = null
+        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+    }
+
+    if (url === `${config}/revisions/r-1/reject`) {
+        const { reason } = body as { reason?: string }
+
+        server.draft = {
+            ...(draft as OpenRevision),
+            status: 'draft',
+            draftVersion: (draft as OpenRevision).draftVersion + 1,
+            rejection: reason ? { reason, by: server.userId, at: '2026-12-10T10:00:00.000Z' } : null
+        }
+        return json(200, { status: 'draft', withdrawn: reason === undefined })
+    }
+
+    if (url.startsWith('/api/v1/projects/typo/')) {
+        return json(404, { code: 'not_found', detail: 'There is no project typo in this organization.' })
+    }
+
+    return json(404, {})
+}
+
+export let container: HTMLDivElement
+let root: Root
+export let queries: QueryClient
+
+export async function render(path: string) {
+    const rootRoute = createRootRoute()
+    const router = createRouter({
+        routeTree: rootRoute.addChildren([
+            createRoute({ getParentRoute: () => rootRoute, path: '/', component: () => 'home' }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/gate',
+                component: () => (
+                    <OrgGate title="Gate" permission="project.publish">
+                        {() => 'inside'}
+                    </OrgGate>
+                )
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project',
+                component: ProjectConfig
+            })
+        ]),
+        history: createMemoryHistory({ initialEntries: [path] })
+    })
+    queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    await act(async () => {
+        root.render(
+            <QueryClientProvider client={queries}>
+                <RouterProvider router={router} />
+            </QueryClientProvider>
+        )
+    })
+    await settle()
+
+    return router
+}
+
+export async function settle() {
+    for (let round = 0; round < 10; round += 1) {
+        await act(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 5))
+        })
+    }
+}
+
+export const button = (label: string) =>
+    [...container.querySelectorAll('button')].find((element) => element.textContent === label) as
+        | HTMLButtonElement
+        | undefined
+
+export async function press(label: string) {
+    const target = button(label)
+
+    if (!target) {
+        throw new Error(`No button "${label}" in: ${container.textContent}`)
+    }
+
+    await act(async () => target.click())
+    await settle()
+}
+
+/** Types into a field as a person would, so React sees the change. */
+export async function type(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    await act(async () => {
+        const prototype =
+            field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+
+        Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+}
+
+export const editor = () =>
+    container.querySelector('textarea[aria-label="Configuration document"]') as HTMLTextAreaElement
+export const sent = (method: string, suffix: string) =>
+    server.requests.filter((request) => request.method === method && request.url.endsWith(suffix))
+
+export const draftAt = (draftVersion: number, document: unknown = { v: draftVersion }): OpenRevision => ({
+    id: 'r-1',
+    status: 'draft',
+    draftVersion,
+    document,
+    editors: ['u-owner'],
+    rejection: null,
+    changeSummary: null,
+    baseRevisionId: null
+})
+export const alert = () => container.querySelector('[role="alert"]')?.textContent ?? ''
+export const refetchDraft = async () => {
+    await act(async () => {
+        void queries.invalidateQueries({ queryKey: ['draft', 'web'] })
+    })
+    await settle()
+}
+
+/** Gives each test of the calling file a fresh scripted server and page. */
+export function scriptedPages() {
+    beforeEach(() => {
+        Object.assign(server, {
+            userId: 'u-owner',
+            permissions: ['project.create', 'project.configure', 'project.publish'],
+            projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+            published: null,
+            draft: null,
+            check: { valid: true, errors: [], warnings: [] },
+            publish: 'published',
+            stripEtag: false,
+            weakEtag: false,
+            approve: 'published',
+            createProblem: null,
+            projectsStatus: 200,
+            gone: false,
+            renamedTo: null,
+            holdCheck: null,
+            once: null,
+            inOrganization: true,
+            me: 'ok',
+            holdDraftGet: null,
+            requests: []
+        })
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (url: string, init?: RequestInit) => respond(url, init))
+        )
+        ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+        container = document.createElement('div')
+        document.body.append(container)
+        root = createRoot(container)
+    })
+
+    afterEach(() => {
+        act(() => root.unmount())
+        container.remove()
+        vi.unstubAllGlobals()
+    })
+}

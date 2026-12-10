@@ -5,7 +5,7 @@
 import type { Permission } from '@grantgate/config-model'
 import { useQuery } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { api, type Me } from './api.ts'
 import { ErrorNote, Page } from './ui.tsx'
 
@@ -25,24 +25,31 @@ export function OrgGate({
     children: (me: Me) => ReactNode
 }) {
     const me = useQuery({ queryKey: ['me'], queryFn: api.me })
+    // Who was signed in when the page opened. A later check that fails, or finds the session ended, must
+    // not take the page (and edits not saved on it) away: it says so above the page instead.
+    const known = useRef<Me | null>(null)
+
+    if (me.data) {
+        known.current = me.data
+    }
 
     if (me.isPending) {
         return <Page title={title}>Loading…</Page>
     }
 
-    if (me.isError) {
-        return (
+    const shown = me.data ?? known.current
+
+    if (!shown) {
+        return me.isError ? (
             <Page title={title}>
                 <ErrorNote error={me.error} />
             </Page>
+        ) : (
+            <Navigate to="/login" />
         )
     }
 
-    if (!me.data) {
-        return <Navigate to="/login" />
-    }
-
-    if (me.data.organizations.length === 0) {
+    if (shown.organizations.length === 0) {
         return (
             <Page title={title}>
                 <p>You are not in an organization yet. Ask an admin of your organization to invite you.</p>
@@ -50,7 +57,7 @@ export function OrgGate({
         )
     }
 
-    if (!me.data.workingOrganizationId) {
+    if (!shown.workingOrganizationId) {
         return (
             <Page title={title}>
                 <p>
@@ -64,7 +71,7 @@ export function OrgGate({
         )
     }
 
-    if (permission && !me.data.permissions.includes(permission)) {
+    if (permission && !shown.permissions.includes(permission)) {
         return (
             <Page title={title}>
                 {denied ?? (
@@ -76,7 +83,20 @@ export function OrgGate({
 
     return (
         <Page title={title} wide={wide}>
-            {children(me.data)}
+            {me.isError ? (
+                <ErrorNote error={me.error} />
+            ) : (
+                me.data === null && (
+                    <p role="alert" className="text-sm">
+                        Your session ended. Nothing here can be saved until you{' '}
+                        <a href="/login" target="_blank" rel="noopener" className="underline">
+                            sign in again
+                        </a>{' '}
+                        in another tab; edits on this page stay as they are.
+                    </p>
+                )
+            )}
+            {children(shown)}
         </Page>
     )
 }

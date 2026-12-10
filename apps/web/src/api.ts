@@ -114,15 +114,21 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/** 4xx answers that may pass when asked again: a timeout, and too many requests. */
+const PASSING = [408, 429]
+
 /**
- * Whether a query tries again: not after an answer that will not change by asking again (a 4xx: not
- * found, forbidden, invalid), nor after one the client itself refused (status 0, such as an ETag a proxy
+ * Whether a query tries again: not after an answer that will not change by asking again (a 4xx such as not
+ * found, forbidden or invalid), nor after one the client itself refused (status 0, such as an ETag a proxy
  * removed), so the page says so at once instead of after several seconds. A network failure is no
  * `ApiError` and is tried again.
  */
 export const retryUnlessRefused = (failures: number, error: unknown) =>
     failures < 3 &&
-    !(error instanceof ApiError && (error.status === 0 || (error.status >= 400 && error.status < 500)))
+    !(
+        error instanceof ApiError &&
+        (error.status === 0 || (error.status >= 400 && error.status < 500 && !PASSING.includes(error.status)))
+    )
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 

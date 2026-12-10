@@ -65,13 +65,13 @@ const STALE = ['config.draft_conflict', 'config.pending_approval', 'config.no_dr
 /** The longest reason the server keeps for sending a revision back (UTF-16 units, as `maxLength` counts). */
 const REASON_LIMIT = 2000
 
+/** Where the page stood when the server refused: it decides what the person can do about it. */
+type Standing = 'approving' | 'drafting' | 'starting'
+
 /**
  * The server's words, for someone using this page rather than the API: what happened, and which control on
  * the page fixes it. Answers with nothing page-specific to say are shown as they are.
  */
-/** Where the page stood when the server refused: it decides what the person can do about it. */
-type Standing = 'approving' | 'drafting' | 'starting'
-
 function forPeople(caught: unknown, standing: Standing): unknown {
     if (!(caught instanceof ApiError)) {
         return caught
@@ -80,17 +80,30 @@ function forPeople(caught: unknown, standing: Standing): unknown {
     const say = (message: string, hint?: string) =>
         new ApiError(caught.status, caught.code, message, hint, caught.body)
 
+    const draftGone = () =>
+        say(
+            'The draft was published or discarded by someone else meanwhile.',
+            'Load the latest configuration to see what is published now.'
+        )
+
     switch (caught.code) {
         case 'config.no_draft':
-            return say(
-                'The draft was published or discarded by someone else meanwhile.',
-                'Load the latest configuration to see what is published now.'
-            )
+            return draftGone()
         case 'config.draft_conflict':
-            return say(
-                'Someone else changed the draft since you loaded it.',
-                'Load the latest configuration; your edits are kept beside it to copy.'
-            )
+            // With no version, the draft read is gone; with one, it moved on (or was opened meanwhile).
+            if (caught.body.draftVersion === undefined) {
+                return draftGone()
+            }
+
+            return standing === 'starting'
+                ? say(
+                      'Someone else opened a draft meanwhile, so another cannot start.',
+                      'Load the latest configuration to edit theirs.'
+                  )
+                : say(
+                      'Someone else changed the draft since you loaded it.',
+                      'Load the latest configuration; your edits are kept beside it to copy.'
+                  )
         case 'config.pending_approval':
             return say(
                 'The draft was sent for approval meanwhile, so it cannot change now.',
@@ -118,6 +131,14 @@ function forPeople(caught: unknown, standing: Standing): unknown {
                       'Another revision was published after this draft was opened, so publishing it would undo that one.',
                       'Copy your changes, discard this draft, and start a new one from what is published.'
                   )
+        case 'config.invalid':
+            // Whoever approves cannot change the revision; its author can.
+            return standing === 'approving'
+                ? say(
+                      `${caught.message} It cannot be approved as it is.`,
+                      'Send it back with what to change: the errors are listed below.'
+                  )
+                : caught
         default:
             return caught
     }
@@ -181,7 +202,8 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const [acknowledgedFor, setAcknowledgedFor] = useState<string | null>(null)
     // The project itself is gone (renamed by a publish, say): loading it again cannot help.
     const [gone, setGone] = useState(false)
-    const [reason, setReason] = useState('')
+    // A reason is written for one revision as it was shown: another one (resubmitted, say) starts empty.
+    const [reasonFor, setReasonFor] = useState<{ key: string; text: string } | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
@@ -198,6 +220,9 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
     const shown = check?.key === key ? check.result : null
     const acknowledged = acknowledgedFor === key
     const setAcknowledged = (value: boolean) => setAcknowledgedFor(value ? key : null)
+    const revision = `${base?.etag ?? ''}|${base?.draft.status ?? ''}`
+    const reason = reasonFor?.key === revision ? reasonFor.text : ''
+    const setReason = (value: string) => setReasonFor({ key: revision, text: value })
 
     // A notice the page carried here from the project's old URL, shown once: a reload does not repeat it.
     useEffect(() => {
@@ -276,6 +301,26 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
         } finally {
             setBusy(false)
         }
+    }
+
+    /**
+     * Shows the revision as the server has it after `done` went through. A read that fails says the write
+     * did go through, so nobody repeats it.
+     */
+    const reload = async (done: string) => {
+        try {
+            await adopt(await api.draft(project))
+        } catch (caught) {
+            void queryClient.invalidateQueries({ queryKey: ['draft', project] })
+            throw new ApiError(
+                caught instanceof ApiError ? caught.status : 0,
+                'reload',
+                `${done} The page could not show the result: ${(caught as Error).message}`,
+                'Reload the page to see it.'
+            )
+        }
+
+        setNotice(done)
     }
 
     /** The server's latest, over the editor; edits not saved are kept aside to copy back. */
@@ -379,8 +424,9 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                 </>
             )}
 
-            {/* Only when the server said there is no draft: one it could not read may well exist. */}
-            {canConfigure && fetched === null && published.data !== undefined && (
+            {/* Only when the server said there is no draft: one it could not read may well exist. Not over
+                edits either: loading the latest sets them aside first. */}
+            {canConfigure && fetched === null && !dirty && published.data !== undefined && (
                 <Button
                     // A first draft names the project as it is: wait until it is known.
                     disabled={busy || (published.data === null && !(meta.data && found))}
@@ -458,8 +504,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                             if (outcome.status === 'published') {
                                 await published_(draft.document, outcome.number)
                             } else {
-                                await adopt(await api.draft(project))
-                                setNotice(`Sent for approval. ${outcome.detail}`)
+                                await reload(`Sent for approval. ${outcome.detail}`)
                             }
                         })
                     }
@@ -471,8 +516,10 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
 
                         void run(async () => {
                             await api.discardDraft(project, base.etag)
+                            // Its text stays to copy into the next draft (after a refused publish, say).
+                            setMine((kept) => [...kept, text])
                             await adopt(null)
-                            setNotice('Discarded.')
+                            setNotice('Discarded. Its text is kept below to copy.')
                         })
                     }}
                 />
@@ -503,8 +550,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                                 await published_(draft.document, outcome.number)
                             } else {
                                 // It still waits, on someone else: show it as the server has it now.
-                                await adopt(await api.draft(project))
-                                setNotice(outcome.detail)
+                                await reload(outcome.detail)
                             }
                         })
                     }
@@ -516,9 +562,7 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                                 base.etag,
                                 withdraw ? undefined : reason
                             )
-                            await adopt(await api.draft(project))
-                            setReason('')
-                            setNotice(
+                            await reload(
                                 withdraw ? 'Withdrawn: it is a draft again.' : 'Sent back to its author.'
                             )
                         })
@@ -559,7 +603,11 @@ function ConfigEditor({ project, me }: { project: string; me: Me }) {
                         className="h-48 w-full rounded-md border p-3 font-mono text-sm"
                         value={edits}
                     />
-                    <Button onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}>
+                    <Button
+                        // A publish on its way carries these to a renamed project's page as they were.
+                        disabled={busy}
+                        onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}
+                    >
                         Dismiss
                     </Button>
                 </section>

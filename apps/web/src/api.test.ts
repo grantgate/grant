@@ -90,6 +90,9 @@ describe('retryUnlessRefused', () => {
         expect(retryUnlessRefused(0, new TypeError('Failed to fetch'))).toBe(true)
         expect(retryUnlessRefused(2, new ApiError(500, 'internal', 'Broken'))).toBe(true)
         expect(retryUnlessRefused(3, new ApiError(500, 'internal', 'Broken'))).toBe(false)
+        expect(retryUnlessRefused(0, new ApiError(408, 'timeout', 'Slow'))).toBe(true)
+        expect(retryUnlessRefused(0, new ApiError(429, 'rate_limited', 'Later'))).toBe(true)
+        expect(retryUnlessRefused(3, new ApiError(429, 'rate_limited', 'Later'))).toBe(false)
 
         for (const status of [0, 400, 403, 404, 412, 499]) {
             expect(retryUnlessRefused(0, new ApiError(status, 'refused', 'No'))).toBe(false)
