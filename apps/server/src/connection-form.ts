@@ -29,25 +29,50 @@ const text = (value: unknown) =>
     !/[\u0000-\u001f\u007f]/.test(value) &&
     !UNSTORABLE.test(value)
 
+/**
+ * An https:// URL as it will be kept, written the one way connectors read it (`https://host/path`, no
+ * trailing slash): or undefined when it is not one. Credentials, a query or a fragment are not part of a
+ * base address, and a path is joined to it.
+ */
+function baseUrl(value: unknown): string | undefined {
+    if (!text(value)) {
+        return undefined
+    }
+
+    try {
+        const url = new URL((value as string).trim())
+
+        return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+            ? url.href.replace(/\/+$/, '')
+            : undefined
+    } catch {
+        return undefined
+    }
+}
+
 function misfit(field: ConnectionField, value: unknown): string | undefined {
     switch (field.type) {
         case 'text':
             return text(value) ? undefined : `One line of text, at most ${MAX_TEXT} characters`
-        case 'url': {
-            if (!text(value)) {
-                return 'An https:// URL'
+        case 'url':
+            return baseUrl(value) ? undefined : 'An https:// address, without a user, query or #fragment'
+        case 'number': {
+            if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+                return undefined
             }
 
-            try {
-                return new URL((value as string).trim()).protocol === 'https:' ? undefined : 'An https:// URL'
-            } catch {
-                return 'An https:// URL'
-            }
+            // A whole number a form could not send exactly (above 2^53) is too large; one in quotes is text.
+            const digits = typeof value === 'string' && /^\d+$/.test(value.trim())
+            const tooLarge =
+                (typeof value === 'number' && Number.isInteger(value) && value > Number.MAX_SAFE_INTEGER) ||
+                (digits && Number(value) > Number.MAX_SAFE_INTEGER)
+
+            return tooLarge
+                ? `At most ${Number.MAX_SAFE_INTEGER}`
+                : digits
+                  ? 'A number, not text in quotes'
+                  : 'A whole number above 0'
         }
-        case 'number':
-            return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-                ? undefined
-                : 'A whole number above 0'
         case 'list':
             return Array.isArray(value) &&
                 value.length <= MAX_LIST &&
@@ -57,15 +82,27 @@ function misfit(field: ConnectionField, value: unknown): string | undefined {
         case 'choice':
             return typeof value === 'string' && (field.options ?? []).includes(value)
                 ? undefined
-                : `One of ${(field.options ?? []).join(', ')}`
+                : (field.options ?? []).length > 0
+                  ? `One of ${(field.options ?? []).join(', ')}`
+                  : 'This connector offers no choices for it'
     }
 }
+
+/** JSON with every object's keys in order, so equal settings compare equal whatever their key order. */
+const canonical = (value: unknown): string =>
+    JSON.stringify(value, (_key, each: unknown) =>
+        each !== null && typeof each === 'object' && !Array.isArray(each)
+            ? Object.fromEntries(Object.entries(each).sort(([a], [b]) => a.localeCompare(b)))
+            : each
+    )
 
 /** The settings as they will be kept: blank ones left out, text trimmed. Issues when any does not fit. */
 export function checkConfig(
     kindName: string,
     connection: ConnectionManifest,
-    config: Record<string, unknown>
+    config: Record<string, unknown>,
+    /** What is stored now: a setting the connector does not declare, sent back as it is, is kept. */
+    stored: Record<string, unknown> = {}
 ): { config: Record<string, unknown>; issues: FormIssue[] } {
     const fields = new Map(connection.fields.map((field) => [field.key, field]))
     const kept: Record<string, unknown> = {}
@@ -75,10 +112,20 @@ export function checkConfig(
         const field = fields.get(key)
 
         if (!field) {
+            // Kept as stored: set by a setup flow (a GitHub App's owner, say) or before the connector said
+            // what it takes. Only a new or changed one is refused.
+            if (Object.hasOwn(stored, key) && canonical(value) === canonical(stored[key])) {
+                kept[key] = stored[key]
+                continue
+            }
+
             issues.push({
                 pointer: `/config/${key}`,
                 code: 'unknown_setting',
-                message: `Not a setting of ${kindName} connections: use ${[...fields.keys()].join(', ')}`
+                message:
+                    fields.size > 0
+                        ? `Not a setting of ${kindName} connections: use ${[...fields.keys()].join(', ')}`
+                        : `${kindName} connections take no settings`
             })
             continue
         }
@@ -95,11 +142,13 @@ export function checkConfig(
         }
 
         kept[key] =
-            typeof value === 'string'
-                ? value.trim()
-                : Array.isArray(value)
-                  ? value.map((item: string) => item.trim())
-                  : value
+            field.type === 'url'
+                ? baseUrl(value)
+                : typeof value === 'string'
+                  ? value.trim()
+                  : Array.isArray(value)
+                    ? value.map((item: string) => item.trim())
+                    : value
     }
 
     for (const field of connection.fields) {
@@ -138,7 +187,10 @@ export function checkSecrets(
                 issues.push({
                     pointer: `/secrets/${name}`,
                     code: 'unknown_secret',
-                    message: `${kindName} connections keep ${[...declared].join(' and ')} only`
+                    message:
+                        declared.size > 0
+                            ? `${kindName} connections keep ${[...declared].join(' and ')} only`
+                            : `${kindName} connections keep no secrets`
                 })
             }
         }

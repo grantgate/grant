@@ -62,6 +62,11 @@ export const server = {
     connectorKinds: [] as ConnectorKindView[],
     /** What the next write to a connection answers instead, once. */
     connectionProblem: null as Problem | null,
+    /** Reads of one connection, or of the connector kinds, fail (503). */
+    connectionReadDown: false,
+    kindsDown: false,
+    /** Holds a read of one connection, answered as the server had it when asked, until released. */
+    holdConnectionGet: null as Promise<void> | null,
     /** What importing answers when it does not create the project. */
     importProblem: null as Problem | null,
     projectsStatus: 200,
@@ -156,7 +161,7 @@ export const connectionAt = (overrides: Partial<ConnectionView> = {}): Connectio
 })
 
 /** The connections API, as the server answers it (09 D-09.31): no value of a secret ever comes back. */
-function connections(url: string, method: string, body: Record<string, any> | undefined) {
+async function connections(url: string, method: string, body: Record<string, any> | undefined) {
     if (method !== 'GET' && server.connectionProblem) {
         const { status, body: problem } = server.connectionProblem
 
@@ -177,7 +182,9 @@ function connections(url: string, method: string, body: Record<string, any> | un
     }
 
     if (url === '/api/v1/connections/kinds') {
-        return json(200, { items: server.connectorKinds })
+        return server.kindsDown
+            ? json(503, { code: 'unavailable', detail: 'The connector kinds could not be read.' })
+            : json(200, { items: server.connectorKinds })
     }
 
     if (url === '/api/v1/connections' && method === 'POST') {
@@ -211,8 +218,17 @@ function connections(url: string, method: string, body: Record<string, any> | un
         })
     }
 
+    if (method === 'GET' && server.holdConnectionGet) {
+        const asked = structuredClone(found)
+
+        await server.holdConnectionGet
+        return json(200, asked)
+    }
+
     if (method === 'GET') {
-        return json(200, found)
+        return server.connectionReadDown
+            ? json(503, { code: 'unavailable', detail: 'The connection could not be read.' })
+            : json(200, found)
     }
 
     if (method === 'DELETE') {
@@ -780,6 +796,9 @@ export function scriptedPages() {
             connections: [],
             connectorKinds: [],
             connectionProblem: null,
+            connectionReadDown: false,
+            kindsDown: false,
+            holdConnectionGet: null,
             importProblem: null,
             projectsStatus: 200,
             gone: false,

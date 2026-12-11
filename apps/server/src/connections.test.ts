@@ -30,6 +30,7 @@ type View = {
     name: string
     rowVersion: number
     updatedAt: string
+    config: Record<string, unknown>
     secrets: Array<{ name: string; version: number; fingerprint: string }>
 }
 
@@ -389,10 +390,16 @@ describe('connections over HTTP', () => {
             })
         ])
         expect(await refused({ config: { clientId: 'x', apiUrl: 'http://ghe.example.com' } })).toEqual([
-            expect.objectContaining({ pointer: '/config/apiUrl', message: 'API URL: An https:// URL' })
+            expect.objectContaining({
+                pointer: '/config/apiUrl',
+                message: 'API URL: An https:// address, without a user, query or #fragment'
+            })
         ])
         expect(await refused({ config: { clientId: 'x', appId: '12' } })).toEqual([
-            expect.objectContaining({ pointer: '/config/appId', message: 'App ID: A whole number above 0' })
+            expect.objectContaining({
+                pointer: '/config/appId',
+                message: 'App ID: A number, not text in quotes'
+            })
         ])
         for (const appId of [0, 1.5]) {
             expect(await refused({ config: { clientId: 'x', appId } })).toEqual([
@@ -425,6 +432,35 @@ describe('connections over HTTP', () => {
             expect.objectContaining({ pointer: '/config/audiences' })
         ])
 
+        for (const apiUrl of [
+            'https://ghe.example.com/api/v3?x=1',
+            'https://me:pw@ghe.example.com',
+            'https://ghe/#a'
+        ]) {
+            expect((await refused({ config: { clientId: 'x', apiUrl } }))[0]?.pointer).toBe('/config/apiUrl')
+        }
+
+        // An address is kept as connectors read it: lower-case scheme and host, no trailing slash.
+        const normal = await created(owner, {
+            name: 'normal',
+            config: {
+                clientId: 'x',
+                apiUrl: 'HTTPS://GHE.example.com/api/v3/',
+                webUrl: 'https:ghe.example.com'
+            }
+        })
+
+        expect(normal.config).toEqual({
+            clientId: 'x',
+            apiUrl: 'https://ghe.example.com/api/v3',
+            webUrl: 'https://ghe.example.com'
+        })
+
+        // A whole number too large to send exactly says so.
+        expect(await refused({ config: { clientId: 'x', appId: '99999999999999999999' } })).toEqual([
+            expect.objectContaining({ message: `App ID: At most ${Number.MAX_SAFE_INTEGER}` })
+        ])
+
         // Blank settings are left out, as a form left empty means; text is kept trimmed.
         const kept = await created(owner, {
             name: 'trimmed',
@@ -442,6 +478,37 @@ describe('connections over HTTP', () => {
         expect(removed.status).toBe(422)
         expect(await removed.json()).toMatchObject({
             errors: [{ pointer: '/secrets/PRIVATE_KEY', code: 'required' }]
+        })
+    })
+
+    it('keeps a stored setting the connector does not declare when it is sent back as it is', async () => {
+        const owner = person({ [org]: 'owner' })
+        const { id } = await created(owner, { name: 'older' })
+
+        // Set by a setup flow, or stored before the connector declared its settings.
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                { id, expectedRowVersion: 1, config: { clientId: 'x', owner: 'acme' }, by: ids.next(), now }
+            )
+        ).toBe('updated')
+
+        const kept = await call(owner, 'PATCH', `/${id}`, {
+            rowVersion: 2,
+            config: { owner: 'acme', clientId: 'y' }
+        })
+
+        expect(kept.status).toBe(200)
+        expect(((await kept.json()) as { config: unknown }).config).toEqual({ clientId: 'y', owner: 'acme' })
+
+        const changed = await call(owner, 'PATCH', `/${id}`, {
+            rowVersion: 3,
+            config: { clientId: 'y', owner: 'other' }
+        })
+
+        expect(changed.status).toBe(422)
+        expect(await changed.json()).toMatchObject({
+            errors: [{ pointer: '/config/owner', code: 'unknown_setting' }]
         })
     })
 

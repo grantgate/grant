@@ -12,6 +12,7 @@ import {
     connectionAt,
     container,
     press,
+    queries,
     render,
     scriptedPages,
     sent,
@@ -265,7 +266,7 @@ describe('connections', () => {
         await press('Delete…')
         await press('Delete GitHub (acme) and its secrets')
         expect(alert()).toContain('Publish those projects without it first.')
-        expect(container.textContent).toContain('sources[repo].connection in project p-1')
+        expect(container.textContent).toContain('sources[repo].connection in project Web (web)')
 
         await press('Delete GitHub (acme) and its secrets')
         expect(sent('DELETE', '/connections/c-1')).toHaveLength(2)
@@ -292,5 +293,242 @@ describe('connections', () => {
         expect(container.textContent).toContain('Secret PRIVATE_KEY: version 1, fingerprint a1b2c3d4')
         expect(button('Save')).toBeUndefined()
         expect(button('Delete…')).toBeUndefined()
+    })
+
+    it('says it saved a change, and starts the form again from what was saved', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Name') as HTMLInputElement, 'Renamed')
+        await press('Save')
+
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved.')
+        expect((field('Name') as HTMLInputElement).value).toBe('Renamed')
+        // Saved from the version it read; the next save goes from the one it wrote.
+        await press('Save')
+        expect(
+            sent('PATCH', '/connections/c-1').map((each) => (each.body as { rowVersion: number }).rowVersion)
+        ).toEqual([1, 2])
+    })
+
+    it('keeps what is typed when a read of the connection fails, and says so', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Private key (set: type to replace)') as HTMLTextAreaElement, PEM)
+
+        server.connectionReadDown = true
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['connection'] }).catch(() => {})
+        })
+        await settle()
+
+        expect(alert()).toContain('The connection could not be read.')
+        expect((field('Private key (set: type to replace)') as HTMLTextAreaElement).value).toBe(PEM)
+    })
+
+    it('keeps what is typed when someone else saves, and says saving it will be refused', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Name') as HTMLInputElement, 'Mine')
+
+        server.connections[0] = connectionAt({ name: 'Theirs', rowVersion: 2 })
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['connection'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Someone else changed this connection since you opened it.')
+        expect((field('Name') as HTMLInputElement).value).toBe('Mine')
+
+        await press('Save')
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { rowVersion: number } | undefined)?.rowVersion
+        ).toBe(1)
+        expect(alert()).toContain('Someone changed this connection after you opened it')
+    })
+
+    it('says why there is no form when the connector kinds cannot be read', async () => {
+        manage()
+        server.kindsDown = true
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('The form to change it could not be loaded.')
+        expect(alert()).toContain('The connector kinds could not be read.')
+    })
+
+    it('sends back settings the connector does not declare, as stored', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ config: { clientId: 'Iv23liAcme', owner: 'acme' } })]
+        await render('/connections/c-1')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { config: unknown } | undefined)?.config
+        ).toEqual({
+            owner: 'acme',
+            clientId: 'Iv23liAcme'
+        })
+    })
+
+    it('offers only removing a secret the connector does not keep, and a removed one cannot be typed', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [
+            connectionAt({
+                secrets: [
+                    {
+                        name: 'PRIVATE_KEY',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'TOKEN',
+                        version: 1,
+                        fingerprint: 'e5f6a7b8',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'WEBHOOK_SECRET',
+                        version: 1,
+                        fingerprint: 'c9d0e1f2',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('Secret TOKEN is not one GitHub connections keep.')
+        expect(field('TOKEN (set: type to replace)')).toBeNull()
+
+        const tick = async (secret: string) =>
+            act(async () =>
+                [...container.querySelectorAll('label')]
+                    .find((each) => each.textContent?.includes(`Remove ${secret}`))
+                    ?.querySelector('input')
+                    ?.click()
+            )
+
+        await type(field('Webhook secret (set: type to replace)') as HTMLInputElement, 'typed')
+        await tick('WEBHOOK_SECRET')
+        expect((field('Webhook secret (set: type to replace)') as HTMLInputElement).disabled).toBe(true)
+        expect((field('Webhook secret (set: type to replace)') as HTMLInputElement).value).toBe('')
+        await tick('TOKEN')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { secrets: unknown } | undefined)?.secrets
+        ).toEqual({
+            WEBHOOK_SECRET: null,
+            TOKEN: null
+        })
+    })
+
+    it('refuses another secret with a value but no name, rather than drop it', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'Chat')
+        await press('Add another secret')
+        await type(field('Value 1') as HTMLInputElement, 'https://chat.googleapis.com/v1/spaces/A/messages')
+        await submit()
+
+        expect(sent('POST', '/connections')).toEqual([])
+        expect(alert()).toContain('Some other secrets are not complete.')
+        expect(container.textContent).toContain('Name it, such as RELEASE_HOOK_URL, or clear its value')
+
+        await press('Remove row 1')
+        await submit()
+        expect(sent('POST', '/connections')).toHaveLength(1)
+    })
+
+    it('shows every issue the server names, also those no field holds', async () => {
+        manage()
+        server.connectorKinds = [GITHUB, CHAT]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Send {"kind": "…", "name": "…"}.',
+                errors: [
+                    { pointer: '/name', code: 'custom', message: 'One line of text' },
+                    { pointer: '/secrets', code: 'custom', message: 'At most 20 secrets' },
+                    {
+                        pointer: '/secrets/release_hook_url',
+                        code: 'invalid_format',
+                        message: 'An upper-case name such as PRIVATE_KEY'
+                    }
+                ]
+            }
+        }
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await submit()
+
+        expect(container.textContent).toContain(
+            'How projects will see it, such as GitHub (acme).One line of text'
+        )
+        expect(container.textContent).toContain('/secrets At most 20 secrets')
+        // Not about this form's rows: listed with its place.
+        expect(container.textContent).toContain(
+            '/secrets/release_hook_url An upper-case name such as PRIVATE_KEY'
+        )
+
+        // Another kind starts without the last one's refusal.
+        await choose(field('Kind') as HTMLSelectElement, 'google_chat')
+        expect(alert()).toBe('')
+    })
+
+    it('sends a whole number too large to send exactly as typed, for the server to say so', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await type(field('Client ID') as HTMLInputElement, 'x')
+        await type(field('App ID (optional)') as HTMLInputElement, '99999999999999999999')
+        await submit()
+
+        expect((sent('POST', '/connections')[0]?.body as { config: unknown } | undefined)?.config).toEqual({
+            clientId: 'x',
+            appId: '99999999999999999999'
+        })
+    })
+
+    it('keeps what it saved when a read that started before the save answers after it', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        let release = () => {}
+        server.holdConnectionGet = new Promise((resolve) => {
+            release = resolve
+        })
+        // A read of version 1 is on its way…
+        const reading = queries.refetchQueries({ queryKey: ['connection'] }).catch(() => {})
+        await settle()
+        server.holdConnectionGet = null
+        await type(field('Name') as HTMLInputElement, 'Renamed')
+        await press('Save')
+        // …and answers after the save wrote version 2.
+        release()
+        await act(async () => {
+            await reading
+        })
+        await settle()
+
+        expect(container.textContent).not.toContain('Someone else changed this connection')
+        await press('Save')
+        expect(
+            sent('PATCH', '/connections/c-1').map((each) => (each.body as { rowVersion: number }).rowVersion)
+        ).toEqual([1, 2])
     })
 })

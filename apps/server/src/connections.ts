@@ -429,7 +429,7 @@ export function connectionRoutes(
         const connector = registry.get(current.kind)
         const checked =
             connector?.connection && body.value.config !== undefined
-                ? checkConfig(connector.displayName, connector.connection, body.value.config)
+                ? checkConfig(connector.displayName, connector.connection, body.value.config, current.config)
                 : undefined
         const misfits = connector?.connection
             ? [
