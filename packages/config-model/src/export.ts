@@ -155,7 +155,8 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
     ['channel_target', ['channels', '#', 'target']],
     ['variable', ['variables', '#', 'value']],
     ['repo', ['sources', '#', 'repo']],
-    ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']]
+    ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']],
+    ['user', ['environments', '#', 'policies', 'approvals', 'approvers', 'users', '#']]
 ]
 
 /** The slot a value at `pointer` of the document fills, or null where a placeholder is not allowed. */

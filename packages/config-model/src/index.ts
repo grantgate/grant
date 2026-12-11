@@ -38,7 +38,13 @@ export {
     type ReadExport,
     readExport
 } from './export.ts'
-export { type BuiltExport, buildExport, type ExportChoices, type ExportOptions } from './export-build.ts'
+export {
+    addressesIn,
+    type BuiltExport,
+    buildExport,
+    type ExportChoices,
+    type ExportOptions
+} from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { cloneJson, type WalkStep, walkJson } from './json.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'

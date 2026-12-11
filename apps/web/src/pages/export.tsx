@@ -3,9 +3,9 @@
 // one, imports. Connections always become placeholders; the person chooses which other values to leave out,
 // and a template leaves out every channel target and email. Secrets go by name only.
 
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useRef, useState } from 'react'
 import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
@@ -67,7 +67,10 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const [readme, setReadme] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-    const [file, setFile] = useState<{ text: string; name: string } | null>(null)
+    const [file, setFile] = useState<{ text: string; name: string; revision: number | null } | null>(null)
+    const queryClient = useQueryClient()
+    // Goes up with every change and every export: an answer to an earlier one is not shown.
+    const asked = useRef(0)
     const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
     const offered = choicesOf(config.data?.document)
 
@@ -76,6 +79,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
         <T,>(set: (value: T) => void) =>
         (value: T) => {
             set(value)
+            asked.current += 1
             setFile(null)
             setCopied(null)
         }
@@ -84,6 +88,8 @@ function Exporter({ project, organization }: { project: string; organization: Pi
 
     const run = async (event: FormEvent) => {
         event.preventDefault()
+        asked.current += 1
+        const ask = asked.current
         setBusy(true)
         setError(null)
         setFile(null)
@@ -109,14 +115,25 @@ function Exporter({ project, organization }: { project: string; organization: Pi
             : { kind: 'grant.project', choices: { channelTargets, users, variables, repos } }
 
         try {
-            const envelope = await client.exportProject(project, request)
+            const { envelope, revision } = await client.exportProject(project, request)
 
-            setFile({
-                text: `${JSON.stringify(envelope, null, 4)}\n`,
-                name: `${template ? metadata.id.trim() : project}.grant.json`
-            })
+            // The choices changed while it was made: this file is not the one they now ask for.
+            if (ask === asked.current) {
+                setFile({
+                    text: `${JSON.stringify(envelope, null, 4)}\n`,
+                    name: `${template ? metadata.id.trim() : project}.grant.json`,
+                    revision
+                })
+            }
         } catch (caught) {
-            setError(caught)
+            if (ask === asked.current) {
+                setError(caught)
+
+                // What to leave out named what is no longer published: offer what is.
+                if (caught instanceof ApiError && caught.code === 'validation.failed') {
+                    void queryClient.invalidateQueries({ queryKey: ['config', org, project] })
+                }
+            }
         } finally {
             setBusy(false)
         }
@@ -150,7 +167,8 @@ function Exporter({ project, organization }: { project: string; organization: Pi
             {config.data && (
                 <form onSubmit={run} className="space-y-4">
                     <p className="text-sm">
-                        Revision {config.data.number} as published. Every connection becomes a placeholder to
+                        Exports the configuration as published when you press Export (revision{' '}
+                        {config.data.number} when the page loaded). Every connection becomes a placeholder to
                         choose when importing; secrets go by name only, never their values.
                     </p>
                     <fieldset className="space-y-1">
@@ -278,6 +296,9 @@ function Exporter({ project, organization }: { project: string; organization: Pi
             {file && (
                 <section className="space-y-2" aria-label="The export">
                     <h2 className="text-xl font-semibold">{file.name}</h2>
+                    {file.revision !== null && (
+                        <p className="text-sm">Made from revision {file.revision} of the configuration.</p>
+                    )}
                     <textarea
                         className={`${field} font-mono text-xs`}
                         rows={16}

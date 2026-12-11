@@ -6,7 +6,8 @@
 // one's address (14 D-14.10). Secrets go by name and description only: a document never holds their values.
 
 import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration } from './export.ts'
-import { cloneJson } from './json.ts'
+import type { Segment } from './issues.ts'
+import { cloneJson, walkJson } from './json.ts'
 import type { ProjectConfig } from './schema.ts'
 
 /** Which values become placeholders, besides connections, which always do. */
@@ -158,8 +159,13 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     // ── values the person chose, or every one a template must not carry ──
     if (template || choices.channelTargets) {
         for (const channel of document.channels) {
-            // A webhook's target is the name of the secret holding its URL (03 §10.2): nothing to hide.
-            if (channel.kind === 'webhook' || channel.mode === 'webhook') {
+            // A webhook's target, and a Teams or Discord channel's in webhook mode, is the name of the secret
+            // holding its URL (03 §10.2): nothing to hide. Any other target, an email channel's addresses in
+            // any mode included, may be someone's.
+            if (
+                channel.kind === 'webhook' ||
+                (channel.mode === 'webhook' && (channel.kind === 'teams' || channel.kind === 'discord'))
+            ) {
                 continue
             }
 
@@ -176,33 +182,58 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     }
 
     if (template || choices.users) {
-        const people = new Map<string, string>()
+        // One placeholder per list, for every email in it (`multiple`): whoever imports names their own
+        // people, as many as they have, or none (`optional`). Lists of the same people share one.
+        const lists = new Map<string, string>()
+
+        const people = (users: string[], base: string, description: string) => {
+            if (users.length === 0) {
+                return users
+            }
+
+            const key = JSON.stringify([...users].sort())
+            let placeholder = lists.get(key)
+
+            if (!placeholder) {
+                placeholder = name(base)
+                lists.set(key, placeholder)
+                placeholders[placeholder] = {
+                    type: 'value',
+                    description,
+                    format: 'email',
+                    multiple: true,
+                    optional: true
+                }
+            }
+
+            return [reference(placeholder)]
+        }
 
         for (const action of document.actions) {
-            for (const guard of ['run', 'approve'] as const) {
-                const users = action.guards[guard]?.users
+            action.guards.run.users = people(
+                action.guards.run.users,
+                nameOf('RUNNERS', action.id),
+                `The people who may run ${action.label}, one email each`
+            )
 
-                if (!users) {
-                    continue
-                }
+            if (action.guards.approve) {
+                action.guards.approve.users = people(
+                    action.guards.approve.users,
+                    nameOf('APPROVERS', action.id),
+                    `The people who may approve ${action.label}, one email each`
+                )
+            }
+        }
 
-                users.forEach((email, at) => {
-                    let placeholder = people.get(email)
+        for (const environment of document.environments) {
+            const approvers = environment.policies.approvals.approvers
 
-                    if (!placeholder) {
-                        placeholder = name(`${guard === 'run' ? 'RUNNER' : 'APPROVER'}_${people.size + 1}`)
-                        people.set(email, placeholder)
-                        placeholders[placeholder] = {
-                            type: 'value',
-                            description: `Someone who may ${guard} ${action.label}`,
-                            format: 'email',
-                            multiple: false,
-                            optional: false
-                        }
-                    }
-
-                    users[at] = reference(placeholder)
-                })
+            if (approvers) {
+                approvers.users = people(
+                    approvers.users,
+                    nameOf('ENV_APPROVERS', environment.id),
+                    `The people who approve runs in ${environment.name}, one email each`
+                )
             }
         }
     }
@@ -252,4 +283,25 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
         secrets: document.secrets.map((secret) => ({ name: secret.name, description: secret.description })),
         document
     }
+}
+
+/** Something shaped like an email address, anywhere in a string. */
+const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}/
+
+/**
+ * Where a document still holds something shaped like an email address: a template must hold no one's
+ * (14 D-14.10), and the fields buildExport replaces are not the only ones a person may write one in.
+ */
+export function addressesIn(document: unknown): Segment[][] {
+    const found: Segment[][] = []
+
+    walkJson(document, (value, path) => {
+        if (typeof value === 'string' && ADDRESS.test(value)) {
+            found.push([...path])
+        }
+
+        return undefined
+    })
+
+    return found
 }

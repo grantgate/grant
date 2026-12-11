@@ -110,7 +110,7 @@ describe('exporting a project over HTTP', () => {
      * The project, its document published as publish writes it. Straight to the store: the connection is
      * one this organization would have, which publishing over HTTP cannot know of until connections exist.
      */
-    async function published(document: unknown = shop) {
+    async function published(document: unknown = shop, stored?: unknown) {
         const { config } = parseConfig(document)
         const draft = ids.next()
 
@@ -129,7 +129,8 @@ describe('exporting a project over HTTP', () => {
         await store.publish({
             id: draft,
             expectedVersion: 1,
-            document: config,
+            // What was stored, when a test needs a document this version of Grant cannot read.
+            document: stored ?? config,
             documentHash: await documentHash(config),
             schemaVersion: SCHEMA_VERSION,
             changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
@@ -154,6 +155,7 @@ describe('exporting a project over HTTP', () => {
         const envelope = await json(response)
 
         expect(response.status).toBe(200)
+        expect(response.headers.get('x-grant-revision')).toBe('1')
         expect(envelope).toMatchObject({
             kind: 'grant.project',
             exportVersion: 1,
@@ -161,7 +163,7 @@ describe('exporting a project over HTTP', () => {
             exportedAt: '2026-12-10T10:00:00.000Z',
             placeholders: {
                 CONNECTION_GITHUB: { type: 'connection', connectorKind: 'github' },
-                RUNNER_1: { type: 'value', format: 'email' },
+                RUNNERS_DEPLOY: { type: 'value', format: 'email', multiple: true, optional: true },
                 VAR_REGION: { type: 'value' }
             },
             secrets: [{ name: 'DEPLOY_TOKEN', description: 'Token of the deploy hook' }],
@@ -180,7 +182,7 @@ describe('exporting a project over HTTP', () => {
         expect(check.errors).toEqual([])
         expect(check.placeholders.map((each: { name: string }) => each.name).sort()).toEqual([
             'CONNECTION_GITHUB',
-            'RUNNER_1',
+            'RUNNERS_DEPLOY',
             'VAR_REGION'
         ])
     })
@@ -221,6 +223,53 @@ describe('exporting a project over HTTP', () => {
             docs: { summary: 'Ship a shop.' }
         })
         expect(JSON.stringify(template)).not.toContain('ann@acme.test')
+    })
+
+    it('keeps a template free of addresses written where no placeholder goes', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        document.actions[0].mapping = { notify: 'ops@acme.test' }
+        await published(document)
+        const admin = person('admin')
+        const template = await exporting(admin, {
+            kind: 'grant.template',
+            metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' }
+        })
+
+        expect(template.status).toBe(422)
+        expect((await json(template)).errors).toMatchObject([
+            { code: 'CFG-609', path: 'document.actions[deploy].mapping.notify' }
+        ])
+        // A project's own export may keep it: it is theirs to move.
+        expect((await exporting(admin)).status).toBe(200)
+    })
+
+    it('refuses a choice the published configuration does not have, rather than leave its value in', async () => {
+        await published()
+        const response = await exporting(person('admin'), {
+            choices: { variables: ['REGION', 'AWS_REGION'], repos: ['app'] }
+        })
+        const body = await json(response)
+
+        expect(response.status).toBe(422)
+        expect(body.errors).toEqual([
+            {
+                pointer: '/choices/variables/1',
+                code: 'not_found',
+                message: 'Revision 1 has no variable AWS_REGION.'
+            },
+            { pointer: '/choices/repos/0', code: 'not_found', message: 'Revision 1 has no source app.' }
+        ])
+    })
+
+    it('says when the published configuration cannot be read by this version', async () => {
+        await published(shop, { schemaVersion: SCHEMA_VERSION, project: { slug: 'shop', name: 'Shop' } })
+        const response = await exporting(person('admin'))
+
+        expect(response.status).toBe(409)
+        expect(await json(response)).toMatchObject({
+            code: 'export.invalid',
+            errors: expect.arrayContaining([expect.objectContaining({ path: 'environments' })])
+        })
     })
 
     it('exports only what is published, for those who may change it', async () => {

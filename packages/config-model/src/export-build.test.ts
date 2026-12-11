@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
 import { bindExport, readExport } from './export.ts'
-import { buildExport } from './export-build.ts'
+import { addressesIn, buildExport } from './export-build.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
 import type { ProjectConfig } from './schema.ts'
@@ -24,7 +24,8 @@ function published(change: (document: Record<string, any>) => void = () => {}): 
         {
             id: 'production',
             name: 'Production',
-            health: { kind: 'connector', connection: MONITOR, application: 'docs' }
+            health: { kind: 'connector', connection: MONITOR, application: 'docs' },
+            policies: { approvals: { approvers: { users: ['boss@acme.test'] } } }
         }
     ]
     document.actions[0].executor.connection = GITHUB
@@ -50,7 +51,10 @@ function published(change: (document: Record<string, any>) => void = () => {}): 
     ]
     document.channels = [
         { id: 'releases', name: 'Releases', connection: CHAT, kind: 'google_chat', target: 'spaces/AAAA' },
-        { id: 'hook', kind: 'webhook', target: 'RELEASE_HOOK_URL' }
+        { id: 'hook', kind: 'webhook', target: 'RELEASE_HOOK_URL' },
+        // In webhook mode, Teams posts to a URL kept in a secret; email still writes to addresses.
+        { id: 'teams', kind: 'teams', mode: 'webhook', connection: CHAT, target: 'TEAMS_HOOK_URL' },
+        { id: 'mail', kind: 'email', mode: 'webhook', connection: CHAT, target: 'release@acme.test' }
     ]
     document.variables = [
         { key: 'REGION', value: 'ap-southeast-1' },
@@ -137,14 +141,34 @@ describe('buildExport', () => {
                 type: 'value',
                 description: 'Where channel Releases (google_chat) posts'
             },
-            RUNNER_1: { type: 'value', format: 'email', description: 'Someone who may run Deploy' },
-            RUNNER_2: { type: 'value', format: 'email' },
+            CHANNEL_MAIL_TARGET: { type: 'value' },
+            RUNNERS_DEPLOY: {
+                type: 'value',
+                format: 'email',
+                multiple: true,
+                optional: true,
+                description: 'The people who may run Deploy, one email each'
+            },
+            APPROVERS_DEPLOY: { type: 'value', format: 'email', multiple: true, optional: true },
+            ENV_APPROVERS_PRODUCTION: {
+                description: 'The people who approve runs in Production, one email each'
+            },
             VAR_REGION: { type: 'value', description: 'The value of variable REGION' },
             REPO_REPO: { type: 'value', example: 'owner/name' }
         })
-        // A webhook's target names a secret, the same email is one placeholder, an unchosen variable stays.
-        expect(built.document.channels[1]?.target).toBe('RELEASE_HOOK_URL')
-        expect(built.document.actions[0]?.guards.approve?.users).toEqual(['${RUNNER_1}'])
+        // A webhook's target names a secret (a Teams one's in webhook mode too), each list of people is one
+        // placeholder, an unchosen variable stays.
+        expect(built.document.channels.map((channel) => channel.target)).toEqual([
+            '${CHANNEL_RELEASES_TARGET}',
+            'RELEASE_HOOK_URL',
+            'TEAMS_HOOK_URL',
+            '${CHANNEL_MAIL_TARGET}'
+        ])
+        expect(built.document.actions[0]?.guards.run.users).toEqual(['${RUNNERS_DEPLOY}'])
+        expect(built.document.actions[0]?.guards.approve?.users).toEqual(['${APPROVERS_DEPLOY}'])
+        expect(built.document.environments[0]?.policies.approvals.approvers?.users).toEqual([
+            '${ENV_APPROVERS_PRODUCTION}'
+        ])
         expect(built.document.variables[1]).toEqual({ key: 'TEAM', value: 'docs' })
         expect(JSON.stringify(built)).not.toMatch(/acme\.test|spaces\/AAAA|ap-southeast-1|acme\/docs/)
 
@@ -153,20 +177,68 @@ describe('buildExport', () => {
 
         const bound = bindExport(read, {
             CHANNEL_RELEASES_TARGET: 'spaces/AAAA',
-            RUNNER_1: 'ann@acme.test',
-            RUNNER_2: 'bo@acme.test',
+            CHANNEL_MAIL_TARGET: 'release@acme.test',
+            RUNNERS_DEPLOY: ['ann@acme.test', 'bo@acme.test'],
+            APPROVERS_DEPLOY: ['ann@acme.test'],
+            ENV_APPROVERS_PRODUCTION: ['boss@acme.test'],
             VAR_REGION: 'ap-southeast-1',
             REPO_REPO: 'acme/docs'
         })
         const expected = cloneJson(built.document) as Record<string, any>
 
         expected.channels[0].target = 'spaces/AAAA'
+        expected.channels[3].target = 'release@acme.test'
+        expected.environments[0].policies.approvals.approvers.users = ['boss@acme.test']
         expected.actions[0].guards.run.users = ['ann@acme.test', 'bo@acme.test']
         expected.actions[0].guards.approve.users = ['ann@acme.test']
         expected.variables[0].value = 'ap-southeast-1'
         expected.sources[0].repo = 'acme/docs'
         expect(bound.issues).toEqual([])
         expect(bound.document).toEqual(expected)
+
+        // Whoever imports names their own people, as few as they have, or none.
+        const fewer = bindExport(read, {
+            CHANNEL_RELEASES_TARGET: 'spaces/BBBB',
+            CHANNEL_MAIL_TARGET: 'ship@beta.test',
+            RUNNERS_DEPLOY: ['cy@beta.test'],
+            APPROVERS_DEPLOY: null,
+            ENV_APPROVERS_PRODUCTION: null,
+            VAR_REGION: 'eu-west-1',
+            REPO_REPO: 'beta/docs'
+        })
+        expect(fewer.issues).toEqual([])
+        expect((fewer.document as Record<string, any>).actions[0].guards).toMatchObject({
+            run: { users: ['cy@beta.test'] },
+            approve: { users: [] }
+        })
+    })
+
+    it('makes one placeholder of a list however many people it has, so a big team exports too', () => {
+        const team = Array.from({ length: 100 }, (_, at) => `person${at}@acme.test`)
+        const built = buildExport(
+            published((document) => {
+                document.actions[0].guards.run.users = team
+            }),
+            { ...options, choices: { users: true } }
+        )
+
+        expect(Object.keys(built.placeholders).filter((each) => each.endsWith('_DEPLOY'))).toEqual([
+            'RUNNERS_DEPLOY',
+            'APPROVERS_DEPLOY'
+        ])
+        expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
+    })
+
+    it('finds what looks like an address anywhere, which a template must not keep', () => {
+        const built = buildExport(
+            published((document) => {
+                document.actions[0].mapping.requested_by = 'Sent by ops@acme.test'
+            }),
+            { ...options, kind: 'grant.template' }
+        )
+
+        expect(addressesIn(built.document)).toEqual([['actions', 0, 'mapping', 'requested_by']])
+        expect(addressesIn({ note: '{{ actor.email }} at 10:00', at: 'a@b' })).toEqual([])
     })
 
     it('leaves no one’s address in a template, which needs its metadata', () => {
@@ -184,9 +256,16 @@ describe('buildExport', () => {
         })
 
         expect(Object.keys(built.placeholders)).toEqual(
-            expect.arrayContaining(['CHANNEL_RELEASES_TARGET', 'RUNNER_1', 'RUNNER_2'])
+            expect.arrayContaining([
+                'CHANNEL_RELEASES_TARGET',
+                'CHANNEL_MAIL_TARGET',
+                'RUNNERS_DEPLOY',
+                'APPROVERS_DEPLOY',
+                'ENV_APPROVERS_PRODUCTION'
+            ])
         )
         expect(JSON.stringify(built)).not.toMatch(/acme\.test|spaces\/AAAA/)
+        expect(addressesIn(built.document)).toEqual([])
         expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
 
         const { metadata: _metadata, ...bare } = built

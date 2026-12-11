@@ -487,7 +487,9 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
     if (context.requireBound) {
         const walk = (value: unknown, pointer: Segment[]) => {
             if (typeof value === 'string') {
-                const match = PLACEHOLDER.exec(value)
+                // Trimmed, as an export reads it (findPlaceholders): a field that trims would bind it, so a
+                // padded one is no plain text either. Publish and import then agree on what a placeholder is.
+                const match = PLACEHOLDER.exec(value.trim())
                 if (match) {
                     add('CFG-604', pointer, `Placeholder \`${match[1]}\` is not bound`, { name: match[1] })
                 }

@@ -285,7 +285,10 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
     }
 
     /** The answer and its ETag, for the revisions written with If-Match (09 D-09.26). */
-    async function send<T>(path: string, init: RequestInit = {}): Promise<{ body: T; etag: string | null }> {
+    async function send<T>(
+        path: string,
+        init: RequestInit = {}
+    ): Promise<{ body: T; etag: string | null; headers: Headers }> {
         const response = await fetcher(path, {
             ...init,
             credentials: 'same-origin',
@@ -301,7 +304,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
         return {
             body: (response.status === 204 ? undefined : await response.json()) as T,
-            etag: response.headers.get('etag')
+            etag: response.headers.get('etag'),
+            headers: response.headers
         }
     }
 
@@ -407,11 +411,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         createProject: (project: { slug: string; name: string }) =>
             post<Project>(`${API_BASE_PATH}/projects`, project),
         /** The published configuration as an export (03 §21.1), which import reads. */
-        exportProject: (project: string, request: ExportRequest) =>
-            post<Record<string, unknown>>(
+        /** The file, and the revision it was made from (`X-Grant-Revision`), null when not said. */
+        async exportProject(project: string, request: ExportRequest) {
+            const { body, headers } = await send<Record<string, unknown>>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/export`,
-                request
-            ),
+                { method: 'POST', body: JSON.stringify(request) }
+            )
+            const revision = Number(headers.get('x-grant-revision'))
+
+            return { envelope: body, revision: Number.isInteger(revision) && revision > 0 ? revision : null }
+        },
         /** What an export holds and would run; nothing is imported. */
         checkImport: (envelope: unknown) =>
             post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),

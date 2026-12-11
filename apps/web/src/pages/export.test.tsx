@@ -57,7 +57,7 @@ describe('exporting a project', () => {
         vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
         await render('/projects/web/export')
 
-        expect(container.textContent).toContain('Revision 3 as published.')
+        expect(container.textContent).toContain('(revision 3 when the page loaded)')
         await click(input('The emails of people'))
         await click(input('The value of variable REGION'))
         await click(input('The repository of source repo'))
@@ -71,6 +71,7 @@ describe('exporting a project', () => {
         ])
 
         const text = `${JSON.stringify(envelope, null, 4)}\n`
+        expect(container.textContent).toContain('Made from revision 3 of the configuration.')
         const file = container.querySelector('textarea[aria-label="Exported file"]') as HTMLTextAreaElement
         expect(file.value).toBe(text)
 
@@ -127,6 +128,53 @@ describe('exporting a project', () => {
         })
         expect(alert()).toContain('Fix what is listed in errors')
         expect(container.textContent).toContain('metadata.version Expected a version such as 1.2.0')
+    })
+
+    it('shows no file made from choices changed while it was being made', async () => {
+        publish()
+        server.exportAnswer = envelope
+        let release = () => {}
+        server.holdExport = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        await render('/projects/web/export')
+
+        await press('Export')
+        await click(input('The value of variable REGION'))
+        await act(async () => release())
+        await settle()
+
+        expect(container.querySelector('textarea[aria-label="Exported file"]')).toBeNull()
+        await press('Export')
+        expect(container.querySelector('textarea[aria-label="Exported file"]')).not.toBeNull()
+    })
+
+    it('loads the configuration again when the choices no longer match what is published', async () => {
+        publish()
+        server.exportAnswer = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'What to leave out names what revision 4, published now, does not have. Load the page again and choose again.',
+                errors: [
+                    {
+                        pointer: '/choices/variables/0',
+                        code: 'not_found',
+                        message: 'Revision 4 has no variable REGION.'
+                    }
+                ]
+            }
+        }
+        await render('/projects/web/export')
+        const reads = () => sent('GET', '/projects/web/config').length
+        const before = reads()
+
+        await click(input('The value of variable REGION'))
+        await press('Export')
+
+        expect(alert()).toContain('published now, does not have')
+        expect(container.textContent).toContain('Revision 4 has no variable REGION.')
+        expect(reads()).toBe(before + 1)
     })
 
     it('says to publish the configuration before exporting it', async () => {

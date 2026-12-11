@@ -4,7 +4,16 @@
 // A POST, since the choices and a template's metadata travel in the body; nothing is written. What is
 // handed out is read back the way import reads it first, so an export Grant gives can always be imported.
 
-import { buildExport, EXPORT_KINDS, LIMITS, parseConfig, readExport, VAR_NAME } from '@grantgate/config-model'
+import {
+    addressesIn,
+    buildExport,
+    configIssue,
+    EXPORT_KINDS,
+    LIMITS,
+    parseConfig,
+    readExport,
+    VAR_NAME
+} from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ProjectRow } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
@@ -133,6 +142,35 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             })
         }
 
+        // A choice naming what the document does not have (renamed since the page loaded, say) would let
+        // the value it meant to leave out go into the file: said, rather than exported.
+        const { variables = [], repos = [] } = body.value.choices
+        const keys = new Set(config.variables.map((variable) => variable.key))
+        const sources = new Set(config.sources.map((source) => source.id))
+        const missing = (pointer: string, what: string) => ({
+            pointer,
+            code: 'not_found',
+            message: `Revision ${published.number} has no ${what}.`
+        })
+        const unknown = [
+            ...variables.flatMap((key, at) =>
+                keys.has(key) ? [] : [missing(`/choices/variables/${at}`, `variable ${key}`)]
+            ),
+            ...repos.flatMap((id, at) =>
+                sources.has(id) ? [] : [missing(`/choices/repos/${at}`, `source ${id}`)]
+            )
+        ]
+
+        if (unknown.length > 0) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The configuration changed',
+                detail: `What to leave out names what revision ${published.number}, published now, does not have. Load the page again and choose again.`,
+                errors: unknown
+            })
+        }
+
         const { metadata, docs } = body.value
         const built = buildExport(config, {
             kind: body.value.kind,
@@ -145,19 +183,33 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         // As import will read it: a template without its metadata, or one too many placeholders, is said
         // now rather than when someone tries to import the file.
         const read = readExport(built, { grantVersion: options.grantVersion })
-        const errors = read.issues.filter((issue) => issue.severity === 'error')
+        // A template holds no one's address (14 D-14.10): one written where no placeholder goes is said.
+        const rooted = { document: built.document }
+        const addresses =
+            built.kind === 'grant.template'
+                ? addressesIn(built.document).map((pointer) =>
+                      configIssue(
+                          rooted,
+                          'CFG-609',
+                          ['document', ...pointer],
+                          'A template holds no one’s address: write this without one, or export as a project'
+                      )
+                  )
+                : []
+        const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses]
 
         if (errors.length > 0) {
             return problem(c, {
                 status: 422,
                 code: 'export.invalid',
                 title: 'This export could not be imported',
-                detail: 'Fix what is listed in errors (a template needs its id, name, version and description), then export again.',
+                detail: 'Import would refuse this file for what is listed in errors: fix each, then export again.',
                 errors
             })
         }
 
-        return c.json(built)
+        // Which revision went into the file: the page may have shown an older one.
+        return c.json(built, 200, { 'x-grant-revision': String(published.number) })
     })
 
     return app
