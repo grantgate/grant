@@ -48,6 +48,12 @@ export interface ConnectionField {
     options?: readonly string[]
     /** An example value, shown in the empty field. */
     example?: string
+    /**
+     * Secrets whose credentials are sent to this address (a GitHub App JWT to its API URL). Changing the
+     * address needs them typed again, so a person who may write a secret but never read it cannot send
+     * what is made from it somewhere else.
+     */
+    sendsSecrets?: readonly string[]
 }
 
 /** One secret a connection keeps, sealed: written once, never shown again (13 §8). */
@@ -469,4 +475,10 @@ export interface ConnectorModule {
     manifest: ConnectorManifest
     /** Binds capabilities to one connection. Cheap and synchronous. */
     create(ctx: ConnectorContext): ConnectorInstance
+    /**
+     * Checks a connection against its provider, for the connection page's Test and the health job
+     * (11 §5.2): its settings, that its credentials sign in, and what it can reach. Each check says what is
+     * wrong and how to fix it; a `fail` makes the connection `error`, a `warn` `degraded`.
+     */
+    test?(ctx: ConnectorContext): Promise<HealthCheck[]>
 }

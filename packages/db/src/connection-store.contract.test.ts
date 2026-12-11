@@ -419,6 +419,81 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         }
     )
 
+    scenario('records what a test found without making anyone’s change stale', async () => {
+        const input = connection()
+
+        await store.createConnection(input)
+        clock.advance(5000)
+
+        expect(
+            await store.recordConnectionStatus({ orgId: org }, input.id.toUpperCase(), {
+                rowVersion: 1,
+                status: 'degraded',
+                detail: 'The App is not installed anywhere yet.',
+                checkedAt: clock.now()
+            })
+        ).toBe(true)
+        expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
+            status: 'degraded',
+            statusDetail: 'The App is not installed anywhere yet.',
+            lastCheckedAt: clock.now(),
+            rowVersion: 1,
+            updatedAt: input.now
+        })
+
+        // A rename keeps what the test found; it was about the same settings and secrets.
+        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'after' }))).toBe(
+            'updated'
+        )
+        expect((await store.getConnection({ orgId: org }, input.id))?.status).toBe('degraded')
+
+        const result = { rowVersion: 2, status: 'ok' as const, detail: null, checkedAt: clock.now() }
+
+        expect(await store.recordConnectionStatus({ orgId: ids.next() }, input.id, result)).toBe(false)
+        expect(await store.recordConnectionStatus({ orgId: org }, 'not-a-uuid', result)).toBe(false)
+    })
+
+    scenario('records nothing a test found about a version since changed', async () => {
+        const input = connection()
+
+        await store.createConnection(input)
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                update(input.id, { put: [sealed('WEBHOOK_SECRET', 2, input.secrets[1]?.id)] })
+            )
+        ).toBe('updated')
+        expect(
+            await store.recordConnectionStatus({ orgId: org }, input.id, {
+                rowVersion: 1,
+                status: 'error',
+                detail: 'Refused.',
+                checkedAt: clock.now()
+            })
+        ).toBe(false)
+        expect((await store.getConnection({ orgId: org }, input.id))?.status).toBe('pending')
+    })
+
+    scenario('puts the status back to pending when settings or secrets change', async () => {
+        for (const change of [{ config: { appId: 8 } }, { remove: ['WEBHOOK_SECRET'] }]) {
+            const input = connection({ name: `changed ${Object.keys(change)[0]}` })
+
+            await store.createConnection(input)
+            await store.recordConnectionStatus({ orgId: org }, input.id, {
+                rowVersion: 1,
+                status: 'ok',
+                detail: null,
+                checkedAt: clock.now()
+            })
+            expect(await store.updateConnection({ orgId: org }, update(input.id, change))).toBe('updated')
+            expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
+                status: 'pending',
+                statusDetail: null,
+                lastCheckedAt: null
+            })
+        }
+    })
+
     scenario('names every key that wrapped a stored secret, once', async () => {
         await store.createConnection(
             connection({ secrets: [sealed('A'), { ...sealed('B'), kekId: '0000000000000001' }] })

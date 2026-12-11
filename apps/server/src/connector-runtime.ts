@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+// A connection as its connector sees it (.plan/11 §5, 09 §5.1): the ConnectorContext the composition root
+// builds for one connection, with its secrets opened from the vault as they are asked for, every request
+// through SafeFetch, and a per-process cache. Testing a connection runs its connector's test with it.
+
+import {
+    type Clock,
+    type ConnectionInfo,
+    type ConnectorContext,
+    ConnectorError,
+    type ConnectorModule,
+    connectorCrypto,
+    type HealthCheck,
+    type Kv,
+    type Logger,
+    type SafeFetch
+} from '@grantgate/connector-sdk'
+import type { ConnectionStore } from '@grantgate/db'
+import type { SecretVault } from './secret-vault.ts'
+
+export interface ConnectorRuntimeOptions {
+    store: Pick<ConnectionStore, 'readConnectionSecret'>
+    vault: Pick<SecretVault, 'open'>
+    http: SafeFetch
+    /** GRANT_BASE_URL. */
+    baseUrl: string
+    clock: Clock
+    log: Logger
+    kv: Kv
+}
+
+/** The whole test, sign-ins and all, at most this long (13 §7.1 caps one request at 30 s). */
+export const TEST_TIMEOUT_MS = 60_000
+
+/** A per-process cache: tokens and the like, which a restart may lose (11 §5). */
+export function memoryKv(clock: Clock): Kv {
+    const entries = new Map<string, { value: unknown; until: number }>()
+
+    return {
+        async get<T>(key: string) {
+            const entry = entries.get(key)
+
+            if (!entry || entry.until <= clock.now().getTime()) {
+                entries.delete(key)
+                return undefined
+            }
+
+            return entry.value as T
+        },
+        async set(key, value, ttlSeconds) {
+            // A lifetime that is not a positive number (an expiry a provider left out, read as NaN) is not
+            // cached at all: kept, it would never expire.
+            if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+                entries.delete(key)
+                return
+            }
+
+            entries.set(key, { value, until: clock.now().getTime() + ttlSeconds * 1000 })
+        },
+        async delete(key) {
+            entries.delete(key)
+        }
+    }
+}
+
+/** A kv seen through a prefix: one namespace per connection version. */
+const scopedKv = (kv: Kv, prefix: string): Kv => ({
+    get: (key) => kv.get(`${prefix}:${key}`),
+    set: (key, value, ttlSeconds) => kv.set(`${prefix}:${key}`, value, ttlSeconds),
+    delete: (key) => kv.delete(`${prefix}:${key}`)
+})
+
+export function connectorContext(
+    options: ConnectorRuntimeOptions,
+    connection: ConnectionInfo & { rowVersion?: number },
+    signal: AbortSignal
+): ConnectorContext {
+    const read = async (name: string) => {
+        const sealed = await options.store.readConnectionSecret(
+            { orgId: connection.orgId },
+            connection.id,
+            name
+        )
+
+        return (
+            sealed &&
+            options.vault.open(
+                { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
+                sealed
+            )
+        )
+    }
+
+    // GRANT_BASE_URL may end in a slash: joined as it is, the hook URL Google signs for would not match.
+    const baseUrl = options.baseUrl.replace(/\/+$/, '')
+
+    return {
+        // What a connector is told of its connection, not the rest of a stored row (secret metadata, say).
+        connection: {
+            id: connection.id,
+            orgId: connection.orgId,
+            kind: connection.kind,
+            name: connection.name,
+            config: connection.config
+        },
+        http: options.http,
+        secrets: {
+            async get(name) {
+                const value = await read(name)
+
+                if (value === undefined) {
+                    throw new ConnectorError('auth_failed', `The connection has no secret ${name}.`, {
+                        retryable: false,
+                        sentToProvider: 'no',
+                        hint: `Set ${name} on the connection’s page.`
+                    })
+                }
+
+                return value
+            },
+            getOptional: read
+        },
+        // Each version of the connection caches apart: tokens signed with a key or for an address since
+        // changed (every change of config or secrets is a new version) are never sent with the new ones.
+        kv: scopedKv(options.kv, `${connection.id}@${connection.rowVersion ?? 0}`),
+        log: options.log,
+        clock: options.clock,
+        crypto: connectorCrypto,
+        signal,
+        baseUrl,
+        hookUrl: `${baseUrl}/hooks/${connection.id}`
+    }
+}
+
+export interface TestResult {
+    status: 'ok' | 'degraded' | 'error'
+    /** The first problem found, for the connection list: a failure before a warning. */
+    detail: string | null
+    checks: HealthCheck[]
+    checkedAt: Date
+}
+
+const said = (error: unknown) =>
+    `${error instanceof Error ? error.message : String(error)} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+
+/** At most `max` characters, never half of a surrogate pair (which cannot be stored). */
+const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('')
+
+/** Runs the connector's test, or undefined when it has none. A test that throws is a failed check. */
+export async function testConnection(
+    options: ConnectorRuntimeOptions,
+    module: ConnectorModule | undefined,
+    connection: ConnectionInfo & { rowVersion?: number }
+): Promise<TestResult | undefined> {
+    if (!module?.test) {
+        return undefined
+    }
+
+    let checks: HealthCheck[]
+
+    try {
+        checks = await module.test(
+            connectorContext(options, connection, AbortSignal.timeout(TEST_TIMEOUT_MS))
+        )
+    } catch (error) {
+        checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
+    }
+
+    const failed = checks.find((check) => check.status === 'fail')
+    const warned = checks.find((check) => check.status === 'warn')
+
+    return {
+        status: failed ? 'error' : warned ? 'degraded' : 'ok',
+        detail: (failed ?? warned) ? cut((failed ?? warned)?.message as string, 500) : null,
+        checks,
+        checkedAt: options.clock.now()
+    }
+}
+
+/** Field names whose values are credentials, at any depth: never written to a log (13 §8, 11 §5). */
+const SECRET_FIELD = /token|authorization|assertion|private_?key|secret|password|cookie|jwt|credential/i
+
+/** A field set as it may be logged: every credential-named value replaced, however deep, within reason. */
+export function redact(value: unknown, depth = 0): unknown {
+    if (value === null || typeof value !== 'object') {
+        return value
+    }
+
+    // Deeper than read is not written: what is under it could be a credential.
+    if (depth > 6) {
+        return '[truncated]'
+    }
+
+    if (Array.isArray(value)) {
+        return value.map((each) => redact(each, depth + 1))
+    }
+
+    return Object.fromEntries(
+        Object.entries(value).map(([key, each]) => [
+            key,
+            SECRET_FIELD.test(key) ? '[redacted]' : redact(each, depth + 1)
+        ])
+    )
+}
+
+/** The connectors' Logger on a pino-like log, fields redacted (and given first, as pino takes them). */
+export function connectorLogger(log: {
+    debug(fields: object, message: string): void
+    info(fields: object, message: string): void
+    warn(fields: object, message: string): void
+    error(fields: object, message: string): void
+}): Logger {
+    const fieldsOf = (fields?: Record<string, unknown>) => redact(fields ?? {}) as object
+
+    return {
+        debug: (message, fields) => log.debug(fieldsOf(fields), message),
+        info: (message, fields) => log.info(fieldsOf(fields), message),
+        warn: (message, fields) => log.warn(fieldsOf(fields), message),
+        error: (message, fields) => log.error(fieldsOf(fields), message)
+    }
+}

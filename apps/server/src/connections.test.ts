@@ -7,12 +7,15 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
+import { memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
+import { MODULES } from './connectors.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.test'
@@ -76,7 +79,14 @@ describe('connections over HTTP', () => {
     })
 
     /** The app over this test's database, with another vault or a store that does something first. */
-    const build = (connections: { store?: Store; vault?: SecretVault; projects?: Store } = {}) =>
+    const build = (
+        connections: {
+            store?: Store
+            vault?: SecretVault
+            projects?: Store
+            test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
+        } = {}
+    ) =>
         createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -101,6 +111,7 @@ describe('connections over HTTP', () => {
                     vault: connections.vault ?? vault,
                     clock,
                     ids,
+                    ...(connections.test && { test: connections.test }),
                     onEvent: (event) => events.push(event)
                 }
             }
@@ -555,6 +566,54 @@ describe('connections over HTTP', () => {
         })
     })
 
+    it('needs the private key again to change the address tokens signed with it are sent to', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner, { config: { clientId: 'x' } })
+        const moved = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            config: { clientId: 'x', apiUrl: 'https://attacker.example' }
+        })
+
+        expect(moved.status).toBe(422)
+        expect(await moved.json()).toMatchObject({
+            errors: [
+                {
+                    pointer: '/secrets/PRIVATE_KEY',
+                    code: 'retype',
+                    message:
+                        'Private key is needed again: changing API URL sends what is made from it to the new address'
+                }
+            ]
+        })
+
+        const retyped = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            config: { clientId: 'x', apiUrl: 'https://ghe.example.com/api/v3' },
+            secrets: { PRIVATE_KEY: 'a key of their own' }
+        })
+
+        expect(retyped.status).toBe(200)
+    })
+
+    it('keeps what the last test found when a change does not touch settings or secrets', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        await store.recordConnectionStatus({ orgId: org }, view.id, {
+            rowVersion: 1,
+            status: 'ok',
+            detail: null,
+            checkedAt: now
+        })
+
+        // Renamed, with the settings sent back as they are, as the dashboard's form does.
+        await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, name: 'renamed', config: view.config })
+        expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('ok')
+
+        await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 2, config: { ...view.config, appId: 99 } })
+        expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
+    })
+
     it('refuses a second connection of the same name', async () => {
         const owner = person({ [org]: 'owner' })
 
@@ -786,6 +845,210 @@ describe('connections over HTTP', () => {
         expect(await refused.json()).toMatchObject({
             usages: [],
             hint: 'Projects were published while it was being deleted: try again.'
+        })
+    })
+
+    describe('testing', () => {
+        it('signs in to GitHub with the stored key, records what it found, and keeps the version', async () => {
+            const owner = person({ [org]: 'owner' })
+            const fake = await fakeGitHub({ now: () => now, repos: {} })
+            const runtime = {
+                store,
+                vault,
+                http: createTestContext({ fakes: [fake] }).http,
+                baseUrl: BASE,
+                clock,
+                log: { debug() {}, info() {}, warn() {}, error() {} },
+                kv: memoryKv(clock)
+            }
+            const app = build({ test: (row) => testConnection(runtime, MODULES.get(row.kind), row) })
+            const view = await created(owner, {
+                config: { clientId: fake.clientId, apiUrl: fake.url },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem }
+            })
+            const response = await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            const text = await response.text()
+
+            expect(response.status).toBe(200)
+            expect(JSON.parse(text)).toMatchObject({
+                status: 'degraded',
+                checkedAt: now.toISOString(),
+                checks: [
+                    { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant (fake).' },
+                    { id: 'installed', status: 'warn' },
+                    { id: 'webhook_secret', status: 'warn' }
+                ],
+                connection: {
+                    status: 'degraded',
+                    statusDetail: expect.stringContaining('The App is not installed anywhere yet'),
+                    lastCheckedAt: now.toISOString(),
+                    rowVersion: 1
+                }
+            })
+            expect(text).not.toContain('PRIVATE KEY')
+
+            // Credentials GitHub refuses make it an error, with what to do.
+            await call(owner, 'PATCH', `/${view.id}`, {
+                rowVersion: 1,
+                config: { clientId: 'Iv1.other', apiUrl: fake.url }
+            })
+
+            const refused = (await (
+                await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            ).json()) as {
+                status: string
+                connection: { statusDetail: string }
+            }
+
+            expect(refused.status).toBe('error')
+            expect(refused.connection.statusDetail).toContain('GitHub refused the App credentials')
+        })
+
+        const found = (status: TestResult['status']): TestResult => ({
+            status,
+            detail: null,
+            checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
+            checkedAt: now
+        })
+
+        it('records nothing about a version changed while it was tested, and says so', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const app = build({
+                test: async () => {
+                    // Saved by someone else while the test ran.
+                    await store.updateConnection(
+                        { orgId: org },
+                        { id: view.id, expectedRowVersion: 1, name: 'renamed', by: ids.next(), now }
+                    )
+                    return found('error')
+                }
+            })
+            const tested = (await (await call(owner, 'POST', `/${view.id}/test`, undefined, app)).json()) as {
+                recorded: boolean
+                connection: { status: string; rowVersion: number }
+            }
+
+            expect(tested).toMatchObject({
+                recorded: false,
+                connection: { status: 'pending', rowVersion: 2 }
+            })
+        })
+
+        it('runs one test of a connection at a time, and a few a minute', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            let runs = 0
+            let release = () => {}
+            const app = build({
+                test: async () => {
+                    runs++
+                    await new Promise<void>((resolve) => {
+                        release = resolve
+                    })
+                    return found('ok')
+                }
+            })
+            const first = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            const second = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            release()
+
+            expect([(await first).status, (await second).status]).toEqual([200, 200])
+            expect(runs).toBe(1)
+
+            for (let round = 1; round < 6; round++) {
+                const next = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+                await new Promise((resolve) => setTimeout(resolve, 5))
+                release()
+                expect((await next).status).toBe(200)
+            }
+
+            const limited = await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            expect(limited.status).toBe(429)
+            expect(limited.headers.get('retry-after')).toBe('60')
+            expect(await limited.json()).toMatchObject({ code: 'connection.test_limited' })
+        })
+
+        it('does not give a request about a newer version the result of a test of an older one', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const tested: number[] = []
+            const releases: Array<() => void> = []
+            const app = build({
+                test: async (row) => {
+                    tested.push(row.rowVersion)
+                    await new Promise<void>((resolve) => releases.push(resolve))
+                    return found('ok')
+                }
+            })
+            const first = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            // A new key is saved while the first test runs.
+            await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, secrets: { PRIVATE_KEY: 'new key' } })
+
+            const second = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            for (const release of releases) {
+                release()
+            }
+
+            expect(((await (await first).json()) as { recorded: boolean }).recorded).toBe(false)
+            expect(((await (await second).json()) as { recorded: boolean }).recorded).toBe(true)
+            expect(tested).toEqual([1, 2])
+        })
+
+        it('does not test a connection that is turned off', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const off: Store = {
+                ...store,
+                getConnection: async (scope, id) => {
+                    const row = await store.getConnection(scope, id)
+
+                    return row && { ...row, status: 'disabled' }
+                }
+            }
+            const refused = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({ store: off, test: async () => found('ok') })
+            )
+
+            expect(refused.status).toBe(409)
+            expect(await refused.json()).toMatchObject({
+                code: 'connection.disabled',
+                hint: 'Turn it on first.'
+            })
+        })
+
+        it('says a connection cannot be tested when its connector has no test, and is for owners and admins', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const untestable = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({ test: async () => undefined })
+            )
+
+            expect(untestable.status).toBe(422)
+            expect(await untestable.json()).toMatchObject({
+                code: 'connection.untestable',
+                detail: 'GitHub connections cannot be tested from Grant yet.'
+            })
+            expect((await call(person({ [org]: 'member' }), 'POST', `/${view.id}/test`)).status).toBe(403)
+            expect((await call(owner, 'POST', `/${ids.next()}/test`)).status).toBe(404)
+            // Untested, it stays as it was.
+            expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
         })
     })
 

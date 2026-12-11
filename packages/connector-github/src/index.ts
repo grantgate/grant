@@ -4,6 +4,7 @@
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
+import { testGitHub } from './test.ts'
 
 export { parseConnectionConfig } from './client.ts'
 export { validateWorkflowDispatch } from './executor.ts'
@@ -39,9 +40,10 @@ export const github: ConnectorModule = {
                 {
                     key: 'apiUrl',
                     label: 'API URL',
-                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root.',
+                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root. Changing it needs the private key again: tokens signed with it are sent here.',
                     type: 'url',
-                    example: 'https://ghe.example.com/api/v3'
+                    example: 'https://ghe.example.com/api/v3',
+                    sendsSecrets: ['PRIVATE_KEY']
                 },
                 {
                     key: 'webUrl',
@@ -85,7 +87,8 @@ export const github: ConnectorModule = {
     create: (ctx) => ({
         executors: { 'github.workflow_dispatch': workflowDispatchExecutor(ctx) },
         inbound: githubInbound(ctx)
-    })
+    }),
+    test: testGitHub
 }
 
 export const manifest = github.manifest

@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: Apache-2.0
+// A connection as its connector sees it (.plan/11 §5): secrets opened from the vault as asked for, a cache
+// that forgets on time, and a test's checks summed up as the connection's status.
+
+import { ConnectorError, type ConnectorModule, type HealthCheck } from '@grantgate/connector-sdk'
+import { describe, expect, it } from 'vitest'
+import { connectorContext, connectorLogger, memoryKv, redact, testConnection } from './connector-runtime.ts'
+import { createSecretVault } from './secret-vault.ts'
+
+const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
+const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
+const ID = '0193d1f2-0000-7000-8000-0000000000bb'
+const connection = { id: ID, orgId: ORG, kind: 'github', name: 'GitHub', config: {} }
+let now = new Date('2026-12-11T08:00:00Z')
+const clock = { now: () => now }
+const sealed = {
+    id: 'sec-1',
+    name: 'PRIVATE_KEY',
+    version: 2,
+    ...vault.seal({ orgId: ORG, secretId: 'sec-1', version: 2 }, 'pem')
+}
+const log = { debug() {}, info() {}, warn() {}, error() {} }
+const options = {
+    store: {
+        readConnectionSecret: async (scope: { orgId: string }, id: string, name: string) =>
+            scope.orgId === ORG && id === ID && name === 'PRIVATE_KEY' ? sealed : undefined
+    },
+    vault,
+    http: (async () => new Response('')) as never,
+    baseUrl: 'https://grant.example.com',
+    clock,
+    log,
+    kv: memoryKv(clock)
+}
+const moduleTesting = (test: () => Promise<HealthCheck[]>): ConnectorModule => ({
+    manifest: { id: 'github', version: '0.0.0', displayName: 'GitHub', capabilities: [], sdkVersion: 1 },
+    create: () => ({}),
+    test
+})
+
+describe('the connector runtime', () => {
+    it('opens a secret from the vault when the connector asks for it, and says how to set a missing one', async () => {
+        const ctx = connectorContext(options, connection, new AbortController().signal)
+
+        expect(await ctx.secrets.get('PRIVATE_KEY')).toBe('pem')
+        expect(await ctx.secrets.getOptional('WEBHOOK_SECRET')).toBeUndefined()
+
+        const missing = await ctx.secrets.get('WEBHOOK_SECRET').catch((error: unknown) => error)
+
+        expect(missing).toBeInstanceOf(ConnectorError)
+        expect(missing).toMatchObject({
+            code: 'auth_failed',
+            message: 'The connection has no secret WEBHOOK_SECRET.',
+            options: { hint: 'Set WEBHOOK_SECRET on the connection’s page.', sentToProvider: 'no' }
+        })
+        expect(ctx.hookUrl).toBe(`https://grant.example.com/hooks/${ID}`)
+    })
+
+    it('forgets a cached value when its time is up', async () => {
+        const kv = memoryKv(clock)
+
+        await kv.set('jwt', 'token', 60)
+        expect(await kv.get('jwt')).toBe('token')
+        now = new Date(now.getTime() + 60_000)
+        expect(await kv.get('jwt')).toBeUndefined()
+        await kv.set('jwt', 'token', 60)
+        await kv.delete('jwt')
+        expect(await kv.get('jwt')).toBeUndefined()
+    })
+
+    it('sums a test up as the connection’s status, a failure first', async () => {
+        const result = (checks: HealthCheck[]) =>
+            testConnection(
+                options,
+                moduleTesting(async () => checks),
+                connection
+            )
+
+        expect(await result([{ id: 'a', status: 'ok', message: 'Fine.' }])).toMatchObject({
+            status: 'ok',
+            detail: null
+        })
+        expect(
+            await result([
+                { id: 'a', status: 'warn', message: 'Not installed.' },
+                { id: 'b', status: 'fail', message: 'Refused.' }
+            ])
+        ).toMatchObject({ status: 'error', detail: 'Refused.' })
+        expect(await result([{ id: 'a', status: 'warn', message: 'Not installed.' }])).toMatchObject({
+            status: 'degraded',
+            detail: 'Not installed.',
+            checkedAt: now
+        })
+    })
+
+    it('fails a test that throws, saying why, and has nothing for a connector without one', async () => {
+        const thrown = await testConnection(
+            options,
+            moduleTesting(async () => {
+                throw new ConnectorError('timeout', 'GitHub did not answer.', {
+                    retryable: true,
+                    sentToProvider: 'unknown',
+                    hint: 'Try again.'
+                })
+            }),
+            connection
+        )
+
+        expect(thrown).toMatchObject({
+            status: 'error',
+            checks: [
+                {
+                    id: 'test',
+                    status: 'fail',
+                    message: 'The test could not finish: GitHub did not answer. Try again.'
+                }
+            ]
+        })
+        expect(await testConnection(options, undefined, connection)).toBeUndefined()
+    })
+
+    it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {
+        const ctx = connectorContext(
+            { ...options, baseUrl: 'https://grant.example.com//' },
+            connection,
+            new AbortController().signal
+        )
+
+        expect(ctx.baseUrl).toBe('https://grant.example.com')
+        expect(ctx.hookUrl).toBe(`https://grant.example.com/hooks/${ID}`)
+    })
+
+    it('does not cache what has no lifetime to keep', async () => {
+        const kv = memoryKv(clock)
+
+        for (const ttl of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY]) {
+            await kv.set('token', 'value', ttl)
+            expect(await kv.get('token')).toBeUndefined()
+        }
+    })
+
+    it('says what a test that threw something odd threw, and never cuts a character in half', async () => {
+        const odd = await testConnection(
+            options,
+            moduleTesting(async () => {
+                throw 'not an error'
+            }),
+            connection
+        )
+
+        expect(odd?.checks[0]?.message).toBe('The test could not finish: not an error')
+
+        const long = await testConnection(
+            options,
+            moduleTesting(async () => [{ id: 'a', status: 'fail', message: `${'x'.repeat(499)}😀and more` }]),
+            connection
+        )
+
+        expect(long?.detail).toBe(`${'x'.repeat(499)}😀`)
+    })
+
+    it('logs what connectors log with every credential replaced', () => {
+        const lines: Array<{ fields: object; message: string }> = []
+        const sink = (fields: object, message: string) => lines.push({ fields, message })
+        const logger = connectorLogger({ debug: sink, info: sink, warn: sink, error: sink })
+
+        logger.warn('GitHub refused', {
+            status: 401,
+            request: { headers: { Authorization: 'Bearer abc', accept: 'json' } },
+            installationToken: 'ghs_x',
+            items: [{ private_key: 'pem' }]
+        })
+
+        expect(lines).toEqual([
+            {
+                message: 'GitHub refused',
+                fields: {
+                    status: 401,
+                    request: { headers: { Authorization: '[redacted]', accept: 'json' } },
+                    installationToken: '[redacted]',
+                    items: [{ private_key: '[redacted]' }]
+                }
+            }
+        ])
+        expect(redact('plain')).toBe('plain')
+    })
+
+    it('caches apart for each version of a connection, so nothing made from a key or address since changed is reused', async () => {
+        const kv = memoryKv(clock)
+        const at = (rowVersion: number) =>
+            connectorContext({ ...options, kv }, { ...connection, rowVersion }, new AbortController().signal)
+
+        await at(1).kv.set('github:token', 'made with the old key', 3600)
+
+        expect(await at(1).kv.get('github:token')).toBe('made with the old key')
+        expect(await at(2).kv.get('github:token')).toBeUndefined()
+        expect(at(2).connection).toEqual(connection)
+    })
+
+    it('writes nothing deeper than it reads', () => {
+        const deep = { a: { b: { c: { d: { e: { f: { g: { token: 'ghs_x' } } } } } } } }
+
+        expect(JSON.stringify(redact(deep))).not.toContain('ghs_x')
+        expect(JSON.stringify(redact(deep))).toContain('[truncated]')
+    })
+})

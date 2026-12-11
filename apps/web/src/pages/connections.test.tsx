@@ -668,4 +668,138 @@ describe('connections', () => {
         expect(alert()).toContain('There is no such connection in this organization.')
         expect(button('Save')).toBeUndefined()
     })
+
+    it('tests a connection and shows what each check found, the status following', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionTest = (connection) => ({
+            status: 'degraded',
+            checks: [
+                { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant.' },
+                { id: 'installed', status: 'warn', message: 'The App is not installed anywhere yet.' }
+            ],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: true,
+            connection: {
+                ...connection,
+                status: 'degraded',
+                statusDetail: 'The App is not installed anywhere yet.'
+            }
+        })
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('GitHub (acme) · GitHub · not checked yet')
+        await press('Test the connection')
+
+        expect(sent('POST', '/connections/c-1/test')).toHaveLength(1)
+        expect(container.textContent).toContain(
+            'It works, with problems:OK: Signs in as the GitHub App Grant.Warning: The App is not installed anywhere yet.'
+        )
+        expect(container.textContent).toContain(
+            'GitHub (acme) · GitHub · working, with problems: The App is not installed anywhere yet.'
+        )
+        expect(container.textContent).not.toContain('changed while it was tested')
+        // Testing is not an edit: the form still saves from the version it read.
+        await press('Save')
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { rowVersion: number } | undefined)?.rowVersion
+        ).toBe(1)
+    })
+
+    it('says when a connection cannot be tested', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'connection.untestable',
+                detail: 'GitHub connections cannot be tested from Grant yet.'
+            }
+        }
+        await render('/connections/c-1')
+        await press('Test the connection')
+
+        expect(alert()).toContain('GitHub connections cannot be tested from Grant yet.')
+    })
+
+    it('clears a test’s result once a change is saved, and says when a result was not recorded', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await press('Test the connection')
+        expect(container.textContent).toContain('It works.')
+
+        await type(field('Private key (set: type to replace)') as HTMLTextAreaElement, PEM)
+        await press('Save')
+        expect(container.textContent).not.toContain('It works.')
+
+        server.connectionTest = (connection) => ({
+            status: 'error',
+            checks: [{ id: 'sign_in', status: 'fail', message: 'Refused.' }],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: false,
+            connection
+        })
+        await press('Test the connection')
+        expect(container.textContent).toContain('The connection changed while it was tested')
+    })
+
+    it('keeps a newer connection than the one a test answers with', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ rowVersion: 2, name: 'Newer' })]
+        server.connectionTest = () => ({
+            status: 'ok',
+            checks: [],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: true,
+            connection: connectionAt({ rowVersion: 1, name: 'Older' })
+        })
+        await render('/connections/c-1')
+        await press('Test the connection')
+
+        expect(container.textContent).toContain('Newer')
+        expect(container.textContent).not.toContain('Older')
+        expect(container.textContent).not.toContain('Someone else changed this connection')
+    })
+
+    it('updates the page opened by an id in capitals once tested', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ id: 'c-abc' })]
+        server.connectionTest = (connection) => ({
+            status: 'ok',
+            checks: [],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: true,
+            connection: { ...connection, status: 'ok' }
+        })
+        await render('/connections/C-ABC')
+        await press('Test the connection')
+
+        expect(container.textContent).toContain('GitHub (acme) · GitHub · working')
+    })
+
+    it('keeps a test’s result when the connection changed while it ran, and says why it is not recorded', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionTest = (connection) => ({
+            status: 'ok',
+            checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: false,
+            // Saved by someone else while it ran.
+            connection: { ...connection, rowVersion: 2, name: 'Renamed elsewhere' }
+        })
+        await render('/connections/c-1')
+        await press('Test the connection')
+
+        expect(container.textContent).toContain('Renamed elsewhere')
+        expect(container.textContent).toContain('The connection changed while it was tested')
+        expect(container.textContent).toContain('It works.')
+    })
 })

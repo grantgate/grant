@@ -2,7 +2,12 @@
 // Google Chat connector (.plan/11 §20): a notifier for cards and an inbound handler for button presses,
 // mentions and the app joining a space, for a Workspace add-on or a plain Chat app.
 
-import { type ConnectorError, type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
+import {
+    type ConnectorError,
+    type ConnectorModule,
+    type HealthCheck,
+    SDK_VERSION
+} from '@grantgate/connector-sdk'
 import { clientEmailOf, parseConfig } from './config.ts'
 import { parseChatEvent } from './events.ts'
 import { googleChatNotifier } from './notifier.ts'
@@ -84,6 +89,44 @@ export const googleChat: ConnectorModule = {
             supportsEphemeral: true,
             buttonEncoding: 'payload'
         }
+    },
+    // 11 §5.2: the settings buttons and replies need, then what health checks without a channel (the service
+    // account, when there is a key). A connection that only posts to incoming webhooks needs neither, so a
+    // missing setting is a warning; its webhook URLs are checked where a channel names them.
+    async test(ctx) {
+        const settings: HealthCheck = (() => {
+            try {
+                parseConfig(ctx.connection.config, ctx.hookUrl)
+
+                return {
+                    id: 'settings',
+                    status: 'ok',
+                    message: 'The settings buttons and replies need are complete.'
+                }
+            } catch (error) {
+                return {
+                    id: 'settings',
+                    status: 'warn',
+                    message:
+                        `Only incoming webhooks will work, not buttons or replies: ${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                }
+            }
+        })()
+        const notifier = googleChat.create(ctx).notifier
+        // Set up for the app (its settings complete), it posts cards to spaces with the service account.
+        const keyless =
+            settings.status === 'ok' && (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) === undefined
+                ? [
+                      {
+                          id: 'service_account',
+                          status: 'warn' as const,
+                          message:
+                              'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY: paste the JSON key of the service account the Chat app uses. Incoming webhooks still work.'
+                      }
+                  ]
+                : []
+
+        return [settings, ...keyless, ...((await notifier?.health?.([])) ?? [])]
     },
     create(ctx) {
         // Read on use: a bad setting fails the call that needs it, with its fix, not the whole connection.
