@@ -7,12 +7,15 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
+import { memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
+import { MODULES } from './connectors.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.test'
@@ -76,7 +79,14 @@ describe('connections over HTTP', () => {
     })
 
     /** The app over this test's database, with another vault or a store that does something first. */
-    const build = (connections: { store?: Store; vault?: SecretVault; projects?: Store } = {}) =>
+    const build = (
+        connections: {
+            store?: Store
+            vault?: SecretVault
+            projects?: Store
+            test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
+        } = {}
+    ) =>
         createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
@@ -101,6 +111,7 @@ describe('connections over HTTP', () => {
                     vault: connections.vault ?? vault,
                     clock,
                     ids,
+                    ...(connections.test && { test: connections.test }),
                     onEvent: (event) => events.push(event)
                 }
             }
@@ -786,6 +797,85 @@ describe('connections over HTTP', () => {
         expect(await refused.json()).toMatchObject({
             usages: [],
             hint: 'Projects were published while it was being deleted: try again.'
+        })
+    })
+
+    describe('testing', () => {
+        it('signs in to GitHub with the stored key, records what it found, and keeps the version', async () => {
+            const owner = person({ [org]: 'owner' })
+            const fake = await fakeGitHub({ now: () => now, repos: {} })
+            const runtime = {
+                store,
+                vault,
+                http: createTestContext({ fakes: [fake] }).http,
+                baseUrl: BASE,
+                clock,
+                log: { debug() {}, info() {}, warn() {}, error() {} },
+                kv: memoryKv(clock)
+            }
+            const app = build({ test: (row) => testConnection(runtime, MODULES.get(row.kind), row) })
+            const view = await created(owner, {
+                config: { clientId: fake.clientId, apiUrl: fake.url },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem }
+            })
+            const response = await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            const text = await response.text()
+
+            expect(response.status).toBe(200)
+            expect(JSON.parse(text)).toMatchObject({
+                status: 'degraded',
+                checkedAt: now.toISOString(),
+                checks: [
+                    { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant (fake).' },
+                    { id: 'installed', status: 'warn' },
+                    { id: 'webhook_secret', status: 'warn' }
+                ],
+                connection: {
+                    status: 'degraded',
+                    statusDetail: expect.stringContaining('The App is not installed anywhere yet'),
+                    lastCheckedAt: now.toISOString(),
+                    rowVersion: 1
+                }
+            })
+            expect(text).not.toContain('PRIVATE KEY')
+
+            // Credentials GitHub refuses make it an error, with what to do.
+            await call(owner, 'PATCH', `/${view.id}`, {
+                rowVersion: 1,
+                config: { clientId: 'Iv1.other', apiUrl: fake.url }
+            })
+
+            const refused = (await (
+                await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            ).json()) as {
+                status: string
+                connection: { statusDetail: string }
+            }
+
+            expect(refused.status).toBe('error')
+            expect(refused.connection.statusDetail).toContain('GitHub refused the App credentials.')
+        })
+
+        it('says a connection cannot be tested when its connector has no test, and is for owners and admins', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const untestable = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({ test: async () => undefined })
+            )
+
+            expect(untestable.status).toBe(422)
+            expect(await untestable.json()).toMatchObject({
+                code: 'connection.untestable',
+                detail: 'GitHub connections cannot be tested from Grant yet.'
+            })
+            expect((await call(person({ [org]: 'member' }), 'POST', `/${view.id}/test`)).status).toBe(403)
+            expect((await call(owner, 'POST', `/${ids.next()}/test`)).status).toBe(404)
+            // Untested, it stays as it was.
+            expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
         })
     })
 

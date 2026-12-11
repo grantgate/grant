@@ -236,6 +236,17 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             return (await getConnection(scope, target)) ? ('in_use' as const) : ('not_found' as const)
         },
 
+        async recordConnectionStatus(scope: OrgScope, id: string, { status, detail, checkedAt }) {
+            const [changed] = await driver.atomic([
+                (db) =>
+                    db.run(sql`
+                        UPDATE connection SET status = ${status}, status_detail = ${detail}, last_checked_at = ${iso(checkedAt)}
+                        WHERE org_id = ${sameId(scope.orgId)} AND id = ${sameId(id)}`)
+            ])
+
+            return changed === 1
+        },
+
         async readConnectionSecret(scope: OrgScope, connectionId: string, name: string) {
             const [row] = await db
                 .select({

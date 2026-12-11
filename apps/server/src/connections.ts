@@ -18,6 +18,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
 import { checkConfig, checkSecrets } from './connection-form.ts'
+import type { TestResult } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -45,12 +46,15 @@ export interface ConnectionRouteOptions {
         | 'updateConnection'
         | 'deleteConnection'
         | 'readConnectionSecret'
+        | 'recordConnectionStatus'
     > &
         Pick<ConfigStore, 'connectionUsages'>
     vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
     ids: IdGenerator
     registry?: ConnectorRegistry
+    /** Runs the connector's test of a connection (11 §5.2); undefined when it has none. */
+    test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
     onEvent?: (event: ConnectionEvent) => void
 }
 
@@ -540,6 +544,43 @@ export function connectionRoutes(
             secretsRemoved: remove
         })
         return c.json(connectionView(row, registry))
+    })
+
+    // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
+    // connection's version stays and no one's change is made stale by it.
+    app.post('/:id/test', manager, async (c) => {
+        const { orgId } = c.get('access')
+        const row = await store.getConnection({ orgId }, idOf(c))
+
+        if (!row) {
+            return notFound(c)
+        }
+
+        const result = await options.test?.(row)
+
+        if (!result) {
+            return problem(c, {
+                status: 422,
+                code: 'connection.untestable',
+                title: 'Cannot be tested',
+                detail: `${registry.get(row.kind)?.displayName ?? row.kind} connections cannot be tested from Grant yet.`
+            })
+        }
+
+        await store.recordConnectionStatus({ orgId }, row.id, {
+            status: result.status,
+            detail: result.detail,
+            checkedAt: result.checkedAt
+        })
+
+        const tested = await store.getConnection({ orgId }, row.id)
+
+        return c.json({
+            status: result.status,
+            checks: result.checks,
+            checkedAt: result.checkedAt.toISOString(),
+            ...(tested && { connection: connectionView(tested, registry) })
+        })
     })
 
     app.delete('/:id', manager, async (c) => {

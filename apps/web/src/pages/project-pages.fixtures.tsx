@@ -37,6 +37,16 @@ export interface OpenRevision {
     baseRevisionId: string | null
 }
 
+/** A test that finds the connection working. */
+function testedOk(connection: ConnectionView): Record<string, unknown> {
+    return {
+        status: 'ok',
+        checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
+        checkedAt: '2026-12-11T10:00:00.000Z',
+        connection: { ...connection, status: 'ok' }
+    }
+}
+
 export const server = {
     userId: 'u-owner',
     permissions: [] as string[],
@@ -65,6 +75,8 @@ export const server = {
     /** Reads of one connection, or of the connector kinds, fail (503). */
     connectionReadDown: false,
     kindsDown: false,
+    /** What testing a connection finds. */
+    connectionTest: testedOk as (connection: ConnectionView) => Record<string, unknown>,
     /** Holds a read of one connection, answered as the server had it when asked, until released. */
     holdConnectionGet: null as Promise<void> | null,
     /** What importing answers when it does not create the project. */
@@ -206,7 +218,7 @@ async function connections(url: string, method: string, body: Record<string, any
         return json(201, created)
     }
 
-    const id = decodeURIComponent(url.slice('/api/v1/connections/'.length))
+    const id = decodeURIComponent(url.slice('/api/v1/connections/'.length).replace(/\/test$/, ''))
     const index = server.connections.findIndex((each) => each.id === id)
     const found = server.connections[index]
 
@@ -229,6 +241,10 @@ async function connections(url: string, method: string, body: Record<string, any
         return server.connectionReadDown
             ? json(503, { code: 'unavailable', detail: 'The connection could not be read.' })
             : json(200, found)
+    }
+
+    if (method === 'POST' && url.endsWith('/test')) {
+        return json(200, server.connectionTest(found))
     }
 
     if (method === 'DELETE') {
@@ -799,6 +815,7 @@ export function scriptedPages() {
             connectionReadDown: false,
             kindsDown: false,
             holdConnectionGet: null,
+            connectionTest: testedOk,
             importProblem: null,
             projectsStatus: 200,
             gone: false,

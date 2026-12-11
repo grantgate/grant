@@ -419,6 +419,36 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         }
     )
 
+    scenario('records what a test found without making anyone’s change stale', async () => {
+        const input = connection()
+
+        await store.createConnection(input)
+        clock.advance(5000)
+
+        expect(
+            await store.recordConnectionStatus({ orgId: org }, input.id.toUpperCase(), {
+                status: 'degraded',
+                detail: 'The App is not installed anywhere yet.',
+                checkedAt: clock.now()
+            })
+        ).toBe(true)
+        expect(await store.getConnection({ orgId: org }, input.id)).toMatchObject({
+            status: 'degraded',
+            statusDetail: 'The App is not installed anywhere yet.',
+            lastCheckedAt: clock.now(),
+            rowVersion: 1,
+            updatedAt: input.now
+        })
+        expect(await store.updateConnection({ orgId: org }, update(input.id, { name: 'after' }))).toBe(
+            'updated'
+        )
+
+        const result = { status: 'ok' as const, detail: null, checkedAt: clock.now() }
+
+        expect(await store.recordConnectionStatus({ orgId: ids.next() }, input.id, result)).toBe(false)
+        expect(await store.recordConnectionStatus({ orgId: org }, 'not-a-uuid', result)).toBe(false)
+    })
+
     scenario('names every key that wrapped a stored secret, once', async () => {
         await store.createConnection(
             connection({ secrets: [sealed('A'), { ...sealed('B'), kekId: '0000000000000001' }] })

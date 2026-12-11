@@ -93,6 +93,15 @@ export interface ConnectionStore {
      * delete are one statement, so a usage recorded before it is never left pointing at nothing.
      */
     deleteConnection(scope: OrgScope, id: string): Promise<ConnectionDeleteResult>
+    /**
+     * What the last test found (11 §5.2). Not an edit: the row version stays, so a test never makes someone's
+     * change of the connection stale. False when there is no such connection.
+     */
+    recordConnectionStatus(
+        scope: OrgScope,
+        id: string,
+        result: { status: ConnectionStatus; detail: string | null; checkedAt: Date }
+    ): Promise<boolean>
     /** A connection's secret, sealed, for the code that opens it to use it. */
     readConnectionSecret(
         scope: OrgScope,

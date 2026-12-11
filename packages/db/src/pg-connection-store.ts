@@ -284,6 +284,20 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return (await getConnection(scope, id)) ? ('in_use' as const) : ('not_found' as const)
         },
 
+        async recordConnectionStatus(scope: OrgScope, id: string, { status, detail, checkedAt }) {
+            if (!isUuid(scope.orgId) || !isUuid(id)) {
+                return false
+            }
+
+            const updated = await db
+                .update(connection)
+                .set({ status, statusDetail: detail, lastCheckedAt: checkedAt })
+                .where(and(eq(connection.orgId, scope.orgId), eq(connection.id, id)))
+                .returning({ id: connection.id })
+
+            return updated.length === 1
+        },
+
         async readConnectionSecret(scope: OrgScope, given: string, name: string) {
             if (!isUuid(scope.orgId) || !isUuid(given)) {
                 return undefined

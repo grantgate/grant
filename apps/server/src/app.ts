@@ -65,6 +65,7 @@ export interface AppOptions {
             clock: Clock
             ids: IdGenerator
             registry?: ConnectorRegistry
+            test?: ConnectionRouteOptions['test']
             onEvent?: ConnectionRouteOptions['onEvent']
         }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */

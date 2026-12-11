@@ -668,4 +668,57 @@ describe('connections', () => {
         expect(alert()).toContain('There is no such connection in this organization.')
         expect(button('Save')).toBeUndefined()
     })
+
+    it('tests a connection and shows what each check found, the status following', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionTest = (connection) => ({
+            status: 'degraded',
+            checks: [
+                { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant.' },
+                { id: 'installed', status: 'warn', message: 'The App is not installed anywhere yet.' }
+            ],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            connection: {
+                ...connection,
+                status: 'degraded',
+                statusDetail: 'The App is not installed anywhere yet.'
+            }
+        })
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('GitHub (acme) · GitHub · not checked yet')
+        await press('Test the connection')
+
+        expect(sent('POST', '/connections/c-1/test')).toHaveLength(1)
+        expect(container.textContent).toContain(
+            'It works, with problems:OK: Signs in as the GitHub App Grant.Warning: The App is not installed anywhere yet.'
+        )
+        expect(container.textContent).toContain(
+            'GitHub (acme) · GitHub · working, with problems: The App is not installed anywhere yet.'
+        )
+        // Testing is not an edit: the form still saves from the version it read.
+        await press('Save')
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { rowVersion: number } | undefined)?.rowVersion
+        ).toBe(1)
+    })
+
+    it('says when a connection cannot be tested', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'connection.untestable',
+                detail: 'GitHub connections cannot be tested from Grant yet.'
+            }
+        }
+        await render('/connections/c-1')
+        await press('Test the connection')
+
+        expect(alert()).toContain('GitHub connections cannot be tested from Grant yet.')
+    })
 })

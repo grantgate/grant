@@ -9,6 +9,7 @@ import { type FormEvent, useId, useState } from 'react'
 import {
     ApiError,
     type ConnectionFieldSpec,
+    type ConnectionTest,
     type ConnectionView,
     type ConnectionWrite,
     type ConnectorKindView
@@ -456,6 +457,7 @@ function Editor({
                     This server no longer offers {view.kindName} connections: it can only be deleted.
                 </p>
             )}
+            {manage && <Tester view={view} organization={organization} />}
             {manage && <Deleter view={view} organization={organization} />}
             <p>
                 <Link to="/connections" className="underline">
@@ -662,6 +664,73 @@ function Changes({
                 Save
             </Button>
         </form>
+    )
+}
+
+const CHECK: Record<ConnectionTest['checks'][number]['status'], string> = {
+    ok: 'OK',
+    warn: 'Warning',
+    fail: 'Failed'
+}
+
+/** Reaches the provider with what is stored and says what works; the connection's status follows. */
+function Tester({ view, organization }: { view: ConnectionView; organization: PinnedOrganization }) {
+    const queryClient = useQueryClient()
+    const { id: org, client, stopped } = organization
+    const [result, setResult] = useState<ConnectionTest | null>(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<unknown>(null)
+
+    async function run() {
+        setBusy(true)
+        setError(null)
+        setResult(null)
+
+        try {
+            const tested = await client.testConnection(view.id)
+
+            setResult(tested)
+
+            if (tested.connection) {
+                await queryClient.cancelQueries({ queryKey: ['connection', org, view.id] })
+                queryClient.setQueryData(['connection', org, view.id], tested.connection)
+            }
+
+            await queryClient.invalidateQueries({ queryKey: ['connections', org] })
+        } catch (caught) {
+            setError(caught)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    return (
+        <section className="space-y-2">
+            <h2 className="text-xl font-semibold">Test it</h2>
+            <p className="text-sm">Grant signs in with what is stored and says what works.</p>
+            <Button onClick={run} disabled={busy || stopped}>
+                {busy ? 'Testing…' : 'Test the connection'}
+            </Button>
+            <ErrorNote error={error} />
+            {result && (
+                <div role="status" className="text-sm">
+                    <p>
+                        {result.status === 'ok'
+                            ? 'It works.'
+                            : result.status === 'degraded'
+                              ? 'It works, with problems:'
+                              : 'It does not work:'}
+                    </p>
+                    <ul className="list-disc pl-6">
+                        {result.checks.map((check) => (
+                            <li key={check.id}>
+                                {CHECK[check.status]}: {check.message}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+        </section>
     )
 }
 

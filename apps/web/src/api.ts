@@ -233,6 +233,14 @@ export interface ConnectorKindView {
     } | null
 }
 
+/** What testing a connection found: each check says what is wrong and how to fix it. */
+export interface ConnectionTest {
+    status: 'ok' | 'degraded' | 'error'
+    checks: Array<{ id: string; status: 'ok' | 'warn' | 'fail'; message: string }>
+    checkedAt: string
+    connection?: ConnectionView
+}
+
 /** Settings and secrets as a form sends them: a secret's null removes it. */
 export interface ConnectionWrite {
     name?: string
@@ -507,6 +515,9 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 method: 'PATCH',
                 body: JSON.stringify({ rowVersion, ...write })
             }),
+        /** Reaches the provider with the stored credentials; records what it found, not an edit. */
+        testConnection: (id: string) =>
+            post<ConnectionTest>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}/test`, {}),
         deleteConnection: (id: string) =>
             call<void>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         /** What an export holds and would run; nothing is imported. */

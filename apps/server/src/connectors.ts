@@ -5,9 +5,9 @@
 // not declare an executor in their manifests yet, so they are not offered.
 
 import type { OrgConnection } from '@grantgate/config-model'
-import { manifest as github } from '@grantgate/connector-github'
-import { manifest as googleChat } from '@grantgate/connector-google-chat'
-import type { ConnectorManifest } from '@grantgate/connector-sdk'
+import { github } from '@grantgate/connector-github'
+import { googleChat } from '@grantgate/connector-google-chat'
+import type { ConnectorManifest, ConnectorModule } from '@grantgate/connector-sdk'
 import type { ConnectionStore } from '@grantgate/db'
 
 export type ConnectorRegistry = ReadonlyMap<string, ConnectorManifest>
@@ -15,7 +15,14 @@ export type ConnectorRegistry = ReadonlyMap<string, ConnectorManifest>
 export const registryOf = (manifests: readonly ConnectorManifest[]): ConnectorRegistry =>
     new Map(manifests.map((manifest) => [manifest.id, manifest]))
 
-export const CONNECTORS: ConnectorRegistry = registryOf([github, googleChat])
+/** The connectors themselves, by kind: what tests a connection and, later, runs and posts with it. */
+export const MODULES: ReadonlyMap<string, ConnectorModule> = new Map(
+    [github, googleChat].map((module) => [module.manifest.id, module])
+)
+
+export const CONNECTORS: ConnectorRegistry = registryOf(
+    [...MODULES.values()].map((module) => module.manifest)
+)
 
 /**
  * What a connection of this kind can be used as. A kind no longer offered (its connector was removed) can be

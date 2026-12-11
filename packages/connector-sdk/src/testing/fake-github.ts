@@ -46,7 +46,15 @@ export interface FakeRun {
     htmlUrl: string
 }
 
-export type FakeRoute = 'installation' | 'token' | 'dispatch' | 'runs' | 'run' | 'cancel'
+export type FakeRoute =
+    | 'app'
+    | 'installations'
+    | 'installation'
+    | 'token'
+    | 'dispatch'
+    | 'runs'
+    | 'run'
+    | 'cancel'
 
 export type FakeFailure =
     | { status: number; body?: unknown; headers?: Record<string, string>; afterAccept?: boolean }
@@ -349,6 +357,27 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
 
         if (request.headers.get('x-github-api-version') !== '2022-11-28') {
             return json({ message: 'Missing or unsupported X-GitHub-Api-Version header' }, 400)
+        }
+
+        // The App itself and where it is installed, as Test reads them with the App JWT.
+        if ((path === '/app' || path === '/app/installations') && request.method === 'GET') {
+            const failure = route(path === '/app' ? 'app' : 'installations')
+
+            if (failure) {
+                return fail(failure)
+            }
+
+            if (!(await verifyJwt(request))) {
+                return json({ message: 'A JSON web token could not be decoded', status: '401' }, 401)
+            }
+
+            counts.jwt++
+
+            const installations = [...new Set(Object.values(repos).map((repo) => repo.installationId))]
+
+            return path === '/app'
+                ? json({ id: 1, slug: 'grant-fake', name: 'Grant (fake)', client_id: clientId })
+                : json(installations.map((id) => ({ id, account: { login: `account-${id}` } })))
         }
 
         if (installationMatch && request.method === 'GET') {

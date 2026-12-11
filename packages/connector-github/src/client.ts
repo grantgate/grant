@@ -100,10 +100,13 @@ export class GitHubClient {
         })
     }
 
-    /** RS256, `iss` = client id, issued 60 s in the past against clock drift, valid 9 minutes. */
-    async appJwt(): Promise<string> {
+    /**
+     * RS256, `iss` = client id, issued 60 s in the past against clock drift, valid 9 minutes. `fresh` signs a
+     * new one with the key stored now, as a test must: a cached one may come from a key since replaced.
+     */
+    async appJwt({ fresh = false }: { fresh?: boolean } = {}): Promise<string> {
         const key = this.#key('jwt')
-        const cached = await this.#ctx.kv.get<string>(key)
+        const cached = fresh ? undefined : await this.#ctx.kv.get<string>(key)
 
         if (cached) {
             return cached

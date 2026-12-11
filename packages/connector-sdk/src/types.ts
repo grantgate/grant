@@ -469,4 +469,10 @@ export interface ConnectorModule {
     manifest: ConnectorManifest
     /** Binds capabilities to one connection. Cheap and synchronous. */
     create(ctx: ConnectorContext): ConnectorInstance
+    /**
+     * Checks a connection against its provider, for the connection page's Test and the health job
+     * (11 §5.2): its settings, that its credentials sign in, and what it can reach. Each check says what is
+     * wrong and how to fix it; a `fail` makes the connection `error`, a `warn` `degraded`.
+     */
+    test?(ctx: ConnectorContext): Promise<HealthCheck[]>
 }
