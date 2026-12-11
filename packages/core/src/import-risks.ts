@@ -3,7 +3,7 @@
 // every executor and where it reaches, who may press each button, buttons that go to a protected environment
 // without confirmation, dangerous buttons, and rules that hide buttons. An import is untrusted input (13 §1).
 
-import type { ExecutorKind, ProjectConfig } from '@grantgate/config-model'
+import { type ExecutorKind, type ProjectConfig, targetIsSecretName } from '@grantgate/config-model'
 
 export interface ImportRisks {
     /** Each button and what it runs. `target` names where it reaches, as far as the document says. */
@@ -195,7 +195,8 @@ export function importRisks(config: ProjectConfig): ImportRisks {
             })
         ),
         webhooks: config.channels
-            .filter((channel) => channel.kind === 'webhook' || channel.mode === 'webhook')
+            // An email channel's target is its addresses in any mode: no secret to name.
+            .filter(targetIsSecretName)
             .map((channel) => ({ channel: channel.id, secret: channel.target })),
         hidingRules: config.rules
             .filter((rule) => rule.then.hide.length > 0)

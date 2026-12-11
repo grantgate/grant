@@ -49,10 +49,10 @@ const valuePlaceholder = z.strictObject({
     default: line(1000).optional(),
     options: z.array(line(1000, 1)).min(1).max(EXPORT_LIMITS.options).optional(),
     format: z.literal('email').optional(),
-    /** Only in `guards.*.users[]`: one element becomes every email chosen. */
+    /** Only in a list of people (`guards.*.users[]`, environment approvers): one element becomes every email. */
     multiple: z.boolean().default(false),
     /**
-     * May be left empty, which removes its element from `guards.*.users[]`. A single field cannot be left
+     * May be left empty, which removes its element from a list of people. A single field cannot be left
      * empty; `default` fills a value that is not given at all.
      */
     optional: z.boolean().default(false)
@@ -155,6 +155,8 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
     ['channel_target', ['channels', '#', 'target']],
     ['variable', ['variables', '#', 'value']],
     ['repo', ['sources', '#', 'repo']],
+    // The repository a GitHub action dispatches to, which is a source's own repository more often than not.
+    ['repo', ['actions', '#', 'executor', 'config', 'repo']],
     ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']],
     ['user', ['environments', '#', 'policies', 'approvals', 'approvers', 'users', '#']]
 ]
@@ -250,6 +252,26 @@ const EMAIL = z.email()
 const CONTROL = /[\u0000-\u001f\u007f]/
 
 /** Why `value` cannot fill a value placeholder, or null when it can. */
+/**
+ * Why a value could not be given for a value placeholder and bound back as it is, or null when it can:
+ * one line, trimmed, of 1 to 1000 characters (as `misfit` and the import page read a value).
+ */
+export function valuePlaceholderProblem(value: string): string | null {
+    if (value === '') {
+        return 'is empty'
+    }
+
+    if (CONTROL.test(value)) {
+        return 'spans lines or holds control characters'
+    }
+
+    if (value.length > 1000) {
+        return 'is longer than 1000 characters'
+    }
+
+    return value.trim() === value ? null : 'has spaces around it'
+}
+
 function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): string | null {
     if (declaration.type !== 'value') {
         return null
@@ -426,7 +448,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 at(
                     'CFG-605',
                     pointer,
-                    `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], variables[].value or sources[].repo`,
+                    `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], environments[].policies.approvals.approvers.users[], variables[].value, sources[].repo or actions[].executor.config.repo`,
                     { name: use.name }
                 )
             )
@@ -450,7 +472,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 at(
                     'CFG-607',
                     pointer,
-                    `Placeholder \`${use.name}\` takes several values: only in guards.*.users[]`,
+                    `Placeholder \`${use.name}\` takes several values: only in guards.*.users[] or environment approvers`,
                     { name: use.name, type: 'value' }
                 )
             )

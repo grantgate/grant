@@ -9,10 +9,12 @@ import {
     buildExport,
     configIssue,
     EXPORT_KINDS,
+    EXPORT_LIMITS,
     LIMITS,
     parseConfig,
     readExport,
-    VAR_NAME
+    VAR_NAME,
+    valuePlaceholderProblem
 } from '@grantgate/config-model'
 import type { Clock } from '@grantgate/core'
 import type { ConfigStore, ProjectRow } from '@grantgate/db'
@@ -137,7 +139,11 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 status: 409,
                 code: 'export.invalid',
                 title: 'The published configuration cannot be exported',
-                detail: 'This version of Grant cannot read the published configuration. Publish it again from a draft, then export.',
+                // Publish stores the document with every default filled in, and never measures that again: one
+                // that grew too large so is not mended by publishing it again, only by making it smaller.
+                detail: issues.some((issue) => issue.code === 'CFG-407')
+                    ? 'The published configuration, with every default filled in, is larger or deeper than Grant reads. Remove what it does not need in a draft and publish it, then export.'
+                    : 'This version of Grant cannot read the published configuration. Publish it again from a draft, then export.',
                 errors: issues
             })
         }
@@ -145,7 +151,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         // A choice naming what the document does not have (renamed since the page loaded, say) would let
         // the value it meant to leave out go into the file: said, rather than exported.
         const { variables = [], repos = [] } = body.value.choices
-        const keys = new Set(config.variables.map((variable) => variable.key))
+        const values = new Map(config.variables.map((variable) => [variable.key, variable.value]))
         const sources = new Set(config.sources.map((source) => source.id))
         const missing = (pointer: string, what: string) => ({
             pointer,
@@ -154,7 +160,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         })
         const unknown = [
             ...variables.flatMap((key, at) =>
-                keys.has(key) ? [] : [missing(`/choices/variables/${at}`, `variable ${key}`)]
+                values.has(key) ? [] : [missing(`/choices/variables/${at}`, `variable ${key}`)]
             ),
             ...repos.flatMap((id, at) =>
                 sources.has(id) ? [] : [missing(`/choices/repos/${at}`, `source ${id}`)]
@@ -171,6 +177,32 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             })
         }
 
+        // A placeholder takes one line of 1 to 1000 characters: a value it could not take back is not left
+        // out, since whoever imports the file could not give it again.
+        const unfit = variables.flatMap((key, at) => {
+            const problem = valuePlaceholderProblem(values.get(key) as string)
+
+            return problem
+                ? [
+                      {
+                          pointer: `/choices/variables/${at}`,
+                          code: 'invalid',
+                          message: `Variable ${key} ${problem}, which a placeholder cannot take: leave it in, or change it to one line of 1 to 1000 characters and publish.`
+                      }
+                  ]
+                : []
+        })
+
+        if (unfit.length > 0) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'A value cannot be left out',
+                detail: unfit.map((error) => error.message).join(' '),
+                errors: unfit
+            })
+        }
+
         const { metadata, docs } = body.value
         const built = buildExport(config, {
             kind: body.value.kind,
@@ -183,27 +215,39 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         // As import will read it: a template without its metadata, or one too many placeholders, is said
         // now rather than when someone tries to import the file.
         const read = readExport(built, { grantVersion: options.grantVersion })
-        // A template holds no one's address (14 D-14.10): one written where no placeholder goes is said.
-        const rooted = { document: built.document }
+        // A template holds no one's address (14 D-14.10): not in its document where no placeholder goes, nor
+        // in its metadata and docs, written as it is exported.
         const addresses =
             built.kind === 'grant.template'
-                ? addressesIn(built.document).map((pointer) =>
-                      configIssue(
-                          rooted,
-                          'CFG-609',
-                          ['document', ...pointer],
-                          'A template holds no one’s address: write this without one, or export as a project'
-                      )
+                ? addressesIn({ metadata: built.metadata, docs: built.docs, document: built.document }).map(
+                      (pointer) =>
+                          configIssue(
+                              built,
+                              'CFG-609',
+                              pointer,
+                              pointer[0] === 'document'
+                                  ? 'A template holds no one’s address: write this without one (a group by its team slug), or export as a project'
+                                  : 'A template holds no one’s address: write this without one'
+                          )
                   )
                 : []
         const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses]
 
         if (errors.length > 0) {
+            const placeholders = Object.keys(built.placeholders).length
+
             return problem(c, {
                 status: 422,
                 code: 'export.invalid',
                 title: 'This export could not be imported',
-                detail: 'Import would refuse this file for what is listed in errors: fix each, then export again.',
+                // Too many placeholders cannot be fixed in the request alone, so it says how to have fewer.
+                detail: errors.some((issue) => issue.code === 'CFG-113')
+                    ? `This export needs ${placeholders} placeholders and a file holds at most ${EXPORT_LIMITS.placeholders}. ${
+                          built.kind === 'grant.template'
+                              ? 'A template leaves out every channel target and list of people: give the same people to several buttons, or roles instead of people, and publish; or export as a project.'
+                              : 'Leave fewer values out.'
+                      }`
+                    : 'Import would refuse this file for what is listed in errors: fix each, then export again.',
                 errors
             })
         }

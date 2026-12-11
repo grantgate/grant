@@ -8,6 +8,7 @@ import {
     alert,
     container,
     press,
+    queries,
     render,
     scriptedPages,
     sent,
@@ -24,7 +25,10 @@ const document = {
     sources: [
         { id: 'repo', connection: '0193a3c4-0000-7000-8000-000000000001', kind: 'github', repo: 'acme/web' }
     ],
-    variables: [{ key: 'REGION', value: 'ap-southeast-1' }]
+    variables: [
+        { key: 'REGION', value: 'ap-southeast-1' },
+        { key: 'NOTE', value: 'line 1\nline 2' }
+    ]
 }
 
 const envelope = {
@@ -128,6 +132,11 @@ describe('exporting a project', () => {
         })
         expect(alert()).toContain('Fix what is listed in errors')
         expect(container.textContent).toContain('metadata.version Expected a version such as 1.2.0')
+
+        // Changing what it is about leaves the refusal behind.
+        await type(input('Version'), '1.0.0')
+        expect(alert()).toBe('')
+        expect(container.textContent).not.toContain('metadata.version')
     })
 
     it('shows no file made from choices changed while it was being made', async () => {
@@ -170,11 +179,41 @@ describe('exporting a project', () => {
         const before = reads()
 
         await click(input('The value of variable REGION'))
+        await click(input('The repository of source repo'))
         await press('Export')
 
         expect(alert()).toContain('published now, does not have')
         expect(container.textContent).toContain('Revision 4 has no variable REGION.')
         expect(reads()).toBe(before + 1)
+
+        // Revision 4 has no REGION and no source repo: their boxes are gone, and the choices go with them.
+        server.published = {
+            revisionId: 'r-4',
+            number: 4,
+            publishedAt: '2026-12-11T10:00:00.000Z',
+            document: { ...document, variables: [], sources: [] }
+        }
+        server.exportAnswer = envelope
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['config'] })
+        })
+        await settle()
+        expect(container.textContent).not.toContain('The value of variable REGION')
+        await press('Export')
+        expect(sent('POST', '/projects/web/export').at(-1)?.body).toMatchObject({
+            choices: { variables: [], repos: [] }
+        })
+    })
+
+    it('keeps in a value no placeholder could take back, and says why', async () => {
+        publish()
+        await render('/projects/web/export')
+
+        expect(input('The value of variable NOTE')).toMatchObject({ disabled: true, checked: false })
+        expect(label('The value of variable NOTE').textContent).toContain(
+            'stays: it spans lines or holds control characters'
+        )
+        expect(input('The value of variable REGION').disabled).toBe(false)
     })
 
     it('says to publish the configuration before exporting it', async () => {

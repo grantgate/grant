@@ -36,14 +36,16 @@ export {
     type PlaceholderUse,
     placeholderSlot,
     type ReadExport,
-    readExport
+    readExport,
+    valuePlaceholderProblem
 } from './export.ts'
 export {
     addressesIn,
     type BuiltExport,
     buildExport,
     type ExportChoices,
-    type ExportOptions
+    type ExportOptions,
+    targetIsSecretName
 } from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { cloneJson, type WalkStep, walkJson } from './json.ts'

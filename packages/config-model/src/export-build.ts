@@ -14,7 +14,7 @@ import type { ProjectConfig } from './schema.ts'
 export interface ExportChoices {
     /** Each channel's target (a space, a channel, an address), except a webhook's, which names a secret. */
     channelTargets?: boolean
-    /** Every email in `guards.run.users` and `guards.approve.users`. */
+    /** Every list of people: `guards.run.users`, `guards.approve.users` and each environment's approvers. */
     users?: boolean
     /** The keys of the variables whose values become placeholders. */
     variables?: readonly string[]
@@ -75,6 +75,15 @@ function namer() {
 }
 
 const reference = (name: string) => `\${${name}}`
+
+/**
+ * A channel whose target names the secret that holds its incoming-webhook URL, not where it posts: a
+ * `webhook` channel, or any other in webhook mode but email, whose target is its addresses in any mode
+ * (03 §10.2, the connector SDK's ChannelTarget).
+ */
+export function targetIsSecretName(channel: { kind: string; mode?: string | undefined }) {
+    return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
+}
 
 export function buildExport(config: ProjectConfig, options: ExportOptions): BuiltExport {
     const document = cloneJson(config)
@@ -159,13 +168,9 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     // ── values the person chose, or every one a template must not carry ──
     if (template || choices.channelTargets) {
         for (const channel of document.channels) {
-            // A webhook's target, and a Teams or Discord channel's in webhook mode, is the name of the secret
-            // holding its URL (03 §10.2): nothing to hide. Any other target, an email channel's addresses in
-            // any mode included, may be someone's.
-            if (
-                channel.kind === 'webhook' ||
-                (channel.mode === 'webhook' && (channel.kind === 'teams' || channel.kind === 'discord'))
-            ) {
+            // The name of the secret holding a webhook URL: nothing to hide, and a value typed for it would
+            // be the URL itself, its token in plain text.
+            if (targetIsSecretName(channel)) {
                 continue
             }
 
@@ -267,6 +272,16 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
                 multiple: false,
                 optional: false
             }
+            // The GitHub actions that dispatch to the same repository: left in, they would name it still,
+            // and after an import go on dispatching to it.
+            for (const action of document.actions) {
+                const config = action.executor.config as Record<string, unknown>
+
+                if (typeof config.repo === 'string' && config.repo.trim() === source.repo.trim()) {
+                    config.repo = reference(placeholder)
+                }
+            }
+
             source.repo = reference(placeholder)
         }
     }
@@ -285,8 +300,11 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     }
 }
 
-/** Something shaped like an email address, anywhere in a string. */
-const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}/
+/**
+ * Something shaped like an email address, anywhere in a string. Not a git remote written the scp way
+ * (`git@github.com:acme/shop.git`): its host is followed by `:`, which no address is.
+ */
+const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}\b(?!:)/
 
 /**
  * Where a document still holds something shaped like an email address: a template must hold no one's

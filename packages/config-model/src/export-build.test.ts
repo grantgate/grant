@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
-import { bindExport, readExport } from './export.ts'
+import { bindExport, readExport, valuePlaceholderProblem } from './export.ts'
 import { addressesIn, buildExport } from './export-build.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
@@ -29,6 +29,7 @@ function published(change: (document: Record<string, any>) => void = () => {}): 
         }
     ]
     document.actions[0].executor.connection = GITHUB
+    document.actions[0].executor.config.repo = 'acme/docs'
     document.actions[0].guards = {
         run: { roles: ['deployer'], users: ['ann@acme.test', 'bo@acme.test'], groups: [] },
         approve: { roles: [], users: ['ann@acme.test'], groups: [] }
@@ -54,6 +55,7 @@ function published(change: (document: Record<string, any>) => void = () => {}): 
         { id: 'hook', kind: 'webhook', target: 'RELEASE_HOOK_URL' },
         // In webhook mode, Teams posts to a URL kept in a secret; email still writes to addresses.
         { id: 'teams', kind: 'teams', mode: 'webhook', connection: CHAT, target: 'TEAMS_HOOK_URL' },
+        { id: 'gc', kind: 'google_chat', mode: 'webhook', connection: CHAT, target: 'GC_HOOK_URL' },
         { id: 'mail', kind: 'email', mode: 'webhook', connection: CHAT, target: 'release@acme.test' }
     ]
     document.variables = [
@@ -162,8 +164,11 @@ describe('buildExport', () => {
             '${CHANNEL_RELEASES_TARGET}',
             'RELEASE_HOOK_URL',
             'TEAMS_HOOK_URL',
+            'GC_HOOK_URL',
             '${CHANNEL_MAIL_TARGET}'
         ])
+        // The GitHub action dispatching to the source's repository names it by the same placeholder.
+        expect(built.document.actions[0]?.executor.config).toMatchObject({ repo: '${REPO_REPO}' })
         expect(built.document.actions[0]?.guards.run.users).toEqual(['${RUNNERS_DEPLOY}'])
         expect(built.document.actions[0]?.guards.approve?.users).toEqual(['${APPROVERS_DEPLOY}'])
         expect(built.document.environments[0]?.policies.approvals.approvers?.users).toEqual([
@@ -187,7 +192,8 @@ describe('buildExport', () => {
         const expected = cloneJson(built.document) as Record<string, any>
 
         expected.channels[0].target = 'spaces/AAAA'
-        expected.channels[3].target = 'release@acme.test'
+        expected.channels[4].target = 'release@acme.test'
+        expected.actions[0].executor.config.repo = 'acme/docs'
         expected.environments[0].policies.approvals.approvers.users = ['boss@acme.test']
         expected.actions[0].guards.run.users = ['ann@acme.test', 'bo@acme.test']
         expected.actions[0].guards.approve.users = ['ann@acme.test']
@@ -211,6 +217,18 @@ describe('buildExport', () => {
             run: { users: ['cy@beta.test'] },
             approve: { users: [] }
         })
+    })
+
+    it('says why a value could not be filled in for a placeholder and bound back as it was', () => {
+        expect(
+            ['ap-southeast-1', '', 'line1\nline2', 'x'.repeat(1001), ' padded'].map(valuePlaceholderProblem)
+        ).toEqual([
+            null,
+            'is empty',
+            'spans lines or holds control characters',
+            'is longer than 1000 characters',
+            'has spaces around it'
+        ])
     })
 
     it('makes one placeholder of a list however many people it has, so a big team exports too', () => {
@@ -239,6 +257,9 @@ describe('buildExport', () => {
 
         expect(addressesIn(built.document)).toEqual([['actions', 0, 'mapping', 'requested_by']])
         expect(addressesIn({ note: '{{ actor.email }} at 10:00', at: 'a@b' })).toEqual([])
+        // A git remote written the scp way is a host, not someone's address.
+        expect(addressesIn({ remote: 'git@github.com:acme/shop.git' })).toEqual([])
+        expect(addressesIn({ remote: 'mail git@github.com, then' })).toEqual([['remote']])
     })
 
     it('leaves no one’s address in a template, which needs its metadata', () => {

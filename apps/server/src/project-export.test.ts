@@ -227,16 +227,20 @@ describe('exporting a project over HTTP', () => {
 
     it('keeps a template free of addresses written where no placeholder goes', async () => {
         const document = structuredClone(shop) as Record<string, any>
-        document.actions[0].mapping = { notify: 'ops@acme.test' }
+        // A git remote written the scp way is a host, which a template may keep.
+        document.actions[0].mapping = { notify: 'ops@acme.test', origin: 'git@github.com:acme/shop.git' }
         await published(document)
         const admin = person('admin')
         const template = await exporting(admin, {
             kind: 'grant.template',
-            metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' }
+            metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' },
+            docs: { readme: 'Questions? Ask ops@acme.test.' }
         })
 
         expect(template.status).toBe(422)
+        // Its docs, written as it is exported, are part of the file too.
         expect((await json(template)).errors).toMatchObject([
+            { code: 'CFG-609', path: 'docs.readme' },
             { code: 'CFG-609', path: 'document.actions[deploy].mapping.notify' }
         ])
         // A project's own export may keep it: it is theirs to move.
@@ -259,6 +263,62 @@ describe('exporting a project over HTTP', () => {
             },
             { pointer: '/choices/repos/0', code: 'not_found', message: 'Revision 1 has no source app.' }
         ])
+    })
+
+    it('leaves no value out that whoever imports could not give back as it was', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        document.variables = [
+            { key: 'REGION', value: 'ap-southeast-1' },
+            { key: 'NOTE', value: 'line 1\nline 2' },
+            { key: 'EMPTY', value: '' }
+        ]
+        await published(document)
+        const response = await exporting(person('admin'), {
+            choices: { variables: ['REGION', 'NOTE', 'EMPTY'] }
+        })
+        const body = await json(response)
+
+        expect(response.status).toBe(422)
+        expect(body.errors.map((error: { pointer: string }) => error.pointer)).toEqual([
+            '/choices/variables/1',
+            '/choices/variables/2'
+        ])
+        expect(body.detail).toContain('Variable NOTE spans lines or holds control characters')
+        expect(body.detail).toContain('Variable EMPTY is empty')
+    })
+
+    it('says how to need fewer placeholders when a template needs too many', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        // Fifty buttons, each with people of its own to run and approve it: a placeholder per list.
+        document.actions = Array.from({ length: 50 }, (_, at) => ({
+            ...shop.actions[0],
+            id: `deploy-${at}`,
+            label: `Deploy ${at}`,
+            guards: {
+                run: { roles: [], users: [`runner${at}@acme.test`], groups: [] },
+                approve: { roles: [], users: [`approver${at}@acme.test`], groups: [] }
+            }
+        }))
+        await published(document)
+        const body = await json(
+            await exporting(person('admin'), {
+                kind: 'grant.template',
+                metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' }
+            })
+        )
+
+        expect(body).toMatchObject({ status: 422, errors: [{ code: 'CFG-113' }] })
+        expect(body.detail).toMatch(
+            /^This export needs 101 placeholders and a file holds at most 100\. A template/
+        )
+    })
+
+    it('says when the published configuration is too large to read, which publishing again does not mend', async () => {
+        await published(shop, { ...shop, notes: 'x'.repeat(300 * 1024) })
+        const body = await json(await exporting(person('admin')))
+
+        expect(body).toMatchObject({ status: 409, code: 'export.invalid', errors: [{ code: 'CFG-407' }] })
+        expect(body.detail).toContain('Remove what it does not need in a draft')
     })
 
     it('says when the published configuration cannot be read by this version', async () => {

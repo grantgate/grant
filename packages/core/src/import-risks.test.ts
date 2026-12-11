@@ -19,7 +19,9 @@ const document = {
     channels: [
         { id: 'hook', kind: 'webhook', target: 'RELEASE_WEBHOOK_URL' },
         { id: 'team', kind: 'teams', mode: 'webhook', target: 'TEAMS_WORKFLOW_URL' },
-        { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' }
+        { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' },
+        // An email channel writes to its addresses in any mode: no secret to name.
+        { id: 'mail', kind: 'email', mode: 'webhook', target: 'release@acme.test' }
     ],
     releaseTypes: [
         {

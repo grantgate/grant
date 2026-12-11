@@ -3,6 +3,7 @@
 // one, imports. Connections always become placeholders; the person chooses which other values to leave out,
 // and a template leaves out every channel target and email. Secrets go by name only.
 
+import { valuePlaceholderProblem } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { type FormEvent, useRef, useState } from 'react'
@@ -43,7 +44,17 @@ function choicesOf(document: Record<string, unknown> | undefined) {
         items.flatMap((item) => (typeof item[key] === 'string' ? [item[key] as string] : []))
 
     return {
-        variables: strings(list(document?.variables), 'key'),
+        // With why a value could not be left out: whoever imports could not give it back as it was.
+        variables: list(document?.variables).flatMap((item) =>
+            typeof item.key === 'string'
+                ? [
+                      {
+                          key: item.key,
+                          problem: typeof item.value === 'string' ? valuePlaceholderProblem(item.value) : null
+                      }
+                  ]
+                : []
+        ),
         repos: strings(list(document?.sources), 'id')
     }
 }
@@ -73,6 +84,11 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const asked = useRef(0)
     const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
     const offered = choicesOf(config.data?.document)
+    // Only what the configuration now offers: a choice it no longer has cannot be unticked, so it is not sent.
+    const chosenVariables = variables.filter((key) =>
+        offered.variables.some((variable) => variable.key === key && variable.problem === null)
+    )
+    const chosenRepos = repos.filter((id) => offered.repos.includes(id))
 
     /** Any change makes the file shown no longer the one asked for. */
     const changing =
@@ -80,6 +96,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
         (value: T) => {
             set(value)
             asked.current += 1
+            setError(null)
             setFile(null)
             setCopied(null)
         }
@@ -98,7 +115,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
         const request: ExportRequest = template
             ? {
                   kind: 'grant.template',
-                  choices: { variables, repos },
+                  choices: { variables: chosenVariables, repos: chosenRepos },
                   metadata: {
                       id: metadata.id.trim(),
                       name: metadata.name.trim(),
@@ -112,7 +129,10 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                       }
                   })
               }
-            : { kind: 'grant.project', choices: { channelTargets, users, variables, repos } }
+            : {
+                  kind: 'grant.project',
+                  choices: { channelTargets, users, variables: chosenVariables, repos: chosenRepos }
+              }
 
         try {
             const { envelope, revision } = await client.exportProject(project, request)
@@ -211,18 +231,27 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                                 disabled={template}
                                 onChange={(event) => changing(setUsers)(event.target.checked)}
                             />{' '}
-                            The emails of people who may run or approve a button
+                            The emails of people who may run or approve a button, or approve runs in an
+                            environment
                         </label>
-                        {offered.variables.map((key) => (
+                        {offered.variables.map(({ key, problem }) => (
                             <label key={`variable-${key}`} className="block">
                                 <input
                                     type="checkbox"
-                                    checked={variables.includes(key)}
+                                    checked={!problem && variables.includes(key)}
+                                    disabled={problem !== null}
                                     onChange={(event) =>
                                         changing(setVariables)(toggle(variables, key, event.target.checked))
                                     }
                                 />{' '}
                                 The value of variable <code>{key}</code>
+                                {problem && (
+                                    <span className="text-sm">
+                                        {' '}
+                                        (stays: it {problem}, and a placeholder takes one line of 1 to 1000
+                                        characters)
+                                    </span>
+                                )}
                             </label>
                         ))}
                         {offered.repos.map((id) => (
