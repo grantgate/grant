@@ -186,6 +186,60 @@ export interface ConnectionSummary {
     status: 'pending' | 'ok' | 'degraded' | 'error' | 'disabled'
 }
 
+/** A connection whole: its settings, and of each secret only its name, version and fingerprint. */
+export interface ConnectionView extends ConnectionSummary {
+    config: Record<string, unknown>
+    statusDetail: string | null
+    connectorVersion: string
+    lastCheckedAt: string | null
+    rowVersion: number
+    createdAt: string
+    updatedAt: string
+    secrets: Array<{ name: string; version: number; fingerprint: string; updatedAt: string }>
+}
+
+/** A setting a connector declares for its connections (11 §3). */
+export interface ConnectionFieldSpec {
+    key: string
+    label: string
+    help: string
+    type: 'text' | 'url' | 'number' | 'list' | 'choice'
+    required?: boolean
+    options?: string[]
+    example?: string
+}
+
+/** A secret a connector declares for its connections. */
+export interface ConnectionSecretSpec {
+    name: string
+    label: string
+    help: string
+    required?: boolean
+    multiline?: boolean
+}
+
+/** A kind of connection this server offers, and what its form asks for (null: none from here). */
+export interface ConnectorKindView {
+    kind: string
+    name: string
+    version: string
+    capabilities: string[]
+    executorKinds: string[]
+    connection: {
+        fields: ConnectionFieldSpec[]
+        secrets: ConnectionSecretSpec[]
+        otherSecrets?: { help: string }
+        setup: { kind: 'form' }
+    } | null
+}
+
+/** Settings and secrets as a form sends them: a secret's null removes it. */
+export interface ConnectionWrite {
+    name?: string
+    config?: Record<string, unknown>
+    secrets?: Record<string, string | null>
+}
+
 export interface Imported {
     project: Project
     unboundConnections: string[]
@@ -439,7 +493,22 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         /** The organization's connections, by name. */
         connections: async () =>
-            (await call<{ items: ConnectionSummary[] }>(`${API_BASE_PATH}/connections`)).items,
+            (await call<{ items: ConnectionView[] }>(`${API_BASE_PATH}/connections`)).items,
+        /** The kinds of connection this server offers. */
+        connectorKinds: async () =>
+            (await call<{ items: ConnectorKindView[] }>(`${API_BASE_PATH}/connections/kinds`)).items,
+        connection: (id: string) =>
+            call<ConnectionView>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`),
+        createConnection: (write: ConnectionWrite & { kind: string; name: string }) =>
+            post<ConnectionView>(`${API_BASE_PATH}/connections`, write),
+        /** A change made from the `rowVersion` read: a change since, and it is refused (409). */
+        updateConnection: (id: string, rowVersion: number, write: ConnectionWrite) =>
+            call<ConnectionView>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ rowVersion, ...write })
+            }),
+        deleteConnection: (id: string) =>
+            call<void>(`${API_BASE_PATH}/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
         /** What an export holds and would run; nothing is imported. */
         checkImport: (envelope: unknown) =>
             post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),

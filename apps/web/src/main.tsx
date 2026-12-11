@@ -4,6 +4,7 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from '@tan
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Home } from './home.tsx'
+import { ConnectionPage, Connections, NewConnection } from './pages/connections.tsx'
 import { ExportProject } from './pages/export.tsx'
 import { ImportProject } from './pages/import.tsx'
 import { Login } from './pages/login.tsx'
@@ -21,6 +22,21 @@ const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', comp
 const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: Login })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
+const connectionsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/connections',
+    component: Connections
+})
+const newConnectionRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/connections/new',
+    component: NewConnection
+})
+const connectionRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/connections/$connection',
+    component: ConnectionPage
+})
 const projectsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects })
 const importRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -60,6 +76,9 @@ const router = createRouter({
         loginRoute,
         setupRoute,
         tokensRoute,
+        connectionsRoute,
+        newConnectionRoute,
+        connectionRoute,
         projectsRoute,
         importRoute,
         projectRoute,

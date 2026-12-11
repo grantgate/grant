@@ -98,6 +98,14 @@ export function Home() {
                     and their configuration.
                 </p>
             )}
+            {working && (
+                <p>
+                    <Link to="/connections" className="underline">
+                        Connections
+                    </Link>{' '}
+                    to GitHub, Google Chat and the other services Grant works with.
+                </p>
+            )}
             {working && permissions.includes('token.manage') && (
                 <p>
                     <Link to="/tokens" className="underline">

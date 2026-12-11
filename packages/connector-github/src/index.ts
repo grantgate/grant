@@ -18,6 +18,55 @@ export const github: ConnectorModule = {
         displayName: 'GitHub',
         capabilities: ['scm', 'executor', 'inbound', 'release_source'],
         sdkVersion: SDK_VERSION,
+        // An existing GitHub App (11 §17.2); creating one from a manifest comes with the redirect setup.
+        connection: {
+            fields: [
+                {
+                    key: 'clientId',
+                    label: 'Client ID',
+                    help: 'On the GitHub App’s settings page, under About. Grant signs in as the App with it.',
+                    type: 'text',
+                    required: true,
+                    example: 'Iv23liAbCdEf123456'
+                },
+                {
+                    key: 'appId',
+                    label: 'App ID',
+                    help: 'On the GitHub App’s settings page, under About.',
+                    type: 'number',
+                    example: '123456'
+                },
+                {
+                    key: 'apiUrl',
+                    label: 'API URL',
+                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root.',
+                    type: 'url',
+                    example: 'https://ghe.example.com/api/v3'
+                },
+                {
+                    key: 'webUrl',
+                    label: 'Web URL',
+                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its address.',
+                    type: 'url',
+                    example: 'https://ghe.example.com'
+                }
+            ],
+            secrets: [
+                {
+                    name: 'PRIVATE_KEY',
+                    label: 'Private key',
+                    help: 'Generate one at the bottom of the GitHub App’s settings page and paste the whole .pem file.',
+                    required: true,
+                    multiline: true
+                },
+                {
+                    name: 'WEBHOOK_SECRET',
+                    label: 'Webhook secret',
+                    help: 'The secret set under Webhook on the GitHub App’s settings page, so Grant can check what GitHub sends.'
+                }
+            ],
+            setup: { kind: 'form' }
+        },
         executors: [
             {
                 kind: 'github.workflow_dispatch',

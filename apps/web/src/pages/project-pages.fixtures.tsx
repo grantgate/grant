@@ -13,10 +13,11 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
-import type { ReleaseEventView, ReleaseView } from '../api.ts'
+import type { ConnectionView, ConnectorKindView, ReleaseEventView, ReleaseView } from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
+import { ConnectionPage, Connections, NewConnection } from './connections.tsx'
 import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
@@ -56,7 +57,16 @@ export const server = {
     /** What checking an export answers. */
     importCheck: null as Record<string, unknown> | null,
     /** The organization's connections. */
-    connections: [] as Array<{ id: string; kind: string; kindName: string; name: string; status: string }>,
+    connections: [] as ConnectionView[],
+    /** The kinds of connection the server offers. */
+    connectorKinds: [] as ConnectorKindView[],
+    /** What the next write to a connection answers instead, once. */
+    connectionProblem: null as Problem | null,
+    /** Reads of one connection, or of the connector kinds, fail (503). */
+    connectionReadDown: false,
+    kindsDown: false,
+    /** Holds a read of one connection, answered as the server had it when asked, until released. */
+    holdConnectionGet: null as Promise<void> | null,
     /** What importing answers when it does not create the project. */
     importProblem: null as Problem | null,
     projectsStatus: 200,
@@ -128,6 +138,134 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
             ...(etag && !server.stripEtag && { etag: server.proxyEtag ? server.proxyEtag(etag) : etag })
         }
     })
+}
+
+/** A connection as the server keeps it, with what may be shown of its secrets. */
+export const connectionAt = (overrides: Partial<ConnectionView> = {}): ConnectionView => ({
+    id: 'c-1',
+    kind: 'github',
+    kindName: 'GitHub',
+    name: 'GitHub (acme)',
+    status: 'pending',
+    config: { clientId: 'Iv23liAcme' },
+    statusDetail: null,
+    connectorVersion: '0.0.0',
+    lastCheckedAt: null,
+    rowVersion: 1,
+    createdAt: '2026-12-11T09:00:00.000Z',
+    updatedAt: '2026-12-11T09:00:00.000Z',
+    secrets: [
+        { name: 'PRIVATE_KEY', version: 1, fingerprint: 'a1b2c3d4', updatedAt: '2026-12-11T09:00:00.000Z' }
+    ],
+    ...overrides
+})
+
+/** The connections API, as the server answers it (09 D-09.31): no value of a secret ever comes back. */
+async function connections(url: string, method: string, body: Record<string, any> | undefined) {
+    if (method !== 'GET' && server.connectionProblem) {
+        const { status, body: problem } = server.connectionProblem
+
+        server.connectionProblem = null
+        return json(status, problem)
+    }
+
+    const at = '2026-12-11T10:00:00.000Z'
+    const meta = (name: string, version = 1) => ({
+        name,
+        version,
+        fingerprint: `f${version}${name.length}`.padEnd(8, '0'),
+        updatedAt: at
+    })
+
+    if (url === '/api/v1/connections' && method === 'GET') {
+        return json(200, { items: server.connections })
+    }
+
+    if (url === '/api/v1/connections/kinds') {
+        return server.kindsDown
+            ? json(503, { code: 'unavailable', detail: 'The connector kinds could not be read.' })
+            : json(200, { items: server.connectorKinds })
+    }
+
+    if (url === '/api/v1/connections' && method === 'POST') {
+        const kind = server.connectorKinds.find((each) => each.kind === body?.kind)
+        const created = connectionAt({
+            id: `c-${server.connections.length + 1}`,
+            kind: body?.kind,
+            kindName: kind?.name ?? body?.kind,
+            name: body?.name,
+            config: body?.config ?? {},
+            secrets: Object.keys(body?.secrets ?? {})
+                .sort()
+                .map((name) => meta(name)),
+            createdAt: at,
+            updatedAt: at
+        })
+
+        server.connections.push(created)
+        return json(201, created)
+    }
+
+    const id = decodeURIComponent(url.slice('/api/v1/connections/'.length))
+    const index = server.connections.findIndex((each) => each.id === id)
+    const found = server.connections[index]
+
+    if (!found) {
+        return json(404, {
+            code: 'not_found',
+            title: 'Connection not found',
+            detail: 'There is no such connection in this organization.'
+        })
+    }
+
+    if (method === 'GET' && server.holdConnectionGet) {
+        const asked = structuredClone(found)
+
+        await server.holdConnectionGet
+        return json(200, asked)
+    }
+
+    if (method === 'GET') {
+        return server.connectionReadDown
+            ? json(503, { code: 'unavailable', detail: 'The connection could not be read.' })
+            : json(200, found)
+    }
+
+    if (method === 'DELETE') {
+        server.connections.splice(index, 1)
+        return new Response(null, { status: 204 })
+    }
+
+    if (body?.rowVersion !== found.rowVersion) {
+        return json(409, {
+            code: 'connection.changed',
+            title: 'Changed since you read it',
+            detail: 'Someone changed this connection after you opened it, so nothing was saved.',
+            rowVersion: found.rowVersion
+        })
+    }
+
+    const secrets = new Map(found.secrets.map((secret) => [secret.name, secret]))
+
+    for (const [name, value] of Object.entries((body?.secrets ?? {}) as Record<string, string | null>)) {
+        if (value === null) {
+            secrets.delete(name)
+        } else {
+            secrets.set(name, meta(name, (secrets.get(name)?.version ?? 0) + 1))
+        }
+    }
+
+    const updated: ConnectionView = {
+        ...found,
+        ...(body?.name !== undefined && { name: body.name }),
+        ...(body?.config !== undefined && { config: body.config }),
+        secrets: [...secrets.values()].sort((a, b) => a.name.localeCompare(b.name)),
+        rowVersion: found.rowVersion + 1,
+        updatedAt: at
+    }
+
+    server.connections[index] = updated
+    return json(200, updated)
 }
 
 const etagOf = (draft: OpenRevision) => `"${draft.id}.${draft.draftVersion}"`
@@ -247,8 +385,8 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
     }
 
-    if (url === '/api/v1/connections' && method === 'GET') {
-        return json(200, { items: server.connections })
+    if (url.startsWith('/api/v1/connections')) {
+        return connections(url, method, body as Record<string, any> | undefined)
     }
 
     if (url === '/api/v1/projects/import/check' && method === 'POST') {
@@ -522,6 +660,17 @@ export async function render(path: string) {
             createRoute({ getParentRoute: () => rootRoute, path: '/login', component: () => 'login' }),
             createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects }),
             createRoute({ getParentRoute: () => rootRoute, path: '/import', component: ImportProject }),
+            createRoute({ getParentRoute: () => rootRoute, path: '/connections', component: Connections }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/connections/new',
+                component: NewConnection
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/connections/$connection',
+                component: ConnectionPage
+            }),
             createRoute({
                 getParentRoute: () => rootRoute,
                 path: '/gate',
@@ -645,6 +794,11 @@ export function scriptedPages() {
             createProblem: null,
             importCheck: null,
             connections: [],
+            connectorKinds: [],
+            connectionProblem: null,
+            connectionReadDown: false,
+            kindsDown: false,
+            holdConnectionGet: null,
             importProblem: null,
             projectsStatus: 200,
             gone: false,

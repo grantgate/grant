@@ -1,0 +1,671 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment happy-dom
+// An organization's connections, against the scripted server (11 §3, 09 D-09.31): the form comes from what
+// each connector declares, and a secret typed in never comes back.
+
+import { act } from 'react'
+import { describe, expect, it } from 'vitest'
+import type { ConnectorKindView } from '../api.ts'
+import {
+    alert,
+    button,
+    connectionAt,
+    container,
+    press,
+    queries,
+    render,
+    scriptedPages,
+    sent,
+    server,
+    settle,
+    type
+} from './project-pages.fixtures.tsx'
+
+scriptedPages()
+
+const GITHUB: ConnectorKindView = {
+    kind: 'github',
+    name: 'GitHub',
+    version: '0.0.0',
+    capabilities: ['scm', 'executor'],
+    executorKinds: ['github.workflow_dispatch'],
+    connection: {
+        fields: [
+            { key: 'clientId', label: 'Client ID', help: 'On the App’s page.', type: 'text', required: true },
+            { key: 'appId', label: 'App ID', help: 'Under About.', type: 'number' },
+            { key: 'apiUrl', label: 'API URL', help: 'For GitHub Enterprise Server.', type: 'url' }
+        ],
+        secrets: [
+            {
+                name: 'PRIVATE_KEY',
+                label: 'Private key',
+                help: 'The .pem file.',
+                required: true,
+                multiline: true
+            },
+            { name: 'WEBHOOK_SECRET', label: 'Webhook secret', help: 'Under Webhook.' }
+        ],
+        setup: { kind: 'form' }
+    }
+}
+
+const CHAT: ConnectorKindView = {
+    kind: 'google_chat',
+    name: 'Google Chat',
+    version: '0.0.0',
+    capabilities: ['notifier'],
+    executorKinds: [],
+    connection: {
+        fields: [
+            {
+                key: 'registration',
+                label: 'Registration',
+                help: 'Leave empty.',
+                type: 'choice',
+                options: ['addon', 'chat_app']
+            },
+            { key: 'audiences', label: 'Audiences', help: 'The project number.', type: 'list' }
+        ],
+        secrets: [],
+        otherSecrets: { help: 'A webhook URL.' },
+        setup: { kind: 'form' }
+    }
+}
+
+const PEM = '-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----'
+
+/** A field by the text of its label. */
+const field = (label: string) =>
+    container.querySelector(
+        `[id="${[...container.querySelectorAll('label')].find((each) => each.textContent === label)?.htmlFor}"]`
+    ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+
+async function choose(select: HTMLSelectElement, value: string) {
+    await act(async () => {
+        select.value = value
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+}
+
+const submit = async () => {
+    await act(async () => container.querySelector('form')?.requestSubmit())
+    await settle()
+}
+
+const manage = () => {
+    server.permissions = [...server.permissions, 'org.connections.manage']
+}
+
+describe('connections', () => {
+    it('lists them for every member, and leaves adding one to owners and admins', async () => {
+        server.connections = [connectionAt({ status: 'ok' })]
+        await render('/connections')
+
+        expect(container.textContent).toContain('GitHub (acme) GitHub · working · secrets PRIVATE_KEY')
+        expect(container.textContent).not.toContain('Add a connection')
+    })
+
+    it('says to ask an owner or admin when there are none yet', async () => {
+        await render('/connections')
+
+        expect(container.textContent).toContain(
+            'This organization has no connections yet. Ask an owner or admin of the organization to add one.'
+        )
+    })
+
+    it('adds one from the form its connector declares, and never shows a secret again', async () => {
+        manage()
+        server.connectorKinds = [GITHUB, CHAT, { ...CHAT, kind: 'manual', name: 'Manual', connection: null }]
+        const router = await render('/connections/new')
+
+        // Only kinds that can be set up here are offered.
+        expect([...(field('Kind') as HTMLSelectElement).options].map((option) => option.textContent)).toEqual(
+            ['GitHub', 'Google Chat']
+        )
+        expect(container.textContent).toContain('Client ID')
+        expect(container.textContent).toContain('App ID (optional)')
+        expect(container.textContent).toContain('Webhook secret (optional)')
+
+        await type(field('Name') as HTMLInputElement, 'GitHub (acme)')
+        await type(field('Client ID') as HTMLInputElement, ' Iv23liAcme ')
+        await type(field('App ID (optional)') as HTMLInputElement, '12345')
+        await type(field('Private key') as HTMLTextAreaElement, PEM)
+        await submit()
+
+        expect(sent('POST', '/connections')[0]?.body).toEqual({
+            kind: 'github',
+            name: 'GitHub (acme)',
+            config: { clientId: 'Iv23liAcme', appId: 12345 },
+            secrets: { PRIVATE_KEY: PEM }
+        })
+        expect(router.state.location.pathname).toBe('/connections/c-1')
+        expect(container.textContent).toContain('Secret PRIVATE_KEY: version 1, fingerprint')
+        expect(container.innerHTML).not.toContain('not-a-real-key')
+    })
+
+    it('shows what the server refuses next to the field it is about', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Some settings do not fit GitHub connections.',
+                errors: [{ pointer: '/config/apiUrl', code: 'invalid', message: 'API URL: An https:// URL' }]
+            }
+        }
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await type(field('API URL (optional)') as HTMLInputElement, 'http://ghe.example.com')
+        await submit()
+
+        expect(alert()).toContain('Some settings do not fit GitHub connections.')
+        expect(container.textContent).toContain('For GitHub Enterprise Server.API URL: An https:// URL')
+    })
+
+    it('takes other secrets under names of the organization’s choosing where the connector does', async () => {
+        manage()
+        server.connectorKinds = [GITHUB, CHAT]
+        await render('/connections/new')
+        await choose(field('Kind') as HTMLSelectElement, 'google_chat')
+        await type(field('Name') as HTMLInputElement, 'Chat')
+        await choose(field('Registration (optional)') as HTMLSelectElement, 'chat_app')
+        await type(field('Audiences (optional)') as HTMLTextAreaElement, '123456789012\n\n')
+        await press('Add another secret')
+        await type(field('Name 1') as HTMLInputElement, 'RELEASE_HOOK_URL')
+        await type(field('Value 1') as HTMLInputElement, 'https://chat.googleapis.com/v1/spaces/A/messages')
+        await submit()
+
+        expect(sent('POST', '/connections')[0]?.body).toEqual({
+            kind: 'google_chat',
+            name: 'Chat',
+            config: { registration: 'chat_app', audiences: ['123456789012'] },
+            secrets: { RELEASE_HOOK_URL: 'https://chat.googleapis.com/v1/spaces/A/messages' }
+        })
+    })
+
+    it('changes settings and secrets from the version read, and clears what was typed once saved', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [
+            connectionAt({
+                config: { clientId: 'Iv23liAcme', appId: 7 },
+                secrets: [
+                    {
+                        name: 'PRIVATE_KEY',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'WEBHOOK_SECRET',
+                        version: 1,
+                        fingerprint: 'e5f6a7b8',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        await render('/connections/c-1')
+
+        // What is stored fills the form; a secret is only said to be set.
+        expect((field('Client ID') as HTMLInputElement).value).toBe('Iv23liAcme')
+        expect((field('App ID (optional)') as HTMLInputElement).value).toBe('7')
+        // A secret it needs can be replaced, not removed.
+        expect(container.textContent).not.toContain('Remove PRIVATE_KEY')
+
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await type(field('Private key (set: type to replace)') as HTMLTextAreaElement, 'new key')
+        await act(async () =>
+            [...container.querySelectorAll('label')]
+                .find((each) => each.textContent?.includes('Remove WEBHOOK_SECRET'))
+                ?.querySelector('input')
+                ?.click()
+        )
+        await press('Save')
+
+        expect(sent('PATCH', '/connections/c-1')[0]?.body).toEqual({
+            rowVersion: 1,
+            name: 'GitHub',
+            config: { clientId: 'Iv23liAcme', appId: 7 },
+            secrets: { PRIVATE_KEY: 'new key', WEBHOOK_SECRET: null }
+        })
+        expect(container.textContent).toContain('Secret PRIVATE_KEY: version 2')
+        expect(container.textContent).not.toContain('WEBHOOK_SECRET:')
+        expect((field('Private key (set: type to replace)') as HTMLTextAreaElement).value).toBe('')
+    })
+
+    it('says to reload when someone else changed it first', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        // Changed elsewhere since the page read it.
+        server.connections[0] = connectionAt({ rowVersion: 2 })
+        await press('Save')
+
+        expect(alert()).toContain('Someone changed this connection after you opened it')
+        expect(container.textContent).toContain('Reload the page to see the change, then make yours again.')
+    })
+
+    it('deletes one after asking, and says where one still in use is used', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionProblem = {
+            status: 409,
+            body: {
+                code: 'connection.in_use',
+                detail: 'A project’s published configuration uses this connection, so it was not deleted.',
+                hint: 'Publish those projects without it first.',
+                usages: [{ projectId: 'p-1', path: 'sources[repo].connection' }]
+            }
+        }
+        const router = await render('/connections/c-1')
+
+        await press('Delete…')
+        await press('Delete GitHub (acme) and its secrets')
+        expect(alert()).toContain('Publish those projects without it first.')
+        expect(container.textContent).toContain('sources[repo].connection in project Web (web)')
+
+        await press('Delete GitHub (acme) and its secrets')
+        expect(sent('DELETE', '/connections/c-1')).toHaveLength(2)
+        expect(router.state.location.pathname).toBe('/connections')
+        expect(server.connections).toEqual([])
+    })
+
+    it('offers only deleting a connection whose connector the server no longer offers', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain(
+            'This server no longer offers GitHub connections: it can only be deleted.'
+        )
+        expect(button('Save')).toBeUndefined()
+    })
+
+    it('shows a member what is set, and nothing to change or delete', async () => {
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('Secret PRIVATE_KEY: version 1, fingerprint a1b2c3d4')
+        expect(button('Save')).toBeUndefined()
+        expect(button('Delete…')).toBeUndefined()
+    })
+
+    it('says it saved a change, and starts the form again from what was saved', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Name') as HTMLInputElement, 'Renamed')
+        await press('Save')
+
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('Saved.')
+        expect((field('Name') as HTMLInputElement).value).toBe('Renamed')
+        // Saved from the version it read; the next save goes from the one it wrote.
+        await press('Save')
+        expect(
+            sent('PATCH', '/connections/c-1').map((each) => (each.body as { rowVersion: number }).rowVersion)
+        ).toEqual([1, 2])
+    })
+
+    it('keeps what is typed when a read of the connection fails, and says so', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Private key (set: type to replace)') as HTMLTextAreaElement, PEM)
+
+        server.connectionReadDown = true
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['connection'] }).catch(() => {})
+        })
+        await settle()
+
+        expect(alert()).toContain('The connection could not be read.')
+        expect((field('Private key (set: type to replace)') as HTMLTextAreaElement).value).toBe(PEM)
+    })
+
+    it('keeps what is typed when someone else saves, and says saving it will be refused', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+        await type(field('Name') as HTMLInputElement, 'Mine')
+
+        server.connections[0] = connectionAt({ name: 'Theirs', rowVersion: 2 })
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['connection'] })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Someone else changed this connection since you opened it.')
+        expect((field('Name') as HTMLInputElement).value).toBe('Mine')
+
+        await press('Save')
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { rowVersion: number } | undefined)?.rowVersion
+        ).toBe(1)
+        expect(alert()).toContain('Someone changed this connection after you opened it')
+    })
+
+    it('says why there is no form when the connector kinds cannot be read', async () => {
+        manage()
+        server.kindsDown = true
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('The form to change it could not be loaded.')
+        expect(alert()).toContain('The connector kinds could not be read.')
+    })
+
+    it('sends back settings the connector does not declare, as stored', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt({ config: { clientId: 'Iv23liAcme', owner: 'acme' } })]
+        await render('/connections/c-1')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { config: unknown } | undefined)?.config
+        ).toEqual({
+            owner: 'acme',
+            clientId: 'Iv23liAcme'
+        })
+    })
+
+    it('offers only removing a secret the connector does not keep, and a removed one cannot be typed', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [
+            connectionAt({
+                secrets: [
+                    {
+                        name: 'PRIVATE_KEY',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'TOKEN',
+                        version: 1,
+                        fingerprint: 'e5f6a7b8',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'WEBHOOK_SECRET',
+                        version: 1,
+                        fingerprint: 'c9d0e1f2',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain('Secret TOKEN is not one GitHub connections keep.')
+        expect(field('TOKEN (set: type to replace)')).toBeNull()
+
+        const tick = async (secret: string) =>
+            act(async () =>
+                [...container.querySelectorAll('label')]
+                    .find((each) => each.textContent?.includes(`Remove ${secret}`))
+                    ?.querySelector('input')
+                    ?.click()
+            )
+
+        await type(field('Webhook secret (set: type to replace)') as HTMLInputElement, 'typed')
+        await tick('WEBHOOK_SECRET')
+        expect((field('Webhook secret (set: type to replace)') as HTMLInputElement).disabled).toBe(true)
+        expect((field('Webhook secret (set: type to replace)') as HTMLInputElement).value).toBe('')
+        await tick('TOKEN')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { secrets: unknown } | undefined)?.secrets
+        ).toEqual({
+            WEBHOOK_SECRET: null,
+            TOKEN: null
+        })
+    })
+
+    it('refuses another secret with a value but no name, rather than drop it', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'Chat')
+        await press('Add another secret')
+        await type(field('Value 1') as HTMLInputElement, 'https://chat.googleapis.com/v1/spaces/A/messages')
+        await submit()
+
+        expect(sent('POST', '/connections')).toEqual([])
+        expect(alert()).toContain('Some other secrets are not complete.')
+        expect(container.textContent).toContain('Name it, such as RELEASE_HOOK_URL, or clear its value')
+
+        await press('Remove row 1')
+        await submit()
+        expect(sent('POST', '/connections')).toHaveLength(1)
+    })
+
+    it('shows every issue the server names, also those no field holds', async () => {
+        manage()
+        server.connectorKinds = [GITHUB, CHAT]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Send {"kind": "…", "name": "…"}.',
+                errors: [
+                    { pointer: '/name', code: 'custom', message: 'One line of text' },
+                    { pointer: '/secrets', code: 'custom', message: 'At most 20 secrets' },
+                    {
+                        pointer: '/secrets/release_hook_url',
+                        code: 'invalid_format',
+                        message: 'An upper-case name such as PRIVATE_KEY'
+                    }
+                ]
+            }
+        }
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await submit()
+
+        expect(container.textContent).toContain(
+            'How projects will see it, such as GitHub (acme).One line of text'
+        )
+        expect(container.textContent).toContain('/secrets At most 20 secrets')
+        // Not about this form's rows: listed with its place.
+        expect(container.textContent).toContain(
+            '/secrets/release_hook_url An upper-case name such as PRIVATE_KEY'
+        )
+
+        // Another kind starts without the last one's refusal.
+        await choose(field('Kind') as HTMLSelectElement, 'google_chat')
+        expect(alert()).toBe('')
+    })
+
+    it('sends a whole number too large to send exactly as typed, for the server to say so', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        await render('/connections/new')
+        await type(field('Name') as HTMLInputElement, 'GitHub')
+        await type(field('Client ID') as HTMLInputElement, 'x')
+        await type(field('App ID (optional)') as HTMLInputElement, '99999999999999999999')
+        await submit()
+
+        expect((sent('POST', '/connections')[0]?.body as { config: unknown } | undefined)?.config).toEqual({
+            clientId: 'x',
+            appId: '99999999999999999999'
+        })
+    })
+
+    it('keeps what it saved when a read that started before the save answers after it', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        await render('/connections/c-1')
+
+        let release = () => {}
+        server.holdConnectionGet = new Promise((resolve) => {
+            release = resolve
+        })
+        // A read of version 1 is on its way…
+        const reading = queries.refetchQueries({ queryKey: ['connection'] }).catch(() => {})
+        await settle()
+        server.holdConnectionGet = null
+        await type(field('Name') as HTMLInputElement, 'Renamed')
+        await press('Save')
+        // …and answers after the save wrote version 2.
+        release()
+        await act(async () => {
+            await reading
+        })
+        await settle()
+
+        expect(container.textContent).not.toContain('Someone else changed this connection')
+        await press('Save')
+        expect(
+            sent('PATCH', '/connections/c-1').map((each) => (each.body as { rowVersion: number }).rowVersion)
+        ).toEqual([1, 2])
+    })
+
+    it('refuses two values under one secret name, rather than keep only one', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [
+            connectionAt({
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                config: {},
+                secrets: [
+                    {
+                        name: 'OLD_HOOK',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        await render('/connections/c-1')
+
+        for (const [index, name] of ['RELEASE_HOOK_URL', 'RELEASE_HOOK_URL', 'OLD_HOOK'].entries()) {
+            await press('Add another secret')
+            await type(field(`Name ${index + 1}`) as HTMLInputElement, name)
+            await type(field(`Value ${index + 1}`) as HTMLInputElement, `https://chat.example/${index}`)
+        }
+
+        await press('Save')
+
+        expect(sent('PATCH', '/connections/c-1')).toEqual([])
+        expect(container.textContent).toContain('Row 1 has this name too: keep one of them')
+        expect(container.textContent).toContain('OLD_HOOK has its own field above: type its value there')
+    })
+
+    it('keeps a stored setting the form cannot show as it is, and shows a choice no longer offered', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [
+            connectionAt({
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                config: { audiences: { project: 1 }, registration: 'Addon' },
+                secrets: []
+            })
+        ]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain(
+            'Stored as something this form cannot show, so it is kept as it is.'
+        )
+        expect(
+            [...(field('Registration (optional)') as HTMLSelectElement).options].map(
+                (option) => option.textContent
+            )
+        ).toEqual(['Not set', 'Addon (not offered)', 'addon', 'chat_app'])
+
+        await choose(field('Registration (optional)') as HTMLSelectElement, '')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { config: unknown } | undefined)?.config
+        ).toEqual({
+            audiences: { project: 1 }
+        })
+    })
+
+    it('masks a pasted key until asked to show it', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        await render('/connections/new')
+
+        const key = field('Private key') as HTMLTextAreaElement
+
+        await type(key, PEM)
+        expect(key.className).toContain('[-webkit-text-security:disc]')
+        await press('Show Private key')
+        expect(key.className).not.toContain('text-security')
+        await press('Hide Private key')
+        expect(key.className).toContain('[-webkit-text-security:disc]')
+    })
+
+    it('says what the server refuses about a secret the connector no longer keeps', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [
+            connectionAt({
+                secrets: [
+                    {
+                        name: 'PRIVATE_KEY',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'TOKEN',
+                        version: 1,
+                        fingerprint: 'e5f6a7b8',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Some settings do not fit GitHub connections.',
+                errors: [{ pointer: '/secrets/TOKEN', code: 'unknown_secret', message: 'Remove it instead' }]
+            }
+        }
+        await render('/connections/c-1')
+        await press('Save')
+
+        const block = [...container.querySelectorAll('div')].find((each) =>
+            each.textContent?.startsWith('Secret TOKEN is not one GitHub connections keep.')
+        )
+
+        expect(block?.textContent).toContain('Remove it instead')
+    })
+
+    it('forgets a deleted connection, so going back to it shows it is gone', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        const router = await render('/connections/c-1')
+
+        await press('Delete…')
+        await press('Delete GitHub (acme) and its secrets')
+        expect(router.state.location.pathname).toBe('/connections')
+
+        await act(async () => router.history.back())
+        await settle()
+
+        expect(router.state.location.pathname).toBe('/connections/c-1')
+        expect(alert()).toContain('There is no such connection in this organization.')
+        expect(button('Save')).toBeUndefined()
+    })
+})

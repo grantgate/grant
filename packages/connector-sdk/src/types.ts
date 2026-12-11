@@ -32,12 +32,56 @@ export interface MappingSpec {
     secretsAllowed: 'none' | 'headers_auth'
 }
 
+/**
+ * One setting of a connection, kept in `connection.config` (never a secret). The dashboard draws its form
+ * from these, and the server refuses a config that does not fit them (11 §3).
+ */
+export interface ConnectionField {
+    /** The key in `connection.config`, such as `clientId`. */
+    key: string
+    label: string
+    /** Where to find the value and what it is for, shown under the field. */
+    help: string
+    /** `url` takes https:// only; `list` is several lines of text; `choice` is one of `options`. */
+    type: 'text' | 'url' | 'number' | 'list' | 'choice'
+    required?: boolean
+    options?: readonly string[]
+    /** An example value, shown in the empty field. */
+    example?: string
+}
+
+/** One secret a connection keeps, sealed: written once, never shown again (13 §8). */
+export interface ConnectionSecret {
+    /** Its name, such as `PRIVATE_KEY`. */
+    name: string
+    label: string
+    help: string
+    required?: boolean
+    /** Several lines, such as a PEM key: the dashboard offers a text area. */
+    multiline?: boolean
+}
+
+/** How an organization sets up a connection of this kind (11 §3). */
+export interface ConnectionManifest {
+    fields: readonly ConnectionField[]
+    secrets: readonly ConnectionSecret[]
+    /**
+     * Other secrets a connection may keep under names of the organization's choosing, such as a channel's
+     * webhook URL: said here, or none are taken.
+     */
+    otherSecrets?: { help: string }
+    /** `form`: the fields and secrets are typed in. A redirect flow (GitHub's App manifest) comes later. */
+    setup: { kind: 'form' }
+}
+
 export interface ConnectorManifest {
     id: string
     version: string
     displayName: string
     capabilities: readonly Capability[]
     sdkVersion: typeof SDK_VERSION
+    /** What a connection of this kind holds. A connector without one cannot be set up from the dashboard. */
+    connection?: ConnectionManifest
     executors?: readonly ExecutorManifest[]
     notifier?: NotifierManifest
 }
