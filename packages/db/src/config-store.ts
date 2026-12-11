@@ -80,6 +80,33 @@ export type OpenDraftResult =
     | { created: false; reason: 'rebase'; publishedRevisionId: string | null }
 
 /** The unique project slug per organization, by the name each dialect reports it with. */
+/**
+ * A write that would leave a published usage naming no connection: a publish recording a usage of a
+ * connection deleted since its check, or (Postgres) a delete under a usage just committed (D-10.31).
+ */
+export function isMissingConnection(error: unknown): boolean {
+    let current = error
+
+    for (let depth = 0; current && depth < 5; depth++) {
+        const {
+            message = '',
+            constraint,
+            cause
+        } = current as { message?: string; constraint?: string; cause?: unknown }
+
+        if (
+            constraint === 'project_connection_usage_connection_id_connection_id_fkey' ||
+            /connection_missing|project_connection_usage_connection_id_connection_id_fkey/.test(message)
+        ) {
+            return true
+        }
+
+        current = cause
+    }
+
+    return false
+}
+
 export function isSlugClash(error: unknown): boolean {
     let current = error
 
@@ -146,7 +173,7 @@ export type PublishResult =
     | {
           published: false
           /** `stale`: the draft changed or left draft; `rebase`: another revision was published since it began. */
-          reason: 'not_found' | 'stale' | 'rebase' | 'slug_taken'
+          reason: 'not_found' | 'stale' | 'rebase' | 'slug_taken' | 'connection_missing'
       }
 
 /**

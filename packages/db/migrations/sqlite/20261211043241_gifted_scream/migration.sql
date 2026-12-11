@@ -38,4 +38,12 @@ CREATE TABLE `secret` (
 CREATE UNIQUE INDEX `connection_org_name` ON `connection` (`org_id`,`name`);--> statement-breakpoint
 CREATE INDEX `connection_org_kind` ON `connection` (`org_id`,`kind`);--> statement-breakpoint
 CREATE UNIQUE INDEX `secret_org_scope_name` ON `secret` (`org_id`,`scope`,`name`);--> statement-breakpoint
-CREATE INDEX `secret_kek` ON `secret` (`kek_id`);
+CREATE INDEX `secret_kek` ON `secret` (`kek_id`);--> statement-breakpoint
+-- Written by hand (drizzle-kit has no triggers): a usage needs its connection, as the foreign key on
+-- Postgres does. SQLite writes one at a time, so a publish whose connection was deleted after its check
+-- fails here instead of recording a usage of nothing (.plan/10 D-10.31).
+CREATE TRIGGER `project_connection_usage_connection` BEFORE INSERT ON `project_connection_usage`
+FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM `connection` WHERE `id` = NEW.`connection_id`)
+BEGIN
+    SELECT RAISE(ABORT, 'connection_missing: project_connection_usage names no connection');
+END;

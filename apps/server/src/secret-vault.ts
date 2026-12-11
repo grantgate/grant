@@ -16,8 +16,17 @@ export interface SealedSecret {
     wrappedDek: string
     /** Which KEK wrapped the DEK: the first 16 hex digits of its SHA-256. */
     kekId: string
-    /** The first 8 hex digits of an HMAC of the value: tells a change without showing the value. */
+    /**
+     * The first 8 hex digits of an HMAC of the organization, the secret and the value: tells a change of
+     * this secret without showing the value, and cannot be compared with another secret's (D-13.17).
+     */
     fingerprint: string
+}
+
+/** The version a new one replaces, so a value written again keeps its fingerprint across key rotation. */
+export interface PreviousSecret {
+    slot: SecretSlot
+    sealed: SealedSecret
 }
 
 /** Where a sealed value belongs: it opens only there. */
@@ -32,7 +41,7 @@ export interface SecretVault {
     readonly activeKekId: string
     /** Whether a KEK of this id is configured, so what it wrapped can be opened. */
     canOpen(kekId: string): boolean
-    seal(slot: SecretSlot, plaintext: string): SealedSecret
+    seal(slot: SecretSlot, plaintext: string, previous?: PreviousSecret): SealedSecret
     /** Throws when the value was not sealed for this slot, or its KEK is not configured. */
     open(slot: SecretSlot, sealed: Pick<SealedSecret, 'ciphertext' | 'wrappedDek' | 'kekId'>): string
 }
@@ -113,10 +122,22 @@ export function createSecretVault(masterKeys: readonly string[]): SecretVault {
         `grant:${VERSION}:${orgId}:${secretId}:${version}`
     const kekAad = (kekId: string, secretId: string) => `grant:kek:${kekId}:${secretId}`
 
-    return {
+    /**
+     * Whether the previous version holds this value. One that cannot be opened (its key is gone) only means
+     * the new version gets a fingerprint of its own; it never stops the write.
+     */
+    const holds = (previous: PreviousSecret, plaintext: string) => {
+        try {
+            return keks.has(previous.sealed.kekId) && vault.open(previous.slot, previous.sealed) === plaintext
+        } catch {
+            return false
+        }
+    }
+
+    const vault: SecretVault = {
         activeKekId,
         canOpen: (kekId) => keks.has(kekId),
-        seal(slot, plaintext) {
+        seal(slot, plaintext, previous) {
             const dek = randomBytes(32)
 
             try {
@@ -128,10 +149,14 @@ export function createSecretVault(masterKeys: readonly string[]): SecretVault {
                         kekAad(activeKekId, slot.secretId)
                     ),
                     kekId: activeKekId,
-                    fingerprint: createHmac('sha256', fingerprintKey)
-                        .update(plaintext, 'utf8')
-                        .digest('hex')
-                        .slice(0, 8)
+                    fingerprint:
+                        previous && holds(previous, plaintext)
+                            ? previous.sealed.fingerprint
+                            : createHmac('sha256', fingerprintKey)
+                                  .update(`grant:fp:${slot.orgId}:${slot.secretId}:`, 'utf8')
+                                  .update(plaintext, 'utf8')
+                                  .digest('hex')
+                                  .slice(0, 8)
                 }
             } finally {
                 dek.fill(0)
@@ -153,6 +178,8 @@ export function createSecretVault(masterKeys: readonly string[]): SecretVault {
             }
         }
     }
+
+    return vault
 }
 
 /**

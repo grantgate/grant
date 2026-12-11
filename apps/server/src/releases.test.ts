@@ -71,8 +71,27 @@ function documentOf(slug: string) {
     }
 }
 
+/** A published usage needs its connection (.plan/10 D-10.31). */
+async function connectionFor(store: Store, orgId: string, id: string) {
+    if (!(await store.getConnection({ orgId }, id))) {
+        await store.createConnection({
+            id,
+            orgId,
+            kind: 'github',
+            name: 'GitHub',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: ids.next(),
+            now: new Date('2026-12-09T00:00:00Z'),
+            secrets: []
+        })
+    }
+}
+
 async function publish(store: Store, orgId: string, projectId: string, slug: string) {
     const { config, issues } = parseConfig(documentOf(slug))
+
+    await connectionFor(store, orgId, GITHUB)
 
     if (!config) {
         throw new Error(JSON.stringify(issues))

@@ -6,7 +6,7 @@
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, inArray, notExists, sql } from 'drizzle-orm'
-import { isUuid } from './config-store.ts'
+import { isMissingConnection, isUuid } from './config-store.ts'
 import {
     type ConnectionRow,
     type ConnectionStore,
@@ -217,33 +217,43 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             }
 
             const orgId = scope.orgId
-            const deleted = await db.transaction(async (tx) => {
-                const [row] = await tx
-                    .delete(connection)
-                    .where(
-                        and(
-                            eq(connection.orgId, orgId),
-                            eq(connection.id, id),
-                            notExists(
-                                tx
-                                    .select({ one: sql`1` })
-                                    .from(projectConnectionUsage)
-                                    .where(eq(projectConnectionUsage.connectionId, id))
+            let deleted: boolean
+
+            try {
+                deleted = await db.transaction(async (tx) => {
+                    const [row] = await tx
+                        .delete(connection)
+                        .where(
+                            and(
+                                eq(connection.orgId, orgId),
+                                eq(connection.id, id),
+                                notExists(
+                                    tx
+                                        .select({ one: sql`1` })
+                                        .from(projectConnectionUsage)
+                                        .where(eq(projectConnectionUsage.connectionId, id))
+                                )
                             )
                         )
-                    )
-                    .returning({ id: connection.id })
+                        .returning({ id: connection.id })
 
-                if (!row) {
-                    return false
+                    if (!row) {
+                        return false
+                    }
+
+                    await tx
+                        .delete(secret)
+                        .where(and(eq(secret.orgId, orgId), eq(secret.scope, connectionScope(id))))
+
+                    return true
+                })
+            } catch (error) {
+                // A publish recorded a usage of it while this delete waited on the row.
+                if (isMissingConnection(error)) {
+                    return 'in_use' as const
                 }
-
-                await tx
-                    .delete(secret)
-                    .where(and(eq(secret.orgId, orgId), eq(secret.scope, connectionScope(id))))
-
-                return true
-            })
+                throw error
+            }
 
             if (deleted) {
                 return 'deleted' as const

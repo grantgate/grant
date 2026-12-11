@@ -37,4 +37,5 @@ CREATE TABLE "secret" (
 CREATE UNIQUE INDEX "connection_org_name" ON "connection" ("org_id","name");--> statement-breakpoint
 CREATE INDEX "connection_org_kind" ON "connection" ("org_id","kind");--> statement-breakpoint
 CREATE UNIQUE INDEX "secret_org_scope_name" ON "secret" ("org_id","scope","name");--> statement-breakpoint
-CREATE INDEX "secret_kek" ON "secret" ("kek_id");
+CREATE INDEX "secret_kek" ON "secret" ("kek_id");--> statement-breakpoint
+ALTER TABLE "project_connection_usage" ADD CONSTRAINT "project_connection_usage_connection_id_connection_id_fkey" FOREIGN KEY ("connection_id") REFERENCES "connection"("id");

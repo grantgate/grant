@@ -127,7 +127,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
             now: clock.now()
         })
 
-        expect(result).toMatchObject({ published: true })
+        return { result, projectId }
     }
 
     scenario('stores a connection with what may be shown of its secrets, never their values', async () => {
@@ -347,11 +347,19 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         const input = connection()
 
         await store.createConnection(input)
-        await useIn(input.id)
+        expect((await useIn(input.id)).result).toMatchObject({ published: true })
 
         expect(await store.deleteConnection({ orgId: org }, input.id)).toBe('in_use')
         expect(await store.getConnection({ orgId: org }, input.id)).toBeDefined()
         expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeDefined()
+    })
+
+    scenario('publishes nothing that uses a connection deleted after its check', async () => {
+        const { result, projectId } = await useIn(ids.next())
+
+        expect(result).toEqual({ published: false, reason: 'connection_missing' })
+        expect(await store.getPublished(projectId)).toBeUndefined()
+        expect((await store.getProject(projectId))?.publishedRevisionId).toBeNull()
     })
 
     scenario('names every key that wrapped a stored secret, once', async () => {

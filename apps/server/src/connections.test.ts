@@ -13,13 +13,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
-import { createSecretVault } from './secret-vault.ts'
+import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-11T10:00:00Z')
 const clock = { now: () => now }
 const ids = uuidv7Generator(clock)
-const vault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
+const KEY = Buffer.alloc(32, 7).toString('base64')
+const vault = createSecretVault([KEY])
 
 const PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg-not-a-real-key\n-----END PRIVATE KEY-----'
 const WEBHOOK_SECRET = 'whsec-not-a-real-secret-0123456789'
@@ -69,8 +70,12 @@ describe('connections over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
+        app = build()
+    })
 
-        app = createApp({
+    /** The app over this test's database, with another vault or a store that does something first. */
+    const build = (connections: { store?: Store; vault?: SecretVault; projects?: Store } = {}) =>
+        createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
             identity: {
@@ -88,19 +93,24 @@ describe('connections over HTTP', () => {
                 },
                 providers: [],
                 passkey: false,
-                projects: { store, clock, ids },
-                connections: { store, vault, clock, ids, onEvent: (event) => events.push(event) }
+                projects: { store: connections.projects ?? store, clock, ids },
+                connections: {
+                    store: connections.store ?? store,
+                    vault: connections.vault ?? vault,
+                    clock,
+                    ids,
+                    onEvent: (event) => events.push(event)
+                }
             }
         })
-    })
 
     afterEach(async () => {
         await store.close()
         rmSync(dir, { recursive: true, force: true })
     })
 
-    const call = (headers: Record<string, string>, method: string, path: string, body?: unknown) =>
-        app.request(`${BASE}/api/v1/connections${path}`, {
+    const call = (headers: Record<string, string>, method: string, path: string, body?: unknown, on = app) =>
+        on.request(`${BASE}/api/v1/connections${path}`, {
             method,
             headers: { ...headers, 'content-type': 'application/json' },
             ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) })
@@ -245,7 +255,7 @@ describe('connections over HTTP', () => {
             return (await response.json()) as {
                 code: string
                 detail: string
-                errors: Array<{ pointer: string }>
+                errors: Array<{ pointer: string; message: string }>
             }
         }
 
@@ -271,7 +281,27 @@ describe('connections over HTTP', () => {
         expect((await refused({ config: { note: 'x'.repeat(16 * 1024) } })).errors[0]?.pointer).toBe(
             '/config'
         )
-        expect((await refused({ config: { note: 'a\u0000b' } })).errors[0]?.pointer).toBe('/config')
+        expect((await refused({ config: { note: 'a\u0000b' } })).errors[0]).toMatchObject({
+            pointer: '/config/note',
+            message: 'Has U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+        })
+
+        // Deep enough that JSON.stringify throws, so written by hand: refused for its depth, not with a 500.
+        const deep = await call(
+            owner,
+            'POST',
+            '',
+            `{"kind":"github","name":"deep","config":{"a":${'['.repeat(6000)}1${']'.repeat(6000)}}}`
+        )
+
+        expect(deep.status).toBe(422)
+        expect(await deep.json()).toMatchObject({
+            errors: [{ message: 'Nested too deep: keep settings a few levels deep' }]
+        })
+        expect((await refused({ secrets: { TOKEN: 'ab\ud800cd' } })).errors[0]).toMatchObject({
+            pointer: '/secrets/TOKEN',
+            message: expect.stringContaining('half of a surrogate pair')
+        })
         expect((await refused({ name: 'two\nlines' })).errors[0]?.pointer).toBe('/name')
         expect((await refused({ name: '   ' })).errors[0]?.pointer).toBe('/name')
         expect((await refused({ extra: true })).code).toBe('validation.failed')
@@ -359,6 +389,71 @@ describe('connections over HTTP', () => {
             rowVersion: 2
         })
         expect(await opened(view.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)
+    })
+
+    it('lets a connection with the most secrets swap one for another', async () => {
+        const owner = person({ [org]: 'owner' })
+        const full = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`S${i}`, 'x']))
+        const view = await created(owner, { secrets: full })
+        const swapped = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            secrets: { S0: null, NEW_KEY: 'v' }
+        })
+
+        expect(swapped.status).toBe(200)
+        expect(((await swapped.json()) as View).secrets).toHaveLength(20)
+
+        const over = await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 2, secrets: { ANOTHER: 'v' } })
+
+        expect(over.status).toBe(422)
+    })
+
+    it('answers a write that lost a race with the version that won', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+        // Another write lands between this request's read and its own write.
+        const racing: Store = {
+            ...store,
+            updateConnection: async (scope, update) => {
+                await store.updateConnection(scope, { ...update, name: 'won', put: [], remove: [] })
+                return store.updateConnection(scope, update)
+            }
+        }
+        const lost = await call(
+            owner,
+            'PATCH',
+            `/${view.id}`,
+            { rowVersion: 1, name: 'lost' },
+            build({ store: racing })
+        )
+
+        expect(lost.status).toBe(409)
+        expect(await lost.json()).toMatchObject({ code: 'connection.changed', rowVersion: 2 })
+        expect((await store.getConnection({ orgId: org }, view.id))?.name).toBe('won')
+    })
+
+    it('keeps the fingerprint of a value written again after the master key rotated', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+        const rotated = build({ vault: createSecretVault([Buffer.alloc(32, 8).toString('base64'), KEY]) })
+        const patch = async (rowVersion: number, value: string) =>
+            (await (
+                await call(
+                    owner,
+                    'PATCH',
+                    `/${view.id}`,
+                    { rowVersion, secrets: { PRIVATE_KEY: value } },
+                    rotated
+                )
+            ).json()) as View
+
+        const same = await patch(1, PRIVATE_KEY)
+
+        expect(same.secrets[0]).toMatchObject({ version: 2, fingerprint: view.secrets[0]?.fingerprint })
+
+        const changed = await patch(2, 'another key')
+
+        expect(changed.secrets[0]?.fingerprint).not.toBe(view.secrets[0]?.fingerprint)
     })
 
     it('refuses removing a secret the connection does not have, and going past the most secrets', async () => {
@@ -460,7 +555,8 @@ describe('connections over HTTP', () => {
 
             expect(published.status).toBe(200)
 
-            const refused = await call(owner, 'DELETE', `/${repo.id}`)
+            // Written in capitals, it is the same connection, and the answer still says where it is used.
+            const refused = await call(owner, 'DELETE', `/${repo.id.toUpperCase()}`)
 
             expect(refused.status).toBe(409)
             expect(await refused.json()).toMatchObject({
@@ -468,6 +564,43 @@ describe('connections over HTTP', () => {
                 usages: [{ projectId: expect.any(String), path: expect.stringContaining('sources') }]
             })
             expect(await opened(repo.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)
+        })
+
+        it('publishes nothing when the connection is deleted between the check and the write', async () => {
+            const owner = person({ [org]: 'owner' })
+
+            expect((await projects(owner, 'POST', '', { slug: 'web', name: 'Web' })).status).toBe(201)
+
+            const repo = await created(owner)
+
+            await projects(owner, 'PUT', '/web/config/draft', {
+                document: documentOf(repo.id),
+                baseRevisionId: null
+            })
+
+            const racing: Store = {
+                ...store,
+                publish: async (input) => {
+                    expect(await store.deleteConnection({ orgId: org }, repo.id)).toBe('deleted')
+                    return store.publish(input)
+                }
+            }
+            const etag = (await projects(owner, 'GET', '/web/config/draft')).headers.get('etag') as string
+            const published = await build({ projects: racing }).request(
+                `${BASE}/api/v1/projects/web/config/publish`,
+                {
+                    method: 'POST',
+                    headers: { ...owner, 'content-type': 'application/json', 'if-match': etag },
+                    body: JSON.stringify({ acknowledgeWarnings: true })
+                }
+            )
+
+            expect(published.status).toBe(409)
+            expect(await published.json()).toMatchObject({
+                code: 'config.connection_missing',
+                hint: 'Choose another connection in the draft, then publish again.'
+            })
+            expect(await store.connectionUsages(repo.id)).toEqual([])
         })
 
         it('checks the connections again when a change to a protected environment is approved', async () => {
@@ -508,6 +641,50 @@ describe('connections over HTTP', () => {
 
             expect(approved.status).toBe(200)
             expect(await approved.json()).toMatchObject({ status: 'published' })
+        })
+
+        it("binds an import's connection placeholders to the organization's connections", async () => {
+            const owner = person({ [org]: 'owner' })
+            const repo = await created(owner)
+            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', secrets: {} })
+            const imported = (connection: string) =>
+                projects(owner, 'POST', '/import', {
+                    envelope: {
+                        kind: 'grant.project',
+                        exportVersion: 1,
+                        grantVersion: '0.0.0',
+                        placeholders: {
+                            REPO_CONNECTION: {
+                                type: 'connection',
+                                capability: 'source',
+                                connectorKind: 'github'
+                            }
+                        },
+                        document: documentOf('${REPO_CONNECTION}')
+                    },
+                    project: { slug: 'web', name: 'Web' },
+                    bindings: { REPO_CONNECTION: connection },
+                    reviewedRisks: true
+                })
+
+            const wrong = await imported(chat.id)
+
+            expect(wrong.status).toBe(422)
+            expect(await wrong.json()).toMatchObject({
+                code: 'import.invalid',
+                errors: [{ code: 'CFG-608', message: expect.stringContaining('needs a github connection') }]
+            })
+
+            const response = await imported(repo.id)
+
+            expect(response.status).toBe(201)
+            expect(await response.json()).toMatchObject({ unboundConnections: [] })
+
+            const draft = (await (await projects(owner, 'GET', '/web/config/draft')).json()) as {
+                document: { sources: Array<{ connection: string }> }
+            }
+
+            expect(draft.document.sources[0]?.connection).toBe(repo.id)
         })
 
         it("checks an import against the organization's own connections", async () => {

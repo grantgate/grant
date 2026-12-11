@@ -141,6 +141,18 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
     beforeAll(async () => {
         harness = make()
         store = await harness.open()
+        // A published usage needs its connection (D-10.31).
+        await store.createConnection({
+            id: GITHUB,
+            orgId: org,
+            kind: 'github',
+            name: 'GitHub',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: ids.next(),
+            now: clock.now(),
+            secrets: []
+        })
     })
 
     afterAll(async () => {
@@ -522,6 +534,8 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(usages.filter((usage) => usage.projectId === projectId).map((usage) => usage.path)).toEqual(
             expect.arrayContaining(['sources[repo].connection', 'actions[deploy].executor.connection'])
         )
+        // An id in capitals is the same id, as on Postgres.
+        expect(await store.connectionUsages(GITHUB.toUpperCase())).toEqual(usages)
     })
 
     it('refuses a draft built from a revision that is no longer published', async () => {

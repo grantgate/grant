@@ -554,6 +554,47 @@ describe('bindExport', () => {
         ).toEqual(['CFG-608 placeholders.CONNECTION_GITHUB'])
     })
 
+    it("binds a connection placeholder to one of the organization's connections that fits it", () => {
+        const read = readExport(templated())
+        const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
+        const CHAT = '0193f2c4-0000-7000-8000-00000000c4a7'
+        const connections = new Map([
+            [GITHUB, { kind: 'github', capabilities: ['scm', 'executor'], executorKinds: [] }],
+            [CHAT, { kind: 'google_chat', capabilities: ['notifier'], executorKinds: [] }]
+        ])
+        const values = { REPO: 'a/b', RELEASE_SPACE: 'x' }
+        const bound = bindExport(
+            read,
+            { ...values, CONNECTION_GITHUB: ` ${GITHUB.toUpperCase()} ` },
+            { connections }
+        )
+        const document = bound.document as Record<string, any>
+
+        expect(bound.issues).toEqual([])
+        expect(document.actions[0].executor.connection).toBe(GITHUB)
+        expect(document.channels[0].connection).toBe('${CONNECTION_CHAT}')
+        expect(bound.unboundConnections).toEqual(['CONNECTION_CHAT'])
+
+        const refused = (bindings: Record<string, string | string[]>) =>
+            bindExport(read, { ...values, ...bindings }, { connections }).issues.map((issue) => issue.message)
+
+        expect(refused({ CONNECTION_GITHUB: CHAT })).toEqual([
+            'Placeholder `CONNECTION_GITHUB` needs a github connection, not a google_chat one'
+        ])
+        expect(refused({ CONNECTION_CHAT: GITHUB })).toEqual([
+            'Placeholder `CONNECTION_CHAT` needs a connection that can be used as notifier: a github connection cannot'
+        ])
+        expect(refused({ CONNECTION_CHAT: 'nope' })).toEqual([
+            "Placeholder `CONNECTION_CHAT` needs one of this organization's connections: `nope` is not one"
+        ])
+        expect(refused({ CONNECTION_CHAT: [CHAT] })).toEqual([
+            'Placeholder `CONNECTION_CHAT` takes one connection'
+        ])
+        expect(
+            bindExport(read, { ...values, CONNECTION_CHAT: CHAT }, { connections }).unboundConnections
+        ).toEqual(['CONNECTION_GITHUB'])
+    })
+
     it('binds nothing for an envelope that could not be read', () => {
         const read = readExport({ kind: 'nope' })
 

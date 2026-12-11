@@ -9,6 +9,7 @@ import { cloneJson, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
 import { FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
+import type { OrgConnection } from './references.ts'
 import { LIMITS } from './schema.ts'
 
 export const EXPORT_VERSION = 1
@@ -598,14 +599,70 @@ export interface BoundExport {
     issues: ConfigIssue[]
 }
 
+export interface BindOptions {
+    /**
+     * The organization's connections by id. A connection placeholder binds to one of them that can be used
+     * as the placeholder says; without them, none can be bound.
+     */
+    connections?: ReadonlyMap<string, OrgConnection>
+}
+
+/** A connection placeholder's `capability`, as connectors name it (a source reads a repository: `scm`). */
+const CONNECTION_CAPABILITY = { executor: 'executor', notifier: 'notifier', source: 'scm' } as const
+
 /**
- * Puts the chosen values in place of the envelope's value placeholders (14 §2.3). Every required value
+ * What is wrong with the value given for a connection placeholder, the connection it binds to, or nothing
+ * (left out, so it stays a placeholder).
+ */
+function connectionMisfit(
+    name: string,
+    declaration: { capability?: keyof typeof CONNECTION_CAPABILITY; connectorKind?: string },
+    given: Binding | undefined,
+    connections: ReadonlyMap<string, OrgConnection> | undefined
+): string | { id: string } | undefined {
+    if (given === undefined || given === null || given === '') {
+        return undefined
+    }
+
+    if (!connections) {
+        return `Connection placeholder \`${name}\` cannot be bound here: leave it out, and publishing reports it until it is bound`
+    }
+
+    if (typeof given !== 'string') {
+        return `Placeholder \`${name}\` takes one connection`
+    }
+
+    const id = given.trim().toLowerCase()
+    const found = connections.get(id)
+
+    if (!found) {
+        return `Placeholder \`${name}\` needs one of this organization's connections: \`${id}\` is not one`
+    }
+
+    if (declaration.connectorKind !== undefined && found.kind !== declaration.connectorKind) {
+        return `Placeholder \`${name}\` needs a ${declaration.connectorKind} connection, not a ${found.kind} one`
+    }
+
+    if (
+        declaration.capability !== undefined &&
+        !found.capabilities.includes(CONNECTION_CAPABILITY[declaration.capability])
+    ) {
+        return `Placeholder \`${name}\` needs a connection that can be used as ${declaration.capability}: a ${found.kind} connection cannot`
+    }
+
+    return { id }
+}
+
+/**
+ * Puts the chosen values in place of the envelope's placeholders (14 §2.3). Every required value
  * placeholder needs a value (CFG-604); a value must be one of `options` and an email where `format` says
- * so (CFG-608). Connection placeholders stay until the organization has connections to bind them to.
+ * so (CFG-608). A connection placeholder takes the id of one of the organization's connections that fits
+ * it (CFG-608); one left out stays, and publishing reports it until it is bound.
  */
 export function bindExport(
     read: ReadExport,
-    bindings: Readonly<Record<string, Binding | undefined>>
+    bindings: Readonly<Record<string, Binding | undefined>>,
+    options: BindOptions = {}
 ): BoundExport {
     const envelope = read.envelope
     const errors = read.issues.filter((issue) => issue.severity === 'error')
@@ -618,6 +675,8 @@ export function bindExport(
     const issues: ConfigIssue[] = []
     const at = (code: string, pointer: Segment[], message: string, params?: Record<string, unknown>) =>
         configIssue(envelope, code, pointer, message, params)
+    /** Connection placeholders bound, to the connection's id. */
+    const connections = new Map<string, string>()
 
     for (const name of Object.keys(bindings)) {
         if (issues.length >= MAX_PLACEHOLDER_ISSUES) {
@@ -632,15 +691,14 @@ export function bindExport(
             issues.push(
                 at('CFG-606', ['placeholders'], `There is no placeholder \`${name}\` to bind`, { name })
             )
-        } else if (declaration.type === 'connection' && bindings[name] != null) {
-            issues.push(
-                at(
-                    'CFG-608',
-                    ['placeholders', name],
-                    `Connection placeholder \`${name}\` cannot be bound yet: Grant has no connections to choose from. Leave it out; publishing reports it until it is bound.`,
-                    { name }
-                )
-            )
+        } else if (declaration.type === 'connection') {
+            const wrong = connectionMisfit(name, declaration, bindings[name], options.connections)
+
+            if (typeof wrong === 'string') {
+                issues.push(at('CFG-608', ['placeholders', name], wrong, { name }))
+            } else if (wrong) {
+                connections.set(name, wrong.id)
+            }
         }
     }
 
@@ -760,6 +818,20 @@ export function bindExport(
     }
 
     for (const use of uses) {
+        const connection = connections.get(use.name)
+
+        if (connection !== undefined && use.slot === 'connection') {
+            const parent = use.pointer
+                .slice(0, -1)
+                .reduce<unknown>(
+                    (node, segment) => (node as Record<string | number, unknown>)[segment],
+                    document
+                ) as Record<string | number, unknown>
+
+            parent[use.pointer.at(-1) as string | number] = connection
+            continue
+        }
+
         const values = chosen.get(use.name)
 
         // Values go only where a value placeholder may stand (03 §21.2).
@@ -786,7 +858,12 @@ export function bindExport(
     return {
         document,
         unboundConnections: read.placeholders
-            .filter((each) => each.declaration.type === 'connection' && each.uses.length > 0)
+            .filter(
+                (each) =>
+                    each.declaration.type === 'connection' &&
+                    each.uses.length > 0 &&
+                    !connections.has(each.name)
+            )
             .map((each) => each.name),
         issues: []
     }

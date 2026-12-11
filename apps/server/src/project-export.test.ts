@@ -114,6 +114,21 @@ describe('exporting a project over HTTP', () => {
         const { config } = parseConfig(document)
         const draft = ids.next()
 
+        // A published usage needs its connection (.plan/10 D-10.31).
+        if (!(await store.getConnection({ orgId: org }, GITHUB))) {
+            await store.createConnection({
+                id: GITHUB,
+                orgId: org,
+                kind: 'github',
+                name: 'GitHub',
+                config: {},
+                connectorVersion: '0.0.0',
+                createdBy: ids.next(),
+                now,
+                secrets: []
+            })
+        }
+
         if (!config) {
             throw new Error('The test document does not parse')
         }

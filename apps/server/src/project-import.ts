@@ -247,7 +247,8 @@ export function importRoutes(options: ImportRouteOptions) {
         }
 
         const { orgId, session } = c.get('importer')
-        const read = readImport(body.value.envelope, grantVersion, await options.connections(orgId))
+        const connections = await options.connections(orgId)
+        const read = readImport(body.value.envelope, grantVersion, connections)
 
         if (!read.envelope || read.issues.some((issue) => issue.severity === 'error')) {
             return problem(c, {
@@ -269,7 +270,7 @@ export function importRoutes(options: ImportRouteOptions) {
             })
         }
 
-        const bound = bindExport(read, body.value.bindings)
+        const bound = bindExport(read, body.value.bindings, { connections })
 
         if (!bound.document) {
             // Values missing, or given that do not fit (or for no placeholder): said as what it is.

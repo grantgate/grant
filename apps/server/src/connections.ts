@@ -21,7 +21,7 @@ import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
-import type { SecretVault } from './secret-vault.ts'
+import type { PreviousSecret, SecretVault } from './secret-vault.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export type ConnectionEvent = {
@@ -38,7 +38,12 @@ export interface ConnectionRouteOptions {
     auth: OrgAuth
     store: Pick<
         ConnectionStore,
-        'listConnections' | 'getConnection' | 'createConnection' | 'updateConnection' | 'deleteConnection'
+        | 'listConnections'
+        | 'getConnection'
+        | 'createConnection'
+        | 'updateConnection'
+        | 'deleteConnection'
+        | 'readConnectionSecret'
     > &
         Pick<ConfigStore, 'connectionUsages'>
     vault: Pick<SecretVault, 'seal'>
@@ -66,19 +71,35 @@ const name = z
     .max(100)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
     .refine((value) => !/[\u0000-\u001f\u007f]/.test(value) && !UNSTORABLE.test(value), 'One line of text')
-const config = z
-    .record(z.string(), z.unknown())
-    .refine(
-        (value) => unstorable(value) === undefined,
-        'Has U+0000, half of a surrogate pair, or is nested too deep'
-    )
-    .refine(
-        (value) => new TextEncoder().encode(JSON.stringify(value)).length <= MAX_CONFIG_BYTES,
-        `At most ${MAX_CONFIG_BYTES / 1024} KB as JSON`
-    )
+const config = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
+    const cannot = unstorable(value)
+
+    // Checked first: JSON.stringify of a document nested thousands deep throws instead of answering.
+    if (cannot) {
+        ctx.addIssue({
+            code: 'custom',
+            path: cannot.pointer,
+            message:
+                cannot.reason === 'depth'
+                    ? 'Nested too deep: keep settings a few levels deep'
+                    : 'Has U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+        })
+        return
+    }
+
+    if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_CONFIG_BYTES) {
+        ctx.addIssue({ code: 'custom', message: `At most ${MAX_CONFIG_BYTES / 1024} KB as JSON` })
+    }
+})
+/** Half of a surrogate pair: UTF-8 cannot hold it, so sealing would store another value without a word. */
+const HALF_PAIR = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 const secretValue = z
     .string()
     .min(1)
+    .refine(
+        (value) => !HALF_PAIR.test(value),
+        'Has half of a surrogate pair, which would be stored as another character: send the value as it is'
+    )
     .refine(
         (value) => new TextEncoder().encode(value).length <= MAX_SECRET_BYTES,
         `At most ${MAX_SECRET_BYTES / 1024} KB`
@@ -207,12 +228,13 @@ export function connectionRoutes(
         secretName: string,
         version: number,
         value: string,
-        id = ids.next()
+        id = ids.next(),
+        previous?: PreviousSecret
     ): SealedSecretRow => ({
         id,
         name: secretName,
         version,
-        ...vault.seal({ orgId, secretId: id, version }, value)
+        ...vault.seal({ orgId, secretId: id, version }, value, previous)
     })
 
     app.get('/kinds', member, (c) => c.json({ items: [...registry.values()].map(kindView) }))
@@ -315,19 +337,19 @@ export function connectionRoutes(
             return notFound(c)
         }
 
-        const stale = () =>
+        const stale = (rowVersion: number | undefined) =>
             problem(c, {
                 status: 409,
                 code: 'connection.changed',
                 title: 'Changed since you read it',
                 detail: 'Someone changed this connection after you opened it, so nothing was saved.',
                 hint: 'Open it again, then make your change.',
-                rowVersion: current.rowVersion
+                ...(rowVersion !== undefined && { rowVersion })
             })
 
         // Versions come from what was read: a write since then is refused, by the store as well as here.
         if (body.value.rowVersion !== current.rowVersion) {
-            return stale()
+            return stale(current.rowVersion)
         }
 
         const existing = new Map(current.secrets.map((item) => [item.name, item]))
@@ -346,7 +368,18 @@ export function connectionRoutes(
             )
         }
 
-        if (new Set([...existing.keys(), ...entries.map(([secretName]) => secretName)]).size > MAX_SECRETS) {
+        // What the connection would hold: those it has, less those removed, with those added.
+        const after = new Set(existing.keys())
+
+        for (const [secretName, value] of entries) {
+            if (value === null) {
+                after.delete(secretName)
+            } else {
+                after.add(secretName)
+            }
+        }
+
+        if (after.size > MAX_SECRETS) {
             return invalid(c, `A connection has at most ${MAX_SECRETS} secrets.`, [
                 { pointer: '/secrets', code: 'too_big', message: `At most ${MAX_SECRETS} secrets` }
             ])
@@ -361,7 +394,14 @@ export function connectionRoutes(
             if (value === null) {
                 remove.push(secretName)
             } else if (before) {
-                put.push(seal(orgId, secretName, before.version + 1, value, before.id))
+                // The version it replaces, so the same value written again keeps its fingerprint.
+                const sealed = await store.readConnectionSecret({ orgId }, current.id, secretName)
+                const previous = sealed && {
+                    slot: { orgId, secretId: sealed.id, version: sealed.version },
+                    sealed
+                }
+
+                put.push(seal(orgId, secretName, before.version + 1, value, before.id, previous))
             } else {
                 put.push(seal(orgId, secretName, 1, value))
             }
@@ -396,7 +436,8 @@ export function connectionRoutes(
         }
 
         if (result === 'stale') {
-            return stale()
+            // Another write won since this one read it: the version now, not the one read.
+            return stale((await store.getConnection({ orgId }, current.id))?.rowVersion)
         }
 
         const row = await store.getConnection({ orgId }, current.id)

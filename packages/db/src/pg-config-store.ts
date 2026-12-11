@@ -5,6 +5,7 @@
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
+    isMissingConnection,
     isSlugClash,
     isUuid,
     type NewProject,
@@ -426,6 +427,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 // Another project took the slug after the check inside the transaction.
                 if (isSlugClash(error)) {
                     return { published: false, reason: 'slug_taken' }
+                }
+                // A connection it uses was deleted after the check: nothing is published.
+                if (isMissingConnection(error)) {
+                    return { published: false, reason: 'connection_missing' }
                 }
                 throw error
             }

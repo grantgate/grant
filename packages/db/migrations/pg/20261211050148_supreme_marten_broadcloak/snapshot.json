@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "b1b947b5-6b66-4d9f-959b-4803407eef83",
+  "id": "ff4ad0dd-7046-41b1-b3cc-342d6ab6ce05",
   "prevIds": [
     "c49e80c0-683d-4e80-a090-431b4c960580"
   ],
@@ -127,6 +127,29 @@
         "n|tbl|public.secret",
         "n|sch|public",
         "n|col|public.secret.kek_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_connection_usage"
+      ],
+      "writes": [
+        "s|fk|public.project_connection_usage.project_connection_usage_connection_id_connection_id_fkey",
+        "n|fk|public.project_connection_usage.project_connection_usage_connection_id_connection_id_fkey",
+        "e|fk|public.project_connection_usage.project_connection_usage_connection_id_connection_id_fkey",
+        "n|con|public.project_connection_usage.project_connection_usage_connection_id_connection_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_connection_usage",
+        "n|sch|public",
+        "n|tbl|public.connection",
+        "n|sch|public",
+        "n|col|public.project_connection_usage.connection_id",
+        "n|col|public.connection.id",
+        "e|uniqueness|public.connection.id"
       ]
     }
   ],
@@ -699,6 +722,26 @@
         "with": "",
         "method": "btree",
         "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_connection_usage",
+        "name": "project_connection_usage_connection_id_connection_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "connection_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "connection",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
       }
     },
     {

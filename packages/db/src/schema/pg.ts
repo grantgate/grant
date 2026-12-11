@@ -272,7 +272,11 @@ export const projectConnectionUsage = pgTable(
     'project_connection_usage',
     {
         ...projectionColumns,
-        connectionId: uuid('connection_id').notNull(),
+        // A publish that uses a connection deleted after its check fails here, and a delete that a publish
+        // committed under fails too (D-10.31); SQLite has a trigger, its writes being one at a time.
+        connectionId: uuid('connection_id')
+            .notNull()
+            .references((): AnyPgColumn => connection.id),
         path: text('path').notNull()
     },
     (t) => [

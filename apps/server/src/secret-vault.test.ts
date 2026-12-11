@@ -75,4 +75,29 @@ describe('the secret vault', () => {
         expect(await missingKeks(store, createSecretVault([key(2), key(1)]))).toEqual([])
         expect(await missingKeks({ secretKekIds: async () => [] }, current)).toEqual([])
     })
+
+    it('gives equal values different fingerprints in another secret or organization', () => {
+        const vault = createSecretVault([key(1)])
+        const fingerprint = (orgId: string, secretId: string) =>
+            vault.seal({ orgId, secretId, version: 1 }, 'hunter2').fingerprint
+
+        expect(fingerprint('org-1', 'sec-1')).toBe(fingerprint('org-1', 'sec-1'))
+        expect(fingerprint('org-1', 'sec-2')).not.toBe(fingerprint('org-1', 'sec-1'))
+        expect(fingerprint('org-2', 'sec-1')).not.toBe(fingerprint('org-1', 'sec-1'))
+    })
+
+    it('keeps the fingerprint of a value written again after the key rotated, and only then', () => {
+        const before = createSecretVault([key(1)]).seal(slot, 'same')
+        const rotated = createSecretVault([key(2), key(1)])
+        const next = { ...slot, version: 2 }
+        const again = rotated.seal(next, 'same', { slot, sealed: before })
+
+        expect(again.kekId).toBe(rotated.activeKekId)
+        expect(again.fingerprint).toBe(before.fingerprint)
+        expect(rotated.seal(next, 'same').fingerprint).not.toBe(before.fingerprint)
+        expect(rotated.seal(next, 'changed', { slot, sealed: before }).fingerprint).not.toBe(
+            before.fingerprint
+        )
+        expect(rotated.open(next, again)).toBe('same')
+    })
 })

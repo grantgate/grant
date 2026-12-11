@@ -419,6 +419,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                         ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
                         : 'Change project.slug in the draft.'
                 })
+            case 'connection_missing':
+                return problem(c, {
+                    status: 409,
+                    code: 'config.connection_missing',
+                    title: 'Connection deleted',
+                    detail: 'A connection this configuration uses was deleted while it was being published, so nothing was published.',
+                    hint: approved
+                        ? 'Reject the revision with that reason, so its author chooses another connection.'
+                        : 'Choose another connection in the draft, then publish again.'
+                })
             case 'rebase':
                 return approved
                     ? problem(c, {
