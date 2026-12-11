@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: Apache-2.0
+// An organization's connections over HTTP (.plan/09 §13, 11 §3, 13 §8). Every member may read them, to
+// choose one while building a project; only people with `org.connections.manage` (owners and admins)
+// create, change and delete them. Secrets are write-only: a value is sealed as it arrives, and nothing
+// here ever returns, logs or renders one, only its name, version and fingerprint.
+
+import type { ConnectorManifest } from '@grantgate/connector-sdk'
+import type { Clock, IdGenerator } from '@grantgate/core'
+import {
+    type ConfigStore,
+    type ConnectionRow,
+    type ConnectionStore,
+    isConnectionNameClash,
+    type SealedSecretRow
+} from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { problem } from './problem.ts'
+import { unstorable } from './project-config.ts'
+import type { SecretVault } from './secret-vault.ts'
+import { UNSTORABLE } from './unstorable.ts'
+
+export type ConnectionEvent = {
+    type: 'connection.created' | 'connection.updated' | 'connection.deleted'
+    connectionId: string
+    orgId: string
+    actor: string
+    /** Secrets written (created or given a new version) and removed, by name: never their values. */
+    secretsWritten?: string[]
+    secretsRemoved?: string[]
+}
+
+export interface ConnectionRouteOptions {
+    auth: OrgAuth
+    store: Pick<
+        ConnectionStore,
+        'listConnections' | 'getConnection' | 'createConnection' | 'updateConnection' | 'deleteConnection'
+    > &
+        Pick<ConfigStore, 'connectionUsages'>
+    vault: Pick<SecretVault, 'seal'>
+    clock: Clock
+    ids: IdGenerator
+    registry?: ConnectorRegistry
+    onEvent?: (event: ConnectionEvent) => void
+}
+
+/** A secret's value: a PEM private key is a few KB, so 32 KB leaves room without inviting files. */
+export const MAX_SECRET_BYTES = 32 * 1024
+export const MAX_SECRETS = 20
+/** A connection's settings as JSON; secrets do not belong in them. */
+export const MAX_CONFIG_BYTES = 16 * 1024
+const BODY_LIMIT = 128 * 1024
+const NOT_ALLOWED = 'Only owners and admins of the organization can manage its connections.'
+
+/** The same names a configuration's `secrets[]` takes (03 §11). */
+const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/
+
+const name = z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
+    .refine((value) => !/[\u0000-\u001f\u007f]/.test(value) && !UNSTORABLE.test(value), 'One line of text')
+const config = z
+    .record(z.string(), z.unknown())
+    .refine(
+        (value) => unstorable(value) === undefined,
+        'Has U+0000, half of a surrogate pair, or is nested too deep'
+    )
+    .refine(
+        (value) => new TextEncoder().encode(JSON.stringify(value)).length <= MAX_CONFIG_BYTES,
+        `At most ${MAX_CONFIG_BYTES / 1024} KB as JSON`
+    )
+const secretValue = z
+    .string()
+    .min(1)
+    .refine(
+        (value) => new TextEncoder().encode(value).length <= MAX_SECRET_BYTES,
+        `At most ${MAX_SECRET_BYTES / 1024} KB`
+    )
+const secretMap = <T extends z.ZodType>(value: T) =>
+    z
+        .record(z.string().regex(SECRET_NAME, 'An upper-case name such as PRIVATE_KEY'), value)
+        .refine((map) => Object.keys(map).length <= MAX_SECRETS, `At most ${MAX_SECRETS} secrets`)
+
+const createBody = z.strictObject({
+    kind: z.string().min(1).max(100),
+    name,
+    config: config.optional(),
+    secrets: secretMap(secretValue).optional()
+})
+const updateBody = z.strictObject({
+    /** The `rowVersion` read: a change made since, and this one is refused. */
+    rowVersion: z.number().int().min(1).max(2_147_483_647),
+    name: name.optional(),
+    config: config.optional(),
+    /** A value writes a secret (a new version when it exists); null removes it. */
+    secrets: secretMap(secretValue.nullable()).optional()
+})
+
+/** What may be shown of a connection: never a secret's value. */
+export const connectionView = (row: ConnectionRow, registry: ConnectorRegistry = CONNECTORS) => ({
+    id: row.id,
+    kind: row.kind,
+    kindName: registry.get(row.kind)?.displayName ?? row.kind,
+    name: row.name,
+    config: row.config,
+    status: row.status,
+    statusDetail: row.statusDetail,
+    connectorVersion: row.connectorVersion,
+    lastCheckedAt: row.lastCheckedAt?.toISOString() ?? null,
+    rowVersion: row.rowVersion,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    secrets: row.secrets.map((item) => ({
+        name: item.name,
+        version: item.version,
+        fingerprint: item.fingerprint,
+        updatedAt: item.updatedAt.toISOString()
+    }))
+})
+
+/** The kinds an organization may create, for the dashboard to offer. */
+const kindView = (manifest: ConnectorManifest) => ({
+    kind: manifest.id,
+    name: manifest.displayName,
+    version: manifest.version,
+    capabilities: manifest.capabilities,
+    executorKinds: manifest.executors?.map((executor) => executor.kind) ?? []
+})
+
+export function connectionRoutes(
+    options: ConnectionRouteOptions
+): Hono<{ Variables: { access: OrgAccess } }> {
+    const app = new Hono<{ Variables: { access: OrgAccess } }>()
+    const { store, vault, clock, ids, registry = CONNECTORS } = options
+
+    const member = async (c: Context, next: () => Promise<void>) => {
+        const allowed = await orgAccess(c, options.auth)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        c.set('access', allowed.access)
+        await next()
+    }
+
+    // Who may change connections is decided before the body is read (09 §12).
+    const manager = async (c: Context, next: () => Promise<void>) => {
+        const allowed = await orgAccess(c, options.auth)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        if (!allowed.access.permissions.has('org.connections.manage')) {
+            return forbidden(c, 'org.connections.manage', NOT_ALLOWED)
+        }
+
+        c.set('access', allowed.access)
+        await next()
+    }
+
+    const limit = bodyLimit({
+        maxSize: BODY_LIMIT,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: `A connection request may be at most ${BODY_LIMIT / 1024} KB.`
+            })
+    })
+
+    const notFound = (c: Context) =>
+        problem(c, {
+            status: 404,
+            code: 'not_found',
+            title: 'Connection not found',
+            detail: 'There is no such connection in this organization.'
+        })
+
+    const nameTaken = (c: Context, taken: string) =>
+        problem(c, {
+            status: 409,
+            code: 'connection.name_taken',
+            title: 'Name in use',
+            detail: `The organization already has a connection named "${taken}". Choose another name.`
+        })
+
+    const invalid = (c: Context, detail: string, errors: unknown[]) =>
+        problem(c, { status: 422, code: 'validation.failed', title: 'Invalid connection', detail, errors })
+
+    /** Routes that name a connection always have the parameter; middleware typing loses that. */
+    const idOf = (c: Context) => c.req.param('id') ?? ''
+
+    /** A value sealed for this connection, the name and the version it will have. */
+    const seal = (
+        orgId: string,
+        secretName: string,
+        version: number,
+        value: string,
+        id = ids.next()
+    ): SealedSecretRow => ({
+        id,
+        name: secretName,
+        version,
+        ...vault.seal({ orgId, secretId: id, version }, value)
+    })
+
+    app.get('/kinds', member, (c) => c.json({ items: [...registry.values()].map(kindView) }))
+
+    app.get('/', member, async (c) => {
+        const { orgId } = c.get('access')
+
+        return c.json({
+            items: (await store.listConnections({ orgId })).map((row) => connectionView(row, registry))
+        })
+    })
+
+    app.get('/:id', member, async (c) => {
+        const { orgId } = c.get('access')
+        const row = await store.getConnection({ orgId }, idOf(c))
+
+        return row ? c.json(connectionView(row, registry)) : notFound(c)
+    })
+
+    app.post('/', manager, limit, async (c) => {
+        const { orgId, session } = c.get('access')
+        const body = await readBody(c, createBody)
+
+        if (!body.ok) {
+            return invalid(
+                c,
+                'Send {"kind": "…", "name": "…"}, and optionally "config" and "secrets" ({"NAME": "value"}).',
+                body.issues
+            )
+        }
+
+        const manifest = registry.get(body.value.kind)
+
+        if (!manifest) {
+            return invalid(c, `Grant has no connector "${body.value.kind}".`, [
+                {
+                    pointer: '/kind',
+                    code: 'unknown_kind',
+                    message: `Use one of ${[...registry.keys()].join(', ')}`
+                }
+            ])
+        }
+
+        const id = ids.next()
+        const secrets = Object.entries(body.value.secrets ?? {}).map(([secretName, value]) =>
+            seal(orgId, secretName, 1, value)
+        )
+
+        try {
+            await store.createConnection({
+                id,
+                orgId,
+                kind: manifest.id,
+                name: body.value.name,
+                config: body.value.config ?? {},
+                connectorVersion: manifest.version,
+                createdBy: session.user.id,
+                now: clock.now(),
+                secrets
+            })
+        } catch (error) {
+            if (isConnectionNameClash(error)) {
+                return nameTaken(c, body.value.name)
+            }
+
+            throw error
+        }
+
+        const row = await store.getConnection({ orgId }, id)
+
+        if (!row) {
+            throw new Error('A connection just created could not be read back.')
+        }
+
+        options.onEvent?.({
+            type: 'connection.created',
+            connectionId: id,
+            orgId,
+            actor: `user:${session.user.id}`,
+            secretsWritten: secrets.map((item) => item.name)
+        })
+        return c.json(connectionView(row, registry), 201)
+    })
+
+    app.patch('/:id', manager, limit, async (c) => {
+        const { orgId, session } = c.get('access')
+        const body = await readBody(c, updateBody)
+
+        if (!body.ok) {
+            return invalid(
+                c,
+                'Send {"rowVersion": n}, with "name", "config" or "secrets" ({"NAME": "value"}, or null to remove one) to change.',
+                body.issues
+            )
+        }
+
+        const current = await store.getConnection({ orgId }, idOf(c))
+
+        if (!current) {
+            return notFound(c)
+        }
+
+        const stale = () =>
+            problem(c, {
+                status: 409,
+                code: 'connection.changed',
+                title: 'Changed since you read it',
+                detail: 'Someone changed this connection after you opened it, so nothing was saved.',
+                hint: 'Open it again, then make your change.',
+                rowVersion: current.rowVersion
+            })
+
+        // Versions come from what was read: a write since then is refused, by the store as well as here.
+        if (body.value.rowVersion !== current.rowVersion) {
+            return stale()
+        }
+
+        const existing = new Map(current.secrets.map((item) => [item.name, item]))
+        const entries = Object.entries(body.value.secrets ?? {})
+        const unknown = entries.filter(([secretName, value]) => value === null && !existing.has(secretName))
+
+        if (unknown.length > 0) {
+            return invalid(
+                c,
+                'A secret to remove is not on this connection.',
+                unknown.map(([secretName]) => ({
+                    pointer: `/secrets/${secretName}`,
+                    code: 'not_found',
+                    message: 'No secret of this name'
+                }))
+            )
+        }
+
+        if (new Set([...existing.keys(), ...entries.map(([secretName]) => secretName)]).size > MAX_SECRETS) {
+            return invalid(c, `A connection has at most ${MAX_SECRETS} secrets.`, [
+                { pointer: '/secrets', code: 'too_big', message: `At most ${MAX_SECRETS} secrets` }
+            ])
+        }
+
+        const put: SealedSecretRow[] = []
+        const remove: string[] = []
+
+        for (const [secretName, value] of entries) {
+            const before = existing.get(secretName)
+
+            if (value === null) {
+                remove.push(secretName)
+            } else if (before) {
+                put.push(seal(orgId, secretName, before.version + 1, value, before.id))
+            } else {
+                put.push(seal(orgId, secretName, 1, value))
+            }
+        }
+
+        let result: Awaited<ReturnType<typeof store.updateConnection>>
+
+        try {
+            result = await store.updateConnection(
+                { orgId },
+                {
+                    id: current.id,
+                    expectedRowVersion: current.rowVersion,
+                    ...(body.value.name !== undefined && { name: body.value.name }),
+                    ...(body.value.config !== undefined && { config: body.value.config }),
+                    put,
+                    remove,
+                    by: session.user.id,
+                    now: clock.now()
+                }
+            )
+        } catch (error) {
+            if (body.value.name !== undefined && isConnectionNameClash(error)) {
+                return nameTaken(c, body.value.name)
+            }
+
+            throw error
+        }
+
+        if (result === 'not_found') {
+            return notFound(c)
+        }
+
+        if (result === 'stale') {
+            return stale()
+        }
+
+        const row = await store.getConnection({ orgId }, current.id)
+
+        if (!row) {
+            return notFound(c)
+        }
+
+        options.onEvent?.({
+            type: 'connection.updated',
+            connectionId: current.id,
+            orgId,
+            actor: `user:${session.user.id}`,
+            secretsWritten: put.map((item) => item.name),
+            secretsRemoved: remove
+        })
+        return c.json(connectionView(row, registry))
+    })
+
+    app.delete('/:id', manager, async (c) => {
+        const { orgId, session } = c.get('access')
+        const id = idOf(c)
+        const result = await store.deleteConnection({ orgId }, id)
+
+        if (result === 'not_found') {
+            return notFound(c)
+        }
+
+        if (result === 'in_use') {
+            const usages = await store.connectionUsages(id)
+
+            return problem(c, {
+                status: 409,
+                code: 'connection.in_use',
+                title: 'Connection in use',
+                detail: 'A project’s published configuration uses this connection, so it was not deleted.',
+                hint: 'Publish those projects without it first.',
+                // Where it is used, so the person knows what to change (the first ones; a project may use it often).
+                usages: usages.slice(0, 50)
+            })
+        }
+
+        options.onEvent?.({
+            type: 'connection.deleted',
+            connectionId: id,
+            orgId,
+            actor: `user:${session.user.id}`
+        })
+        return c.body(null, 204)
+    })
+
+    return app
+}

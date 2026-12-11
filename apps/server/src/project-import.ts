@@ -11,6 +11,7 @@ import {
     EXPORT_LIMITS,
     FORBIDDEN_KEYS,
     label,
+    type OrgConnection,
     type ProjectConfig,
     parseConfig,
     type ReadExport,
@@ -23,6 +24,7 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
+import type { OrgConnections } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
@@ -34,6 +36,8 @@ export interface ImportRouteOptions {
     ids: IdGenerator
     /** This server's version: an export that needs a newer Grant is refused (14 §2.2). */
     grantVersion: string
+    /** The organization's connections: an id the document names must be one of them (CFG-200). */
+    connections: OrgConnections
     onEvent?: (event: { type: 'project.created'; projectId: string; orgId: string; actor: string }) => void
 }
 
@@ -104,7 +108,11 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
  * to be bound (04 §17.2 step 2: errors are fixed in the file, not after importing), and what the database
  * could not store of it.
  */
-export function readImport(envelope: unknown, grantVersion: string): ReadExport {
+export function readImport(
+    envelope: unknown,
+    grantVersion: string,
+    connections: ReadonlyMap<string, OrgConnection> = CHECK_CONTEXT.connections
+): ReadExport {
     const read = readExport(envelope, { grantVersion })
 
     // A document refused as too large or too deep is not walked again; one that did not parse has nothing
@@ -114,7 +122,7 @@ export function readImport(envelope: unknown, grantVersion: string): ReadExport 
     }
 
     const checked = read.parsed?.config
-        ? checkConfig(read.envelope.document, { ...CHECK_CONTEXT, requireBound: false })
+        ? checkConfig(read.envelope.document, { ...CHECK_CONTEXT, connections, requireBound: false })
         : { errors: [], warnings: [] }
     const rooted = [...checked.errors, ...checked.warnings].map((issue) =>
         configIssue(
@@ -224,7 +232,11 @@ export function importRoutes(options: ImportRouteOptions) {
             return invalidBody(c, body.issues)
         }
 
-        return c.json(summary(readImport(body.value.envelope, grantVersion)))
+        const { orgId } = c.get('importer')
+
+        return c.json(
+            summary(readImport(body.value.envelope, grantVersion, await options.connections(orgId)))
+        )
     })
 
     app.post('/import', authorize, tooLarge, async (c) => {
@@ -235,7 +247,7 @@ export function importRoutes(options: ImportRouteOptions) {
         }
 
         const { orgId, session } = c.get('importer')
-        const read = readImport(body.value.envelope, grantVersion)
+        const read = readImport(body.value.envelope, grantVersion, await options.connections(orgId))
 
         if (!read.envelope || read.issues.some((issue) => issue.severity === 'error')) {
             return problem(c, {

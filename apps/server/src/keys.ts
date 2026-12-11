@@ -4,7 +4,7 @@
 
 import { hkdfSync } from 'node:crypto'
 
-export type SubkeyLabel = 'auth'
+export type SubkeyLabel = 'auth' | 'secret-fp'
 
 /** 32 bytes for `label`, as base64url (43 characters). */
 export function deriveSubkey(masterKeys: readonly string[], label: SubkeyLabel): string {

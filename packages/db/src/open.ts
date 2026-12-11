@@ -11,6 +11,7 @@ import { migrate as migratePg } from 'drizzle-orm/node-postgres/migrator'
 import { Pool } from 'pg'
 import { createPgApiTokenStore } from './pg-api-token-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
+import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import { createPgStore } from './pg-store.ts'
@@ -18,6 +19,7 @@ import { pgAuthSchema } from './schema/pg-auth.ts'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
+import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
@@ -67,6 +69,7 @@ export function openSqlite(path: string): Store {
             ...createSqliteConfigStore(driver),
             ...createSqliteSetupStore(driver),
             ...createSqliteApiTokenStore(driver),
+            ...createSqliteConnectionStore(driver),
             authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
         }
     } catch (error) {
@@ -100,6 +103,7 @@ export async function openPg(
             ...createPgConfigStore(db),
             ...createPgSetupStore(db),
             ...createPgApiTokenStore(db),
+            ...createPgConnectionStore(db),
             authDatabase: { db, provider: 'pg', schema: pgAuthSchema }
         }
     } catch (error) {

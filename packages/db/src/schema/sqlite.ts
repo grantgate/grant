@@ -19,6 +19,7 @@ import {
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
     channelModeCheck,
+    connectionStatusCheck,
     envHoldingPredicate,
     jobOpenPredicate,
     jobStatusCheck,
@@ -31,7 +32,8 @@ import {
     revisionStatusCheck,
     runEventTypeCheck,
     runSourceCheck,
-    runStatusCheck
+    runStatusCheck,
+    secretVersionCheck
 } from './shared.ts'
 
 export const run = sqliteTable(
@@ -408,5 +410,66 @@ export const apiToken = sqliteTable(
         // The Tokens page: an organization's or a project's tokens, newest first.
         index('api_token_org_recent').on(t.orgId, t.createdAt),
         index('api_token_project_recent').on(t.projectId, t.createdAt)
+    ]
+)
+
+// An organization's connections to other systems (.plan/10 §6.1): what is not secret, as the connector reads it.
+// Their secrets are in `secret`, scope `connection:<id>`. No foreign key to the organization, as on project.
+export const connection = sqliteTable(
+    'connection',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        kind: text('kind').notNull(),
+        name: text('name').notNull(),
+        config: text('config').notNull().default('{}'),
+        status: text('status').notNull().default('pending'),
+        statusDetail: text('status_detail'),
+        connectorVersion: text('connector_version').notNull(),
+        lastCheckedAt: text('last_checked_at'),
+        createdBy: text('created_by'),
+        // Up by one on every write: an update that read an older one loses, and writes none of its secrets.
+        rowVersion: integer('row_version').notNull().default(1),
+        // As on release: lets the secret writes of the same atomic group tell that their own write won.
+        opToken: text('op_token'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [
+        check('connection_status_check', connectionStatusCheck),
+        check('connection_config_json', sql`json_valid(config)`),
+        uniqueIndex('connection_org_name').on(t.orgId, t.name),
+        index('connection_org_kind').on(t.orgId, t.kind)
+    ]
+)
+
+// Secrets, sealed (.plan/10 §6.2, 13 §8): the value under a data key of its own, which the master key wraps.
+export const secret = sqliteTable(
+    'secret',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        // 'org', 'project:<id>' or 'connection:<id>' (D-10.15).
+        scope: text('scope').notNull(),
+        name: text('name').notNull(),
+        ciphertext: text('ciphertext').notNull(),
+        wrappedDek: text('wrapped_dek').notNull(),
+        kekId: text('kek_id').notNull(),
+        version: integer('version').notNull().default(1),
+        fingerprint: text('fingerprint').notNull(),
+        createdBy: text('created_by'),
+        createdAt: text('created_at').notNull(),
+        updatedBy: text('updated_by'),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [
+        check('secret_version_check', secretVersionCheck),
+        // The name rule Postgres checks with `~ '^[A-Z][A-Z0-9_]{0,63}$'`, in GLOB, which SQLite and D1 have.
+        check(
+            'secret_name_check',
+            sql`length(name) BETWEEN 1 AND 64 AND name GLOB '[A-Z]*' AND name NOT GLOB '*[^A-Z0-9_]*'`
+        ),
+        uniqueIndex('secret_org_scope_name').on(t.orgId, t.scope, t.name),
+        index('secret_kek').on(t.kekId)
     ]
 )

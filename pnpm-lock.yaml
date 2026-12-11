@@ -232,6 +232,12 @@ importers:
       '@grantgate/config-model':
         specifier: workspace:*
         version: link:../../packages/config-model
+      '@grantgate/connector-github':
+        specifier: workspace:*
+        version: link:../../packages/connector-github
+      '@grantgate/connector-google-chat':
+        specifier: workspace:*
+        version: link:../../packages/connector-google-chat
       '@grantgate/connector-sdk':
         specifier: workspace:*
         version: link:../../packages/connector-sdk
@@ -257,9 +263,6 @@ importers:
       '@grantgate/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      '@grantgate/connector-github':
-        specifier: workspace:*
-        version: link:../../packages/connector-github
 
   apps/web:
     dependencies:

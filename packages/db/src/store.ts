@@ -18,6 +18,7 @@ import type {
     SetupRepository
 } from '@grantgate/core'
 import { type ConfigStore, isUuid } from './config-store.ts'
+import type { ConnectionStore } from './connection-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -184,4 +185,5 @@ export type Store = RunStore &
     ReleaseStore &
     ConfigStore &
     SetupRepository &
-    ApiTokenRepository & { authDatabase: AuthDatabase }
+    ApiTokenRepository &
+    ConnectionStore & { authDatabase: AuthDatabase }

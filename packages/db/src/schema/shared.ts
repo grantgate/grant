@@ -2,6 +2,7 @@
 // SQL fragments shared by the Postgres and SQLite schemas, so both dialects enforce the same rules.
 
 import {
+    CONNECTION_STATUSES,
     LOCK_HOLDING_STATUSES,
     RELEASE_EVENT_TYPES,
     RELEASE_SOURCE_KINDS,
@@ -97,3 +98,7 @@ export const undeployedText = (a: string) =>
 export const apiTokenKindCheck = sql`kind IN ('pat', 'ci')`
 export const apiTokenSourceCheck = sql`source IN ('manual', 'oidc_exchange')`
 export const apiTokenOwnerCheck = sql`(kind = 'pat') = (user_id IS NOT NULL) AND (kind <> 'ci' OR project_id IS NOT NULL)`
+
+/** `connection` and `secret` rules both dialects enforce (.plan/10 §6.1, §6.2). */
+export const connectionStatusCheck = sql`status IN (${list(CONNECTION_STATUSES)})`
+export const secretVersionCheck = sql`version >= 1`

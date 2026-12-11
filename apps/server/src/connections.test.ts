@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: Apache-2.0
+// Connections over HTTP (.plan/09 §13, 11 §3, 13 §8): the real SQLite store and vault, with Better Auth
+// replaced by a fake whose session is whatever the `__Host-grant_session` cookie names. Secret values go in
+// and never come out.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+import type { ConnectionEvent } from './connections.ts'
+import { createSecretVault } from './secret-vault.ts'
+
+const BASE = 'https://grant.test'
+let now = new Date('2026-12-11T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+const vault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
+
+const PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg-not-a-real-key\n-----END PRIVATE KEY-----'
+const WEBHOOK_SECRET = 'whsec-not-a-real-secret-0123456789'
+
+type View = {
+    id: string
+    name: string
+    rowVersion: number
+    secrets: Array<{ name: string; version: number; fingerprint: string }>
+}
+
+/** A project whose releases come from tags of a repository read through `connection`. */
+const documentOf = (connection: string) => ({
+    schemaVersion: SCHEMA_VERSION,
+    project: { slug: 'web', name: 'Web' },
+    sources: [{ id: 'repo', connection, kind: 'github', repo: 'acme/web' }],
+    environments: [{ id: 'staging', name: 'Staging' }],
+    releaseTypes: [
+        {
+            id: 'web',
+            name: 'Web',
+            detection: { sources: [{ kind: 'scm_tag', source: 'repo' }] },
+            matching: { tagPattern: { value: 'v*' } }
+        }
+    ]
+})
+
+describe('connections over HTTP', () => {
+    let dir: string
+    let store: Store
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    let events: ConnectionEvent[]
+    const org = ids.next()
+    const otherOrg = ids.next()
+
+    const person = (roles: Record<string, string>, active: string | null = org) => {
+        const id = ids.next()
+
+        people.set(id, { id, active, roles })
+        return { cookie: `__Host-grant_session=${id}`, origin: BASE }
+    }
+
+    beforeEach(() => {
+        now = new Date('2026-12-11T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-connections-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        events = []
+
+        app = createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people, () => now),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                projects: { store, clock, ids },
+                connections: { store, vault, clock, ids, onEvent: (event) => events.push(event) }
+            }
+        })
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    const call = (headers: Record<string, string>, method: string, path: string, body?: unknown) =>
+        app.request(`${BASE}/api/v1/connections${path}`, {
+            method,
+            headers: { ...headers, 'content-type': 'application/json' },
+            ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) })
+        })
+
+    const github = (headers: Record<string, string>, overrides: Record<string, unknown> = {}) =>
+        call(headers, 'POST', '', {
+            kind: 'github',
+            name: 'GitHub (acme)',
+            config: { appId: 12345, owner: 'acme' },
+            secrets: { PRIVATE_KEY, WEBHOOK_SECRET },
+            ...overrides
+        })
+
+    const created = async (headers: Record<string, string>, overrides: Record<string, unknown> = {}) => {
+        const response = await github(headers, overrides)
+
+        expect(response.status).toBe(201)
+        return (await response.json()) as View
+    }
+
+    /** What the code that uses a secret reads: the value, opened from the row the store keeps. */
+    const opened = async (connectionId: string, name: string) => {
+        const sealed = await store.readConnectionSecret({ orgId: org }, connectionId, name)
+
+        return sealed && vault.open({ orgId: org, secretId: sealed.id, version: sealed.version }, sealed)
+    }
+
+    it('creates a connection and seals its secrets, which no answer ever shows', async () => {
+        const owner = person({ [org]: 'owner' })
+        const response = await github(owner)
+        const text = await response.text()
+        const view = JSON.parse(text) as View
+
+        expect(response.status).toBe(201)
+        expect(view).toMatchObject({
+            kind: 'github',
+            kindName: 'GitHub',
+            name: 'GitHub (acme)',
+            config: { appId: 12345, owner: 'acme' },
+            status: 'pending',
+            connectorVersion: '0.0.0',
+            rowVersion: 1,
+            createdAt: now.toISOString(),
+            secrets: [
+                { name: 'PRIVATE_KEY', version: 1, fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/) },
+                { name: 'WEBHOOK_SECRET', version: 1, fingerprint: expect.stringMatching(/^[0-9a-f]{8}$/) }
+            ]
+        })
+        expect(await opened(view.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)
+        expect(await opened(view.id, 'WEBHOOK_SECRET')).toBe(WEBHOOK_SECRET)
+        expect(events).toEqual([
+            {
+                type: 'connection.created',
+                connectionId: view.id,
+                orgId: org,
+                actor: expect.stringMatching(/^user:/),
+                secretsWritten: ['PRIVATE_KEY', 'WEBHOOK_SECRET']
+            }
+        ])
+
+        const member = person({ [org]: 'member' })
+        const listed = await (await call(member, 'GET', '')).text()
+        const one = await (await call(member, 'GET', `/${view.id}`)).text()
+
+        expect(JSON.parse(listed)).toEqual({ items: [view] })
+        expect(JSON.parse(one)).toEqual(view)
+
+        for (const body of [text, listed, one, JSON.stringify(events)]) {
+            expect(body).not.toContain('PRIVATE KEY')
+            expect(body).not.toContain(WEBHOOK_SECRET)
+            expect(body).not.toContain('v1.')
+        }
+    })
+
+    it('offers the kinds this server has connectors for', async () => {
+        const response = await call(person({ [org]: 'member' }), 'GET', '/kinds')
+
+        expect(await response.json()).toEqual({
+            items: [
+                {
+                    kind: 'github',
+                    name: 'GitHub',
+                    version: '0.0.0',
+                    capabilities: ['scm', 'executor', 'inbound', 'release_source'],
+                    executorKinds: ['github.workflow_dispatch']
+                },
+                expect.objectContaining({ kind: 'google_chat', capabilities: ['notifier', 'inbound'] })
+            ]
+        })
+    })
+
+    it('lets owners and admins change connections, refusing members before reading the body', async () => {
+        await created(person({ [org]: 'admin' }))
+
+        const member = person({ [org]: 'member' })
+        const id = (await created(person({ [org]: 'owner' }), { name: 'other' })).id
+
+        for (const [method, path] of [
+            ['POST', ''],
+            ['PATCH', `/${id}`],
+            ['DELETE', `/${id}`]
+        ] as const) {
+            const refused = await call(member, method, path, 'not json')
+
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({
+                code: 'auth.forbidden',
+                permission: 'org.connections.manage'
+            })
+        }
+
+        expect((await call({}, 'GET', '')).status).toBe(401)
+    })
+
+    it('keeps each organization to its own connections', async () => {
+        const view = await created(person({ [org]: 'owner' }))
+        const outsider = person({ [otherOrg]: 'owner' }, otherOrg)
+
+        expect(await (await call(outsider, 'GET', '')).json()).toEqual({ items: [] })
+
+        for (const [method, body] of [
+            ['GET', undefined],
+            ['PATCH', { rowVersion: 1, name: 'mine now' }],
+            ['DELETE', undefined]
+        ] as const) {
+            const response = await call(outsider, method, `/${view.id}`, body)
+
+            expect(response.status).toBe(404)
+            expect(await response.json()).toMatchObject({ code: 'not_found' })
+        }
+
+        expect((await store.getConnection({ orgId: org }, view.id))?.name).toBe('GitHub (acme)')
+    })
+
+    it('says what is wrong with a connection it refuses', async () => {
+        const owner = person({ [org]: 'owner' })
+        const refused = async (body: Record<string, unknown>) => {
+            const response = await github(owner, body)
+
+            expect(response.status).toBe(422)
+            return (await response.json()) as {
+                code: string
+                detail: string
+                errors: Array<{ pointer: string }>
+            }
+        }
+
+        expect(await refused({ kind: 'gitlab' })).toMatchObject({
+            code: 'validation.failed',
+            detail: 'Grant has no connector "gitlab".',
+            errors: [{ pointer: '/kind', message: 'Use one of github, google_chat' }]
+        })
+        expect((await refused({ secrets: { private_key: 'x' } })).errors[0]?.pointer).toBe(
+            '/secrets/private_key'
+        )
+        expect((await refused({ secrets: { TOKEN: '' } })).errors[0]?.pointer).toBe('/secrets/TOKEN')
+        expect((await refused({ secrets: { TOKEN: 'x'.repeat(32 * 1024 + 1) } })).errors[0]?.pointer).toBe(
+            '/secrets/TOKEN'
+        )
+        expect(
+            (
+                await refused({
+                    secrets: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`S${i}`, 'x']))
+                })
+            ).errors[0]?.pointer
+        ).toBe('/secrets')
+        expect((await refused({ config: { note: 'x'.repeat(16 * 1024) } })).errors[0]?.pointer).toBe(
+            '/config'
+        )
+        expect((await refused({ config: { note: 'a\u0000b' } })).errors[0]?.pointer).toBe('/config')
+        expect((await refused({ name: 'two\nlines' })).errors[0]?.pointer).toBe('/name')
+        expect((await refused({ name: '   ' })).errors[0]?.pointer).toBe('/name')
+        expect((await refused({ extra: true })).code).toBe('validation.failed')
+
+        const tooLarge = await github(owner, { config: { note: 'x'.repeat(130 * 1024) } })
+
+        expect(tooLarge.status).toBe(413)
+        expect(await store.listConnections({ orgId: org })).toEqual([])
+    })
+
+    it('refuses a second connection of the same name', async () => {
+        const owner = person({ [org]: 'owner' })
+
+        await created(owner, { name: 'ci' })
+
+        const clash = await github(owner, { name: 'ci' })
+
+        expect(clash.status).toBe(409)
+        expect(await clash.json()).toMatchObject({ code: 'connection.name_taken' })
+    })
+
+    it('rotates, adds and removes secrets, each change a new row version', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        now = new Date('2026-12-11T11:00:00Z')
+
+        const response = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            name: 'GitHub',
+            config: { appId: 7 },
+            secrets: { PRIVATE_KEY: 'rotated', WEBHOOK_SECRET: null, TOKEN: 'new' }
+        })
+        const text = await response.text()
+        const changed = JSON.parse(text) as View
+
+        expect(response.status).toBe(200)
+        expect(changed).toMatchObject({
+            name: 'GitHub',
+            config: { appId: 7 },
+            rowVersion: 2,
+            updatedAt: now.toISOString()
+        })
+        expect(changed.secrets.map(({ name, version }) => [name, version])).toEqual([
+            ['PRIVATE_KEY', 2],
+            ['TOKEN', 1]
+        ])
+        expect(changed.secrets[0]?.fingerprint).not.toBe(view.secrets[0]?.fingerprint)
+        expect(await opened(view.id, 'PRIVATE_KEY')).toBe('rotated')
+        expect(await opened(view.id, 'TOKEN')).toBe('new')
+        expect(await opened(view.id, 'WEBHOOK_SECRET')).toBeUndefined()
+        expect(text).not.toContain('rotated')
+        expect(events.at(-1)).toEqual({
+            type: 'connection.updated',
+            connectionId: view.id,
+            orgId: org,
+            actor: expect.stringMatching(/^user:/),
+            secretsWritten: ['PRIVATE_KEY', 'TOKEN'],
+            secretsRemoved: ['WEBHOOK_SECRET']
+        })
+
+        // The same value again is still a new version: whoever sent it meant to write it.
+        const again = (await (
+            await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 2, secrets: { PRIVATE_KEY: 'rotated' } })
+        ).json()) as View
+
+        expect(again.secrets[0]).toMatchObject({ version: 3, fingerprint: changed.secrets[0]?.fingerprint })
+    })
+
+    it('refuses a change made from an older read, and says what to do', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        expect((await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, name: 'first' })).status).toBe(200)
+
+        const stale = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            secrets: { PRIVATE_KEY: 'lost' }
+        })
+
+        expect(stale.status).toBe(409)
+        expect(await stale.json()).toMatchObject({
+            code: 'connection.changed',
+            hint: 'Open it again, then make your change.',
+            rowVersion: 2
+        })
+        expect(await opened(view.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)
+    })
+
+    it('refuses removing a secret the connection does not have, and going past the most secrets', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        const unknown = await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, secrets: { NOPE: null } })
+
+        expect(unknown.status).toBe(422)
+        expect(await unknown.json()).toMatchObject({
+            errors: [{ pointer: '/secrets/NOPE', code: 'not_found' }]
+        })
+
+        const many = Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`S${i}`, 'x']))
+        const tooMany = await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, secrets: many })
+
+        expect(tooMany.status).toBe(422)
+        expect(await tooMany.json()).toMatchObject({ errors: [{ pointer: '/secrets', code: 'too_big' }] })
+        expect((await store.getConnection({ orgId: org }, view.id))?.rowVersion).toBe(1)
+
+        const rename = await call(owner, 'PATCH', `/${ids.next()}`, { rowVersion: 1, name: 'x' })
+
+        expect(rename.status).toBe(404)
+    })
+
+    it('refuses a rename to a name another connection has', async () => {
+        const owner = person({ [org]: 'owner' })
+
+        await created(owner, { name: 'taken' })
+
+        const view = await created(owner, { name: 'mine' })
+        const clash = await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, name: 'taken' })
+
+        expect(clash.status).toBe(409)
+        expect(await clash.json()).toMatchObject({ code: 'connection.name_taken' })
+    })
+
+    it('deletes a connection and its secrets', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+        const deleted = await call(owner, 'DELETE', `/${view.id}`)
+
+        expect(deleted.status).toBe(204)
+        expect(events.at(-1)).toMatchObject({ type: 'connection.deleted', connectionId: view.id })
+        expect(await store.readConnectionSecret({ orgId: org }, view.id, 'PRIVATE_KEY')).toBeUndefined()
+        expect((await call(owner, 'DELETE', `/${view.id}`)).status).toBe(404)
+    })
+
+    describe('in projects', () => {
+        const projects = (headers: Record<string, string>, method: string, path: string, body?: unknown) =>
+            app.request(`${BASE}/api/v1/projects${path}`, {
+                method,
+                headers: { ...headers, 'content-type': 'application/json' },
+                ...(body !== undefined && { body: JSON.stringify(body) })
+            })
+
+        const check = async (headers: Record<string, string>, connection: string) =>
+            (await (
+                await projects(headers, 'POST', '/web/config/validate', { document: documentOf(connection) })
+            ).json()) as { valid: boolean; errors: Array<{ code: string }> }
+
+        it("checks a document against the organization's own connections", async () => {
+            const owner = person({ [org]: 'owner' })
+
+            expect((await projects(owner, 'POST', '', { slug: 'web', name: 'Web' })).status).toBe(201)
+
+            const repo = await created(owner)
+            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', secrets: {} })
+            const theirs = await created(person({ [otherOrg]: 'owner' }, otherOrg))
+
+            expect(await check(owner, repo.id)).toMatchObject({ valid: true })
+            expect((await check(owner, chat.id)).errors.map((issue) => issue.code)).toEqual(['CFG-201'])
+            expect((await check(owner, theirs.id)).errors.map((issue) => issue.code)).toEqual(['CFG-200'])
+            expect((await check(owner, ids.next())).errors.map((issue) => issue.code)).toEqual(['CFG-200'])
+        })
+
+        it('keeps a connection that a published configuration uses, and says where', async () => {
+            const owner = person({ [org]: 'owner' })
+
+            expect((await projects(owner, 'POST', '', { slug: 'web', name: 'Web' })).status).toBe(201)
+
+            const repo = await created(owner)
+
+            expect(
+                (
+                    await projects(owner, 'PUT', '/web/config/draft', {
+                        document: documentOf(repo.id),
+                        baseRevisionId: null
+                    })
+                ).status
+            ).toBe(201)
+
+            const etag = (await projects(owner, 'GET', '/web/config/draft')).headers.get('etag') as string
+            const published = await app.request(`${BASE}/api/v1/projects/web/config/publish`, {
+                method: 'POST',
+                headers: { ...owner, 'content-type': 'application/json', 'if-match': etag },
+                body: JSON.stringify({ acknowledgeWarnings: true })
+            })
+
+            expect(published.status).toBe(200)
+
+            const refused = await call(owner, 'DELETE', `/${repo.id}`)
+
+            expect(refused.status).toBe(409)
+            expect(await refused.json()).toMatchObject({
+                code: 'connection.in_use',
+                usages: [{ projectId: expect.any(String), path: expect.stringContaining('sources') }]
+            })
+            expect(await opened(repo.id, 'PRIVATE_KEY')).toBe(PRIVATE_KEY)
+        })
+
+        it('checks the connections again when a change to a protected environment is approved', async () => {
+            const author = person({ [org]: 'owner' })
+            const approver = person({ [org]: 'owner' })
+
+            expect((await projects(author, 'POST', '', { slug: 'web', name: 'Web' })).status).toBe(201)
+
+            const repo = await created(author)
+            const document = {
+                ...documentOf(repo.id),
+                environments: [
+                    {
+                        id: 'production',
+                        name: 'Production',
+                        protected: true,
+                        policies: { approvals: { required: 1 } }
+                    }
+                ]
+            }
+            await projects(author, 'PUT', '/web/config/draft', { document, baseRevisionId: null })
+
+            const etagOf = async (who: Record<string, string>) =>
+                (await projects(who, 'GET', '/web/config/draft')).headers.get('etag') as string
+            const post = async (who: Record<string, string>, path: string) =>
+                app.request(`${BASE}/api/v1/projects/web/config${path}`, {
+                    method: 'POST',
+                    headers: { ...who, 'content-type': 'application/json', 'if-match': await etagOf(who) },
+                    body: JSON.stringify({ acknowledgeWarnings: true })
+                })
+
+            const submitted = await post(author, '/publish')
+
+            expect(submitted.status, await submitted.clone().text()).toBe(202)
+
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            const approved = await post(approver, `/revisions/${revisionId}/approve`)
+
+            expect(approved.status).toBe(200)
+            expect(await approved.json()).toMatchObject({ status: 'published' })
+        })
+
+        it("checks an import against the organization's own connections", async () => {
+            const owner = person({ [org]: 'owner' })
+            const repo = await created(owner)
+            const envelope = (connection: string) => ({
+                kind: 'grant.project',
+                exportVersion: 1,
+                grantVersion: '0.0.0',
+                metadata: { id: 'web', name: 'Web', version: '1.0.0', description: 'The web app.' },
+                document: documentOf(connection)
+            })
+            const importCheck = async (connection: string) =>
+                (await (
+                    await projects(owner, 'POST', '/import/check', { envelope: envelope(connection) })
+                ).json()) as { valid: boolean; errors: Array<{ code: string }> }
+
+            expect((await importCheck(ids.next())).errors.map((issue) => issue.code)).toContain('CFG-200')
+            expect((await importCheck(repo.id)).errors.map((issue) => issue.code)).not.toContain('CFG-200')
+        })
+    })
+})

@@ -15,6 +15,8 @@
     "dependencies": {
         "@grantgate/auth": "workspace:*",
         "@grantgate/config-model": "workspace:*",
+        "@grantgate/connector-github": "workspace:*",
+        "@grantgate/connector-google-chat": "workspace:*",
         "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/core": "workspace:*",
         "@grantgate/db": "workspace:*",
@@ -24,7 +26,6 @@
         "zod": "4.6.7"
     },
     "devDependencies": {
-        "@grantgate/cli": "workspace:*",
-        "@grantgate/connector-github": "workspace:*"
+        "@grantgate/cli": "workspace:*"
     }
 }

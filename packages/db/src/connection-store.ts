@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: Apache-2.0
+// An organization's connections and their sealed secrets (.plan/10 §6.1, §6.2). A connection and its secrets
+// are written together, all or nothing; an update names the row version it read, so one made from an older
+// read changes nothing. The store never sees a secret's value: what it keeps was sealed before it came here.
+
+import type { ConnectionStatus } from '@grantgate/config-model'
+import type { OrgScope } from '@grantgate/core'
+
+/** One version of a secret, sealed (13 §8.2). */
+export interface SealedSecretRow {
+    id: string
+    name: string
+    version: number
+    ciphertext: string
+    wrappedDek: string
+    kekId: string
+    fingerprint: string
+}
+
+/** What may be shown of a secret: never its value. */
+export interface SecretMeta {
+    /** Kept across versions: a new value is a new version of the same secret. */
+    id: string
+    name: string
+    version: number
+    fingerprint: string
+    updatedAt: Date
+}
+
+export interface ConnectionRow {
+    id: string
+    orgId: string
+    kind: string
+    name: string
+    config: Record<string, unknown>
+    status: ConnectionStatus
+    statusDetail: string | null
+    connectorVersion: string
+    lastCheckedAt: Date | null
+    createdBy: string | null
+    rowVersion: number
+    createdAt: Date
+    updatedAt: Date
+    /** By name. */
+    secrets: SecretMeta[]
+}
+
+export interface NewConnection {
+    id: string
+    orgId: string
+    kind: string
+    name: string
+    config: Record<string, unknown>
+    connectorVersion: string
+    createdBy: string
+    now: Date
+    /** Each sealed for its own id, version 1. */
+    secrets: SealedSecretRow[]
+}
+
+export interface ConnectionUpdate {
+    id: string
+    /** The row version read: another write since, and this one changes nothing. */
+    expectedRowVersion: number
+    name?: string
+    config?: Record<string, unknown>
+    /** New secrets (version 1) and new versions of existing ones, sealed for that id and version. */
+    put?: SealedSecretRow[]
+    /** Secrets to remove, by name. */
+    remove?: string[]
+    by: string
+    now: Date
+}
+
+export type ConnectionUpdateResult = 'updated' | 'not_found' | 'stale'
+export type ConnectionDeleteResult = 'deleted' | 'not_found' | 'in_use'
+
+/** The scope a connection's secrets are kept under (D-10.15). */
+export const connectionScope = (connectionId: string) => `connection:${connectionId}`
+
+export interface ConnectionStore {
+    /** By name. */
+    listConnections(scope: OrgScope): Promise<ConnectionRow[]>
+    getConnection(scope: OrgScope, id: string): Promise<ConnectionRow | undefined>
+    /** Throws a name clash (isConnectionNameClash) when the organization has a connection of that name. */
+    createConnection(connection: NewConnection): Promise<void>
+    /** Throws a name clash when renamed to a name another connection has. */
+    updateConnection(scope: OrgScope, update: ConnectionUpdate): Promise<ConnectionUpdateResult>
+    /**
+     * The connection and its secrets, unless a published revision uses it (`in_use`): the check and the
+     * delete are one statement, so a usage recorded before it is never left pointing at nothing.
+     */
+    deleteConnection(scope: OrgScope, id: string): Promise<ConnectionDeleteResult>
+    /** A connection's secret, sealed, for the code that opens it to use it. */
+    readConnectionSecret(
+        scope: OrgScope,
+        connectionId: string,
+        name: string
+    ): Promise<SealedSecretRow | undefined>
+    /** Every key that wrapped a stored secret: each must be configured, or the server does not start (13 §8.4). */
+    secretKekIds(): Promise<string[]>
+}
+
+/** A write refused because the organization already has a connection of that name. */
+export function isConnectionNameClash(error: unknown): boolean {
+    let current = error
+
+    for (let depth = 0; current && depth < 5; depth++) {
+        const {
+            message = '',
+            constraint,
+            cause
+        } = current as { message?: string; constraint?: string; cause?: unknown }
+
+        if (
+            constraint === 'connection_org_name' ||
+            /connection_org_name|connection\.org_id, connection\.name/.test(message)
+        ) {
+            return true
+        }
+
+        current = cause
+    }
+
+    return false
+}
