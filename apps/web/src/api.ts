@@ -176,6 +176,16 @@ export interface ExportRequest {
     revision?: number
 }
 
+/** One of the organization's connections, as every member may see it: never a secret's value. */
+export interface ConnectionSummary {
+    id: string
+    kind: string
+    /** The connector's name, such as GitHub. */
+    kindName: string
+    name: string
+    status: 'pending' | 'ok' | 'degraded' | 'error' | 'disabled'
+}
+
 export interface Imported {
     project: Project
     unboundConnections: string[]
@@ -427,6 +437,9 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return { envelope: body, revision: Number.isInteger(revision) && revision > 0 ? revision : null }
         },
+        /** The organization's connections, by name. */
+        connections: async () =>
+            (await call<{ items: ConnectionSummary[] }>(`${API_BASE_PATH}/connections`)).items,
         /** What an export holds and would run; nothing is imported. */
         checkImport: (envelope: unknown) =>
             post<ImportCheck>(`${API_BASE_PATH}/projects/import/check`, { envelope }),

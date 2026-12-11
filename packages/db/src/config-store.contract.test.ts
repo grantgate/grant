@@ -141,6 +141,18 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
     beforeAll(async () => {
         harness = make()
         store = await harness.open()
+        // A published usage needs its connection (D-10.31).
+        await store.createConnection({
+            id: GITHUB,
+            orgId: org,
+            kind: 'github',
+            name: 'GitHub',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: ids.next(),
+            now: clock.now(),
+            secrets: []
+        })
     })
 
     afterAll(async () => {
@@ -518,10 +530,16 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('finds where a connection is used', async () => {
         await publishDocument(doc({ actions: ['deploy'] }))
-        const usages = await store.connectionUsages(GITHUB)
+        const usages = await store.connectionUsages({ orgId: org }, GITHUB)
         expect(usages.filter((usage) => usage.projectId === projectId).map((usage) => usage.path)).toEqual(
             expect.arrayContaining(['sources[repo].connection', 'actions[deploy].executor.connection'])
         )
+        // An id in capitals is the same id, as on Postgres.
+        expect(await store.connectionUsages({ orgId: org }, GITHUB.toUpperCase())).toEqual(usages)
+        // Another organization sees none of them.
+        expect(await store.connectionUsages({ orgId: ids.next() }, GITHUB)).toEqual([])
+        // At most as many as asked, in a stable order.
+        expect(await store.connectionUsages({ orgId: org }, GITHUB, 1)).toEqual([usages[0]])
     })
 
     it('refuses a draft built from a revision that is no longer published', async () => {
@@ -584,7 +602,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.getOpenRevision('abc')).toBeUndefined()
         expect(await store.getPublished('abc')).toBeUndefined()
         expect(await store.listRevisions('abc')).toEqual([])
-        expect(await store.connectionUsages('abc')).toEqual([])
+        expect(await store.connectionUsages({ orgId: org }, 'abc')).toEqual([])
         expect((await store.readProjections('abc')).actions).toEqual([])
         expect(
             await store.saveDraft({

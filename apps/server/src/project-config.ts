@@ -8,6 +8,7 @@ import {
     type ChangeSummary,
     documentHash,
     LIMITS,
+    type OrgConnection,
     type Permission,
     projectConfig,
     SCHEMA_VERSION,
@@ -25,6 +26,7 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody, readJson } from './body.ts'
+import type { OrgConnections } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -67,18 +69,29 @@ export interface ConfigRouteOptions {
     >
     clock: Clock
     ids: IdGenerator
+    /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
+    connections: OrgConnections
     onEvent?: (event: ConfigEvent) => void
 }
 
 /** `GRANT_MAX_BODY_KB` default (09 §16): a document is at most 256 KB, with room for escaping. */
 export const CONFIG_BODY_LIMIT = 512 * 1024
 
-/** Until organizations store their own (12 §16), connections and guardrails are what Grant starts with. */
+/**
+ * What a document is checked against. Guardrails are what Grant starts with until organizations store their
+ * own (12 §16); connections are none unless the organization's are given, so every connection id is unknown.
+ */
 export const CHECK_CONTEXT = {
-    connections: new Map(),
+    connections: new Map<string, OrgConnection>() as ReadonlyMap<string, OrgConnection>,
     guardrails: DEFAULT_GUARDRAILS,
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope
 }
+
+/** The check context with the organization's own connections, read as the check runs. */
+const checkContext = async (connections: OrgConnections, orgId: string) => ({
+    ...CHECK_CONTEXT,
+    connections: await connections(orgId)
+})
 
 const draftBody = z.strictObject({
     document: z.record(z.string(), z.unknown()),
@@ -406,6 +419,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                         ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
                         : 'Change project.slug in the draft.'
                 })
+            case 'connection_missing':
+                return problem(c, {
+                    status: 409,
+                    code: 'config.connection_missing',
+                    title: 'Connection deleted',
+                    detail: 'A connection this configuration uses was deleted while it was being published, so nothing was published.',
+                    hint: approved
+                        ? 'Reject the revision with that reason, so its author chooses another connection.'
+                        : 'Choose another connection in the draft, then publish again.'
+                })
             case 'rebase':
                 return approved
                     ? problem(c, {
@@ -655,7 +678,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const published = found.project.publishedRevisionId
             ? await store.getPublished(found.project.id)
             : undefined
-        const prepared = preparePublish(document, published?.document, CHECK_CONTEXT)
+        const prepared = preparePublish(
+            document,
+            published?.document,
+            await checkContext(options.connections, found.access.orgId)
+        )
 
         return c.json(
             prepared.ok
@@ -713,7 +740,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
-        const prepared = preparePublish(draft.document, published?.document, CHECK_CONTEXT)
+        const prepared = preparePublish(
+            draft.document,
+            published?.document,
+            await checkContext(options.connections, access.orgId)
+        )
 
         if (!prepared.ok) {
             return invalid(c, prepared)
@@ -828,7 +859,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         // Checked again: the organization may have changed since it was submitted.
         const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
-        const prepared = preparePublish(revision.document, published?.document, CHECK_CONTEXT)
+        const prepared = preparePublish(
+            revision.document,
+            published?.document,
+            await checkContext(options.connections, access.orgId)
+        )
 
         if (!prepared.ok) {
             return invalid(c, prepared)

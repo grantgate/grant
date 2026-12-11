@@ -222,6 +222,78 @@ describe('validateReferences', () => {
                 { connections }
             )
         ).toContain('CFG-200 sources[repo].connection')
+
+        // A remote list's connection must be the organization's too, of any kind.
+        const remote = (connection: string) => (d: Doc) => {
+            bound(d)
+            d.actions[0].inputs = [
+                {
+                    key: 'branch',
+                    label: 'Branch',
+                    type: 'select',
+                    options: {
+                        remote: {
+                            connection,
+                            url: 'https://api.example.com/branches',
+                            itemsPath: 'items',
+                            valueField: 'name',
+                            labelField: 'name'
+                        }
+                    }
+                }
+            ]
+        }
+        const missing = '0193f2c4-0000-7000-8000-0000000000ff'
+
+        expect(check(minimal, remote(missing), { connections })).toContain(
+            'CFG-200 actions[deploy].inputs[branch].options.remote.connection'
+        )
+        expect(check(minimal, remote(SLACK), { connections })).toEqual(['CFG-711 project.defaultChannel'])
+
+        // A connection whose connector this Grant no longer offers serves nothing, a remote list included.
+        const gone = new Map([
+            ...connections,
+            [missing, { kind: 'jenkins', capabilities: [], offered: false }]
+        ])
+
+        expect(check(minimal, remote(missing), { connections: gone })).toContain(
+            'CFG-201 actions[deploy].inputs[branch].options.remote.connection'
+        )
+
+        // No connector checks environment health: a connection there says what to use instead.
+        const health = check(
+            minimal,
+            (d) => {
+                bound(d)
+                d.environments[0].health = { kind: 'connector', connection: GITHUB, application: 'web' }
+            },
+            { connections }
+        )
+
+        expect(health).toContain('CFG-201 environments[production].health.connection')
+
+        // Said as what would work, since no connection of any kind could.
+        const { config } = parseConfig(
+            JSON.parse(
+                JSON.stringify({
+                    ...minimal,
+                    sources: [{ ...minimal.sources[0], connection: GITHUB }],
+                    environments: [
+                        {
+                            id: 'production',
+                            name: 'Production',
+                            health: { kind: 'connector', connection: GITHUB, application: 'web' }
+                        }
+                    ]
+                })
+            )
+        )
+
+        expect(
+            validateReferences(config as NonNullable<typeof config>, { connections }).find(
+                (issue) => issue.path === 'environments[production].health.connection'
+            )?.message
+        ).toContain('Use `health.kind: http`')
     })
 
     it('enforces organization guardrails', () => {

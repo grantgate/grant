@@ -48,6 +48,8 @@ export interface OrgConnection {
     capabilities: readonly string[]
     /** Executor kinds the connector provides, such as `github.workflow_dispatch`. */
     executorKinds?: readonly string[]
+    /** False when this installation no longer offers its connector: it can be used for nothing (CFG-201). */
+    offered?: boolean
 }
 
 export interface Guardrails {
@@ -58,7 +60,10 @@ export interface Guardrails {
 }
 
 export interface ReferenceContext {
-    /** Organization connections by id. Omit to skip connection checks (e.g. while importing). */
+    /**
+     * Organization connections by id; every connection a document names must be one of them (CFG-200, CFG-201).
+     * Omit only where no organization is in question: a check of the document alone skips them.
+     */
     connections?: ReadonlyMap<string, OrgConnection>
     guardrails?: Guardrails
     /** Placeholders must all be bound (publish). Import leaves them for the user to bind. */
@@ -100,15 +105,36 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             ref(set, code, what, id, [...pointer, index])
         })
 
-    const connection = (id: string | undefined, capability: string, pointer: Segment[], kind?: string) => {
+    /** Without a capability, any connection of the organization will do (CFG-200 only). */
+    const connection = (
+        id: string | undefined,
+        capability: string | undefined,
+        pointer: Segment[],
+        kind?: string
+    ) => {
         if (!id || !context.connections || PLACEHOLDER.test(id)) {
             return
         }
         const found = context.connections.get(id)
         if (!found) {
             add('CFG-200', pointer, `Connection \`${id}\` does not exist in this organization`, { id })
+        } else if (found.offered === false) {
+            add(
+                'CFG-201',
+                pointer,
+                `Connection \`${id}\` is a ${found.kind} connection, which this Grant no longer offers: choose another connection`,
+                { id, capability, kind }
+            )
+        } else if (capability === 'health' && !found.capabilities.includes('health')) {
+            // No connector checks environment health yet (argocd is planned to, 11): say what does work.
+            add(
+                'CFG-201',
+                pointer,
+                `Connection \`${id}\` cannot check environment health: no ${found.kind} connector does. Use \`health.kind: http\` with a URL that answers when the environment is up`,
+                { id, capability, kind }
+            )
         } else if (
-            !found.capabilities.includes(capability) ||
+            (capability !== undefined && !found.capabilities.includes(capability)) ||
             (kind !== undefined && found.kind !== kind && !found.executorKinds?.includes(kind))
         ) {
             add('CFG-201', pointer, `Connection \`${id}\` cannot be used as ${kind ?? capability}`, {
@@ -226,6 +252,13 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             refs(channels, 'CFG-206', 'channel', notify.channels, at('notify', notifyIndex, 'channels'))
         })
         action.inputs.forEach((input, inputIndex) => {
+            // A remote list is fetched with the connection's credentials: it must be the organization's own,
+            // whatever its kind, as every other connection a project names.
+            connection(
+                input.options?.remote?.connection,
+                undefined,
+                at('inputs', inputIndex, 'options', 'remote', 'connection')
+            )
             refs(
                 releaseTypes,
                 'CFG-204',

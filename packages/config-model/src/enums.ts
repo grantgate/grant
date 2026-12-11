@@ -170,6 +170,10 @@ export type SourceKind = (typeof SOURCE_KINDS)[number]
 export const CARD_UPDATE_MODES = ['in_place', 'thread', 'new'] as const
 export type CardUpdateMode = (typeof CARD_UPDATE_MODES)[number]
 
+/** A connection's state (.plan/10 §6.1): new until it is tested, then as its last test found it. */
+export const CONNECTION_STATUSES = ['pending', 'ok', 'degraded', 'error', 'disabled'] as const
+export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
+
 export const CHANNEL_MODES = ['app', 'webhook'] as const
 export type ChannelMode = (typeof CHANNEL_MODES)[number]
 

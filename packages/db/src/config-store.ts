@@ -3,6 +3,7 @@
 // lifecycle; validation, diff and projections come from @grantgate/config-model and are passed in.
 
 import type { ChangeSummary, Projections } from '@grantgate/config-model'
+import type { OrgScope } from '@grantgate/core'
 import type { RevisionStatus } from './schema/shared.ts'
 
 export interface NewProject {
@@ -103,6 +104,33 @@ export function isSlugClash(error: unknown): boolean {
     return false
 }
 
+/**
+ * A write that would leave a published usage naming no connection: a publish recording a usage of a
+ * connection deleted since its check, or (Postgres) a delete under a usage just committed (D-10.31).
+ */
+export function isMissingConnection(error: unknown): boolean {
+    let current = error
+
+    for (let depth = 0; current && depth < 5; depth++) {
+        const {
+            message = '',
+            constraint,
+            cause
+        } = current as { message?: string; constraint?: string; cause?: unknown }
+
+        if (
+            constraint === 'project_connection_usage_connection_fkey' ||
+            /connection_missing|project_connection_usage_connection_fkey/.test(message)
+        ) {
+            return true
+        }
+
+        current = cause
+    }
+
+    return false
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /** Ids are UUIDs everywhere; anything else is simply not found, on every dialect. */
@@ -146,7 +174,7 @@ export type PublishResult =
     | {
           published: false
           /** `stale`: the draft changed or left draft; `rebase`: another revision was published since it began. */
-          reason: 'not_found' | 'stale' | 'rebase' | 'slug_taken'
+          reason: 'not_found' | 'stale' | 'rebase' | 'slug_taken' | 'connection_missing'
       }
 
 /**
@@ -211,8 +239,12 @@ export interface ConfigStore {
     listRevisions(projectId: string): Promise<RevisionRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>
-    /** Where a connection is used, to refuse deleting one that is still referenced. */
-    connectionUsages(connectionId: string): Promise<{ projectId: string; path: string }[]>
+    /** Where the organization's published configuration uses a connection, to say what keeps it; at most `limit`. */
+    connectionUsages(
+        scope: OrgScope,
+        connectionId: string,
+        limit?: number
+    ): Promise<{ projectId: string; path: string }[]>
 }
 
 /** Ids are stored lowercase; Postgres compares uuids without case, so SQLite and D1 must too. */

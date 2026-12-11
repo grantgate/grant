@@ -16,6 +16,18 @@ export {
     type SaveDraft,
     type StoredProjections
 } from './config-store.ts'
+export {
+    type ConnectionDeleteResult,
+    type ConnectionRow,
+    type ConnectionStore,
+    type ConnectionUpdate,
+    type ConnectionUpdateResult,
+    connectionScope,
+    isConnectionNameClash,
+    type NewConnection,
+    type SealedSecretRow,
+    type SecretMeta
+} from './connection-store.ts'
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
 export {

@@ -8,6 +8,7 @@ import {
     boolean,
     check,
     customType,
+    foreignKey,
     index,
     integer,
     jsonb,
@@ -24,6 +25,7 @@ import {
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
     channelModeCheck,
+    connectionStatusCheck,
     envHoldingPredicate,
     jobOpenPredicate,
     jobStatusCheck,
@@ -36,7 +38,8 @@ import {
     revisionStatusCheck,
     runEventTypeCheck,
     runSourceCheck,
-    runStatusCheck
+    runStatusCheck,
+    secretVersionCheck
 } from './shared.ts'
 
 const tz = { withTimezone: true, mode: 'date' } as const
@@ -275,7 +278,15 @@ export const projectConnectionUsage = pgTable(
     },
     (t) => [
         primaryKey({ columns: [t.projectId, t.path] }),
-        index('project_connection_usage_connection').on(t.connectionId)
+        index('project_connection_usage_connection').on(t.connectionId),
+        // A usage names a connection of its own organization. A publish that uses a connection deleted after
+        // its check fails here, and so does a delete under a usage just committed (D-10.31); SQLite has a
+        // trigger, its writes being one at a time.
+        foreignKey({
+            name: 'project_connection_usage_connection_fkey',
+            columns: [t.orgId, t.connectionId],
+            foreignColumns: [connection.orgId, connection.id]
+        })
     ]
 )
 
@@ -395,5 +406,63 @@ export const apiToken = pgTable(
         // The Tokens page: an organization's or a project's tokens, newest first.
         index('api_token_org_recent').on(t.orgId, t.createdAt),
         index('api_token_project_recent').on(t.projectId, t.createdAt)
+    ]
+)
+
+// An organization's connections to other systems (.plan/10 §6.1): what is not secret, as the connector reads it.
+// Their secrets are in `secret`, scope `connection:<id>`. No foreign key to the organization, as on project.
+export const connection = pgTable(
+    'connection',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        kind: text('kind').notNull(),
+        name: text('name').notNull(),
+        config: jsonb('config').notNull().default({}),
+        status: text('status').notNull().default('pending'),
+        statusDetail: text('status_detail'),
+        connectorVersion: text('connector_version').notNull(),
+        lastCheckedAt: timestamp('last_checked_at', tz),
+        createdBy: uuid('created_by'),
+        // Up by one on every write: an update that read an older one loses, and writes none of its secrets.
+        rowVersion: integer('row_version').notNull().default(1),
+        // Kept in step with SQLite; Postgres decides winners with RETURNING inside a transaction.
+        opToken: text('op_token'),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [
+        check('connection_status_check', connectionStatusCheck),
+        uniqueIndex('connection_org_name').on(t.orgId, t.name),
+        // What a usage's foreign key points at: the connection within its organization.
+        uniqueIndex('connection_org_id').on(t.orgId, t.id),
+        index('connection_org_kind').on(t.orgId, t.kind)
+    ]
+)
+
+// Secrets, sealed (.plan/10 §6.2, 13 §8): the value under a data key of its own, which the master key wraps.
+export const secret = pgTable(
+    'secret',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        // 'org', 'project:<id>' or 'connection:<id>' (D-10.15).
+        scope: text('scope').notNull(),
+        name: text('name').notNull(),
+        ciphertext: text('ciphertext').notNull(),
+        wrappedDek: text('wrapped_dek').notNull(),
+        kekId: text('kek_id').notNull(),
+        version: integer('version').notNull().default(1),
+        fingerprint: text('fingerprint').notNull(),
+        createdBy: uuid('created_by'),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedBy: uuid('updated_by'),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [
+        check('secret_version_check', secretVersionCheck),
+        check('secret_name_check', sql`name ~ '^[A-Z][A-Z0-9_]{0,63}$'`),
+        uniqueIndex('secret_org_scope_name').on(t.orgId, t.scope, t.name),
+        index('secret_kek').on(t.kekId)
     ]
 )

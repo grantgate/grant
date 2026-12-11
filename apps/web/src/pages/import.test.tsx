@@ -32,6 +32,7 @@ const checked = (change: Record<string, unknown> = {}) => ({
         {
             name: 'CONNECTION_GITHUB',
             type: 'connection',
+            connectorKind: 'github',
             description: 'GitHub',
             uses: ['document.sources[repo]']
         },
@@ -206,13 +207,16 @@ describe('importing a project', () => {
     it('checks the export, takes values and a review, and opens the new project’s draft', async () => {
         server.importCheck = checked()
         server.renamedTo = 'shop'
+        server.connections = [
+            { id: 'c-github', kind: 'github', kindName: 'GitHub', name: 'GitHub (acme)', status: 'ok' },
+            { id: 'c-chat', kind: 'google_chat', kindName: 'Google Chat', name: 'Chat', status: 'ok' }
+        ]
         const router = await render('/import')
 
         await type(source(), JSON.stringify(envelope))
         await press('Check')
         expect(sent('POST', '/import/check')[0]?.body).toEqual({ envelope })
         expect(container.textContent).toContain('Template Web app 1.0.0: Ship a web app.')
-        expect(container.textContent).toContain('Connection CONNECTION_GITHUB: GitHub')
         expect(container.textContent).toContain('Secret DEPLOY_TOKEN: Deploy hook token')
         expect(container.textContent).toContain(
             'Deploy (dangerous): github.workflow_dispatch, workflow deploy.yml in production. Who may press it: role deployer.'
@@ -238,6 +242,13 @@ describe('importing a project', () => {
         expect((field('REGION') as HTMLSelectElement).value).toBe('eu')
         await type(name as HTMLInputElement, 'Shop')
         await type(slug as HTMLInputElement, 'shop')
+        // Only the organization's connections of the kind the placeholder asks for are offered.
+        const repo = field('CONNECTION_GITHUB') as HTMLSelectElement
+        expect([...repo.options].map((option) => option.textContent)).toEqual([
+            'Leave for later',
+            'GitHub (acme) (GitHub)'
+        ])
+        await choose(repo, 'c-github')
         await type(field('REPO') as HTMLInputElement, ' acme/shop\n')
         await type(field('RUNNERS') as HTMLTextAreaElement, 'a@acme.test\n\n b@acme.test ')
         await choose(field('REGION') as HTMLSelectElement, 'us')
@@ -265,6 +276,7 @@ describe('importing a project', () => {
             envelope,
             project: { slug: 'shop', name: 'Shop' },
             bindings: {
+                CONNECTION_GITHUB: 'c-github',
                 REPO: 'acme/shop',
                 REGION: 'us',
                 RUNNERS: ['a@acme.test', 'b@acme.test'],
@@ -276,6 +288,24 @@ describe('importing a project', () => {
         expect(container.textContent).toContain(
             'Imported Shop as a draft. Publishing it reports the connections still to bind. Grant cannot store the secrets it names yet, so actions that use them fail when run. Review it, then publish it.'
         )
+    })
+
+    it('leaves a connection for later when the organization has none of its kind', async () => {
+        server.importCheck = checked()
+        server.connections = [
+            { id: 'c-chat', kind: 'google_chat', kindName: 'Google Chat', name: 'Chat', status: 'ok' }
+        ]
+        await render('/import')
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+
+        const repo = field('CONNECTION_GITHUB') as HTMLSelectElement
+
+        expect([...repo.options].map((option) => option.textContent)).toEqual(['Leave for later'])
+        expect(container.textContent).toContain(
+            'This organization has no github connection yet: leave it for later.'
+        )
+        expect(container.textContent).toContain("Grant cannot store a project's secret values yet.")
     })
 
     it('says what is wrong with text that is not JSON, without sending it', async () => {

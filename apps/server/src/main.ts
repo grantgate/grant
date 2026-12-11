@@ -16,6 +16,7 @@ import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
+import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
 
 let config: Config
@@ -62,6 +63,25 @@ try {
     store = await openStore(config.GRANT_DATABASE_URL)
 } catch (error) {
     log.fatal({ err: error }, 'cannot open the database')
+    process.exit(1)
+}
+
+const vault = createSecretVault(config.GRANT_MASTER_KEY)
+
+try {
+    // Fail closed (13 §8.4): a secret wrapped by a key no longer configured cannot be opened, so the server
+    // does not start and pretend it could use it.
+    const missing = await missingKeks(store, vault)
+
+    if (missing.length > 0) {
+        log.fatal(
+            { code: 'KEK_MISSING', kekIds: missing },
+            'stored secrets were sealed with a master key that GRANT_MASTER_KEY no longer holds: add that key back (after the new one, comma separated) and start again'
+        )
+        process.exit(1)
+    }
+} catch (error) {
+    log.fatal({ err: error }, 'cannot read which master keys sealed the stored secrets')
     process.exit(1)
 }
 
@@ -122,6 +142,13 @@ const app = createApp({
             onProjectEvent: (event) => log.info({ event: event.type, ...event }, event.type),
             onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type),
             releases: store
+        },
+        connections: {
+            store,
+            vault,
+            clock,
+            ids,
+            onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
         },
         tokens: {
             ports: {

@@ -23,6 +23,7 @@ export {
 export * from './enums.ts'
 export {
     type Binding,
+    type BindOptions,
     type BoundExport,
     bindExport,
     EXPORT_KINDS,

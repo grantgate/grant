@@ -7,6 +7,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
+    isMissingConnection,
     isSlugClash,
     type NewProject,
     type OpenDraft,
@@ -477,6 +478,10 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 if (isSlugClash(error)) {
                     return { published: false, reason: 'slug_taken' }
                 }
+                // A connection it uses was deleted after the check: nothing is published.
+                if (isMissingConnection(error)) {
+                    return { published: false, reason: 'connection_missing' }
+                }
                 throw error
             }
 
@@ -590,11 +595,18 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             }
         },
 
-        async connectionUsages(connectionId) {
+        async connectionUsages(scope, connectionId, limit) {
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)
-                .where(eq(projectConnectionUsage.connectionId, connectionId))
+                .where(
+                    and(
+                        eq(projectConnectionUsage.orgId, sameId(scope.orgId)),
+                        eq(projectConnectionUsage.connectionId, sameId(connectionId))
+                    )
+                )
+                .orderBy(projectConnectionUsage.projectId, projectConnectionUsage.path)
+                .limit(limit ?? Number.MAX_SAFE_INTEGER)
         }
     }
 }

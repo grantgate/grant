@@ -11,9 +11,11 @@ import type {
     IdGenerator,
     SetupPorts
 } from '@grantgate/core'
-import type { ConfigStore } from '@grantgate/db'
+import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
 import type { ClientIp } from './client-ip.ts'
+import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
+import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { problem } from './problem.ts'
@@ -45,13 +47,25 @@ export interface AppOptions {
         onActivationFailed?: (error: unknown) => void
         /** Projects and their configuration (09 §13.3). */
         projects?: {
-            store: ConfigRouteOptions['store'] & ProjectRouteOptions['projects']
+            /** Connections too: a document is checked against the organization's (03 §8). */
+            store: ConfigRouteOptions['store'] &
+                ProjectRouteOptions['projects'] &
+                Pick<ConnectionStore, 'listConnectionKinds'>
             clock: Clock
             ids: IdGenerator
             onProjectEvent?: ProjectRouteOptions['onEvent']
             onConfigEvent?: ConfigRouteOptions['onEvent']
             /** Reading releases with the session (09 §13.4); absent in tests that need none of it. */
             releases?: ReleaseReadOptions['releases']
+        }
+        /** The organization's connections and their write-only secrets (11 §3, 13 §8). */
+        connections?: {
+            store: ConnectionRouteOptions['store']
+            vault: ConnectionRouteOptions['vault']
+            clock: Clock
+            ids: IdGenerator
+            registry?: ConnectorRegistry
+            onEvent?: ConnectionRouteOptions['onEvent']
         }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
@@ -136,6 +150,7 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
 
         if (identity.projects) {
             const { store, clock, ids } = identity.projects
+            const connections = orgConnections(store, identity.connections?.registry)
 
             app.route(
                 '/api/v1/projects',
@@ -155,6 +170,7 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                     clock,
                     ids,
                     grantVersion: version,
+                    connections,
                     onEvent: identity.projects.onProjectEvent
                 })
             )
@@ -169,6 +185,7 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                     store,
                     clock,
                     ids,
+                    connections,
                     onEvent: identity.projects.onConfigEvent
                 })
             )
@@ -183,6 +200,13 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                     })
                 )
             }
+        }
+
+        if (identity.connections) {
+            app.route(
+                '/api/v1/connections',
+                connectionRoutes({ auth: identity.auth, ...identity.connections })
+            )
         }
 
         if (identity.tokens) {

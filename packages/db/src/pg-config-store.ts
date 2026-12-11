@@ -5,6 +5,7 @@
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
+    isMissingConnection,
     isSlugClash,
     isUuid,
     type NewProject,
@@ -427,6 +428,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 if (isSlugClash(error)) {
                     return { published: false, reason: 'slug_taken' }
                 }
+                // A connection it uses was deleted after the check: nothing is published.
+                if (isMissingConnection(error)) {
+                    return { published: false, reason: 'connection_missing' }
+                }
                 throw error
             }
         },
@@ -530,15 +535,22 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             }
         },
 
-        async connectionUsages(connectionId) {
-            if (!isUuid(connectionId)) {
+        async connectionUsages(scope, connectionId, limit) {
+            if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
                 return []
             }
 
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)
-                .where(eq(projectConnectionUsage.connectionId, connectionId))
+                .where(
+                    and(
+                        eq(projectConnectionUsage.orgId, scope.orgId),
+                        eq(projectConnectionUsage.connectionId, connectionId)
+                    )
+                )
+                .orderBy(projectConnectionUsage.projectId, projectConnectionUsage.path)
+                .limit(limit ?? Number.MAX_SAFE_INTEGER)
         }
     }
 }
