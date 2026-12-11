@@ -440,6 +440,38 @@ export const connection = pgTable(
     ]
 )
 
+// A card Grant posted to a channel (.plan/10 §10.1): where it is, to update it in place, or reply in its thread.
+// One row per project, channel and card key. `platform_ref` is null while a card job is posting it; a lease
+// lets one card job at a time post or update it, so cards are never posted twice nor updated out of order.
+export const cardMessage = pgTable(
+    'card_message',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        projectId: uuid('project_id').notNull(),
+        channelId: text('channel_id').notNull(),
+        connectionId: uuid('connection_id').notNull(),
+        cardKey: text('card_key').notNull(),
+        updateMode: text('update_mode').notNull(),
+        releaseId: uuid('release_id'),
+        threadKey: text('thread_key'),
+        platformRef: jsonb('platform_ref'),
+        lastEvent: text('last_event'),
+        // Up by one each time the card is posted or updated.
+        seq: integer('seq').notNull().default(0),
+        configRevisionId: uuid('config_revision_id'),
+        leaseBy: text('lease_by'),
+        leaseUntil: timestamp('lease_until', tz),
+        createdAt: timestamp('created_at', tz).notNull(),
+        updatedAt: timestamp('updated_at', tz).notNull()
+    },
+    (t) => [
+        check('card_message_update_mode_check', sql`update_mode IN ('in_place', 'thread', 'new')`),
+        uniqueIndex('card_message_key').on(t.projectId, t.channelId, t.cardKey),
+        index('card_message_release').on(t.releaseId)
+    ]
+)
+
 // Secrets, sealed (.plan/10 §6.2, 13 §8): the value under a data key of its own, which the master key wraps.
 export const secret = pgTable(
     'secret',

@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: Apache-2.0
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { googleChat } from '@grantgate/connector-google-chat'
+import {
+    type ChannelTarget,
+    ConnectorError,
+    type MessageRef,
+    type Notifier,
+    type NotifierManifest
+} from '@grantgate/connector-sdk'
+import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
+import {
+    type NewRelease,
+    parseVersion,
+    RELEASE_CARD_JOB,
+    type ReleaseVersion,
+    uuidv7Generator,
+    versionSortKey
+} from '@grantgate/core'
+import { type JobRow, openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createJobRunner } from './jobs.ts'
+import { type CardNotifier, feasibleMode, releaseCardHandler } from './release-cards.ts'
+
+let now = new Date('2026-12-11T10:00:00Z')
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+const org = ids.next()
+const CHAT = ids.next()
+const OTHER_CHAT = ids.next()
+const BASE = 'https://grant.example.com'
+
+interface Sent {
+    op: 'post' | 'update'
+    connection: string
+    target?: ChannelTarget
+    ref?: MessageRef
+    threadKey?: string
+    title: string
+}
+
+describe('release cards', () => {
+    let dir: string
+    let store: Store
+    let project: string
+    let sent: Sent[]
+    let failNext: Error | undefined
+    let manifest: NotifierManifest
+    const warnings: string[] = []
+
+    beforeEach(async () => {
+        now = new Date('2026-12-11T10:00:00Z')
+        dir = mkdtempSync(join(tmpdir(), 'grant-cards-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        sent = []
+        failNext = undefined
+        manifest = {
+            platform: 'google_chat',
+            modes: ['app', 'webhook'],
+            supportsUpdate: true,
+            supportsThread: true,
+            supportsDm: true,
+            supportsEphemeral: true,
+            buttonEncoding: 'payload'
+        }
+
+        for (const [id, name] of [
+            [CHAT, 'Chat'],
+            [OTHER_CHAT, 'Other chat']
+        ] as const) {
+            await store.createConnection({
+                id,
+                orgId: org,
+                kind: 'google_chat',
+                name,
+                config: {},
+                connectorVersion: '0.0.0',
+                createdBy: 'u-1',
+                now,
+                secrets: []
+            })
+        }
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    /** A notifier that records what it was asked to send; the card's header title stands for the card. */
+    const notifierOf = (connection: string): CardNotifier => {
+        const notifier: Notifier = {
+            render: (card) => ({ body: card, warnings: [], buttons: [] }),
+            async post(target, message, options) {
+                if (failNext) {
+                    const error = failNext
+                    failNext = undefined
+                    throw error
+                }
+
+                sent.push({
+                    op: 'post',
+                    connection,
+                    target,
+                    threadKey: options?.threadKey,
+                    title: titleOf(message.body)
+                })
+                return { name: `${target.address}/messages/${sent.length}` }
+            },
+            async update(ref, message) {
+                sent.push({ op: 'update', connection, ref, title: titleOf(message.body) })
+            },
+            reply: () => ({ status: 200, headers: {}, body: {} })
+        }
+
+        return { notifier, manifest }
+    }
+
+    const titleOf = (card: unknown) =>
+        ((card as { blocks: Array<{ type: string; title?: string }> }).blocks.find(
+            (block) => block.type === 'header'
+        )?.title ?? '') as string
+
+    async function publish(change: (document: Record<string, any>) => void = () => {}) {
+        const document: Record<string, any> = {
+            schemaVersion: SCHEMA_VERSION,
+            project: { slug: 'web', name: 'Web', defaultChannel: 'releases' },
+            environments: [{ id: 'production', name: 'Production' }],
+            releaseTypes: [
+                {
+                    id: 'web',
+                    name: 'Web',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ],
+            channels: [{ id: 'releases', kind: 'google_chat', connection: CHAT, target: 'spaces/AAA' }]
+        }
+
+        change(document)
+        const { config, issues } = parseConfig(document)
+
+        if (!config) {
+            throw new Error(JSON.stringify(issues))
+        }
+
+        const draft = ids.next()
+        project ??= ids.next()
+
+        if (!(await store.getProject(project))) {
+            await store.createProject({
+                id: project,
+                orgId: org,
+                slug: 'web',
+                name: 'Web',
+                now,
+                draft: { id: draft, document, schemaVersion: SCHEMA_VERSION, authorId: 'u-1' }
+            })
+        } else {
+            const published = await store.getPublished(project)
+
+            await store.openDraft({
+                id: draft,
+                orgId: org,
+                projectId: project,
+                document,
+                baseRevisionId: published?.id ?? null,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'u-1',
+                now
+            })
+        }
+
+        expect(
+            await store.publish({
+                id: draft,
+                expectedVersion: 1,
+                document: config,
+                documentHash: await documentHash(config),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+                projections: projectConfig(config),
+                project: { slug: 'web', name: 'Web', icon: null, color: null, description: null },
+                publishedBy: 'u-1',
+                now
+            })
+        ).toMatchObject({ published: true })
+    }
+
+    async function announce(status: NewRelease['status'] = 'ready', tag = 'v1.4.2') {
+        const version = parseVersion(tag, { scheme: 'semver' }) as ReleaseVersion
+        const release: NewRelease = {
+            id: ids.next(),
+            orgId: org,
+            projectId: project,
+            releaseTypeId: 'web',
+            tag,
+            version,
+            versionSort: versionSortKey(version, now),
+            commitSha: '9f2c1ab4e0',
+            ref: 'main',
+            url: null,
+            status,
+            source: 'api',
+            fields: {},
+            revision: 1,
+            configRevisionId: ids.next(),
+            announcedBy: 'token:ci',
+            readyAt: status === 'ready' ? now : null,
+            createdAt: now
+        }
+
+        await store.createRelease(release, { events: [{ type: 'announced', actor: 'token:ci' }], jobs: [] })
+        return release.id
+    }
+
+    const setStatus = async (releaseId: string, status: 'ready' | 'failed' | 'building') => {
+        const release = await store.getRelease({ orgId: org }, releaseId)
+
+        const updated = await store.updateRelease(
+            { orgId: org },
+            { id: releaseId, expected: { rowVersion: release?.rowVersion as number }, set: { status }, now },
+            { events: [], jobs: [] }
+        )
+
+        expect(updated?.status).toBe(status)
+    }
+
+    const handler = (
+        notifierFor: (connection: { id: string }) => CardNotifier | undefined = (connection) =>
+            notifierOf(connection.id)
+    ) =>
+        releaseCardHandler({
+            store,
+            notifierFor: (connection) => notifierFor(connection),
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: (_fields, message) => warnings.push(message) }
+        })
+
+    const job = (releaseId: string, attempts = 1): JobRow => ({
+        id: ids.next(),
+        orgId: org,
+        type: RELEASE_CARD_JOB,
+        status: 'running',
+        attempts,
+        maxAttempts: 5,
+        payload: { releaseId },
+        dedupeKey: null,
+        runAt: now,
+        lastError: null
+    })
+
+    const run = (releaseId: string, notify = handler()) =>
+        notify(job(releaseId), { signal: new AbortController().signal })
+
+    const cards = async (releaseId: string) =>
+        store.listCardMessages({ orgId: org }, project, `release:${releaseId}`)
+
+    it('posts a ready release to its channel, and updates that card in place when it fails later', async () => {
+        await publish()
+        const release = await announce()
+
+        await run(release)
+        expect(sent).toEqual([
+            {
+                op: 'post',
+                connection: CHAT,
+                target: { mode: 'app', address: 'spaces/AAA' },
+                threadKey: undefined,
+                title: 'Release ready'
+            }
+        ])
+        expect(await cards(release)).toMatchObject([
+            {
+                channelId: 'releases',
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                platformRef: { name: 'spaces/AAA/messages/1' },
+                lastEvent: 'release.ready',
+                seq: 1
+            }
+        ])
+
+        await setStatus(release, 'failed')
+        await run(release)
+
+        expect(sent[1]).toEqual({
+            op: 'update',
+            connection: CHAT,
+            ref: { name: 'spaces/AAA/messages/1' },
+            title: 'Release failed'
+        })
+        expect(await cards(release)).toMatchObject([{ lastEvent: 'release.failed', seq: 2 }])
+    })
+
+    it('posts nothing for a release still building, nor for a project with nothing published', async () => {
+        await publish()
+        const building = await announce('building')
+
+        await run(building)
+        expect(sent).toEqual([])
+        expect(await cards(building)).toEqual([])
+        await run(ids.next())
+        expect(sent).toEqual([])
+    })
+
+    it('sends the card where the routes say, and to the default channel when none matches', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'oncall',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'spaces/BBB'
+            })
+            document.routing = [
+                { id: 'failures', when: "event.status == 'failed'", channels: ['oncall', 'releases'] }
+            ]
+        })
+        const ready = await announce()
+        const failed = await announce('failed', 'v1.4.3')
+
+        await run(ready)
+        await run(failed)
+
+        expect(sent.map((item) => `${item.target?.address} ${item.title}`)).toEqual([
+            'spaces/AAA Release ready',
+            'spaces/BBB Release failed',
+            'spaces/AAA Release failed'
+        ])
+    })
+
+    it('replies in a thread where a card cannot be updated, once per event', async () => {
+        await publish((document) => {
+            document.channels[0].mode = 'webhook'
+            document.channels[0].target = 'RELEASES_WEBHOOK'
+        })
+        const release = await announce()
+
+        await run(release)
+        await run(release)
+        await setStatus(release, 'failed')
+        await run(release)
+
+        expect(sent.map((item) => [item.op, item.threadKey, item.title])).toEqual([
+            ['post', `grant-${release}`, 'Release ready'],
+            ['post', `grant-${release}`, 'Release failed']
+        ])
+        expect(await cards(release)).toMatchObject([
+            { updateMode: 'thread', threadKey: `grant-${release}`, seq: 3 }
+        ])
+    })
+
+    it('chooses how a card is kept up to date from what the channel can do', () => {
+        const card = notifierOf(CHAT)
+        const noThreads = { ...card, manifest: { ...manifest, supportsThread: false } }
+
+        expect(feasibleMode('in_place', 'app', card)).toBe('in_place')
+        expect(feasibleMode('in_place', 'webhook', card)).toBe('thread')
+        expect(feasibleMode('in_place', 'webhook', noThreads)).toBe('new')
+        expect(feasibleMode('thread', 'app', card)).toBe('thread')
+        expect(feasibleMode('new', 'app', card)).toBe('new')
+        expect(
+            feasibleMode('in_place', 'app', { ...card, manifest: { ...manifest, supportsUpdate: false } })
+        ).toBe('thread')
+    })
+
+    it('waits for another card job holding the card, and posts nothing meanwhile', async () => {
+        await publish()
+        const release = await announce()
+
+        await store.leaseCardMessage(
+            { orgId: org },
+            {
+                id: ids.next(),
+                projectId: project,
+                channelId: 'releases',
+                cardKey: `release:${release}`,
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                releaseId: release,
+                holder: 'another-job',
+                now,
+                until: new Date(now.getTime() + 60_000)
+            }
+        )
+
+        await expect(run(release)).rejects.toMatchObject({ code: 'conflict', options: { retryable: true } })
+        expect(sent).toEqual([])
+    })
+
+    it('frees the card when posting fails, so a retry posts it', async () => {
+        await publish()
+        const release = await announce()
+
+        failNext = new ConnectorError('unavailable', 'Chat answered 503', {
+            retryable: true,
+            sentToProvider: 'unknown'
+        })
+        await expect(run(release)).rejects.toMatchObject({ code: 'unavailable' })
+        expect(await cards(release)).toMatchObject([{ platformRef: null, seq: 0 }])
+
+        await run(release)
+        expect(sent).toMatchObject([{ op: 'post', title: 'Release ready' }])
+    })
+
+    it('tries every channel, and says which could not get the card', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'elsewhere',
+                kind: 'google_chat',
+                connection: OTHER_CHAT,
+                target: 'spaces/CCC'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['elsewhere', 'releases'] }]
+        })
+        const release = await announce()
+        // No notifier for the other connection's kind: that channel cannot get cards.
+        await expect(
+            run(
+                release,
+                handler((connection) =>
+                    connection.id === OTHER_CHAT ? undefined : notifierOf(connection.id)
+                )
+            )
+        ).rejects.toMatchObject({ code: 'channel_unsupported' })
+        expect(sent.map((item) => item.target?.address)).toEqual(['spaces/AAA'])
+    })
+
+    it('asks for a retry when a channel may get the card later, even if another never will', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'elsewhere',
+                kind: 'google_chat',
+                connection: OTHER_CHAT,
+                target: 'spaces/CCC'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['elsewhere', 'releases'] }]
+        })
+        const release = await announce()
+
+        failNext = new ConnectorError('unavailable', 'Chat answered 503', {
+            retryable: true,
+            sentToProvider: 'unknown'
+        })
+        await expect(
+            run(
+                release,
+                handler((connection) =>
+                    connection.id === OTHER_CHAT ? undefined : notifierOf(connection.id)
+                )
+            )
+        ).rejects.toMatchObject({ code: 'unavailable', options: { retryable: true } })
+    })
+
+    it('posts a new card when the channel moved to another connection', async () => {
+        await publish()
+        const release = await announce()
+
+        await run(release)
+        await publish((document) => {
+            document.channels[0].connection = OTHER_CHAT
+        })
+        await setStatus(release, 'failed')
+        await run(release)
+
+        expect(sent.map((item) => [item.op, item.connection])).toEqual([
+            ['post', CHAT],
+            ['post', OTHER_CHAT]
+        ])
+        expect(await cards(release)).toMatchObject([
+            { connectionId: OTHER_CHAT, platformRef: { name: 'spaces/AAA/messages/2' } }
+        ])
+    })
+
+    it('shows the release as it is once the card is held, not as it was when the job started', async () => {
+        await publish()
+        const release = await announce()
+        const changing = releaseCardHandler({
+            store: {
+                getRelease: (...args) => store.getRelease(...args),
+                getProject: (...args) => store.getProject(...args),
+                getPublished: (...args) => store.getPublished(...args),
+                getConnection: (...args) => store.getConnection(...args),
+                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+                recordCardMessage: (...args) => store.recordCardMessage(...args),
+                listCardMessages: (...args) => store.listCardMessages(...args),
+                // The build failed while this job waited for the card.
+                leaseCardMessage: async (...args) => {
+                    const leased = await store.leaseCardMessage(...args)
+
+                    await setStatus(release, 'failed')
+                    return leased
+                }
+            },
+            notifierFor: (connection) => notifierOf(connection.id),
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: () => {} }
+        })
+
+        await changing(job(release), { signal: new AbortController().signal })
+
+        expect(sent).toMatchObject([{ op: 'post', title: 'Release failed' }])
+        expect(await cards(release)).toMatchObject([{ lastEvent: 'release.failed' }])
+    })
+
+    it('posts and updates a real Google Chat card, through the app and through an incoming webhook', async () => {
+        const chatClock = createTestClock()
+        const chat = await fakeGoogleChat({
+            hookUrl: 'https://grant.example.com/hooks/c',
+            spaces: ['spaces/AAA'],
+            now: chatClock.now
+        })
+        const ctx = createTestContext({
+            clock: chatClock,
+            fakes: chat.servers,
+            connection: { kind: 'google_chat', config: { signer: chat.addonSigner } },
+            secrets: {
+                SERVICE_ACCOUNT_KEY: chat.serviceAccount.json,
+                WEBHOOK_OPS: chat.webhookUrl('spaces/OPS')
+            }
+        })
+        const chatCards = handler(() => ({
+            notifier: googleChat.create(ctx).notifier as Notifier,
+            manifest: googleChat.manifest.notifier as NotifierManifest
+        }))
+
+        await publish((document) => {
+            document.channels.push({
+                id: 'ops',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'WEBHOOK_OPS',
+                mode: 'webhook'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'ops'] }]
+        })
+        const release = await announce()
+
+        await chatCards(job(release), { signal: new AbortController().signal })
+        await setStatus(release, 'failed')
+        await chatCards(job(release), { signal: new AbortController().signal })
+
+        // The app's card was edited in place; the webhook's got the failure as a reply in its thread.
+        expect(chat.messages.map((message) => [message.name, message.updates])).toEqual([
+            ['spaces/AAA/messages/m1', 1],
+            ['spaces/OPS/messages/m2', 0],
+            ['spaces/OPS/messages/m3', 0]
+        ])
+        expect(JSON.stringify(chat.messages[0]?.body)).toContain('Release failed')
+        expect(JSON.stringify(chat.messages[2]?.body)).toContain('Release failed')
+        expect(await cards(release)).toMatchObject([
+            { channelId: 'ops', updateMode: 'thread', seq: 2 },
+            { channelId: 'releases', updateMode: 'in_place', seq: 2 }
+        ])
+    })
+
+    it('runs from the job queue', async () => {
+        await publish()
+        const release = await announce()
+
+        await store.enqueue({
+            id: ids.next(),
+            orgId: org,
+            type: RELEASE_CARD_JOB,
+            payload: { releaseId: release },
+            runAt: now
+        })
+        const jobs = createJobRunner({
+            store,
+            handlers: { [RELEASE_CARD_JOB]: handler() },
+            worker: 'w1',
+            concurrency: 2,
+            pollMs: 10,
+            clock,
+            log: { warn: () => {}, error: () => {} }
+        })
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(sent).toHaveLength(1)
+        expect((await store.listJobs()).filter((item) => item.type === RELEASE_CARD_JOB)).toMatchObject([
+            { status: 'succeeded' }
+        ])
+    })
+})

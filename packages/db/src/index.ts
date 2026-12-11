@@ -2,6 +2,13 @@
 // Repositories implementing core ports (.plan/10). This entry is the Node edition (SQLite, Postgres);
 // the Workers edition imports `@grantgate/db/d1`.
 
+export type {
+    CardLease,
+    CardMessageRow,
+    CardMessageStore,
+    CardRecord,
+    CardUpdateMode
+} from './card-message-store.ts'
 export {
     type ConfigStore,
     isSlugClash,

@@ -6,7 +6,7 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
-import { startSetup, uuidv7Generator } from '@grantgate/core'
+import { RELEASE_CARD_JOB, startSetup, uuidv7Generator } from '@grantgate/core'
 import { openPg, openSqlite, type Store } from '@grantgate/db'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
@@ -19,6 +19,7 @@ import { CONNECTION_HEALTH_JOB, healthCheckHandler, healthChecks } from './conne
 import { createConnectionTester } from './connection-test.ts'
 import {
     type ConnectorRuntimeOptions,
+    connectorContext,
     connectorLogger,
     memoryKv,
     testConnection
@@ -28,6 +29,7 @@ import { createEgress } from './egress.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
+import { releaseCardHandler } from './release-cards.ts'
 import { createScheduler } from './scheduler.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
@@ -254,7 +256,24 @@ function startBackground() {
     const jobLog = log.child({ component: 'jobs' })
     const runner = createJobRunner({
         store,
-        handlers: { [CONNECTION_HEALTH_JOB]: healthCheckHandler({ store, tester }) },
+        handlers: {
+            [CONNECTION_HEALTH_JOB]: healthCheckHandler({ store, tester }),
+            [RELEASE_CARD_JOB]: releaseCardHandler({
+                store,
+                // The connection's notifier, with its secrets and SafeFetch (11 §5), for this job only.
+                notifierFor: (connection, signal) => {
+                    const module = MODULES.get(connection.kind)
+                    const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
+                    const manifest = module?.manifest.notifier
+
+                    return notifier && manifest ? { notifier, manifest } : undefined
+                },
+                baseUrl: config.GRANT_BASE_URL,
+                clock,
+                ids,
+                log: jobLog
+            })
+        },
         worker: `${hostname()}/${process.pid}/${ids.next()}`,
         concurrency: config.GRANT_WORKER_CONCURRENCY,
         pollMs: config.GRANT_JOB_POLL_MS,

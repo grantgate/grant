@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: Apache-2.0
+// CardMessageStore contract (.plan/10 §10.1): the same scenarios on SQLite, D1 and Postgres.
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { CardLease } from './card-message-store.ts'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { Store } from './store.ts'
+
+describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
+    let harness: Harness
+    let store: Store
+    let org: string
+    let project: string
+    let release: string
+    let connection: string
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+    })
+
+    afterAll(async () => {
+        await store.close()
+        await harness.dispose()
+    })
+
+    const scenario = (title: string, body: () => Promise<void>) =>
+        it(title, async () => {
+            org = ids.next()
+            project = ids.next()
+            release = ids.next()
+            connection = ids.next()
+            await body()
+        })
+
+    const lease = (holder: string, overrides: Partial<CardLease> = {}): CardLease => ({
+        id: ids.next(),
+        projectId: project,
+        channelId: 'releases',
+        cardKey: `release:${release}`,
+        connectionId: connection,
+        updateMode: 'in_place',
+        releaseId: release,
+        holder,
+        now: clock.now(),
+        until: new Date(clock.now().getTime() + 60_000),
+        ...overrides
+    })
+
+    const record = (id: string, holder: string, name = 'spaces/A/messages/1') => ({
+        id,
+        holder,
+        connectionId: connection,
+        updateMode: 'in_place' as const,
+        platformRef: { name },
+        threadKey: null,
+        lastEvent: 'release.ready',
+        configRevisionId: ids.next(),
+        now: clock.now()
+    })
+
+    scenario('creates a card on its first lease, and lends it to one card job at a time', async () => {
+        const first = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+
+        expect(first).toMatchObject({
+            orgId: org,
+            projectId: project,
+            channelId: 'releases',
+            cardKey: `release:${release}`,
+            connectionId: connection,
+            updateMode: 'in_place',
+            releaseId: release,
+            platformRef: null,
+            seq: 0
+        })
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toBeUndefined()
+
+        // A lease that ran out (its job died) is taken over.
+        clock.advance(60_000)
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toMatchObject({ id: first?.id })
+    })
+
+    scenario('records what the holder posted, one seq up, and frees the card', async () => {
+        const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+        const id = card?.id as string
+
+        expect(await store.recordCardMessage({ orgId: org }, record(id, 'job-2'))).toBe(false)
+        expect(await store.recordCardMessage({ orgId: ids.next() }, record(id, 'job-1'))).toBe(false)
+        expect(await store.recordCardMessage({ orgId: org }, record(id, 'job-1'))).toBe(true)
+        // Recorded: the lease is gone, so a second record of the same lease is refused.
+        expect(await store.recordCardMessage({ orgId: org }, record(id, 'job-1'))).toBe(false)
+
+        const again = await store.leaseCardMessage({ orgId: org }, lease('job-2'))
+
+        expect(again).toMatchObject({
+            id,
+            platformRef: { name: 'spaces/A/messages/1' },
+            lastEvent: 'release.ready',
+            seq: 1
+        })
+        expect(
+            await store.recordCardMessage({ orgId: org }, record(id, 'job-2', 'spaces/A/messages/1'))
+        ).toBe(true)
+        expect(await store.listCardMessages({ orgId: org }, project, `release:${release}`)).toMatchObject([
+            { id, seq: 2 }
+        ])
+    })
+
+    scenario('gives a lease back without recording anything', async () => {
+        const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+
+        await store.releaseCardMessage({ orgId: org }, card?.id as string, 'job-2')
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toBeUndefined()
+        await store.releaseCardMessage({ orgId: org }, card?.id as string, 'job-1')
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toMatchObject({
+            id: card?.id,
+            platformRef: null,
+            seq: 0
+        })
+    })
+
+    scenario('keeps one card per channel and key, and each organization to its own', async () => {
+        await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+        await store.leaseCardMessage({ orgId: org }, lease('job-1', { channelId: 'oncall' }))
+
+        expect(
+            (await store.listCardMessages({ orgId: org }, project, `release:${release}`)).map(
+                (card) => card.channelId
+            )
+        ).toEqual(['oncall', 'releases'])
+        expect(
+            await store.leaseCardMessage({ orgId: ids.next() }, lease('job-3', { channelId: 'other' }))
+        ).toMatchObject({ channelId: 'other' })
+        expect(await store.listCardMessages({ orgId: ids.next() }, project, `release:${release}`)).toEqual([])
+        expect(await store.listCardMessages({ orgId: org }, 'not-a-uuid', `release:${release}`)).toEqual([])
+    })
+})
