@@ -205,6 +205,24 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         return bound === null ? [] : Array.isArray(bound) ? bound : [bound]
     }
 
+    /**
+     * A value as importing will bind it: a whole `${NAME}` becomes the value typed so far, or else the
+     * file's default. Anything else, a `${NAME}` inside other text included, stays as it is: import binds
+     * only whole placeholders, so that is what the button will use.
+     */
+    const fill = (text: string) => {
+        const name = /^\s*\$\{([A-Z][A-Z0-9_]*)\}\s*$/.exec(text)?.[1]
+        const placeholder = valuesNeeded.find((each) => each.name === name)
+
+        if (!placeholder) {
+            return text
+        }
+
+        const bound = bindingOf(placeholder, values[placeholder.name])
+
+        return Array.isArray(bound) ? bound.join(', ') : (bound ?? placeholder.default ?? text)
+    }
+
     return (
         <div className="space-y-4">
             <label className="block">
@@ -309,7 +327,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         </section>
                     )}
 
-                    <Risks risks={result.risks} resolve={resolve} />
+                    <Risks risks={result.risks} resolve={resolve} fill={fill} />
                     <label className="flex gap-2 text-sm">
                         <input
                             type="checkbox"
@@ -428,12 +446,28 @@ function PlaceholderField({
 /** What the configuration would do, for the person to read before creating it (13 §5.5). */
 function Risks({
     risks,
-    resolve
+    resolve,
+    fill
 }: {
     risks: NonNullable<ImportCheck['risks']>
     /** The people a `${NAME}` stands for, with the values typed so far. */
     resolve: (user: string) => string[]
+    /** A value as importing will bind it: a whole `${NAME}` filled in, anything else as it is. */
+    fill: (text: string) => string
 }) {
+    /**
+     * What a button reaches, its repository as import will bind it: only the trailing ` in <repo>` a
+     * workflow target ends with is filled, never text the workflow's own name happens to hold.
+     */
+    const targetOf = (executor: NonNullable<ImportCheck['risks']>['executors'][number]) => {
+        const target = executor.target ?? ''
+        const tail = executor.repo ? ` in ${executor.repo}` : null
+
+        return tail && target.endsWith(tail)
+            ? `${target.slice(0, -tail.length)} in ${fill(executor.repo as string)}`
+            : target
+    }
+
     const runnersOf = (action: string) => {
         const runners = risks.runners.find((each) => each.action === action)
 
@@ -457,7 +491,7 @@ function Risks({
                         <li key={executor.action}>
                             <strong>{executor.label}</strong>
                             {executor.danger && ' (dangerous)'}: {executor.kind}
-                            {executor.target && `, ${executor.target}`}
+                            {executor.target && `, ${targetOf(executor)}`}
                             {executor.environments.length > 0 && ` in ${executor.environments.join(', ')}`}.
                             Who may press it: {runnersOf(executor.action).join(', ') || 'nobody'}.
                         </li>
@@ -498,7 +532,8 @@ function Risks({
             ))}
             {risks.webhooks.map(({ channel, secret }) => (
                 <p key={channel} className="text-sm">
-                    Channel <strong>{channel}</strong> posts to the URL kept in secret <code>{secret}</code>.
+                    Channel <strong>{channel}</strong> posts to the URL kept in secret{' '}
+                    <code>{fill(secret)}</code>.
                 </p>
             ))}
             {risks.hidingRules.map(({ rule, hides }) => (

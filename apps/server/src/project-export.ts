@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: Apache-2.0
+// Exporting a project's published configuration (03 §21, 04 §17.1, 14 §2.4, 09 D-09.30): the envelope that
+// import reads, with a placeholder for every connection and for each value the person chose to leave out.
+// A POST, since the choices and a template's metadata travel in the body; nothing is written. What is
+// handed out is read back the way import reads it first, so an export Grant gives can always be imported.
+
+import {
+    addressesIn,
+    type BuiltExport,
+    buildExport,
+    configIssue,
+    EXPORT_KINDS,
+    EXPORT_LIMITS,
+    LIMITS,
+    mentionsOf,
+    type ProjectConfig,
+    parseConfig,
+    type Segment,
+    VAR_NAME,
+    valuePlaceholderProblem
+} from '@grantgate/config-model'
+import type { Clock } from '@grantgate/core'
+import type { ConfigStore, ProjectRow } from '@grantgate/db'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
+import { problem } from './problem.ts'
+import { atPaths, readImport } from './project-import.ts'
+
+export interface ExportRouteOptions {
+    auth: OrgAuth
+    store: Pick<ConfigStore, 'findProject' | 'getPublished'>
+    clock: Clock
+    /** This server's version, which the export says it came from. */
+    grantVersion: string
+}
+
+/** A document has at most 10 sources (03 §6). */
+const MAX_SOURCES = 10
+
+/** Room for a template's readme (20,000 characters, each up to 6 bytes as `\uXXXX`) and the rest. */
+export const EXPORT_BODY_LIMIT = 160 * 1024
+
+const exportBody = z.strictObject({
+    kind: z.enum(EXPORT_KINDS).default('grant.project'),
+    choices: z
+        .strictObject({
+            channelTargets: z.boolean().optional(),
+            users: z.boolean().optional(),
+            variables: z.array(z.string().regex(VAR_NAME)).max(LIMITS.variables).optional(),
+            repos: z.array(z.string().max(40)).max(MAX_SOURCES).optional()
+        })
+        .default({}),
+    // Checked as import checks them, in the export itself: the issues then name `metadata.…` and `docs.…`.
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    docs: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * The revision the person chose from: what a newer one adds was never offered to leave out, so it is
+     * refused rather than exported.
+     */
+    revision: z.int().min(1).optional()
+})
+
+type Exporting = { Variables: { project: ProjectRow } }
+
+/** How to leave out a repository still named at `pointer`: it depends on where it is. */
+function repoFix(config: ProjectConfig, pointer: readonly Segment[]) {
+    const [part, list, at, field] = pointer
+
+    if (part !== 'document') {
+        return 'write this without it'
+    }
+
+    // Another source's repository (a subgroup's, say) holds no template: only leaving it out too does.
+    if (list === 'sources' && field === 'repo') {
+        return `leave out the repository of source ${config.sources[at as number]?.id} too`
+    }
+
+    if (list === 'variables' && field === 'value') {
+        const variable = config.variables[at as number]
+
+        return variable && valuePlaceholderProblem(variable.value) === null
+            ? `leave the value of variable ${variable.key} out too (its box on the Export page)`
+            : `change the value of variable ${variable?.key} in a draft and publish`
+    }
+
+    return pointer.includes('executor')
+        ? 'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
+        : 'write this without it (in a variable you leave out, say) and publish'
+}
+
+/** How to leave out an address found at `pointer` of a template: it depends on where it is. */
+function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
+    const [part, list, at, field] = pointer
+
+    if (part !== 'document') {
+        return 'write this without one'
+    }
+
+    if (list === 'variables' && field === 'value') {
+        const variable = built.document.variables[at as number]
+
+        // A value no placeholder could take back cannot be left out: it is changed instead.
+        return variable && valuePlaceholderProblem(variable.value) === null
+            ? `leave the value of variable ${variable.key} out (its box on the Export page)`
+            : `change the value of variable ${variable?.key} in a draft so it holds no address, and publish`
+    }
+
+    // Only the groups of who may run or approve: elsewhere `groups` is a key like any other.
+    const shape = pointer.map((segment) => (typeof segment === 'number' ? '#' : segment)).join('.')
+
+    if (
+        /^document\.actions\.#\.guards\.(run|approve)\.groups\.#$/.test(shape) ||
+        shape === 'document.environments.#.policies.approvals.approvers.groups.#'
+    ) {
+        return 'name the group by its team slug, in a draft, and publish'
+    }
+
+    return 'write this without one in a draft and publish, or export as a project'
+}
+
+export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
+    const app = new Hono<Exporting>()
+
+    /** Who may export, and of which project: checked before the body is read (13 §5.5). */
+    const authorize: MiddlewareHandler<Exporting> = async (c, next) => {
+        const allowed = await orgAccess(c, options.auth)
+
+        if (!allowed.ok) {
+            return allowed.response
+        }
+
+        const ref = c.req.param('project') ?? ''
+        const project = await options.store.findProject(allowed.access.orgId, ref)
+
+        if (!project) {
+            return problem(c, {
+                status: 404,
+                code: 'not_found',
+                title: 'Project not found',
+                detail: `There is no project ${ref} in this organization.`
+            })
+        }
+
+        // An export shows the whole configuration, as only those who may change it see it (09 §13.3).
+        if (!allowed.access.permissions.has('project.configure')) {
+            return forbidden(
+                c,
+                'project.configure',
+                'Your role in this organization cannot see or export project configuration.'
+            )
+        }
+
+        c.set('project', project)
+        await next()
+    }
+
+    const tooLarge = bodyLimit({
+        maxSize: EXPORT_BODY_LIMIT,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: `An export request can be at most ${EXPORT_BODY_LIMIT / 1024} KB: shorten the template's readme.`
+            })
+    })
+
+    app.post('/:project/export', authorize, tooLarge, async (c: Context<Exporting>) => {
+        const body = await readBody(c, exportBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The export request is not valid',
+                detail: 'Fix the fields listed in errors and export again.',
+                errors: atPaths(body.issues)
+            })
+        }
+
+        const project = c.get('project')
+        const published = project.publishedRevisionId
+            ? await options.store.getPublished(project.id)
+            : undefined
+
+        if (!published) {
+            return problem(c, {
+                status: 409,
+                code: 'project.not_published',
+                title: 'Project not published',
+                detail: `Project ${project.slug} has no published configuration to export.`,
+                hint: 'Publish its configuration first: an export is of what is published.'
+            })
+        }
+
+        if (body.value.revision !== undefined && body.value.revision !== published.number) {
+            return problem(c, {
+                status: 409,
+                code: 'export.revision_changed',
+                title: 'Published since',
+                detail: `Revision ${published.number} is published now, not revision ${body.value.revision} that you chose from: what it adds was not offered to leave out.`,
+                hint: 'Look at the choices again for the revision published now, then export.'
+            })
+        }
+
+        // Read as publish reads it: migrated to this version's schema, every default filled in.
+        const { config, issues } = parseConfig(published.document)
+
+        if (!config) {
+            return problem(c, {
+                status: 409,
+                code: 'export.invalid',
+                title: 'The published configuration cannot be exported',
+                // Publish stores the document with every default filled in, and never measures that again: one
+                // that grew too large so is not mended by publishing it again, only by making it smaller.
+                detail: issues.some((issue) => issue.code === 'CFG-407')
+                    ? 'The published configuration, with every default filled in, is larger or deeper than Grant reads. Remove what it does not need in a draft and publish it, then export.'
+                    : 'This version of Grant cannot read the published configuration. Publish it again from a draft, then export.',
+                errors: issues
+            })
+        }
+
+        // A choice naming what the document does not have (renamed since the page loaded, say) would let
+        // the value it meant to leave out go into the file: said, rather than exported.
+        const { variables = [], repos = [] } = body.value.choices
+        const values = new Map(config.variables.map((variable) => [variable.key, variable.value]))
+        const sources = new Set(config.sources.map((source) => source.id))
+        const missing = (pointer: string, what: string) => ({
+            pointer,
+            code: 'not_found',
+            message: `Revision ${published.number} has no ${what}.`
+        })
+        const unknown = [
+            ...variables.flatMap((key, at) =>
+                values.has(key) ? [] : [missing(`/choices/variables/${at}`, `variable ${key}`)]
+            ),
+            ...repos.flatMap((id, at) =>
+                sources.has(id) ? [] : [missing(`/choices/repos/${at}`, `source ${id}`)]
+            )
+        ]
+
+        if (unknown.length > 0) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The configuration changed',
+                detail: `What to leave out names what revision ${published.number}, published now, does not have. Load the page again and choose again.`,
+                errors: atPaths(unknown)
+            })
+        }
+
+        // A placeholder takes one line of 1 to 1000 characters: a value it could not take back is not left
+        // out, since whoever imports the file could not give it again.
+        const unfit = variables.flatMap((key, at) => {
+            const problem = valuePlaceholderProblem(values.get(key) as string)
+
+            return problem
+                ? [
+                      {
+                          pointer: `/choices/variables/${at}`,
+                          code: 'invalid',
+                          message: `Variable ${key} ${problem}, which a placeholder cannot take: leave it in, or change it to one line of 1 to 1000 characters and publish.`
+                      }
+                  ]
+                : []
+        })
+
+        if (unfit.length > 0) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'A value cannot be left out',
+                detail: unfit.map((error) => error.message).join(' '),
+                errors: atPaths(unfit)
+            })
+        }
+
+        const { metadata, docs } = body.value
+        const built = buildExport(config, {
+            kind: body.value.kind,
+            grantVersion: options.grantVersion,
+            exportedAt: options.clock.now().toISOString(),
+            choices: body.value.choices,
+            ...(metadata && { metadata: metadata as never }),
+            ...(docs && { docs: docs as never })
+        })
+        // As import will read it: a template without its metadata, or one too many placeholders, is said
+        // now rather than when someone tries to import the file.
+        // Checked as importing checks it (readImport): the file, and everything publish would check of its
+        // document but its placeholders, so an export Grant hands out is one import takes.
+        const read = readImport(built, options.grantVersion)
+        // A template holds no one's address (14 D-14.10): not in its document where no placeholder goes, nor
+        // in its metadata and docs, written as it is exported.
+        const addresses =
+            built.kind === 'grant.template'
+                ? addressesIn({ metadata: built.metadata, docs: built.docs, document: built.document }).map(
+                      (pointer) =>
+                          configIssue(
+                              built,
+                              'CFG-609',
+                              pointer,
+                              `A template holds no one’s address: ${addressFix(built, pointer)}`
+                          )
+                  )
+                : []
+        // A repository chosen to be left out, still named where no placeholder can stand: the file would
+        // name it, and what an import makes would go on using it.
+        const left = config.sources.filter((source) => repos.includes(source.id))
+        const named = left.flatMap((source) =>
+            mentionsOf(
+                { metadata: built.metadata, docs: built.docs, document: built.document },
+                source.repo
+            ).map((pointer) =>
+                configIssue(
+                    built,
+                    'CFG-610',
+                    pointer,
+                    `Repository ${source.repo}, chosen to be left out, is still named here: ${repoFix(
+                        config,
+                        pointer
+                    )}, or leave the repository in`
+                )
+            )
+        )
+        const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses, ...named]
+
+        if (errors.length > 0) {
+            const placeholders = Object.keys(built.placeholders).length
+
+            return problem(c, {
+                status: 422,
+                code: 'export.invalid',
+                title: 'This export could not be imported',
+                // Too many placeholders cannot be fixed in the request alone, so it says how to have fewer.
+                // The placeholder count only: CFG-113 is also any text or list too long.
+                detail: errors.some((issue) => issue.code === 'CFG-113' && issue.path === 'placeholders')
+                    ? `This export needs ${placeholders} placeholders and a file holds at most ${EXPORT_LIMITS.placeholders}. ${
+                          built.kind === 'grant.template'
+                              ? 'A template leaves out every channel target and list of people: give the same people to several buttons, or roles instead of people, and publish; or export as a project.'
+                              : 'Leave fewer values out.'
+                      }`
+                    : 'Import would refuse this file for what is listed in errors: fix each, then export again.',
+                errors
+            })
+        }
+
+        // Which revision went into the file: the page may have shown an older one.
+        return c.json(built, 200, { 'x-grant-revision': String(published.number) })
+    })
+
+    return app
+}

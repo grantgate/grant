@@ -35,9 +35,22 @@ export {
     type PlaceholderSlot,
     type PlaceholderUse,
     placeholderSlot,
+    postsToWebhook,
+    REPO_EXECUTORS,
     type ReadExport,
-    readExport
+    readExport,
+    targetIsSecretName,
+    valuePlaceholderProblem
 } from './export.ts'
+export {
+    addressesIn,
+    type BuiltExport,
+    buildExport,
+    type ExportChoices,
+    type ExportOptions,
+    holdsAddress,
+    mentionsOf
+} from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { cloneJson, type WalkStep, walkJson } from './json.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
@@ -50,7 +63,8 @@ export {
     PLACEHOLDER,
     parseDuration,
     RESERVED_SLUGS,
-    slug
+    slug,
+    VAR_NAME
 } from './primitives.ts'
 export {
     type ChangeSummary,

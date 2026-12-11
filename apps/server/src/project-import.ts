@@ -104,7 +104,7 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
  * to be bound (04 §17.2 step 2: errors are fixed in the file, not after importing), and what the database
  * could not store of it.
  */
-function readImport(envelope: unknown, grantVersion: string): ReadExport {
+export function readImport(envelope: unknown, grantVersion: string): ReadExport {
     const read = readExport(envelope, { grantVersion })
 
     // A document refused as too large or too deep is not walked again; one that did not parse has nothing
@@ -139,7 +139,7 @@ function readImport(envelope: unknown, grantVersion: string): ReadExport {
 }
 
 /** Body issues at their path (`project.slug`), so a page can say which field. */
-const atPaths = (issues: Array<{ pointer: string; code: string; message: string }>) =>
+export const atPaths = (issues: Array<{ pointer: string; code: string; message: string }>) =>
     issues.map((issue) => ({ ...issue, path: issue.pointer.slice(1).replaceAll('/', '.') }))
 
 /** What the check shows, and what the import repeats when it refuses. */

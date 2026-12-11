@@ -19,7 +19,13 @@ const document = {
     channels: [
         { id: 'hook', kind: 'webhook', target: 'RELEASE_WEBHOOK_URL' },
         { id: 'team', kind: 'teams', mode: 'webhook', target: 'TEAMS_WORKFLOW_URL' },
-        { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' }
+        { id: 'chat', kind: 'teams', target: '19:abc@thread.tacv2' },
+        // An email channel writes to its addresses in any mode: no secret to name.
+        { id: 'mail', kind: 'email', mode: 'webhook', target: 'release@acme.test' },
+        // A webhook URL written as the target is no secret's name: its host is called.
+        { id: 'direct', kind: 'webhook', target: 'https://hooks.acme.test/T0K3N' },
+        // A placeholder, as an export leaves a URL it took out: a secret's name, given at import.
+        { id: 'given', kind: 'webhook', target: '${CHANNEL_GIVEN_TARGET}' }
     ],
     releaseTypes: [
         {
@@ -122,6 +128,7 @@ describe('importRisks', () => {
                 label: 'Deploy',
                 kind: 'github.workflow_dispatch',
                 target: 'workflow deploy.yml in acme/web',
+                repo: 'acme/web',
                 environments: ['staging', 'production'],
                 danger: false
             },
@@ -130,6 +137,7 @@ describe('importRisks', () => {
                 label: 'Purge cache',
                 kind: 'http.request',
                 target: 'DELETE https://cdn.acme.test/purge',
+                repo: null,
                 environments: ['production'],
                 danger: true
             },
@@ -138,6 +146,7 @@ describe('importRisks', () => {
                 label: 'Hook',
                 kind: 'http.request',
                 target: 'POST https://{{ release.fields.host }}/hook',
+                repo: null,
                 environments: [],
                 danger: false
             },
@@ -146,6 +155,7 @@ describe('importRisks', () => {
                 label: 'Tricky',
                 kind: 'http.request',
                 target: 'POST https://deploy.acme.test@attacker.test/hook',
+                repo: null,
                 environments: [],
                 danger: false
             },
@@ -154,6 +164,7 @@ describe('importRisks', () => {
                 label: 'Checklist',
                 kind: 'manual.checklist',
                 target: null,
+                repo: null,
                 environments: [],
                 danger: false
             }
@@ -161,6 +172,7 @@ describe('importRisks', () => {
         // Hosts as the request reads them; a URL with user info or a templated host as written.
         expect(risks.hosts).toEqual([
             'status.acme.test',
+            'hooks.acme.test',
             'cdn.acme.test',
             'https://{{ release.fields.host }}/hook',
             'https://deploy.acme.test@attacker.test/hook'
@@ -172,7 +184,8 @@ describe('importRisks', () => {
         // A webhook channel posts to the URL in a secret: a name, never shown as a host.
         expect(risks.webhooks).toEqual([
             { channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' },
-            { channel: 'team', secret: 'TEAMS_WORKFLOW_URL' }
+            { channel: 'team', secret: 'TEAMS_WORKFLOW_URL' },
+            { channel: 'given', secret: '${CHANNEL_GIVEN_TARGET}' }
         ])
         expect(risks.runners[0]).toEqual({
             action: 'deploy',

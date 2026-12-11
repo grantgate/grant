@@ -17,6 +17,7 @@ import type { ReleaseEventView, ReleaseView } from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
+import { ExportProject } from './export.tsx'
 import { ImportProject } from './import.tsx'
 import { ProjectConfig } from './project-config.tsx'
 import { Projects } from './projects.tsx'
@@ -81,6 +82,10 @@ export const server = {
     memberOf: ['o-1', 'o-2'],
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
+    /** What exporting project web answers: the envelope, or a problem. */
+    exportAnswer: null as Record<string, unknown> | Problem | null,
+    /** Holds the next export's answer, as the server had it when asked, until released. */
+    holdExport: null as Promise<void> | null,
     /** Project web's releases, newest first. */
     releases: [] as ReleaseView[],
     /** Each release's events, by release id. */
@@ -432,6 +437,20 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(200, { status: 'draft', withdrawn: reason === undefined })
     }
 
+    if (url === '/api/v1/projects/web/export' && method === 'POST') {
+        const answer = server.exportAnswer
+        const held = server.holdExport
+
+        if (held) {
+            server.holdExport = null
+            return held.then(() => json(200, answer ?? {}, { 'x-grant-revision': '3' }))
+        }
+
+        return answer && 'status' in answer && typeof answer.status === 'number'
+            ? json(answer.status, (answer as Problem).body)
+            : json(200, answer ?? {}, { 'x-grant-revision': String(server.published?.number ?? 1) })
+    }
+
     if (url.startsWith('/api/v1/projects/web/releases?') && method === 'GET') {
         // As the server filters and pages them: a cursor here is the index of the next release.
         const query = new URL(url, 'https://grant.test').searchParams
@@ -521,6 +540,11 @@ export async function render(path: string) {
                 getParentRoute: () => rootRoute,
                 path: '/projects/$project/releases/$releaseId',
                 component: Release
+            }),
+            createRoute({
+                getParentRoute: () => rootRoute,
+                path: '/projects/$project/export',
+                component: ExportProject
             })
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
@@ -628,6 +652,8 @@ export function scriptedPages() {
             working: 'o-1',
             memberOf: ['o-1', 'o-2'],
             holdDraftGet: null,
+            exportAnswer: null,
+            holdExport: null,
             releases: [],
             releaseEvents: {},
             requests: []

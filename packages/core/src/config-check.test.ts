@@ -80,6 +80,17 @@ describe('checkConfig', () => {
         expect(codes(checkConfig(document, { ...context, requireBound: false }))).not.toContain('CFG-604')
     })
 
+    it('reads a placeholder with spaces around it as one, as importing an export does', () => {
+        // A field that trims would bind it: publishing it as text would make an export import refuses.
+        const document = documentOf((document) => {
+            document.variables = [{ key: 'REGION', value: ' ${REGION} ' }]
+        })
+
+        expect(checkConfig(document, context).errors).toMatchObject([
+            { code: 'CFG-604', path: 'variables[REGION].value' }
+        ])
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

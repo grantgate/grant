@@ -49,10 +49,10 @@ const valuePlaceholder = z.strictObject({
     default: line(1000).optional(),
     options: z.array(line(1000, 1)).min(1).max(EXPORT_LIMITS.options).optional(),
     format: z.literal('email').optional(),
-    /** Only in `guards.*.users[]`: one element becomes every email chosen. */
+    /** Only in a list of people (`guards.*.users[]`, environment approvers): one element becomes every email. */
     multiple: z.boolean().default(false),
     /**
-     * May be left empty, which removes its element from `guards.*.users[]`. A single field cannot be left
+     * May be left empty, which removes its element from a list of people. A single field cannot be left
      * empty; `default` fills a value that is not given at all.
      */
     optional: z.boolean().default(false)
@@ -155,11 +155,43 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
     ['channel_target', ['channels', '#', 'target']],
     ['variable', ['variables', '#', 'value']],
     ['repo', ['sources', '#', 'repo']],
-    ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']]
+    // The repository a workflow action dispatches to, a source's own more often than not. Only for the
+    // executors in REPO_EXECUTORS: to any other, `config.repo` is a free-form key (findPlaceholders checks).
+    ['repo', ['actions', '#', 'executor', 'config', 'repo']],
+    ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']],
+    ['user', ['environments', '#', 'policies', 'approvals', 'approvers', 'users', '#']]
 ]
 
-/** The slot a value at `pointer` of the document fills, or null where a placeholder is not allowed. */
-export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | null {
+type ChannelLike = { kind: string; mode?: string | undefined; target: string }
+
+/**
+ * A channel that posts to an incoming-webhook URL: a `webhook` channel, or any other in webhook mode but
+ * email, whose target is its addresses in any mode (03 §10.2, the connector SDK's ChannelTarget).
+ */
+// A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
+// connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
+// this must read the mode it gives too.
+export function postsToWebhook(channel: Omit<ChannelLike, 'target'>) {
+    return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
+}
+
+/**
+ * A webhook channel whose target names the secret holding its URL, as it should: shaped as a secret's name.
+ * Nothing else checks that it is one, so a target that is the URL itself, its token in it, is not.
+ */
+export const targetIsSecretName = (channel: ChannelLike) =>
+    postsToWebhook(channel) &&
+    // A whole `${NAME}` is a secret's name still to be given: an export puts one there for a URL it left out.
+    (VAR_NAME.test(channel.target.trim()) || PLACEHOLDER.test(channel.target.trim()))
+
+/** The executors whose `config.repo` names the repository they dispatch to (a `repo` slot, 03 §21.2). */
+export const REPO_EXECUTORS: readonly string[] = ['github.workflow_dispatch', 'gitea.workflow_dispatch']
+
+/**
+ * The slot a value at `pointer` of `document` fills, or null where a placeholder is not allowed. The
+ * document decides one case: `config.repo` is a `repo` slot only for the executors in REPO_EXECUTORS.
+ */
+export function placeholderSlot(pointer: readonly Segment[], document: unknown): PlaceholderSlot | null {
     const fits = (shape: Shape) =>
         shape.length === pointer.length &&
         shape.every((part, at) => {
@@ -172,7 +204,20 @@ export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | 
                   : typeof segment === 'string' && part.includes(segment)
         })
 
-    return SLOTS.find(([, shape]) => fits(shape))?.[0] ?? null
+    const slot = SLOTS.find(([, shape]) => fits(shape))?.[0] ?? null
+
+    if (slot === 'repo' && pointer[0] === 'actions') {
+        const actions = (document as { actions?: unknown } | null)?.actions
+        const action = Array.isArray(actions)
+            ? (actions[pointer[1] as number] as { executor?: { kind?: unknown } } | undefined)
+            : undefined
+
+        return typeof action?.executor?.kind === 'string' && REPO_EXECUTORS.includes(action.executor.kind)
+            ? slot
+            : null
+    }
+
+    return slot
 }
 
 export interface PlaceholderUse {
@@ -198,7 +243,11 @@ export function findPlaceholders(document: unknown): PlaceholderUse[] {
             const match = PLACEHOLDER.exec(value.trim())
 
             if (match) {
-                uses.push({ name: match[1] as string, pointer: [...path], slot: placeholderSlot(path) })
+                uses.push({
+                    name: match[1] as string,
+                    pointer: [...path],
+                    slot: placeholderSlot(path, document)
+                })
             }
         }
 
@@ -247,6 +296,33 @@ const MAX_USES_LISTED = 20
 const EMAIL = z.email()
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\u0000-\u001f\u007f]/
+
+/**
+ * Why a value could not be given for a value placeholder and bound back as it is, or null when it can:
+ * one line, trimmed, of 1 to 1000 characters (as `misfit` and the import page read a value).
+ */
+export function valuePlaceholderProblem(value: string): string | null {
+    if (value === '') {
+        return 'is empty'
+    }
+
+    if (CONTROL.test(value)) {
+        return 'spans lines or holds control characters'
+    }
+
+    if (value.length > 1000) {
+        return 'is longer than 1000 characters'
+    }
+
+    return value.trim() === value ? null : 'has spaces around it'
+}
+
+/** A value placeholder's default, which fills it when no value is given. */
+function fallbackOf(envelope: ExportEnvelope, name: string) {
+    const declaration = Object.hasOwn(envelope.placeholders, name) ? envelope.placeholders[name] : undefined
+
+    return declaration?.type === 'value' ? declaration.default : undefined
+}
 
 /** Why `value` cannot fill a value placeholder, or null when it can. */
 function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): string | null {
@@ -425,7 +501,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 at(
                     'CFG-605',
                     pointer,
-                    `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], variables[].value or sources[].repo`,
+                    `Placeholder \`${use.name}\` cannot stand here: only in a connection, channels[].target, guards.*.users[], environments[].policies.approvals.approvers.users[], variables[].value, sources[].repo or actions[].executor.config.repo`,
                     { name: use.name }
                 )
             )
@@ -449,7 +525,7 @@ export function readExport(input: unknown, options: { grantVersion?: string } = 
                 at(
                     'CFG-607',
                     pointer,
-                    `Placeholder \`${use.name}\` takes several values: only in guards.*.users[]`,
+                    `Placeholder \`${use.name}\` takes several values: only in guards.*.users[] or environment approvers`,
                     { name: use.name, type: 'value' }
                 )
             )
@@ -613,6 +689,37 @@ export function bindExport(
         }
 
         chosen.set(name, values)
+    }
+
+    // A webhook channel's target names the secret holding its URL: a URL given for it would put its token in
+    // plain configuration, and the channel would name no secret.
+    for (const use of findPlaceholders(read.document ?? envelope.document)) {
+        const channels = (read.document as { channels?: unknown } | undefined)?.channels
+        const channel = Array.isArray(channels)
+            ? (channels[use.pointer[1] as number] as Record<string, unknown>)
+            : undefined
+        const value = chosen.get(use.name)?.[0] ?? fallbackOf(envelope, use.name)
+
+        if (
+            use.slot === 'channel_target' &&
+            channel &&
+            typeof channel.kind === 'string' &&
+            postsToWebhook({
+                kind: channel.kind,
+                mode: typeof channel.mode === 'string' ? channel.mode : undefined
+            }) &&
+            typeof value === 'string' &&
+            !VAR_NAME.test(value.trim())
+        ) {
+            issues.push(
+                at(
+                    'CFG-608',
+                    ['placeholders', use.name],
+                    `Placeholder \`${use.name}\` names the secret that holds the webhook URL of channel ${String(channel.id)}: give the secret's name, such as RELEASE_HOOK_URL, never the URL`,
+                    { name: use.name }
+                )
+            )
+        }
     }
 
     if (issues.length > 0) {

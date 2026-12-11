@@ -18,6 +18,7 @@ import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { problem } from './problem.ts'
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
+import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
@@ -156,6 +157,10 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                     grantVersion: version,
                     onEvent: identity.projects.onProjectEvent
                 })
+            )
+            app.route(
+                '/api/v1/projects',
+                exportRoutes({ auth: identity.auth, store, clock, grantVersion: version })
             )
             app.route(
                 '/api/v1/projects',
