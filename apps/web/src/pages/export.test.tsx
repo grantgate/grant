@@ -6,6 +6,7 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import {
     alert,
+    button,
     container,
     press,
     queries,
@@ -61,7 +62,7 @@ describe('exporting a project', () => {
         vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
         await render('/projects/web/export')
 
-        expect(container.textContent).toContain('(revision 3 when the page loaded)')
+        expect(container.textContent).toContain('Exports revision 3 as published.')
         await click(input('The emails of people'))
         await click(input('The value of variable REGION'))
         await click(input('The repository of source repo'))
@@ -188,22 +189,31 @@ describe('exporting a project', () => {
         expect(container.textContent).toContain('Revision 4 has no variable REGION.')
         expect(reads()).toBe(before + 1)
 
-        // Revision 4 has no REGION and no source repo: their boxes are gone, and the choices go with them.
+        // Revision 4, read in the background, has no REGION and no source repo: said, and nothing is
+        // exported until the person chooses again from it.
         server.published = {
             revisionId: 'r-4',
             number: 4,
             publishedAt: '2026-12-11T10:00:00.000Z',
-            document: { ...document, variables: [], sources: [] }
+            document: { ...document, variables: [{ key: 'AWS_REGION', value: 'eu-west-1' }], sources: [] }
         }
         server.exportAnswer = envelope
         await act(async () => {
             await queries.invalidateQueries({ queryKey: ['config'] })
         })
         await settle()
-        expect(container.textContent).not.toContain('The value of variable REGION')
+        expect(alert()).toContain(
+            'Revision 4 was published since you chose from revision 3: it may hold values you were not offered to leave out, and no longer has the variable REGION, source repo you ticked.'
+        )
+        expect(button('Export')?.disabled).toBe(true)
+
+        await press('Choose from revision 4')
+        expect(container.textContent).toContain('Exports revision 4 as published.')
+        expect(input('The value of variable AWS_REGION').checked).toBe(false)
         await press('Export')
         expect(sent('POST', '/projects/web/export').at(-1)?.body).toMatchObject({
-            choices: { variables: [], repos: [] }
+            choices: { variables: [], repos: [] },
+            revision: 4
         })
     })
 

@@ -131,7 +131,7 @@ async function choose(select: HTMLSelectElement, value: string) {
 }
 
 describe('importing a project', () => {
-    it('reads what a button reaches with the values typed so far, or the file’s defaults', async () => {
+    it('reads the repository a button dispatches to with the value typed so far, or the file’s default', async () => {
         const base = checked()
         const risks = base.risks as Record<string, any>
         risks.executors = [
@@ -139,7 +139,35 @@ describe('importing a project', () => {
                 action: 'deploy',
                 label: 'Deploy',
                 kind: 'github.workflow_dispatch',
-                target: 'workflow deploy.yml in ${REPO}, region ${REGION}, ${UNKNOWN}',
+                target: 'workflow deploy.yml in ${REPO}',
+                repo: '${REPO}',
+                environments: [],
+                danger: false
+            },
+            {
+                action: 'mirror',
+                label: 'Mirror',
+                kind: 'github.workflow_dispatch',
+                target: 'workflow mirror.yml in ${REGION}',
+                repo: '${REGION}',
+                environments: [],
+                danger: false
+            },
+            {
+                action: 'fork',
+                label: 'Fork',
+                kind: 'github.workflow_dispatch',
+                target: 'workflow fork.yml in acme/${REGION}',
+                repo: 'acme/${REGION}',
+                environments: [],
+                danger: false
+            },
+            {
+                action: 'ping',
+                label: 'Ping',
+                kind: 'http.request',
+                target: 'POST https://hooks.acme.test/${REGION}',
+                repo: null,
                 environments: [],
                 danger: false
             }
@@ -149,11 +177,15 @@ describe('importing a project', () => {
         await type(source(), JSON.stringify(envelope))
         await press('Check')
 
-        // Not typed yet: a default fills its place, a name with neither stays as it is.
-        expect(container.textContent).toContain('workflow deploy.yml in ${REPO}, region eu, ${UNKNOWN}')
+        // Not typed yet: the default fills its place; one with neither stays as written.
+        expect(container.textContent).toContain('workflow deploy.yml in ${REPO}')
+        expect(container.textContent).toContain('workflow mirror.yml in eu')
+        // Inside other text, import binds nothing: the button uses what is written.
+        expect(container.textContent).toContain('workflow fork.yml in acme/${REGION}')
+        expect(container.textContent).toContain('POST https://hooks.acme.test/${REGION}')
 
         await type(field('REPO') as HTMLInputElement, ' beta/shop ')
-        expect(container.textContent).toContain('workflow deploy.yml in beta/shop, region eu, ${UNKNOWN}')
+        expect(container.textContent).toContain('workflow deploy.yml in beta/shop')
     })
 
     it('checks the export, takes values and a review, and opens the new project’s draft', async () => {

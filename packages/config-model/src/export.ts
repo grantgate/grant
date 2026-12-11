@@ -165,8 +165,11 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
 /** The executors whose `config.repo` names the repository they dispatch to (a `repo` slot, 03 §21.2). */
 export const REPO_EXECUTORS: readonly string[] = ['github.workflow_dispatch', 'gitea.workflow_dispatch']
 
-/** The slot a value at `pointer` of the document fills, or null where a placeholder is not allowed. */
-export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | null {
+/**
+ * The slot a value at `pointer` of `document` fills, or null where a placeholder is not allowed. The
+ * document decides one case: `config.repo` is a `repo` slot only for the executors in REPO_EXECUTORS.
+ */
+export function placeholderSlot(pointer: readonly Segment[], document: unknown): PlaceholderSlot | null {
     const fits = (shape: Shape) =>
         shape.length === pointer.length &&
         shape.every((part, at) => {
@@ -179,7 +182,20 @@ export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | 
                   : typeof segment === 'string' && part.includes(segment)
         })
 
-    return SLOTS.find(([, shape]) => fits(shape))?.[0] ?? null
+    const slot = SLOTS.find(([, shape]) => fits(shape))?.[0] ?? null
+
+    if (slot === 'repo' && pointer[0] === 'actions') {
+        const actions = (document as { actions?: unknown } | null)?.actions
+        const action = Array.isArray(actions)
+            ? (actions[pointer[1] as number] as { executor?: { kind?: unknown } } | undefined)
+            : undefined
+
+        return typeof action?.executor?.kind === 'string' && REPO_EXECUTORS.includes(action.executor.kind)
+            ? slot
+            : null
+    }
+
+    return slot
 }
 
 export interface PlaceholderUse {
@@ -193,24 +209,6 @@ export interface PlaceholderUse {
  * that trim them read it), in document order. Nothing deeper than a document may be is visited: an export
  * nested further is refused anyway (CFG-407), and walking it would only cost time.
  */
-/** The slot at `pointer`, given the document: `config.repo` is a `repo` slot only for REPO_EXECUTORS. */
-function slotIn(document: unknown, pointer: readonly Segment[]): PlaceholderSlot | null {
-    const slot = placeholderSlot(pointer)
-
-    if (slot === 'repo' && pointer[0] === 'actions') {
-        const actions = (document as { actions?: unknown }).actions
-        const action = Array.isArray(actions)
-            ? (actions[pointer[1] as number] as { executor?: { kind?: unknown } })
-            : undefined
-
-        return typeof action?.executor?.kind === 'string' && REPO_EXECUTORS.includes(action.executor.kind)
-            ? slot
-            : null
-    }
-
-    return slot
-}
-
 export function findPlaceholders(document: unknown): PlaceholderUse[] {
     const uses: PlaceholderUse[] = []
 
@@ -223,7 +221,11 @@ export function findPlaceholders(document: unknown): PlaceholderUse[] {
             const match = PLACEHOLDER.exec(value.trim())
 
             if (match) {
-                uses.push({ name: match[1] as string, pointer: [...path], slot: slotIn(document, path) })
+                uses.push({
+                    name: match[1] as string,
+                    pointer: [...path],
+                    slot: placeholderSlot(path, document)
+                })
             }
         }
 

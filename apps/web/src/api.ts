@@ -90,6 +90,8 @@ export interface ImportRisks {
         label: string
         kind: string
         target: string | null
+        /** A workflow action's repository as written: the one part of `target` a placeholder can fill. */
+        repo: string | null
         environments: string[]
         danger: boolean
     }>

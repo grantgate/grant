@@ -48,6 +48,7 @@ export {
     type ExportOptions,
     holdsAddress,
     mentionsOf,
+    postsToWebhook,
     targetIsSecretName
 } from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'

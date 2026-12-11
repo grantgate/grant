@@ -46,15 +46,26 @@ function templated() {
 
 describe('placeholders', () => {
     it('stand only in the fields 03 §21.2 allows', () => {
-        expect(placeholderSlot(['actions', 0, 'executor', 'connection'])).toBe('connection')
-        expect(placeholderSlot(['channels', 1, 'target'])).toBe('channel_target')
-        expect(placeholderSlot(['actions', 2, 'guards', 'approve', 'users', 3])).toBe('user')
-        expect(placeholderSlot(['variables', 0, 'value'])).toBe('variable')
-        expect(placeholderSlot(['sources', 0, 'repo'])).toBe('repo')
-        expect(placeholderSlot(['environments', 0, 'health', 'connection'])).toBe('connection')
-        expect(placeholderSlot(['actions', 1, 'inputs', 0, 'options', 'remote', 'connection'])).toBe(
+        expect(placeholderSlot(['actions', 0, 'executor', 'connection'], {})).toBe('connection')
+        expect(placeholderSlot(['channels', 1, 'target'], {})).toBe('channel_target')
+        expect(placeholderSlot(['actions', 2, 'guards', 'approve', 'users', 3], {})).toBe('user')
+        expect(placeholderSlot(['variables', 0, 'value'], {})).toBe('variable')
+        expect(placeholderSlot(['sources', 0, 'repo'], {})).toBe('repo')
+        expect(placeholderSlot(['environments', 0, 'health', 'connection'], {})).toBe('connection')
+        expect(placeholderSlot(['actions', 1, 'inputs', 0, 'options', 'remote', 'connection'], {})).toBe(
             'connection'
         )
+
+        // A workflow action's `config.repo` is a repository; any other executor's is a free-form key.
+        const workflows = {
+            actions: [
+                { executor: { kind: 'github.workflow_dispatch' } },
+                { executor: { kind: 'http.request' } }
+            ]
+        }
+        expect(placeholderSlot(['actions', 0, 'executor', 'config', 'repo'], workflows)).toBe('repo')
+        expect(placeholderSlot(['actions', 1, 'executor', 'config', 'repo'], workflows)).toBeNull()
+        expect(placeholderSlot(['actions', 0, 'executor', 'config', 'repo'], {})).toBeNull()
 
         for (const pointer of [
             ['actions', 0, 'label'],
@@ -69,7 +80,7 @@ describe('placeholders', () => {
             ['actions', 0, 'executor', 'config', 'connection'],
             ['actions', 0, 'guards', 'other', 'users', 0]
         ]) {
-            expect(placeholderSlot(pointer)).toBeNull()
+            expect(placeholderSlot(pointer, {})).toBeNull()
         }
     })
 

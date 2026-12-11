@@ -258,17 +258,29 @@ describe('exporting a project over HTTP', () => {
         expect(body.errors).toEqual([
             {
                 pointer: '/choices/variables/1',
+                path: 'choices.variables.1',
                 code: 'not_found',
                 message: 'Revision 1 has no variable AWS_REGION.'
             },
-            { pointer: '/choices/repos/0', code: 'not_found', message: 'Revision 1 has no source app.' }
+            {
+                pointer: '/choices/repos/0',
+                path: 'choices.repos.0',
+                code: 'not_found',
+                message: 'Revision 1 has no source app.'
+            }
         ])
     })
 
     it('says how to leave each address out of a template, by where it is', async () => {
         const document = structuredClone(shop) as Record<string, any>
-        document.variables = [{ key: 'OWNER', value: 'ann@acme.test' }]
+        document.variables = [
+            { key: 'OWNER', value: 'ann@acme.test' },
+            // One no placeholder could take back: its box is disabled, so it is changed instead.
+            { key: 'NOTE', value: 'Owner: ann@acme.test\nBackup: bo@acme.test' }
+        ]
         document.actions[0].guards.run.groups = ['release@acme.test']
+        // `groups` here is a key like any other, not a team.
+        document.actions[0].mapping = { groups: 'ops@acme.test' }
         await published(document)
         const body = await json(
             await exporting(person('admin'), {
@@ -281,12 +293,20 @@ describe('exporting a project over HTTP', () => {
             body.errors.map((issue: { path: string; message: string }) => [issue.path, issue.message])
         ).toEqual([
             [
+                'document.actions[deploy].mapping.groups',
+                'A template holds no one’s address: write this without one in a draft and publish, or export as a project'
+            ],
+            [
                 'document.actions[deploy].guards.run.groups[0]',
                 'A template holds no one’s address: name the group by its team slug, in a draft, and publish'
             ],
             [
                 'document.variables[OWNER].value',
                 'A template holds no one’s address: leave the value of variable OWNER out (its box on the Export page)'
+            ],
+            [
+                'document.variables[NOTE].value',
+                'A template holds no one’s address: change the value of variable NOTE in a draft so it holds no address, and publish'
             ]
         ])
     })
@@ -297,15 +317,39 @@ describe('exporting a project over HTTP', () => {
         document.actions[0].executor.config.repo = 'Acme/Shop'
         document.actions[0].mapping = { link: 'https://github.com/acme/shop/releases' }
         await published(document)
-        const body = await json(await exporting(person('admin'), { choices: { repos: ['repo'] } }))
+        const body = await json(
+            await exporting(person('admin'), {
+                kind: 'grant.template',
+                choices: { repos: ['repo'] },
+                metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' },
+                // Written as it is exported, and part of the file all the same.
+                docs: { readme: 'Clone acme/shop, then follow the steps.' }
+            })
+        )
 
         expect(body).toMatchObject({
             status: 422,
             code: 'export.invalid',
-            errors: [{ code: 'CFG-610', path: 'document.actions[deploy].mapping.link' }]
+            errors: [
+                { code: 'CFG-610', path: 'docs.readme' },
+                { code: 'CFG-610', path: 'document.actions[deploy].mapping.link' }
+            ]
         })
         expect(body.errors[0].message).toContain(
             'Repository acme/shop, chosen to be left out, is still named here'
+        )
+    })
+
+    it('refuses what import would refuse of the document, beyond the file itself', async () => {
+        // Published under rules this version reads differently: the schema takes it, the checks do not.
+        const stored = structuredClone(shop) as Record<string, any>
+        stored.actions[0].availability.visibleWhen = 'release.('
+        await published(shop, stored)
+        const body = await json(await exporting(person('admin')))
+
+        expect(body).toMatchObject({ status: 422, code: 'export.invalid' })
+        expect(body.errors.map((issue: { path: string }) => issue.path)).toContain(
+            'document.actions[deploy].availability.visibleWhen'
         )
     })
 

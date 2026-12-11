@@ -8,6 +8,7 @@
 import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration, REPO_EXECUTORS } from './export.ts'
 import type { Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
+import { VAR_NAME } from './primitives.ts'
 import type { ProjectConfig } from './schema.ts'
 
 /** Which values become placeholders, besides connections, which always do. */
@@ -76,17 +77,25 @@ function namer() {
 
 const reference = (name: string) => `\${${name}}`
 
+type ChannelLike = { kind: string; mode?: string | undefined; target: string }
+
 /**
- * A channel whose target names the secret that holds its incoming-webhook URL, not where it posts: a
- * `webhook` channel, or any other in webhook mode but email, whose target is its addresses in any mode
- * (03 §10.2, the connector SDK's ChannelTarget).
+ * A channel that posts to an incoming-webhook URL: a `webhook` channel, or any other in webhook mode but
+ * email, whose target is its addresses in any mode (03 §10.2, the connector SDK's ChannelTarget).
  */
 // A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
 // connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
 // this must read the mode it gives too.
-export function targetIsSecretName(channel: { kind: string; mode?: string | undefined }) {
+export function postsToWebhook(channel: Omit<ChannelLike, 'target'>) {
     return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
 }
+
+/**
+ * A webhook channel whose target names the secret holding its URL, as it should: shaped as a secret's name.
+ * Nothing else checks that it is one, so a target that is the URL itself, its token in it, is not.
+ */
+export const targetIsSecretName = (channel: ChannelLike) =>
+    postsToWebhook(channel) && VAR_NAME.test(channel.target.trim())
 
 export function buildExport(config: ProjectConfig, options: ExportOptions): BuiltExport {
     const document = cloneJson(config)
@@ -169,24 +178,31 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     }
 
     // ── values the person chose, or every one a template must not carry ──
-    if (template || choices.channelTargets) {
-        for (const channel of document.channels) {
-            // The name of the secret holding a webhook URL: nothing to hide, and a value typed for it would
-            // be the URL itself, its token in plain text.
-            if (targetIsSecretName(channel)) {
-                continue
-            }
-
-            const placeholder = name(nameOf('CHANNEL', channel.id, 'TARGET'))
-
-            placeholders[placeholder] = {
-                type: 'value',
-                description: `Where channel ${channel.name ?? channel.id} (${channel.kind}) posts`,
-                multiple: false,
-                optional: false
-            }
-            channel.target = reference(placeholder)
+    for (const channel of document.channels) {
+        // The name of the secret holding a webhook URL: nothing to hide, and a value typed for it would be
+        // the URL itself, its token in plain text.
+        if (targetIsSecretName(channel)) {
+            continue
         }
+
+        // A webhook URL written as the target is a credential: it never leaves, chosen or not.
+        const credential = postsToWebhook(channel)
+
+        if (!credential && !template && !choices.channelTargets) {
+            continue
+        }
+
+        const placeholder = name(nameOf('CHANNEL', channel.id, 'TARGET'))
+
+        placeholders[placeholder] = {
+            type: 'value',
+            description: credential
+                ? `The name of the secret holding the webhook URL channel ${channel.name ?? channel.id} posts to`
+                : `Where channel ${channel.name ?? channel.id} (${channel.kind}) posts`,
+            multiple: false,
+            optional: false
+        }
+        channel.target = reference(placeholder)
     }
 
     if (template || choices.users) {
@@ -326,19 +342,55 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     }
 }
 
-/** Something shaped like an email address, anywhere in a string. */
-const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}/
+/** A character of an address's local part, and of its domain. */
+const LOCAL = /[\p{L}\p{N}._%+-]/u
+const DOMAIN = /[\p{L}\p{N}.-]/u
+/** How much of what follows `host:` is read to tell a remote's path: more than any path, bounded. */
+const MAX_PATH = 255
 
 /**
- * A git remote, which names a host and a user on it, not someone's address: an `ssh://` URL, or the scp
- * form (`git@gitlab.acme.test:acme/shop.git`), whose path after the `:` has a `/` or ends in `.git`. An
- * address followed by a colon and words (`ops@acme.test: they approve`) is no remote.
+ * Whether `text` holds something shaped like an email address, read around each `@` only. A local part and
+ * a domain hold no `@`, so the scans of two `@`s never cross and each character is read at most twice; the
+ * path after a `:`, which may, is read no further than MAX_PATH. The work grows with the text, never with
+ * its square, as a backtracking pattern's did. A git remote names a host and a
+ * user on it, not someone's address: the user of an `ssh://` URL, and the scp form (`git@host:path`, or any
+ * user with a path that ends in `.git`). An address followed by a colon and words or a path
+ * (`ops@acme.test: they approve`, `ann@acme.test:oncall/primary`) is no remote.
  */
-const REMOTE = /\b(?:git\+)?ssh:\/\/\S+|[\w.-]+@[\w.-]+:[\w.~/-]*(?:\/|\.git\b)[\w.~/-]*/g
-
-/** Whether `text` holds something shaped like an email address, once git remotes are set aside. */
 export function holdsAddress(text: string) {
-    return ADDRESS.test(text.replace(REMOTE, ' '))
+    for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
+        let start = at
+
+        while (start > 0 && LOCAL.test(text[start - 1] as string)) {
+            start -= 1
+        }
+
+        let end = at + 1
+
+        while (end < text.length && DOMAIN.test(text[end] as string)) {
+            end += 1
+        }
+
+        const local = text.slice(start, at)
+        const domain = text.slice(at + 1, end)
+
+        if (local === '' || !/\.\p{L}{2,}/u.test(domain)) {
+            continue
+        }
+
+        const ssh = /(?:git\+)?ssh:\/\/$/i.test(text.slice(Math.max(0, start - 10), start))
+        const path =
+            text[end] === ':'
+                ? (/^[^\s,;"'`<>()]*/.exec(text.slice(end + 1, end + 1 + MAX_PATH))?.[0] ?? '')
+                : null
+        const scp = path !== null && path !== '' && (local.toLowerCase() === 'git' || /\.git$/i.test(path))
+
+        if (!ssh && !scp) {
+            return true
+        }
+    }
+
+    return false
 }
 
 /**

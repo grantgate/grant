@@ -231,6 +231,24 @@ describe('buildExport', () => {
         ])
     })
 
+    it('never lets a webhook URL written as a channel’s target out, chosen or not', () => {
+        const url = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=K&token=T'
+        const built = buildExport(
+            published((document) => {
+                document.channels.push({ id: 'direct', kind: 'webhook', target: url })
+            }),
+            options
+        )
+
+        expect(JSON.stringify(built)).not.toContain('token=T')
+        expect(built.placeholders.CHANNEL_DIRECT_TARGET).toMatchObject({
+            type: 'value',
+            description: 'The name of the secret holding the webhook URL channel direct posts to'
+        })
+        // A target shaped as a secret's name stays: it names where the URL is kept.
+        expect(built.document.channels[1]?.target).toBe('RELEASE_HOOK_URL')
+    })
+
     it('shares a placeholder only between lists of the same people for the same right', () => {
         const built = buildExport(
             published((document) => {
@@ -340,17 +358,29 @@ describe('buildExport', () => {
             'git@gitlab.acme.test:acme/shop.git',
             'git@ssh.dev.azure.com:v3/org/project/repo',
             'ssh://git@github.com/acme/x.git',
-            'clone git+ssh://git@git.acme.test/acme/x then build'
+            'clone git+ssh://git@git.acme.test/acme/x then build',
+            'deploy@git.acme.test:acme/shop.git'
         ]
         const addresses = [
             'mail git@github.com, then',
             'Escalate to ops@acme.test: they own production',
             'ann@acme.test:admin',
-            'Owner ann@acme.test: approves'
+            'Owner ann@acme.test: approves',
+            'Escalate to ops@acme.test:24/7 rota',
+            'page ann@acme.test:oncall/primary',
+            'ssh://git@git.acme.test/x,owner=ann@acme.test'
         ]
 
         expect(remotes.filter(holdsAddress)).toEqual([])
         expect(addresses.filter(holdsAddress)).toEqual(addresses)
+
+        // Read around each `@` only: a long string costs as much as its length, not its square (a
+        // backtracking pattern took some 24 s on 200 KB, far past the test's time limit).
+        expect(holdsAddress(`${'a'.repeat(200_000)}@${'b'.repeat(200_000)}`)).toBe(false)
+        expect(holdsAddress('@'.repeat(250_000))).toBe(false)
+        expect(holdsAddress(`${'x@'.repeat(100_000)}ann@acme.test`)).toBe(true)
+        // Each `host:` is followed by the rest of the string: only so much of it is read as a path.
+        expect(holdsAddress(`${'git@acme.test:'.repeat(100_000)}acme/x.git`)).toBe(false)
     })
 
     it('leaves no one’s address in a template, which needs its metadata', () => {

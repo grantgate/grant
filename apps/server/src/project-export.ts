@@ -14,7 +14,6 @@ import {
     LIMITS,
     mentionsOf,
     parseConfig,
-    readExport,
     type Segment,
     VAR_NAME,
     valuePlaceholderProblem
@@ -27,6 +26,7 @@ import { z } from 'zod'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
+import { atPaths, readImport } from './project-import.ts'
 
 export interface ExportRouteOptions {
     auth: OrgAuth
@@ -73,12 +73,21 @@ function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
     }
 
     if (list === 'variables' && field === 'value') {
-        const key = built.document.variables[at as number]?.key
+        const variable = built.document.variables[at as number]
 
-        return `leave the value of variable ${key} out (its box on the Export page)`
+        // A value no placeholder could take back cannot be left out: it is changed instead.
+        return variable && valuePlaceholderProblem(variable.value) === null
+            ? `leave the value of variable ${variable.key} out (its box on the Export page)`
+            : `change the value of variable ${variable?.key} in a draft so it holds no address, and publish`
     }
 
-    if (pointer.includes('groups')) {
+    // Only the groups of who may run or approve: elsewhere `groups` is a key like any other.
+    const shape = pointer.map((segment) => (typeof segment === 'number' ? '#' : segment)).join('.')
+
+    if (
+        /^document\.actions\.#\.guards\.(run|approve)\.groups\.#$/.test(shape) ||
+        shape === 'document.environments.#.policies.approvals.approvers.groups.#'
+    ) {
         return 'name the group by its team slug, in a draft, and publish'
     }
 
@@ -141,7 +150,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 code: 'validation.failed',
                 title: 'The export request is not valid',
                 detail: 'Fix the fields listed in errors and export again.',
-                errors: body.issues
+                errors: atPaths(body.issues)
             })
         }
 
@@ -212,7 +221,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 code: 'validation.failed',
                 title: 'The configuration changed',
                 detail: `What to leave out names what revision ${published.number}, published now, does not have. Load the page again and choose again.`,
-                errors: unknown
+                errors: atPaths(unknown)
             })
         }
 
@@ -238,7 +247,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 code: 'validation.failed',
                 title: 'A value cannot be left out',
                 detail: unfit.map((error) => error.message).join(' '),
-                errors: unfit
+                errors: atPaths(unfit)
             })
         }
 
@@ -253,7 +262,9 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         })
         // As import will read it: a template without its metadata, or one too many placeholders, is said
         // now rather than when someone tries to import the file.
-        const read = readExport(built, { grantVersion: options.grantVersion })
+        // Checked as importing checks it (readImport): the file, and everything publish would check of its
+        // document but its placeholders, so an export Grant hands out is one import takes.
+        const read = readImport(built, options.grantVersion)
         // A template holds no one's address (14 D-14.10): not in its document where no placeholder goes, nor
         // in its metadata and docs, written as it is exported.
         const addresses =
@@ -272,12 +283,21 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         // name it, and what an import makes would go on using it.
         const left = config.sources.filter((source) => repos.includes(source.id))
         const named = left.flatMap((source) =>
-            mentionsOf(built.document, source.repo).map((pointer) =>
+            mentionsOf(
+                { metadata: built.metadata, docs: built.docs, document: built.document },
+                source.repo
+            ).map((pointer) =>
                 configIssue(
                     built,
                     'CFG-610',
-                    ['document', ...pointer],
-                    `Repository ${source.repo}, chosen to be left out, is still named here: write this without it (in a variable you leave out, say) and publish, or leave the repository in`
+                    pointer,
+                    `Repository ${source.repo}, chosen to be left out, is still named here: ${
+                        pointer[0] !== 'document'
+                            ? 'write this without it'
+                            : pointer.includes('executor')
+                              ? 'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
+                              : 'write this without it (in a variable you leave out, say) and publish'
+                    }, or leave the repository in`
                 )
             )
         )

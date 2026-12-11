@@ -84,11 +84,30 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const asked = useRef(0)
     const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
     const offered = choicesOf(config.data?.document)
-    // Only what the configuration now offers: a choice it no longer has cannot be unticked, so it is not sent.
-    const chosenVariables = variables.filter((key) =>
+    // The revision the choices are made from. The configuration is read again in the background (on focus,
+    // say): a newer revision may add values never offered to leave out, or lose ones ticked, so it is said,
+    // and chosen again from, rather than exported as if the choices were made for it.
+    const [basis, setBasis] = useState<number | null>(null)
+    const current = config.data?.number ?? null
+
+    if (basis === null && current !== null) {
+        setBasis(current)
+    }
+
+    const moved = basis !== null && current !== null && current !== basis
+    const usable = (key: string) =>
         offered.variables.some((variable) => variable.key === key && variable.problem === null)
-    )
-    const chosenRepos = repos.filter((id) => offered.repos.includes(id))
+    const gone = moved
+        ? [
+              ...variables.filter((key) => !usable(key)).map((key) => `variable ${key}`),
+              ...repos.filter((id) => !offered.repos.includes(id)).map((id) => `source ${id}`)
+          ]
+        : []
+    const chooseAgain = () => {
+        changing(setVariables)(variables.filter(usable))
+        setRepos(repos.filter((id) => offered.repos.includes(id)))
+        setBasis(current)
+    }
 
     /** Any change makes the file shown no longer the one asked for. */
     const changing =
@@ -115,7 +134,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
         const request: ExportRequest = template
             ? {
                   kind: 'grant.template',
-                  choices: { variables: chosenVariables, repos: chosenRepos },
+                  choices: { variables, repos },
                   metadata: {
                       id: metadata.id.trim(),
                       name: metadata.name.trim(),
@@ -131,13 +150,12 @@ function Exporter({ project, organization }: { project: string; organization: Pi
               }
             : {
                   kind: 'grant.project',
-                  choices: { channelTargets, users, variables: chosenVariables, repos: chosenRepos }
+                  choices: { channelTargets, users, variables, repos }
               }
 
-        // Exported only from the revision the choices were offered for: a newer one may add values that
-        // were never offered to leave out.
-        if (config.data) {
-            request.revision = config.data.number
+        // Exported only from the revision the choices were made from: the server refuses another.
+        if (basis !== null) {
+            request.revision = basis
         }
 
         try {
@@ -196,10 +214,29 @@ function Exporter({ project, organization }: { project: string; organization: Pi
             {config.data && (
                 <form onSubmit={run} className="space-y-4">
                     <p className="text-sm">
-                        Exports the configuration as published when you press Export (revision{' '}
-                        {config.data.number} when the page loaded). Every connection becomes a placeholder to
-                        choose when importing; secrets go by name only, never their values.
+                        Exports revision {basis ?? config.data.number} as published. Every connection becomes
+                        a placeholder to choose when importing; secrets go by name only, never their values.
                     </p>
+                    {moved && (
+                        <div
+                            role="alert"
+                            className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"
+                        >
+                            <p>
+                                Revision {current} was published since you chose from revision {basis}: it may
+                                hold values you were not offered to leave out
+                                {gone.length > 0 && `, and no longer has the ${gone.join(', ')} you ticked`}.
+                                Look at the choices again before exporting.
+                            </p>
+                            <button
+                                type="button"
+                                className="rounded-md border px-3 py-2"
+                                onClick={chooseAgain}
+                            >
+                                Choose from revision {current}
+                            </button>
+                        </div>
+                    )}
                     <fieldset className="space-y-1">
                         <legend className="font-medium">Export as</legend>
                         <label className="block">
@@ -318,7 +355,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                             </label>
                         </fieldset>
                     )}
-                    <Button type="submit" disabled={busy || stopped}>
+                    <Button type="submit" disabled={busy || stopped || moved}>
                         {busy ? 'Exporting…' : 'Export'}
                     </Button>
                     {refused.length > 0 ? (

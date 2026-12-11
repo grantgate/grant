@@ -206,21 +206,22 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     }
 
     /**
-     * Text with each `${NAME}` it holds filled in as importing would: the value typed so far, or else the
-     * file's default. What a button reaches (a repository, say) is then read as it will be, not as a name.
+     * A value as importing will bind it: a whole `${NAME}` becomes the value typed so far, or else the
+     * file's default. Anything else, a `${NAME}` inside other text included, stays as it is: import binds
+     * only whole placeholders, so that is what the button will use.
      */
-    const fill = (text: string) =>
-        text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name: string) => {
-            const placeholder = valuesNeeded.find((each) => each.name === name)
+    const fill = (text: string) => {
+        const name = /^\s*\$\{([A-Z][A-Z0-9_]*)\}\s*$/.exec(text)?.[1]
+        const placeholder = valuesNeeded.find((each) => each.name === name)
 
-            if (!placeholder) {
-                return whole
-            }
+        if (!placeholder) {
+            return text
+        }
 
-            const bound = bindingOf(placeholder, values[name])
+        const bound = bindingOf(placeholder, values[placeholder.name])
 
-            return Array.isArray(bound) ? bound.join(', ') : (bound ?? placeholder.default ?? whole)
-        })
+        return Array.isArray(bound) ? bound.join(', ') : (bound ?? placeholder.default ?? text)
+    }
 
     return (
         <div className="space-y-4">
@@ -451,7 +452,7 @@ function Risks({
     risks: NonNullable<ImportCheck['risks']>
     /** The people a `${NAME}` stands for, with the values typed so far. */
     resolve: (user: string) => string[]
-    /** Text with its `${NAME}`s filled in, with the values typed so far or the file's defaults. */
+    /** A value as importing will bind it: a whole `${NAME}` filled in, anything else as it is. */
     fill: (text: string) => string
 }) {
     const runnersOf = (action: string) => {
@@ -477,7 +478,13 @@ function Risks({
                         <li key={executor.action}>
                             <strong>{executor.label}</strong>
                             {executor.danger && ' (dangerous)'}: {executor.kind}
-                            {executor.target && `, ${fill(executor.target)}`}
+                            {executor.target &&
+                                `, ${
+                                    // The repository is the one part of a target a placeholder can fill.
+                                    executor.repo
+                                        ? executor.target.replace(executor.repo, fill(executor.repo))
+                                        : executor.target
+                                }`}
                             {executor.environments.length > 0 && ` in ${executor.environments.join(', ')}`}.
                             Who may press it: {runnersOf(executor.action).join(', ') || 'nobody'}.
                         </li>

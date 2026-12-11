@@ -3,7 +3,13 @@
 // every executor and where it reaches, who may press each button, buttons that go to a protected environment
 // without confirmation, dangerous buttons, and rules that hide buttons. An import is untrusted input (13 §1).
 
-import { type ExecutorKind, type ProjectConfig, targetIsSecretName } from '@grantgate/config-model'
+import {
+    type ExecutorKind,
+    type ProjectConfig,
+    postsToWebhook,
+    REPO_EXECUTORS,
+    targetIsSecretName
+} from '@grantgate/config-model'
 
 export interface ImportRisks {
     /** Each button and what it runs. `target` names where it reaches, as far as the document says. */
@@ -12,13 +18,19 @@ export interface ImportRisks {
         label: string
         kind: ExecutorKind
         target: string | null
+        /**
+         * The repository a workflow action dispatches to, as written (a `${NAME}` before import binds it):
+         * the one part of `target` a placeholder can stand in, so a page may show it as it will be bound.
+         */
+        repo: string | null
         environments: string[]
         danger: boolean
     }>
     /**
-     * Hosts Grant would call for it: `http.request` buttons and environment health checks. One whose host
-     * the text does not settle is shown as written. Webhook channels are in `webhooks` (their URL is in a
-     * secret), and remote input options in `remoteOptions` (their host is a connection's).
+     * Hosts Grant would call for it: `http.request` buttons, environment health checks, and webhook channels
+     * whose URL is written as their target rather than kept in a secret. One whose host the text does not
+     * settle is shown as written. Webhook channels whose URL is in a secret are in `webhooks`, and remote
+     * input options in `remoteOptions` (their host is a connection's).
      */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
@@ -131,6 +143,12 @@ export function importRisks(config: ProjectConfig): ImportRisks {
         }
     }
 
+    for (const channel of config.channels) {
+        if (postsToWebhook(channel) && !targetIsSecretName(channel)) {
+            call(channel.target)
+        }
+    }
+
     for (const action of config.actions) {
         if (action.executor.kind === 'http.request') {
             call(action.executor.config.url)
@@ -143,6 +161,9 @@ export function importRisks(config: ProjectConfig): ImportRisks {
             label: action.label,
             kind: action.executor.kind,
             target: targetOf(action.executor.kind, action.executor.config),
+            repo: REPO_EXECUTORS.includes(action.executor.kind)
+                ? text((action.executor.config as Record<string, unknown>).repo)
+                : null,
             environments: action.availability.environments,
             danger: action.style === 'danger'
         })),
