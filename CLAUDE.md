@@ -27,6 +27,7 @@ top of the CI a team already has. Each project designs its own environments, rel
 | Unit tests                                              | `pnpm test`                                      |
 | One package                                             | `pnpm turbo run test --filter=@grantgate/<name>` |
 | Package boundaries (needs `pnpm build` first)           | `pnpm depcruise`                                 |
+| Banned names                                            | `pnpm terms`                                     |
 | Add a changeset                                         | `pnpm changeset`                                 |
 
 A task is not done until `pnpm check` exits 0.

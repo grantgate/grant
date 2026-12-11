@@ -19,8 +19,8 @@ Node 24 or newer is required.
 pnpm check
 ```
 
-This runs Biome, the SPDX header check, TypeScript, the package boundary rules
-(dependency-cruiser) and the unit tests.
+This runs Biome, the SPDX header check, the banned-names check, TypeScript, the build, the package
+boundary rules (dependency-cruiser) and the unit tests.
 
 ## Rules that CI enforces
 
@@ -30,6 +30,8 @@ This runs Biome, the SPDX header check, TypeScript, the package boundary rules
   talks to the database and connectors only through ports, and connectors use `ctx.http`, never the
   global `fetch`.
 - **Exact versions:** dependencies are pinned exactly, and pnpm refuses versions younger than 7 days.
+- **Banned names:** `pnpm terms` refuses the names listed in `scripts/check-terms.mjs`, in code, comments,
+  tests, fixtures, docs and file names. Use generic examples such as `acme`.
 
 ## Commits and pull requests
 
