@@ -63,9 +63,16 @@ export function memoryKv(clock: Clock): Kv {
     }
 }
 
+/** A kv seen through a prefix: one namespace per connection version. */
+const scopedKv = (kv: Kv, prefix: string): Kv => ({
+    get: (key) => kv.get(`${prefix}:${key}`),
+    set: (key, value, ttlSeconds) => kv.set(`${prefix}:${key}`, value, ttlSeconds),
+    delete: (key) => kv.delete(`${prefix}:${key}`)
+})
+
 export function connectorContext(
     options: ConnectorRuntimeOptions,
-    connection: ConnectionInfo,
+    connection: ConnectionInfo & { rowVersion?: number },
     signal: AbortSignal
 ): ConnectorContext {
     const read = async (name: string) => {
@@ -88,7 +95,14 @@ export function connectorContext(
     const baseUrl = options.baseUrl.replace(/\/+$/, '')
 
     return {
-        connection,
+        // What a connector is told of its connection, not the rest of a stored row (secret metadata, say).
+        connection: {
+            id: connection.id,
+            orgId: connection.orgId,
+            kind: connection.kind,
+            name: connection.name,
+            config: connection.config
+        },
         http: options.http,
         secrets: {
             async get(name) {
@@ -106,7 +120,9 @@ export function connectorContext(
             },
             getOptional: read
         },
-        kv: options.kv,
+        // Each version of the connection caches apart: tokens signed with a key or for an address since
+        // changed (every change of config or secrets is a new version) are never sent with the new ones.
+        kv: scopedKv(options.kv, `${connection.id}@${connection.rowVersion ?? 0}`),
         log: options.log,
         clock: options.clock,
         crypto: connectorCrypto,
@@ -134,7 +150,7 @@ const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('
 export async function testConnection(
     options: ConnectorRuntimeOptions,
     module: ConnectorModule | undefined,
-    connection: ConnectionInfo
+    connection: ConnectionInfo & { rowVersion?: number }
 ): Promise<TestResult | undefined> {
     if (!module?.test) {
         return undefined
@@ -166,8 +182,13 @@ const SECRET_FIELD = /token|authorization|assertion|private_?key|secret|password
 
 /** A field set as it may be logged: every credential-named value replaced, however deep, within reason. */
 export function redact(value: unknown, depth = 0): unknown {
-    if (depth > 6 || value === null || typeof value !== 'object') {
+    if (value === null || typeof value !== 'object') {
         return value
+    }
+
+    // Deeper than read is not written: what is under it could be a credential.
+    if (depth > 6) {
+        return '[truncated]'
     }
 
     if (Array.isArray(value)) {

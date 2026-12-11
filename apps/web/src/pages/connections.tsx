@@ -407,6 +407,16 @@ function Editor({
     const cacheKey = ['connection', org, id] as const
     // Kept here, not in the form: the form's fields start again from what was saved, the word stays.
     const [saved, setSaved] = useState(false)
+    // Kept here too: a newer version arriving (someone else's save) must not wipe what a test found. Only a
+    // save made on this page clears it, since what was tested is no longer what is stored.
+    const [tested, setTested] = useState<ConnectionTest | null>(null)
+    const onSaved = (done: boolean) => {
+        setSaved(done)
+
+        if (done) {
+            setTested(null)
+        }
+    }
 
     // A failed refetch keeps what was read, and so the form and what is typed in it.
     if (one.data === undefined) {
@@ -451,7 +461,7 @@ function Editor({
                     kind={kind}
                     organization={organization}
                     cacheKey={cacheKey}
-                    onSaved={setSaved}
+                    onSaved={onSaved}
                 />
             )}
             {saved && <p role="status">Saved.</p>}
@@ -461,8 +471,13 @@ function Editor({
                 </p>
             )}
             {manage && (
-                // A result is about the version tested: a change saved since clears it.
-                <Tester key={view.rowVersion} view={view} organization={organization} cacheKey={cacheKey} />
+                <Tester
+                    view={view}
+                    organization={organization}
+                    cacheKey={cacheKey}
+                    result={tested}
+                    onResult={setTested}
+                />
             )}
             {manage && <Deleter view={view} organization={organization} cacheKey={cacheKey} />}
             <p>
@@ -685,15 +700,18 @@ const CHECK: Record<ConnectionTest['checks'][number]['status'], string> = {
 function Tester({
     view,
     organization,
-    cacheKey
+    cacheKey,
+    result,
+    onResult: setResult
 }: {
     view: ConnectionView
     organization: PinnedOrganization
     cacheKey: readonly unknown[]
+    result: ConnectionTest | null
+    onResult: (result: ConnectionTest | null) => void
 }) {
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
-    const [result, setResult] = useState<ConnectionTest | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
 

@@ -973,6 +973,36 @@ describe('connections over HTTP', () => {
             expect(await limited.json()).toMatchObject({ code: 'connection.test_limited' })
         })
 
+        it('does not give a request about a newer version the result of a test of an older one', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const tested: number[] = []
+            const releases: Array<() => void> = []
+            const app = build({
+                test: async (row) => {
+                    tested.push(row.rowVersion)
+                    await new Promise<void>((resolve) => releases.push(resolve))
+                    return found('ok')
+                }
+            })
+            const first = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            // A new key is saved while the first test runs.
+            await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, secrets: { PRIVATE_KEY: 'new key' } })
+
+            const second = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            for (const release of releases) {
+                release()
+            }
+
+            expect(((await (await first).json()) as { recorded: boolean }).recorded).toBe(false)
+            expect(((await (await second).json()) as { recorded: boolean }).recorded).toBe(true)
+            expect(tested).toEqual([1, 2])
+        })
+
         it('does not test a connection that is turned off', async () => {
             const owner = person({ [org]: 'owner' })
             const view = await created(owner)

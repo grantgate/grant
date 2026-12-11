@@ -56,6 +56,19 @@ async function answerError(ctx: ConnectorContext, response: Response, operation:
         : new ConnectorError(error.code, error.message, { ...error.options, hint: hintFor(response.status) })
 }
 
+type Installation = {
+    account?: { login?: unknown; slug?: unknown; name?: unknown } | null
+    suspended_at?: unknown
+}
+
+/** Installations read a page at a time, at most this many pages: past that, the first are enough to judge. */
+const PER_PAGE = 100
+const MAX_PAGES = 10
+
+/** Names in a sentence: the first ten, and how many more. */
+const listed = (names: string[]) =>
+    names.length > 10 ? `${names.slice(0, 10).join(', ')} and ${names.length - 10} more` : names.join(', ')
+
 /** An account's name, whatever kind it is: users and organizations have a login, enterprises a slug. */
 const accountName = (account: { login?: unknown; slug?: unknown; name?: unknown } | null | undefined) =>
     [account?.login, account?.slug, account?.name].find((each): each is string => typeof each === 'string') ??
@@ -109,14 +122,39 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     const listing = 'Listing the GitHub App installations'
 
     try {
-        const installed = await client.request('/app/installations', { operation: listing, token: jwt })
+        // GitHub answers a page at a time: every page is read (up to a bound), so an App installed on more
+        // accounts than one page holds is judged on all of them.
+        const all: Installation[] = []
+        let refusedWith: Response | undefined
 
-        if (installed.ok) {
+        for (let page = 1; page <= MAX_PAGES; page++) {
+            const installed = await client.request(`/app/installations?per_page=${PER_PAGE}&page=${page}`, {
+                operation: listing,
+                token: jwt
+            })
+
+            if (!installed.ok) {
+                refusedWith = installed
+                break
+            }
+
             const body = await installed.json().catch(() => null)
-            const all = (Array.isArray(body) ? body : []) as Array<{
-                account?: { login?: unknown; slug?: unknown; name?: unknown } | null
-                suspended_at?: unknown
-            }>
+            const items = (Array.isArray(body) ? body : []) as Installation[]
+
+            all.push(...items)
+
+            if (items.length < PER_PAGE) {
+                break
+            }
+        }
+
+        if (refusedWith) {
+            checks.push({
+                id: 'installed',
+                status: 'warn',
+                message: said(await answerError(ctx, refusedWith, listing))
+            })
+        } else {
             const active = all
                 .filter((each) => each.suspended_at == null)
                 .map((each) => accountName(each.account))
@@ -125,12 +163,12 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
                 .map((each) => accountName(each.account))
 
             if (active.length > 0) {
-                checks.push({ id: 'installed', status: 'ok', message: `Installed on ${active.join(', ')}.` })
+                checks.push({ id: 'installed', status: 'ok', message: `Installed on ${listed(active)}.` })
             } else if (suspended.length > 0) {
                 checks.push({
                     id: 'installed',
                     status: 'warn',
-                    message: `The App is suspended on ${suspended.join(', ')}: an owner there can unsuspend it under Settings > GitHub Apps.`
+                    message: `The App is suspended on ${listed(suspended)}: an owner there can unsuspend it under Settings > GitHub Apps.`
                 })
             } else {
                 checks.push({
@@ -145,21 +183,25 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
                 checks.push({
                     id: 'suspended',
                     status: 'warn',
-                    message: `The App is suspended on ${suspended.join(', ')}: workflows there cannot be run until it is unsuspended.`
+                    message: `The App is suspended on ${listed(suspended)}: workflows there cannot be run until it is unsuspended.`
                 })
             }
-        } else {
-            checks.push({
-                id: 'installed',
-                status: 'warn',
-                message: said(await answerError(ctx, installed, listing))
-            })
         }
     } catch (error) {
         checks.push({ id: 'installed', status: 'warn', message: said(error) })
     }
 
-    if ((await ctx.secrets.getOptional('WEBHOOK_SECRET')) === undefined) {
+    // Read apart: a secret that cannot be opened is one more check, not the end of those found so far.
+    let webhookSecret: string | undefined
+
+    try {
+        webhookSecret = await ctx.secrets.getOptional('WEBHOOK_SECRET')
+    } catch (error) {
+        checks.push({ id: 'webhook_secret', status: 'fail', message: said(error) })
+        return checks
+    }
+
+    if (webhookSecret === undefined) {
         checks.push({
             id: 'webhook_secret',
             status: 'warn',

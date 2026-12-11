@@ -153,6 +153,73 @@ describe('testing a GitHub connection', () => {
             ])
         })
 
+        it('reads every page of installations before judging', async () => {
+            const page = (n: number) =>
+                Array.from({ length: n }, (_, index) => ({
+                    id: index,
+                    account: { login: `suspended-${index}` },
+                    suspended_at: '2026-12-01T00:00:00Z'
+                }))
+            const pages = [page(100), [{ id: 101, account: { login: 'acme' } }]]
+            const ctx = createTestContext({
+                now,
+                fakes: [
+                    {
+                        url: STUB,
+                        fetch: async (request) => {
+                            const url = new URL(request.url)
+
+                            return url.pathname.endsWith('/app/installations')
+                                ? new Response(
+                                      JSON.stringify(pages[Number(url.searchParams.get('page')) - 1] ?? [])
+                                  )
+                                : new Response(JSON.stringify({ name: 'Grant' }))
+                        }
+                    }
+                ],
+                connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
+            })
+            const checks = await test(ctx)
+
+            expect(checks[1]).toEqual({ id: 'installed', status: 'ok', message: 'Installed on acme.' })
+            expect(checks[2]).toMatchObject({
+                id: 'suspended',
+                message: expect.stringContaining('suspended-9 and 90 more')
+            })
+            expect(ctx.http.recorder.requests.map((request) => new URL(request.url).search)).toContain(
+                '?per_page=100&page=2'
+            )
+        })
+
+        it('keeps the checks found when the webhook secret cannot be opened', async () => {
+            const ctx = createTestContext({
+                now,
+                fakes: [
+                    stub({
+                        '/app': json({ name: 'Grant' }),
+                        '/app/installations': json([{ account: { login: 'acme' } }])
+                    })
+                ],
+                connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem }
+            })
+
+            ctx.secrets.getOptional = async () => {
+                throw new Error('The key that sealed WEBHOOK_SECRET is not configured.')
+            }
+
+            expect(await test(ctx)).toEqual([
+                expect.objectContaining({ id: 'sign_in', status: 'ok' }),
+                expect.objectContaining({ id: 'installed', status: 'ok' }),
+                {
+                    id: 'webhook_secret',
+                    status: 'fail',
+                    message: 'The key that sealed WEBHOOK_SECRET is not configured.'
+                }
+            ])
+        })
+
         it('warns when the only installations are suspended', async () => {
             expect(
                 (

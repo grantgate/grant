@@ -265,9 +265,11 @@ export function googleChatNotifier(
 
         async health(targets): Promise<HealthCheck[]> {
             const checks: HealthCheck[] = []
+            // A passing problem (Google down, rate limited, a timeout) says nothing about the connection: a
+            // warning, so `error` is kept for what is wrong with it.
             const fail = (id: string, error: unknown): HealthCheck => ({
                 id,
-                status: 'fail',
+                status: (error as ConnectorError).options?.retryable ? 'warn' : 'fail',
                 message: `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
             })
             const app = targets.some((target) => target.mode === 'app')

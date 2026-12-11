@@ -184,4 +184,23 @@ describe('the connector runtime', () => {
         ])
         expect(redact('plain')).toBe('plain')
     })
+
+    it('caches apart for each version of a connection, so nothing made from a key or address since changed is reused', async () => {
+        const kv = memoryKv(clock)
+        const at = (rowVersion: number) =>
+            connectorContext({ ...options, kv }, { ...connection, rowVersion }, new AbortController().signal)
+
+        await at(1).kv.set('github:token', 'made with the old key', 3600)
+
+        expect(await at(1).kv.get('github:token')).toBe('made with the old key')
+        expect(await at(2).kv.get('github:token')).toBeUndefined()
+        expect(at(2).connection).toEqual(connection)
+    })
+
+    it('writes nothing deeper than it reads', () => {
+        const deep = { a: { b: { c: { d: { e: { f: { g: { token: 'ghs_x' } } } } } } } }
+
+        expect(JSON.stringify(redact(deep))).not.toContain('ghs_x')
+        expect(JSON.stringify(redact(deep))).toContain('[truncated]')
+    })
 })

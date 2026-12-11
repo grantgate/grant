@@ -782,4 +782,24 @@ describe('connections', () => {
 
         expect(container.textContent).toContain('GitHub (acme) · GitHub · working')
     })
+
+    it('keeps a test’s result when the connection changed while it ran, and says why it is not recorded', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        server.connectionTest = (connection) => ({
+            status: 'ok',
+            checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
+            checkedAt: '2026-12-11T10:00:00.000Z',
+            recorded: false,
+            // Saved by someone else while it ran.
+            connection: { ...connection, rowVersion: 2, name: 'Renamed elsewhere' }
+        })
+        await render('/connections/c-1')
+        await press('Test the connection')
+
+        expect(container.textContent).toContain('Renamed elsewhere')
+        expect(container.textContent).toContain('The connection changed while it was tested')
+        expect(container.textContent).toContain('It works.')
+    })
 })

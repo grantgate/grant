@@ -64,9 +64,9 @@ export const MAX_SECRET_BYTES = 32 * 1024
 export const MAX_SECRETS = 20
 /** A connection's settings as JSON; secrets do not belong in them. */
 export const MAX_CONFIG_BYTES = 16 * 1024
-/** Every secret and the settings at their largest, with room to escape them as JSON (line breaks, quotes). */
 /** Tests of one connection in a minute: each signs in to the provider with its credentials. */
 export const TEST_RATE = { max: 6, windowMs: 60_000 }
+/** Every secret and the settings at their largest, with room to escape them as JSON (line breaks, quotes). */
 const BODY_LIMIT = 2 * (MAX_SECRETS * MAX_SECRET_BYTES + MAX_CONFIG_BYTES) + 64 * 1024
 /** The places a connection in use is named at, in the answer that refuses to delete it. */
 const USAGES_SHOWN = 50
@@ -593,7 +593,9 @@ export function connectionRoutes(
             })
         }
 
-        let test = running.get(row.id)
+        // One test per version: a request about a newer version does not take an older version's result.
+        const key = `${row.id}@${row.rowVersion}`
+        let test = running.get(key)
 
         if (!test) {
             if (!testLimit.take(row.id)) {
@@ -607,8 +609,8 @@ export function connectionRoutes(
                 })
             }
 
-            test = Promise.resolve(options.test?.(row)).finally(() => running.delete(row.id))
-            running.set(row.id, test)
+            test = Promise.resolve(options.test?.(row)).finally(() => running.delete(key))
+            running.set(key, test)
         }
 
         const result = await test

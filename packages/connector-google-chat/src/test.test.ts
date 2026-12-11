@@ -8,9 +8,17 @@ import { googleChat } from './index.ts'
 
 const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
 
-async function contextWith(config: (signer: string) => Record<string, unknown>, key?: 'json' | 'broken') {
+async function contextWith(
+    config: (signer: string) => Record<string, unknown>,
+    key?: 'json' | 'broken',
+    outage = false
+) {
     const clock = createTestClock()
     const chat = await fakeGoogleChat({ hookUrl: HOOK, spaces: ['spaces/AAAA'], now: clock.now })
+
+    if (outage) {
+        chat.failNext('token', { status: 503 })
+    }
 
     return createTestContext({
         clock,
@@ -70,5 +78,11 @@ describe('testing a Google Chat connection', () => {
                 )
             })
         ])
+    })
+
+    it('warns, not fails, when Google cannot be reached for a moment', async () => {
+        const checks = await test(await contextWith((signer) => ({ signer }), 'json', true))
+
+        expect(checks[1]).toMatchObject({ id: 'service_account', status: 'warn' })
     })
 })
