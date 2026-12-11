@@ -353,6 +353,45 @@ describe('exporting a project over HTTP', () => {
         )
     })
 
+    it('tells each place a left-out repository is still named how to leave it out there', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        document.sources.push({ id: 'api', connection: GITHUB, kind: 'gitlab', repo: 'acme/shop/api' })
+        document.variables = [{ key: 'UPSTREAM', value: 'acme/shop' }]
+        await published(document)
+        const body = await json(await exporting(person('admin'), { choices: { repos: ['repo'] } }))
+
+        expect(
+            body.errors.map((issue: { path: string; message: string }) => [issue.path, issue.message])
+        ).toEqual([
+            [
+                'document.sources[api].repo',
+                'Repository acme/shop, chosen to be left out, is still named here: leave out the repository of source api too, or leave the repository in'
+            ],
+            [
+                'document.variables[UPSTREAM].value',
+                'Repository acme/shop, chosen to be left out, is still named here: leave the value of variable UPSTREAM out too (its box on the Export page), or leave the repository in'
+            ]
+        ])
+    })
+
+    it('blames too many placeholders only when there are too many', async () => {
+        await published()
+        const body = await json(
+            await exporting(person('admin'), {
+                kind: 'grant.template',
+                metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'x'.repeat(250) }
+            })
+        )
+
+        expect(body).toMatchObject({
+            status: 422,
+            errors: [{ code: 'CFG-113', path: 'metadata.description' }]
+        })
+        expect(body.detail).toBe(
+            'Import would refuse this file for what is listed in errors: fix each, then export again.'
+        )
+    })
+
     it('exports only the revision the choices were made from', async () => {
         await published()
         const admin = person('admin')

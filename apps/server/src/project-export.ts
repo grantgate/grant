@@ -13,6 +13,7 @@ import {
     EXPORT_LIMITS,
     LIMITS,
     mentionsOf,
+    type ProjectConfig,
     parseConfig,
     type Segment,
     VAR_NAME,
@@ -63,6 +64,32 @@ const exportBody = z.strictObject({
 })
 
 type Exporting = { Variables: { project: ProjectRow } }
+
+/** How to leave out a repository still named at `pointer`: it depends on where it is. */
+function repoFix(config: ProjectConfig, pointer: readonly Segment[]) {
+    const [part, list, at, field] = pointer
+
+    if (part !== 'document') {
+        return 'write this without it'
+    }
+
+    // Another source's repository (a subgroup's, say) holds no template: only leaving it out too does.
+    if (list === 'sources' && field === 'repo') {
+        return `leave out the repository of source ${config.sources[at as number]?.id} too`
+    }
+
+    if (list === 'variables' && field === 'value') {
+        const variable = config.variables[at as number]
+
+        return variable && valuePlaceholderProblem(variable.value) === null
+            ? `leave the value of variable ${variable.key} out too (its box on the Export page)`
+            : `change the value of variable ${variable?.key} in a draft and publish`
+    }
+
+    return pointer.includes('executor')
+        ? 'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
+        : 'write this without it (in a variable you leave out, say) and publish'
+}
 
 /** How to leave out an address found at `pointer` of a template: it depends on where it is. */
 function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
@@ -291,13 +318,10 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                     built,
                     'CFG-610',
                     pointer,
-                    `Repository ${source.repo}, chosen to be left out, is still named here: ${
-                        pointer[0] !== 'document'
-                            ? 'write this without it'
-                            : pointer.includes('executor')
-                              ? 'write `{{ project.vars.NAME }}` here instead, with a variable NAME you leave out, and publish'
-                              : 'write this without it (in a variable you leave out, say) and publish'
-                    }, or leave the repository in`
+                    `Repository ${source.repo}, chosen to be left out, is still named here: ${repoFix(
+                        config,
+                        pointer
+                    )}, or leave the repository in`
                 )
             )
         )
@@ -311,7 +335,8 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 code: 'export.invalid',
                 title: 'This export could not be imported',
                 // Too many placeholders cannot be fixed in the request alone, so it says how to have fewer.
-                detail: errors.some((issue) => issue.code === 'CFG-113')
+                // The placeholder count only: CFG-113 is also any text or list too long.
+                detail: errors.some((issue) => issue.code === 'CFG-113' && issue.path === 'placeholders')
                     ? `This export needs ${placeholders} placeholders and a file holds at most ${EXPORT_LIMITS.placeholders}. ${
                           built.kind === 'grant.template'
                               ? 'A template leaves out every channel target and list of people: give the same people to several buttons, or roles instead of people, and publish; or export as a project.'

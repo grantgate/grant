@@ -105,7 +105,8 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const [basis, setBasis] = useState<number | null>(null)
     const current = config.data?.number ?? null
 
-    if (basis === null && current !== null) {
+    // From what this page read, not a copy another page left in the cache, which may be older already.
+    if (basis === null && current !== null && config.isFetchedAfterMount && !config.isFetching) {
         setBasis(current)
     }
 

@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
-import { bindExport, readExport, valuePlaceholderProblem } from './export.ts'
-import { addressesIn, buildExport, holdsAddress, mentionsOf, targetIsSecretName } from './export-build.ts'
+import { bindExport, readExport, targetIsSecretName, valuePlaceholderProblem } from './export.ts'
+import { addressesIn, buildExport, holdsAddress, mentionsOf } from './export-build.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
 import type { ProjectConfig } from './schema.ts'
@@ -250,6 +250,28 @@ describe('buildExport', () => {
         })
     })
 
+    it('cuts a description written from many places to what import takes', () => {
+        const key = `k${'x'.repeat(30)}`
+        const built = buildExport(
+            published((document) => {
+                const action = document.actions[0]
+
+                action.id = `a${'x'.repeat(34)}`
+                document.rules = []
+                action.inputs = [1, 2, 3, 4].map((at) => ({
+                    ...cloneJson(action.inputs[0]),
+                    key: `${key.slice(0, -1)}${at}`
+                }))
+            }),
+            options
+        )
+        const description = built.placeholders.CONNECTION_2?.description as string
+
+        expect(description).toHaveLength(300)
+        expect(description.endsWith('…')).toBe(true)
+        expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
+    })
+
     it('never lets a webhook URL written as a channel’s target out, chosen or not', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=K&token=T'
         const built = buildExport(
@@ -264,8 +286,19 @@ describe('buildExport', () => {
             type: 'value',
             description: 'The name of the secret holding the webhook URL channel direct posts to'
         })
+        expect(built.placeholders.CHANNEL_DIRECT_TARGET).toMatchObject({
+            example: 'RELEASE_HOOK_URL',
+            pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+        })
         // A target shaped as a secret's name stays: it names where the URL is kept.
         expect(built.document.channels[1]?.target).toBe('RELEASE_HOOK_URL')
+
+        // Whoever imports gives the secret's name; the URL itself is refused.
+        const read = readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' })
+        expect(bindExport(read, { CHANNEL_DIRECT_TARGET: url }).issues).toMatchObject([
+            { code: 'CFG-608', path: 'placeholders.CHANNEL_DIRECT_TARGET' }
+        ])
+        expect(bindExport(read, { CHANNEL_DIRECT_TARGET: 'DIRECT_HOOK_URL' }).issues).toEqual([])
     })
 
     it('reads a webhook target that is a placeholder as a secret’s name still to be given', () => {
@@ -415,10 +448,15 @@ describe('buildExport', () => {
             'https://api.acme.test/assign?user=ann%40acme.test',
             'ann@my_host.acme.test',
             '"ann smith"@acme.test',
-            'GIT@acme.test:oncall'
+            'GIT@acme.test:oncall',
+            'https://dir.acme.test/people/ann@acme.test',
+            '/people/ann%40acme.test',
+            'Write to ann@acme.test.'
         ]
         // Versions and references that only look like addresses.
         const others = [
+            '"@team.lead" approves',
+            '""@acme.test',
             'grant-cli@1.0.0-beta.rc',
             'tool@2.0.0-rc.final',
             'uses: org/action@release.candidate',
@@ -433,6 +471,9 @@ describe('buildExport', () => {
         // backtracking pattern took some 24 s on 200 KB, far past the test's time limit).
         expect(holdsAddress(`${'a'.repeat(200_000)}@${'b'.repeat(200_000)}`)).toBe(false)
         expect(holdsAddress('@'.repeat(250_000))).toBe(false)
+        // A long run of dots after an `@` is read once (a pattern for trailing dots read it again from every
+        // start: some 7 s at this length).
+        expect(holdsAddress(`a@${'.'.repeat(200_000)}a`)).toBe(false)
         expect(holdsAddress(`${'x@'.repeat(100_000)}ann@acme.test`)).toBe(true)
         // Each `host:` is followed by the rest of the string, which ends as a remote's path does: only so much
         // of it is read as a path, and that much is no remote's, so the first `@` already answers.

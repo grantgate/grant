@@ -5,10 +5,17 @@
 // repository becomes one where the person exporting chooses, and always in a template, which must hold no
 // one's address (14 D-14.10). Secrets go by name and description only: a document never holds their values.
 
-import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration, REPO_EXECUTORS } from './export.ts'
+import {
+    EXPORT_VERSION,
+    type ExportEnvelope,
+    type PlaceholderDeclaration,
+    postsToWebhook,
+    REPO_EXECUTORS,
+    targetIsSecretName
+} from './export.ts'
 import type { Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
-import { PLACEHOLDER, VAR_NAME } from './primitives.ts'
+import { VAR_NAME } from './primitives.ts'
 import type { ProjectConfig } from './schema.ts'
 
 /** Which values become placeholders, besides connections, which always do. */
@@ -77,27 +84,11 @@ function namer() {
 
 const reference = (name: string) => `\${${name}}`
 
-type ChannelLike = { kind: string; mode?: string | undefined; target: string }
+/** Longest description import takes (`text(300)`): one written from many places is cut to fit. */
+const MAX_DESCRIPTION = 300
 
-/**
- * A channel that posts to an incoming-webhook URL: a `webhook` channel, or any other in webhook mode but
- * email, whose target is its addresses in any mode (03 §10.2, the connector SDK's ChannelTarget).
- */
-// A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
-// connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
-// this must read the mode it gives too.
-export function postsToWebhook(channel: Omit<ChannelLike, 'target'>) {
-    return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
-}
-
-/**
- * A webhook channel whose target names the secret holding its URL, as it should: shaped as a secret's name.
- * Nothing else checks that it is one, so a target that is the URL itself, its token in it, is not.
- */
-export const targetIsSecretName = (channel: ChannelLike) =>
-    postsToWebhook(channel) &&
-    // A whole `${NAME}` is a secret's name still to be given: an export puts one there for a URL it left out.
-    (VAR_NAME.test(channel.target.trim()) || PLACEHOLDER.test(channel.target.trim()))
+const fit = (description: string) =>
+    description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION - 1)}…` : description
 
 export function buildExport(config: ProjectConfig, options: ExportOptions): BuiltExport {
     const document = cloneJson(config)
@@ -211,7 +202,7 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
             type: 'connection',
             ...(capability && { capability }),
             ...(connectorKind && { connectorKind }),
-            description: `The ${connectorKind ? `${connectorKind} ` : ''}connection used by ${where}`
+            description: fit(`The ${connectorKind ? `${connectorKind} ` : ''}connection used by ${where}`)
         }
 
         for (const use of each) {
@@ -238,9 +229,13 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
         placeholders[placeholder] = {
             type: 'value',
-            description: credential
-                ? `The name of the secret holding the webhook URL channel ${channel.name ?? channel.id} posts to`
-                : `Where channel ${channel.name ?? channel.id} (${channel.kind}) posts`,
+            description: fit(
+                credential
+                    ? `The name of the secret holding the webhook URL channel ${channel.name ?? channel.id} posts to`
+                    : `Where channel ${channel.name ?? channel.id} (${channel.kind}) posts`
+            ),
+            // A secret's name, never the URL: import refuses one that is not shaped as a name.
+            ...(credential && { example: 'RELEASE_HOOK_URL', pattern: VAR_NAME.source }),
             multiple: false,
             optional: false
         }
@@ -315,7 +310,7 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
             placeholders[placeholder] = {
                 type: 'value',
-                description: `The people who may ${right} ${where}, one email each`,
+                description: fit(`The people who may ${right} ${where}, one email each`),
                 format: 'email',
                 multiple: true,
                 optional: true
@@ -396,6 +391,28 @@ const LOCAL = /[\p{L}\p{N}._%+-]/u
 const DOMAIN = /[\p{L}\p{N}._-]/u
 /** Longest quoted local part read (`"ann smith"@acme.test`): an address's local part is at most 64. */
 const MAX_QUOTED = 64
+/** Longest owner read before `/name@ref`: more than any owner or organization name is. */
+const MAX_OWNER = 100
+
+/**
+ * Whether the local part starting at `start` is the name of a bare `owner/name@ref` reference: `/` before
+ * it, an owner before that, and nothing before the owner but the start or a separator. A path in a URL
+ * (`https://dir.acme.test/people/ann@acme.test`) has more before its last `/`, so it is no reference.
+ */
+function isReference(text: string, start: number) {
+    if (text[start - 1] !== '/') {
+        return false
+    }
+
+    let owner = start - 1
+
+    while (owner > 0 && start - owner <= MAX_OWNER && /[\w.-]/.test(text[owner - 1] as string)) {
+        owner -= 1
+    }
+
+    return owner < start - 1 && (owner === 0 || /[\s"'`(<=,;:]/.test(text[owner - 1] as string))
+}
+
 /** A path after `host:` shaped as a repository's: `acme/shop`, `v3/org/project/repo`. */
 const REPO_PATH = /^[\w.~-]+(?:\/[\w.~-]+)+\/?$/
 /** How much of what follows `host:` is read to tell a remote's path: more than any path, bounded. */
@@ -418,10 +435,15 @@ export function holdsAddress(written: string) {
         let start = at
 
         if (text[at - 1] === '"') {
-            // A quoted local part: back to its opening quote, near enough to be one.
-            const open = text.lastIndexOf('"', at - 2)
+            // A quoted local part: back to its opening quote, near enough to be one and holding something
+            // (`"@team.lead"` is a mention in quotes, not an address).
+            let open = at - 2
 
-            start = open !== -1 && at - open <= MAX_QUOTED ? open : at
+            while (open >= 0 && at - open <= MAX_QUOTED && text[open] !== '"') {
+                open -= 1
+            }
+
+            start = open >= 0 && text[open] === '"' && open < at - 2 ? open : at
         } else {
             while (start > 0 && LOCAL.test(text[start - 1] as string)) {
                 start -= 1
@@ -434,21 +456,26 @@ export function holdsAddress(written: string) {
             end += 1
         }
 
+        // A sentence's full stop is no part of the domain: dropped by index, as a pattern for trailing dots
+        // would read a long run of them again from every start.
+        let last = end
+
+        while (last > at + 1 && text[last - 1] === '.') {
+            last -= 1
+        }
+
         const local = text.slice(start, at)
-        const labels = text
-            .slice(at + 1, end)
-            .replace(/\.+$/, '')
-            .split('.')
-        const domain = labels.join('.')
+        const domain = text.slice(at + 1, last)
+        const labels = domain.split('.')
 
         // A domain ends in a name of letters (`.test`, not `.rc1`), and is no version (`tool@1.0.0-beta.rc`);
-        // a local part after `/` is a reference (`org/action@release.candidate`), not an address.
+        // a bare `owner/name@ref` is a reference (`uses: org/action@release.candidate`), not an address.
         if (
             local === '' ||
             labels.length < 2 ||
             !/^\p{L}{2,}$/u.test(labels[labels.length - 1] as string) ||
             /^\d+\.\d+/.test(domain) ||
-            text[start - 1] === '/'
+            isReference(text, start)
         ) {
             continue
         }

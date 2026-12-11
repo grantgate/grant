@@ -285,6 +285,26 @@ describe('exporting a project', () => {
         expect(input('The value of variable REGION').disabled).toBe(false)
     })
 
+    it('chooses from what it reads itself, not from an older copy another page left', async () => {
+        publish()
+        // Releases reads revision 3; revision 4 is published before Export opens.
+        const router = await render('/projects/web/releases')
+        server.published = {
+            revisionId: 'r-4',
+            number: 4,
+            publishedAt: '2026-12-11T10:00:00.000Z',
+            document
+        }
+        await act(async () => {
+            await router.navigate({ to: '/projects/$project/export', params: { project: 'web' } })
+        })
+        await settle()
+
+        expect(container.textContent).toContain('Exports revision 4 as published.')
+        expect(alert()).toBe('')
+        expect(button('Export')?.disabled).toBe(false)
+    })
+
     it('says to publish the configuration before exporting it', async () => {
         await render('/projects/web/export')
 

@@ -35,9 +35,11 @@ export {
     type PlaceholderSlot,
     type PlaceholderUse,
     placeholderSlot,
+    postsToWebhook,
     REPO_EXECUTORS,
     type ReadExport,
     readExport,
+    targetIsSecretName,
     valuePlaceholderProblem
 } from './export.ts'
 export {
@@ -47,9 +49,7 @@ export {
     type ExportChoices,
     type ExportOptions,
     holdsAddress,
-    mentionsOf,
-    postsToWebhook,
-    targetIsSecretName
+    mentionsOf
 } from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'
 export { cloneJson, type WalkStep, walkJson } from './json.ts'
