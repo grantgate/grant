@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
-import { describeAllowlist, type Logger } from '@grantgate/connector-sdk'
+import { describeAllowlist } from '@grantgate/connector-sdk'
 import { startSetup, uuidv7Generator } from '@grantgate/core'
 import { openPg, openSqlite, type Store } from '@grantgate/db'
 import { serve } from '@hono/node-server'
@@ -14,7 +14,12 @@ import { createApp } from './app.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
-import { type ConnectorRuntimeOptions, memoryKv, testConnection } from './connector-runtime.ts'
+import {
+    type ConnectorRuntimeOptions,
+    connectorLogger,
+    memoryKv,
+    testConnection
+} from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { createEgress } from './egress.ts'
 import { deriveSubkey } from './keys.ts'
@@ -89,13 +94,7 @@ try {
 }
 
 const clock = { now: () => new Date() }
-/** pino takes its fields first; connectors give them after the message. */
-const connectorLog: Logger = {
-    debug: (message, fields) => log.debug(fields ?? {}, message),
-    info: (message, fields) => log.info(fields ?? {}, message),
-    warn: (message, fields) => log.warn(fields ?? {}, message),
-    error: (message, fields) => log.error(fields ?? {}, message)
-}
+const connectorLog = connectorLogger(log)
 const runtime: ConnectorRuntimeOptions = {
     store,
     vault,

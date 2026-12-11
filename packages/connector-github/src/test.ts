@@ -1,12 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a GitHub connection (.plan/11 §5.2, §17): its settings, that the App signs in with the stored key,
-// where it is installed, and whether GitHub's events can be checked. Each check says how to fix it.
+// where it is installed, and whether GitHub's events can be checked. Each check says how to fix it. A
+// failure that says nothing about the connection (GitHub down, rate limited, a timeout) is a warning: the
+// connection may be fine, and `error` is kept for what is wrong with it.
 
 import { type ConnectorContext, ConnectorError, type HealthCheck } from '@grantgate/connector-sdk'
 import { GitHubClient } from './client.ts'
 
 const said = (error: unknown) =>
-    `${(error as Error).message} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+    `${error instanceof Error ? error.message : String(error)} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+
+/** GitHub's answer when the JWT's times are off, not its key: the fix is the server's clock. */
+const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
+
+/** A refused request as a check: a passing problem warns, one with the connection fails. */
+function refused(id: string, error: ConnectorError): HealthCheck {
+    return { id, status: error.options.retryable ? 'warn' : 'fail', message: said(error) }
+}
+
+/** What to do about an answer, by its status, where GitHub's own text does not say. */
+function hintFor(status: number): string {
+    if (status === 404) {
+        return 'Check the API URL: leave it empty for github.com; for GitHub Enterprise Server it ends in /api/v3.'
+    }
+
+    if (status === 403) {
+        return 'Check that the App is not suspended, and that its settings page shows this Client ID.'
+    }
+
+    return 'GitHub did not answer as it should: test again in a few minutes.'
+}
+
+async function answerError(ctx: ConnectorContext, response: Response, operation: string) {
+    const error = await ConnectorError.fromResponse(response, operation, { now: ctx.clock.now() })
+
+    if (response.status === 401) {
+        const provider = error.options.providerMessage ?? ''
+
+        return new ConnectorError(
+            error.code,
+            CLOCK.test(provider)
+                ? `GitHub refused the App token’s times (${provider}).`
+                : `GitHub refused the App credentials${provider ? ` (${provider})` : ''}.`,
+            {
+                ...error.options,
+                hint: CLOCK.test(provider)
+                    ? 'Set the Grant server’s clock right (NTP): the token is signed with its time.'
+                    : 'Check the Client ID, and paste a current private key from the App’s settings page.'
+            }
+        )
+    }
+
+    return error.options.hint
+        ? error
+        : new ConnectorError(error.code, error.message, { ...error.options, hint: hintFor(response.status) })
+}
+
+/** An account's name, whatever kind it is: users and organizations have a login, enterprises a slug. */
+const accountName = (account: { login?: unknown; slug?: unknown; name?: unknown } | null | undefined) =>
+    [account?.login, account?.slug, account?.name].find((each): each is string => typeof each === 'string') ??
+    'an account'
 
 export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> {
     let client: GitHubClient
@@ -26,53 +79,83 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     }
 
     const checks: HealthCheck[] = []
-    const app = await client.request('/app', { operation: 'Signing in as the GitHub App', token: jwt })
+    const signIn = 'Signing in as the GitHub App'
+    let app: Response
 
-    if (!app.ok) {
-        const error = await ConnectorError.fromResponse(app, 'Signing in as the GitHub App', {
-            now: ctx.clock.now(),
-            ...(app.status === 401 && {
-                message: 'GitHub refused the App credentials.',
-                hint: 'Check the Client ID, and paste a current private key from the App’s settings page.'
-            })
-        })
-
-        return [{ id: 'sign_in', status: 'fail', message: said(error) }]
+    try {
+        app = await client.request('/app', { operation: signIn, token: jwt })
+    } catch (error) {
+        return [
+            error instanceof ConnectorError
+                ? refused('sign_in', error)
+                : { id: 'sign_in', status: 'fail', message: said(error) }
+        ]
     }
 
-    const { name, slug } = (await app.json()) as { name?: string; slug?: string }
+    if (!app.ok) {
+        return [refused('sign_in', await answerError(ctx, app, signIn))]
+    }
+
+    // A proxy or a stub may answer 200 with anything: only a name is read from it.
+    const about = ((await app.json().catch(() => null)) ?? {}) as { name?: unknown; slug?: unknown }
+    const name = [about.name, about.slug].find((each): each is string => typeof each === 'string')
 
     checks.push({
         id: 'sign_in',
         status: 'ok',
-        message: `Signs in as the GitHub App ${name ?? slug ?? ''}.`.trim()
+        message: name ? `Signs in as the GitHub App ${name}.` : 'Signs in as the GitHub App.'
     })
 
-    const installed = await client.request('/app/installations', {
-        operation: 'Listing the GitHub App installations',
-        token: jwt
-    })
+    const listing = 'Listing the GitHub App installations'
 
-    if (installed.ok) {
-        const accounts = ((await installed.json()) as Array<{ account?: { login?: string } }>)
-            .map((each) => each.account?.login)
-            .filter((login): login is string => typeof login === 'string')
+    try {
+        const installed = await client.request('/app/installations', { operation: listing, token: jwt })
 
-        checks.push(
-            accounts.length > 0
-                ? { id: 'installed', status: 'ok', message: `Installed on ${accounts.join(', ')}.` }
-                : {
-                      id: 'installed',
-                      status: 'warn',
-                      message:
-                          'The App is not installed anywhere yet: install it on the repositories whose workflows Grant runs.'
-                  }
-        )
-    } else {
-        const error = await ConnectorError.fromResponse(installed, 'Listing the GitHub App installations', {
-            now: ctx.clock.now()
-        })
+        if (installed.ok) {
+            const body = await installed.json().catch(() => null)
+            const all = (Array.isArray(body) ? body : []) as Array<{
+                account?: { login?: unknown; slug?: unknown; name?: unknown } | null
+                suspended_at?: unknown
+            }>
+            const active = all
+                .filter((each) => each.suspended_at == null)
+                .map((each) => accountName(each.account))
+            const suspended = all
+                .filter((each) => each.suspended_at != null)
+                .map((each) => accountName(each.account))
 
+            if (active.length > 0) {
+                checks.push({ id: 'installed', status: 'ok', message: `Installed on ${active.join(', ')}.` })
+            } else if (suspended.length > 0) {
+                checks.push({
+                    id: 'installed',
+                    status: 'warn',
+                    message: `The App is suspended on ${suspended.join(', ')}: an owner there can unsuspend it under Settings > GitHub Apps.`
+                })
+            } else {
+                checks.push({
+                    id: 'installed',
+                    status: 'warn',
+                    message:
+                        'The App is not installed anywhere yet: install it on the repositories whose workflows Grant runs.'
+                })
+            }
+
+            if (active.length > 0 && suspended.length > 0) {
+                checks.push({
+                    id: 'suspended',
+                    status: 'warn',
+                    message: `The App is suspended on ${suspended.join(', ')}: workflows there cannot be run until it is unsuspended.`
+                })
+            }
+        } else {
+            checks.push({
+                id: 'installed',
+                status: 'warn',
+                message: said(await answerError(ctx, installed, listing))
+            })
+        }
+    } catch (error) {
         checks.push({ id: 'installed', status: 'warn', message: said(error) })
     }
 

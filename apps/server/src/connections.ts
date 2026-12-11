@@ -17,12 +17,13 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
-import { checkConfig, checkSecrets } from './connection-form.ts'
+import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
 import type { TestResult } from './connector-runtime.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
+import { rateLimit } from './rate-limit.ts'
 import type { SecretVault } from './secret-vault.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -64,6 +65,8 @@ export const MAX_SECRETS = 20
 /** A connection's settings as JSON; secrets do not belong in them. */
 export const MAX_CONFIG_BYTES = 16 * 1024
 /** Every secret and the settings at their largest, with room to escape them as JSON (line breaks, quotes). */
+/** Tests of one connection in a minute: each signs in to the provider with its credentials. */
+export const TEST_RATE = { max: 6, windowMs: 60_000 }
 const BODY_LIMIT = 2 * (MAX_SECRETS * MAX_SECRET_BYTES + MAX_CONFIG_BYTES) + 64 * 1024
 /** The places a connection in use is named at, in the answer that refuses to delete it. */
 const USAGES_SHOWN = 50
@@ -456,6 +459,24 @@ export function connectionRoutes(
         }
 
         const config = checked?.config ?? body.value.config
+        const retype =
+            connector?.connection && config !== undefined
+                ? checkSentSecrets(
+                      connector.connection,
+                      current.config,
+                      config,
+                      new Set(existing.keys()),
+                      entries.filter(([, value]) => value !== null).map(([secretName]) => secretName)
+                  )
+                : []
+
+        if (retype.length > 0) {
+            return invalid(
+                c,
+                `Some secrets of this ${connector?.displayName} connection are needed again.`,
+                retype
+            )
+        }
 
         const put: SealedSecretRow[] = []
         const remove: string[] = []
@@ -505,7 +526,8 @@ export function connectionRoutes(
                     id: current.id,
                     expectedRowVersion: current.rowVersion,
                     ...(body.value.name !== undefined && { name: body.value.name }),
-                    ...(config !== undefined && { config }),
+                    // Sent as it is stored, it is not a change: the last test still holds.
+                    ...(config !== undefined && !sameJson(config, current.config) && { config }),
                     put,
                     remove,
                     by: session.user.id,
@@ -547,7 +569,12 @@ export function connectionRoutes(
     })
 
     // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
-    // connection's version stays and no one's change is made stale by it.
+    // connection's version stays and no one's change is made stale by it. One test of a connection at a
+    // time (a second asks the running one), and a few a minute: each signs in to the provider with the
+    // connection's credentials, whose rate limits its runs share.
+    const running = new Map<string, Promise<TestResult | undefined>>()
+    const testLimit = rateLimit({ ...TEST_RATE, clock })
+
     app.post('/:id/test', manager, async (c) => {
         const { orgId } = c.get('access')
         const row = await store.getConnection({ orgId }, idOf(c))
@@ -556,7 +583,35 @@ export function connectionRoutes(
             return notFound(c)
         }
 
-        const result = await options.test?.(row)
+        if (row.status === 'disabled') {
+            return problem(c, {
+                status: 409,
+                code: 'connection.disabled',
+                title: 'Turned off',
+                detail: 'This connection is turned off, so Grant does not use it, nor test it.',
+                hint: 'Turn it on first.'
+            })
+        }
+
+        let test = running.get(row.id)
+
+        if (!test) {
+            if (!testLimit.take(row.id)) {
+                c.header('retry-after', String(Math.ceil(testLimit.windowMs / 1000)))
+                return problem(c, {
+                    status: 429,
+                    code: 'connection.test_limited',
+                    title: 'Tested often',
+                    detail: `A connection is tested at most ${testLimit.max} times a minute: each test signs in to the provider, whose limits its runs share.`,
+                    hint: 'Test it again in a minute.'
+                })
+            }
+
+            test = Promise.resolve(options.test?.(row)).finally(() => running.delete(row.id))
+            running.set(row.id, test)
+        }
+
+        const result = await test
 
         if (!result) {
             return problem(c, {
@@ -567,18 +622,20 @@ export function connectionRoutes(
             })
         }
 
-        await store.recordConnectionStatus({ orgId }, row.id, {
+        // Only about the version it tested: a change saved meanwhile is not what it found working or not.
+        const recorded = await store.recordConnectionStatus({ orgId }, row.id, {
+            rowVersion: row.rowVersion,
             status: result.status,
             detail: result.detail,
             checkedAt: result.checkedAt
         })
-
         const tested = await store.getConnection({ orgId }, row.id)
 
         return c.json({
             status: result.status,
             checks: result.checks,
             checkedAt: result.checkedAt.toISOString(),
+            recorded,
             ...(tested && { connection: connectionView(tested, registry) })
         })
     })

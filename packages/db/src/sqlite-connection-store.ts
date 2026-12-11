@@ -15,7 +15,8 @@ import {
     connectionScope,
     type NewConnection,
     type SealedSecretRow,
-    type SecretMeta
+    type SecretMeta,
+    untested
 } from './connection-store.ts'
 import { connection, secret } from './schema/sqlite.ts'
 import { iso, type SqliteDriver, type Statement } from './sqlite-store.ts'
@@ -170,6 +171,12 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                         UPDATE connection
                         SET name = ${update.name ?? sql`name`},
                             config = ${update.config === undefined ? sql`config` : JSON.stringify(update.config)},
+                            ${
+                                untested(update)
+                                    ? sql`status = CASE WHEN status = 'disabled' THEN status ELSE 'pending' END,
+                                          status_detail = NULL, last_checked_at = NULL,`
+                                    : sql``
+                            }
                             row_version = row_version + 1, op_token = ${token}, updated_at = ${at}
                         WHERE id = ${id} AND org_id = ${orgId} AND row_version = ${update.expectedRowVersion}`),
                 ...(update.remove ?? []).map(
@@ -236,12 +243,13 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             return (await getConnection(scope, target)) ? ('in_use' as const) : ('not_found' as const)
         },
 
-        async recordConnectionStatus(scope: OrgScope, id: string, { status, detail, checkedAt }) {
+        async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {
             const [changed] = await driver.atomic([
                 (db) =>
                     db.run(sql`
                         UPDATE connection SET status = ${status}, status_detail = ${detail}, last_checked_at = ${iso(checkedAt)}
-                        WHERE org_id = ${sameId(scope.orgId)} AND id = ${sameId(id)}`)
+                        WHERE org_id = ${sameId(scope.orgId)} AND id = ${sameId(id)} AND row_version = ${rowVersion}
+                              AND status <> 'disabled'`)
             ])
 
             return changed === 1

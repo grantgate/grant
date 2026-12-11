@@ -4,7 +4,7 @@
 
 import { ConnectorError, type ConnectorModule, type HealthCheck } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
-import { connectorContext, memoryKv, testConnection } from './connector-runtime.ts'
+import { connectorContext, connectorLogger, memoryKv, redact, testConnection } from './connector-runtime.ts'
 import { createSecretVault } from './secret-vault.ts'
 
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
@@ -117,5 +117,71 @@ describe('the connector runtime', () => {
             ]
         })
         expect(await testConnection(options, undefined, connection)).toBeUndefined()
+    })
+
+    it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {
+        const ctx = connectorContext(
+            { ...options, baseUrl: 'https://grant.example.com//' },
+            connection,
+            new AbortController().signal
+        )
+
+        expect(ctx.baseUrl).toBe('https://grant.example.com')
+        expect(ctx.hookUrl).toBe(`https://grant.example.com/hooks/${ID}`)
+    })
+
+    it('does not cache what has no lifetime to keep', async () => {
+        const kv = memoryKv(clock)
+
+        for (const ttl of [Number.NaN, 0, -5, Number.POSITIVE_INFINITY]) {
+            await kv.set('token', 'value', ttl)
+            expect(await kv.get('token')).toBeUndefined()
+        }
+    })
+
+    it('says what a test that threw something odd threw, and never cuts a character in half', async () => {
+        const odd = await testConnection(
+            options,
+            moduleTesting(async () => {
+                throw 'not an error'
+            }),
+            connection
+        )
+
+        expect(odd?.checks[0]?.message).toBe('The test could not finish: not an error')
+
+        const long = await testConnection(
+            options,
+            moduleTesting(async () => [{ id: 'a', status: 'fail', message: `${'x'.repeat(499)}😀and more` }]),
+            connection
+        )
+
+        expect(long?.detail).toBe(`${'x'.repeat(499)}😀`)
+    })
+
+    it('logs what connectors log with every credential replaced', () => {
+        const lines: Array<{ fields: object; message: string }> = []
+        const sink = (fields: object, message: string) => lines.push({ fields, message })
+        const logger = connectorLogger({ debug: sink, info: sink, warn: sink, error: sink })
+
+        logger.warn('GitHub refused', {
+            status: 401,
+            request: { headers: { Authorization: 'Bearer abc', accept: 'json' } },
+            installationToken: 'ghs_x',
+            items: [{ private_key: 'pem' }]
+        })
+
+        expect(lines).toEqual([
+            {
+                message: 'GitHub refused',
+                fields: {
+                    status: 401,
+                    request: { headers: { Authorization: '[redacted]', accept: 'json' } },
+                    installationToken: '[redacted]',
+                    items: [{ private_key: '[redacted]' }]
+                }
+            }
+        ])
+        expect(redact('plain')).toBe('plain')
     })
 })

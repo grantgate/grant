@@ -48,6 +48,13 @@ export function memoryKv(clock: Clock): Kv {
             return entry.value as T
         },
         async set(key, value, ttlSeconds) {
+            // A lifetime that is not a positive number (an expiry a provider left out, read as NaN) is not
+            // cached at all: kept, it would never expire.
+            if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+                entries.delete(key)
+                return
+            }
+
             entries.set(key, { value, until: clock.now().getTime() + ttlSeconds * 1000 })
         },
         async delete(key) {
@@ -77,6 +84,9 @@ export function connectorContext(
         )
     }
 
+    // GRANT_BASE_URL may end in a slash: joined as it is, the hook URL Google signs for would not match.
+    const baseUrl = options.baseUrl.replace(/\/+$/, '')
+
     return {
         connection,
         http: options.http,
@@ -101,8 +111,8 @@ export function connectorContext(
         clock: options.clock,
         crypto: connectorCrypto,
         signal,
-        baseUrl: options.baseUrl,
-        hookUrl: `${options.baseUrl}/hooks/${connection.id}`
+        baseUrl,
+        hookUrl: `${baseUrl}/hooks/${connection.id}`
     }
 }
 
@@ -115,7 +125,10 @@ export interface TestResult {
 }
 
 const said = (error: unknown) =>
-    `${(error as Error).message} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+    `${error instanceof Error ? error.message : String(error)} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+
+/** At most `max` characters, never half of a surrogate pair (which cannot be stored). */
+const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('')
 
 /** Runs the connector's test, or undefined when it has none. A test that throws is a failed check. */
 export async function testConnection(
@@ -142,8 +155,46 @@ export async function testConnection(
 
     return {
         status: failed ? 'error' : warned ? 'degraded' : 'ok',
-        detail: (failed ?? warned)?.message.slice(0, 500) ?? null,
+        detail: (failed ?? warned) ? cut((failed ?? warned)?.message as string, 500) : null,
         checks,
         checkedAt: options.clock.now()
+    }
+}
+
+/** Field names whose values are credentials, at any depth: never written to a log (13 §8, 11 §5). */
+const SECRET_FIELD = /token|authorization|assertion|private_?key|secret|password|cookie|jwt|credential/i
+
+/** A field set as it may be logged: every credential-named value replaced, however deep, within reason. */
+export function redact(value: unknown, depth = 0): unknown {
+    if (depth > 6 || value === null || typeof value !== 'object') {
+        return value
+    }
+
+    if (Array.isArray(value)) {
+        return value.map((each) => redact(each, depth + 1))
+    }
+
+    return Object.fromEntries(
+        Object.entries(value).map(([key, each]) => [
+            key,
+            SECRET_FIELD.test(key) ? '[redacted]' : redact(each, depth + 1)
+        ])
+    )
+}
+
+/** The connectors' Logger on a pino-like log, fields redacted (and given first, as pino takes them). */
+export function connectorLogger(log: {
+    debug(fields: object, message: string): void
+    info(fields: object, message: string): void
+    warn(fields: object, message: string): void
+    error(fields: object, message: string): void
+}): Logger {
+    const fieldsOf = (fields?: Record<string, unknown>) => redact(fields ?? {}) as object
+
+    return {
+        debug: (message, fields) => log.debug(fieldsOf(fields), message),
+        info: (message, fields) => log.info(fieldsOf(fields), message),
+        warn: (message, fields) => log.warn(fieldsOf(fields), message),
+        error: (message, fields) => log.error(fieldsOf(fields), message)
     }
 }

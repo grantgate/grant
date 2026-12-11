@@ -75,6 +75,10 @@ export interface ConnectionUpdate {
 export type ConnectionUpdateResult = 'updated' | 'not_found' | 'stale'
 export type ConnectionDeleteResult = 'deleted' | 'not_found' | 'in_use'
 
+/** Whether an update changes what a test checked: its config or secrets. */
+export const untested = (update: Pick<ConnectionUpdate, 'config' | 'put' | 'remove'>) =>
+    update.config !== undefined || (update.put?.length ?? 0) > 0 || (update.remove?.length ?? 0) > 0
+
 /** The scope a connection's secrets are kept under (D-10.15). */
 export const connectionScope = (connectionId: string) => `connection:${connectionId}`
 
@@ -86,7 +90,10 @@ export interface ConnectionStore {
     listConnectionKinds(scope: OrgScope): Promise<Array<{ id: string; kind: string }>>
     /** Throws a name clash (isConnectionNameClash) when the organization has a connection of that name. */
     createConnection(connection: NewConnection): Promise<void>
-    /** Throws a name clash when renamed to a name another connection has. */
+    /**
+     * Throws a name clash when renamed to a name another connection has. A change of config or secrets puts
+     * the status back to `pending` (but `disabled`): the last test was about what the connection held.
+     */
     updateConnection(scope: OrgScope, update: ConnectionUpdate): Promise<ConnectionUpdateResult>
     /**
      * The connection and its secrets, unless a published revision uses it (`in_use`): the check and the
@@ -94,13 +101,14 @@ export interface ConnectionStore {
      */
     deleteConnection(scope: OrgScope, id: string): Promise<ConnectionDeleteResult>
     /**
-     * What the last test found (11 §5.2). Not an edit: the row version stays, so a test never makes someone's
-     * change of the connection stale. False when there is no such connection.
+     * What a test of the connection as it stood at `rowVersion` found (11 §5.2). Not an edit: the row version
+     * stays, so a test never makes someone's change stale. False, and nothing recorded, when the connection
+     * changed since (the result is about what it was), is turned off, or is not there.
      */
     recordConnectionStatus(
         scope: OrgScope,
         id: string,
-        result: { status: ConnectionStatus; detail: string | null; checkedAt: Date }
+        result: { rowVersion: number; status: ConnectionStatus; detail: string | null; checkedAt: Date }
     ): Promise<boolean>
     /** A connection's secret, sealed, for the code that opens it to use it. */
     readConnectionSecret(

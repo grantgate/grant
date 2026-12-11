@@ -212,3 +212,38 @@ export function checkSecrets(
 
     return issues
 }
+
+/**
+ * Secrets that must be typed again because an address their credentials are sent to changes (a GitHub App
+ * JWT to its API URL): otherwise a person who may write a secret but never read it could send what is made
+ * from it to an address of their own.
+ */
+export function checkSentSecrets(
+    connection: ConnectionManifest,
+    before: Record<string, unknown>,
+    after: Record<string, unknown>,
+    held: ReadonlySet<string>,
+    written: readonly string[]
+): FormIssue[] {
+    const issues: FormIssue[] = []
+
+    for (const field of connection.fields) {
+        if (!field.sendsSecrets || canonical(before[field.key]) === canonical(after[field.key])) {
+            continue
+        }
+
+        for (const name of field.sendsSecrets) {
+            if (held.has(name) && !written.includes(name)) {
+                const label = connection.secrets.find((secret) => secret.name === name)?.label ?? name
+
+                issues.push({
+                    pointer: `/secrets/${name}`,
+                    code: 'retype',
+                    message: `${label} is needed again: changing ${field.label} sends what is made from it to the new address`
+                })
+            }
+        }
+    }
+
+    return issues
+}

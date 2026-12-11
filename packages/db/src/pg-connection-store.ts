@@ -5,7 +5,7 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, inArray, notExists, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne, notExists, sql } from 'drizzle-orm'
 import { isMissingConnection, isUuid, sameId } from './config-store.ts'
 import {
     type ConnectionRow,
@@ -14,7 +14,8 @@ import {
     connectionScope,
     type NewConnection,
     type SealedSecretRow,
-    type SecretMeta
+    type SecretMeta,
+    untested
 } from './connection-store.ts'
 import type { PgDb, Tx } from './pg-store.ts'
 import { connection, projectConnectionUsage, secret } from './schema/pg.ts'
@@ -184,6 +185,11 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                     .set({
                         name: update.name,
                         config: update.config,
+                        ...(untested(update) && {
+                            status: sql`CASE WHEN ${connection.status} = 'disabled' THEN ${connection.status} ELSE 'pending' END`,
+                            statusDetail: null,
+                            lastCheckedAt: null
+                        }),
                         rowVersion: sql`${connection.rowVersion} + 1`,
                         updatedAt: update.now
                     })
@@ -284,7 +290,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return (await getConnection(scope, id)) ? ('in_use' as const) : ('not_found' as const)
         },
 
-        async recordConnectionStatus(scope: OrgScope, id: string, { status, detail, checkedAt }) {
+        async recordConnectionStatus(scope: OrgScope, id: string, { rowVersion, status, detail, checkedAt }) {
             if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return false
             }
@@ -292,7 +298,14 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             const updated = await db
                 .update(connection)
                 .set({ status, statusDetail: detail, lastCheckedAt: checkedAt })
-                .where(and(eq(connection.orgId, scope.orgId), eq(connection.id, id)))
+                .where(
+                    and(
+                        eq(connection.orgId, scope.orgId),
+                        eq(connection.id, id),
+                        eq(connection.rowVersion, rowVersion),
+                        ne(connection.status, 'disabled')
+                    )
+                )
                 .returning({ id: connection.id })
 
             return updated.length === 1

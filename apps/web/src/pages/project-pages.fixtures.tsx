@@ -43,6 +43,7 @@ function testedOk(connection: ConnectionView): Record<string, unknown> {
         status: 'ok',
         checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
         checkedAt: '2026-12-11T10:00:00.000Z',
+        recorded: true,
         connection: { ...connection, status: 'ok' }
     }
 }
@@ -219,7 +220,8 @@ async function connections(url: string, method: string, body: Record<string, any
     }
 
     const id = decodeURIComponent(url.slice('/api/v1/connections/'.length).replace(/\/test$/, ''))
-    const index = server.connections.findIndex((each) => each.id === id)
+    // Ids in any case, as the server matches them.
+    const index = server.connections.findIndex((each) => each.id === id.toLowerCase())
     const found = server.connections[index]
 
     if (!found) {

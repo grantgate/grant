@@ -238,6 +238,8 @@ export interface ConnectionTest {
     status: 'ok' | 'degraded' | 'error'
     checks: Array<{ id: string; status: 'ok' | 'warn' | 'fail'; message: string }>
     checkedAt: string
+    /** False when the connection changed while it was tested: the result is not its status. */
+    recorded: boolean
     connection?: ConnectionView
 }
 

@@ -58,4 +58,17 @@ describe('testing a Google Chat connection', () => {
         expect(checks[1]).toMatchObject({ id: 'service_account', status: 'fail' })
         expect(checks[1]?.message).toContain('SERVICE_ACCOUNT_KEY')
     })
+
+    it('warns that cards cannot be posted as the app without a service account key', async () => {
+        expect(await test(await contextWith((signer) => ({ signer })))).toEqual([
+            expect.objectContaining({ id: 'settings', status: 'ok' }),
+            expect.objectContaining({
+                id: 'service_account',
+                status: 'warn',
+                message: expect.stringContaining(
+                    'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY'
+                )
+            })
+        ])
+    })
 })

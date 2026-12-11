@@ -113,8 +113,20 @@ export const googleChat: ConnectorModule = {
             }
         })()
         const notifier = googleChat.create(ctx).notifier
+        // Set up for the app (its settings complete), it posts cards to spaces with the service account.
+        const keyless =
+            settings.status === 'ok' && (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) === undefined
+                ? [
+                      {
+                          id: 'service_account',
+                          status: 'warn' as const,
+                          message:
+                              'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY: paste the JSON key of the service account the Chat app uses. Incoming webhooks still work.'
+                      }
+                  ]
+                : []
 
-        return [settings, ...((await notifier?.health?.([])) ?? [])]
+        return [settings, ...keyless, ...((await notifier?.health?.([])) ?? [])]
     },
     create(ctx) {
         // Read on use: a bad setting fails the call that needs it, with its fix, not the whole connection.

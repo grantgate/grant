@@ -403,6 +403,8 @@ function Editor({
         queryFn: () => client.connectorKinds(),
         enabled: !stopped && manage
     })
+    // The key the page reads, by the id in its address: the server takes any case, the cache does not.
+    const cacheKey = ['connection', org, id] as const
     // Kept here, not in the form: the form's fields start again from what was saved, the word stays.
     const [saved, setSaved] = useState(false)
 
@@ -448,6 +450,7 @@ function Editor({
                     view={view}
                     kind={kind}
                     organization={organization}
+                    cacheKey={cacheKey}
                     onSaved={setSaved}
                 />
             )}
@@ -457,8 +460,11 @@ function Editor({
                     This server no longer offers {view.kindName} connections: it can only be deleted.
                 </p>
             )}
-            {manage && <Tester view={view} organization={organization} />}
-            {manage && <Deleter view={view} organization={organization} />}
+            {manage && (
+                // A result is about the version tested: a change saved since clears it.
+                <Tester key={view.rowVersion} view={view} organization={organization} cacheKey={cacheKey} />
+            )}
+            {manage && <Deleter view={view} organization={organization} cacheKey={cacheKey} />}
             <p>
                 <Link to="/connections" className="underline">
                     All connections
@@ -476,11 +482,13 @@ function Changes({
     view,
     kind,
     organization,
+    cacheKey,
     onSaved
 }: {
     view: ConnectionView
     kind: ConnectorKindView
     organization: PinnedOrganization
+    cacheKey: readonly unknown[]
     onSaved: (saved: boolean) => void
 }) {
     const queryClient = useQueryClient()
@@ -555,8 +563,8 @@ function Changes({
             const updated = await client.updateConnection(view.id, base, write)
 
             // A read that started before the save must not put the old connection back.
-            await queryClient.cancelQueries({ queryKey: ['connection', org, view.id] })
-            queryClient.setQueryData(['connection', org, view.id], updated)
+            await queryClient.cancelQueries({ queryKey: cacheKey })
+            queryClient.setQueryData(cacheKey, updated)
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             setBase(updated.rowVersion)
             setName(updated.name)
@@ -674,7 +682,15 @@ const CHECK: Record<ConnectionTest['checks'][number]['status'], string> = {
 }
 
 /** Reaches the provider with what is stored and says what works; the connection's status follows. */
-function Tester({ view, organization }: { view: ConnectionView; organization: PinnedOrganization }) {
+function Tester({
+    view,
+    organization,
+    cacheKey
+}: {
+    view: ConnectionView
+    organization: PinnedOrganization
+    cacheKey: readonly unknown[]
+}) {
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
     const [result, setResult] = useState<ConnectionTest | null>(null)
@@ -691,9 +707,14 @@ function Tester({ view, organization }: { view: ConnectionView; organization: Pi
 
             setResult(tested)
 
-            if (tested.connection) {
-                await queryClient.cancelQueries({ queryKey: ['connection', org, view.id] })
-                queryClient.setQueryData(['connection', org, view.id], tested.connection)
+            const current = queryClient.getQueryData<ConnectionView>(cacheKey)
+
+            // Never over a newer one: a save that answered first must stay.
+            if (tested.connection && (!current || tested.connection.rowVersion >= current.rowVersion)) {
+                await queryClient.cancelQueries({ queryKey: cacheKey })
+                queryClient.setQueryData(cacheKey, tested.connection)
+            } else {
+                await queryClient.invalidateQueries({ queryKey: cacheKey })
             }
 
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
@@ -712,6 +733,12 @@ function Tester({ view, organization }: { view: ConnectionView; organization: Pi
                 {busy ? 'Testing…' : 'Test the connection'}
             </Button>
             <ErrorNote error={error} />
+            {result && !result.recorded && (
+                <p className="text-sm">
+                    The connection changed while it was tested, so this is not recorded as its status: test it
+                    again.
+                </p>
+            )}
             {result && (
                 <div role="status" className="text-sm">
                     <p>
@@ -734,7 +761,15 @@ function Tester({ view, organization }: { view: ConnectionView; organization: Pi
     )
 }
 
-function Deleter({ view, organization }: { view: ConnectionView; organization: PinnedOrganization }) {
+function Deleter({
+    view,
+    organization,
+    cacheKey
+}: {
+    view: ConnectionView
+    organization: PinnedOrganization
+    cacheKey: readonly unknown[]
+}) {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { id: org, client, stopped } = organization
@@ -764,7 +799,7 @@ function Deleter({ view, organization }: { view: ConnectionView; organization: P
         try {
             await client.deleteConnection(view.id)
             // Gone: going back to its page must not show it from the cache, with a form that saves to nothing.
-            queryClient.removeQueries({ queryKey: ['connection', org, view.id] })
+            queryClient.removeQueries({ queryKey: cacheKey })
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             await navigate({ to: '/connections' })
         } catch (caught) {

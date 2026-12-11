@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a GitHub connection against the fake GitHub (.plan/11 §5.2): each check says what to fix.
 
-import { createTestContext, type FakeGitHub, fakeGitHub } from '@grantgate/connector-sdk/testing'
+import {
+    createTestContext,
+    type FakeGitHub,
+    type FakeServer,
+    fakeGitHub
+} from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { github } from './index.ts'
 
@@ -63,7 +68,7 @@ describe('testing a GitHub connection', () => {
                 id: 'sign_in',
                 status: 'fail',
                 message:
-                    'GitHub refused the App credentials. Check the Client ID, and paste a current private key from the App’s settings page.'
+                    'GitHub refused the App credentials (A JSON web token could not be decoded). Check the Client ID, and paste a current private key from the App’s settings page.'
             }
         ])
     })
@@ -95,5 +100,115 @@ describe('testing a GitHub connection', () => {
             expect.objectContaining({ id: 'sign_in', status: 'ok' }),
             expect.objectContaining({ id: 'installed', status: 'warn' })
         ])
+    })
+
+    describe('against answers the fake does not give', () => {
+        const STUB = 'https://ghe.example.test/api/v3'
+
+        /** GitHub as a script: each path answers what is given, whatever the token. */
+        const stub = (answers: Record<string, () => Response>): FakeServer => ({
+            url: STUB,
+            fetch: async (request) =>
+                answers[new URL(request.url).pathname.replace('/api/v3', '')]?.() ??
+                new Response('{}', { status: 404 })
+        })
+        const run = (answers: Record<string, () => Response>) =>
+            test(
+                createTestContext({
+                    now,
+                    fakes: [stub(answers)],
+                    connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                    secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
+                })
+            )
+        const json =
+            (body: unknown, status = 200) =>
+            () =>
+                new Response(JSON.stringify(body), {
+                    status,
+                    headers: { 'content-type': 'application/json' }
+                })
+
+        it('names enterprise installations by slug, and warns about suspended ones', async () => {
+            expect(
+                await run({
+                    '/app': json({ name: 'Grant' }),
+                    '/app/installations': json([
+                        {
+                            id: 7,
+                            account: { slug: 'acme-enterprise', name: 'Acme' },
+                            target_type: 'Enterprise'
+                        },
+                        { id: 8, account: { login: 'acme-old' }, suspended_at: '2026-12-01T00:00:00Z' }
+                    ])
+                })
+            ).toEqual([
+                { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant.' },
+                { id: 'installed', status: 'ok', message: 'Installed on acme-enterprise.' },
+                expect.objectContaining({
+                    id: 'suspended',
+                    status: 'warn',
+                    message: expect.stringContaining('suspended on acme-old')
+                })
+            ])
+        })
+
+        it('warns when the only installations are suspended', async () => {
+            expect(
+                (
+                    await run({
+                        '/app': json({ name: 'Grant' }),
+                        '/app/installations': json([
+                            { id: 8, account: { login: 'acme' }, suspended_at: '2026-12-01T00:00:00Z' }
+                        ])
+                    })
+                )[1]
+            ).toMatchObject({
+                id: 'installed',
+                status: 'warn',
+                message: expect.stringContaining('The App is suspended on acme')
+            })
+        })
+
+        it('warns, not fails, when GitHub is down or limiting, and says to test again', async () => {
+            const [check] = await run({ '/app': json({ message: 'Service unavailable' }, 503) })
+
+            expect(check).toMatchObject({ id: 'sign_in', status: 'warn' })
+            expect(check?.message).toContain('test again in a few minutes')
+        })
+
+        it('says to check the API URL when GitHub does not know the path', async () => {
+            const [check] = await run({})
+
+            expect(check).toMatchObject({ id: 'sign_in', status: 'fail' })
+            expect(check?.message).toContain('Check the API URL')
+        })
+
+        it('points at the server clock when GitHub refuses the token’s times', async () => {
+            const [check] = await run({
+                '/app': json(
+                    {
+                        message:
+                            "'Issued at' claim ('iat') must be an Integer representing the time that the assertion was issued"
+                    },
+                    401
+                )
+            })
+
+            expect(check?.message).toContain("GitHub refused the App token’s times ('Issued at' claim")
+            expect(check?.message).toContain('Set the Grant server’s clock right (NTP)')
+        })
+
+        it('reads a body that is not what GitHub sends without failing the test', async () => {
+            expect(
+                await run({
+                    '/app': () => new Response('null', { status: 200 }),
+                    '/app/installations': () => new Response('{}', { status: 200 })
+                })
+            ).toEqual([
+                { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App.' },
+                expect.objectContaining({ id: 'installed', status: 'warn' })
+            ])
+        })
     })
 })

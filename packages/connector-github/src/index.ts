@@ -40,9 +40,10 @@ export const github: ConnectorModule = {
                 {
                     key: 'apiUrl',
                     label: 'API URL',
-                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root.',
+                    help: 'Leave empty for github.com. For GitHub Enterprise Server, its API root. Changing it needs the private key again: tokens signed with it are sent here.',
                     type: 'url',
-                    example: 'https://ghe.example.com/api/v3'
+                    example: 'https://ghe.example.com/api/v3',
+                    sendsSecrets: ['PRIVATE_KEY']
                 },
                 {
                     key: 'webUrl',

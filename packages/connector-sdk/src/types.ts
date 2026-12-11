@@ -48,6 +48,12 @@ export interface ConnectionField {
     options?: readonly string[]
     /** An example value, shown in the empty field. */
     example?: string
+    /**
+     * Secrets whose credentials are sent to this address (a GitHub App JWT to its API URL). Changing the
+     * address needs them typed again, so a person who may write a secret but never read it cannot send
+     * what is made from it somewhere else.
+     */
+    sendsSecrets?: readonly string[]
 }
 
 /** One secret a connection keeps, sealed: written once, never shown again (13 §8). */

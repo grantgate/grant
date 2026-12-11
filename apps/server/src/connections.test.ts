@@ -566,6 +566,54 @@ describe('connections over HTTP', () => {
         })
     })
 
+    it('needs the private key again to change the address tokens signed with it are sent to', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner, { config: { clientId: 'x' } })
+        const moved = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            config: { clientId: 'x', apiUrl: 'https://attacker.example' }
+        })
+
+        expect(moved.status).toBe(422)
+        expect(await moved.json()).toMatchObject({
+            errors: [
+                {
+                    pointer: '/secrets/PRIVATE_KEY',
+                    code: 'retype',
+                    message:
+                        'Private key is needed again: changing API URL sends what is made from it to the new address'
+                }
+            ]
+        })
+
+        const retyped = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 1,
+            config: { clientId: 'x', apiUrl: 'https://ghe.example.com/api/v3' },
+            secrets: { PRIVATE_KEY: 'a key of their own' }
+        })
+
+        expect(retyped.status).toBe(200)
+    })
+
+    it('keeps what the last test found when a change does not touch settings or secrets', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        await store.recordConnectionStatus({ orgId: org }, view.id, {
+            rowVersion: 1,
+            status: 'ok',
+            detail: null,
+            checkedAt: now
+        })
+
+        // Renamed, with the settings sent back as they are, as the dashboard's form does.
+        await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, name: 'renamed', config: view.config })
+        expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('ok')
+
+        await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 2, config: { ...view.config, appId: 99 } })
+        expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
+    })
+
     it('refuses a second connection of the same name', async () => {
         const owner = person({ [org]: 'owner' })
 
@@ -853,7 +901,102 @@ describe('connections over HTTP', () => {
             }
 
             expect(refused.status).toBe('error')
-            expect(refused.connection.statusDetail).toContain('GitHub refused the App credentials.')
+            expect(refused.connection.statusDetail).toContain('GitHub refused the App credentials')
+        })
+
+        const found = (status: TestResult['status']): TestResult => ({
+            status,
+            detail: null,
+            checks: [{ id: 'sign_in', status: 'ok', message: 'Signs in.' }],
+            checkedAt: now
+        })
+
+        it('records nothing about a version changed while it was tested, and says so', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const app = build({
+                test: async () => {
+                    // Saved by someone else while the test ran.
+                    await store.updateConnection(
+                        { orgId: org },
+                        { id: view.id, expectedRowVersion: 1, name: 'renamed', by: ids.next(), now }
+                    )
+                    return found('error')
+                }
+            })
+            const tested = (await (await call(owner, 'POST', `/${view.id}/test`, undefined, app)).json()) as {
+                recorded: boolean
+                connection: { status: string; rowVersion: number }
+            }
+
+            expect(tested).toMatchObject({
+                recorded: false,
+                connection: { status: 'pending', rowVersion: 2 }
+            })
+        })
+
+        it('runs one test of a connection at a time, and a few a minute', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            let runs = 0
+            let release = () => {}
+            const app = build({
+                test: async () => {
+                    runs++
+                    await new Promise<void>((resolve) => {
+                        release = resolve
+                    })
+                    return found('ok')
+                }
+            })
+            const first = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+            const second = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            release()
+
+            expect([(await first).status, (await second).status]).toEqual([200, 200])
+            expect(runs).toBe(1)
+
+            for (let round = 1; round < 6; round++) {
+                const next = call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+                await new Promise((resolve) => setTimeout(resolve, 5))
+                release()
+                expect((await next).status).toBe(200)
+            }
+
+            const limited = await call(owner, 'POST', `/${view.id}/test`, undefined, app)
+
+            expect(limited.status).toBe(429)
+            expect(limited.headers.get('retry-after')).toBe('60')
+            expect(await limited.json()).toMatchObject({ code: 'connection.test_limited' })
+        })
+
+        it('does not test a connection that is turned off', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const off: Store = {
+                ...store,
+                getConnection: async (scope, id) => {
+                    const row = await store.getConnection(scope, id)
+
+                    return row && { ...row, status: 'disabled' }
+                }
+            }
+            const refused = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({ store: off, test: async () => found('ok') })
+            )
+
+            expect(refused.status).toBe(409)
+            expect(await refused.json()).toMatchObject({
+                code: 'connection.disabled',
+                hint: 'Turn it on first.'
+            })
         })
 
         it('says a connection cannot be tested when its connector has no test, and is for owners and admins', async () => {
