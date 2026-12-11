@@ -17,6 +17,7 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
+import { checkConfig, checkSecrets } from './connection-form.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -170,7 +171,9 @@ const kindView = (manifest: ConnectorManifest) => ({
     name: manifest.displayName,
     version: manifest.version,
     capabilities: manifest.capabilities,
-    executorKinds: manifest.executors?.map((executor) => executor.kind) ?? []
+    executorKinds: manifest.executors?.map((executor) => executor.kind) ?? [],
+    /** Its settings and secrets, for the dashboard's form; null when it cannot be set up there. */
+    connection: manifest.connection ?? null
 })
 
 export function connectionRoutes(
@@ -294,6 +297,27 @@ export function connectionRoutes(
             ])
         }
 
+        if (!manifest.connection) {
+            return invalid(c, `${manifest.displayName} connections cannot be set up from here.`, [
+                {
+                    pointer: '/kind',
+                    code: 'no_setup',
+                    message: 'This connector declares no settings to fill in'
+                }
+            ])
+        }
+
+        const written = Object.keys(body.value.secrets ?? {})
+        const checked = checkConfig(manifest.displayName, manifest.connection, body.value.config ?? {})
+        const misfits = [
+            ...checked.issues,
+            ...checkSecrets(manifest.displayName, manifest.connection, written, new Set(written))
+        ]
+
+        if (misfits.length > 0) {
+            return invalid(c, `Some settings do not fit ${manifest.displayName} connections.`, misfits)
+        }
+
         const id = ids.next()
         const secrets = Object.entries(body.value.secrets ?? {}).map(([secretName, value]) =>
             seal(orgId, secretName, 1, value)
@@ -305,7 +329,7 @@ export function connectionRoutes(
                 orgId,
                 kind: manifest.id,
                 name: body.value.name,
-                config: body.value.config ?? {},
+                config: checked.config,
                 connectorVersion: manifest.version,
                 createdBy: session.user.id,
                 now: clock.now(),
@@ -401,6 +425,30 @@ export function connectionRoutes(
             ])
         }
 
+        // Checked against what its connector declares, while this Grant still offers it.
+        const connector = registry.get(current.kind)
+        const checked =
+            connector?.connection && body.value.config !== undefined
+                ? checkConfig(connector.displayName, connector.connection, body.value.config)
+                : undefined
+        const misfits = connector?.connection
+            ? [
+                  ...(checked?.issues ?? []),
+                  ...checkSecrets(
+                      connector.displayName,
+                      connector.connection,
+                      entries.filter(([, value]) => value !== null).map(([secretName]) => secretName),
+                      after
+                  )
+              ]
+            : []
+
+        if (misfits.length > 0) {
+            return invalid(c, `Some settings do not fit ${connector?.displayName} connections.`, misfits)
+        }
+
+        const config = checked?.config ?? body.value.config
+
         const put: SealedSecretRow[] = []
         const remove: string[] = []
 
@@ -433,7 +481,7 @@ export function connectionRoutes(
         // nor reads as an update.
         if (
             (body.value.name === undefined || body.value.name === current.name) &&
-            (body.value.config === undefined || sameJson(body.value.config, current.config)) &&
+            (config === undefined || sameJson(config, current.config)) &&
             put.length === 0 &&
             remove.length === 0
         ) {
@@ -449,7 +497,7 @@ export function connectionRoutes(
                     id: current.id,
                     expectedRowVersion: current.rowVersion,
                     ...(body.value.name !== undefined && { name: body.value.name }),
-                    ...(body.value.config !== undefined && { config: body.value.config }),
+                    ...(config !== undefined && { config }),
                     put,
                     remove,
                     by: session.user.id,

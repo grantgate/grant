@@ -25,6 +25,56 @@ export const googleChat: ConnectorModule = {
         displayName: 'Google Chat',
         capabilities: ['notifier', 'inbound'],
         sdkVersion: SDK_VERSION,
+        // 11 §20.2; a connection that only posts to incoming webhooks needs none of the app settings (D-11.25).
+        connection: {
+            fields: [
+                {
+                    key: 'signer',
+                    label: 'Signer',
+                    help: 'The Service Account Email on the Chat API configuration page, or chat@system.gserviceaccount.com for a Chat app that is not an add-on.',
+                    type: 'text',
+                    example: 'service-123456789012@gcp-sa-gsuiteaddons.iam.gserviceaccount.com'
+                },
+                {
+                    key: 'registration',
+                    label: 'Registration',
+                    help: 'Leave empty to tell it from the signer.',
+                    type: 'choice',
+                    options: ['addon', 'chat_app']
+                },
+                {
+                    key: 'audiences',
+                    label: 'Audiences',
+                    help: 'A Chat app: its Cloud project number, and only that. An add-on: leave empty for this connection’s endpoint URL.',
+                    type: 'list',
+                    example: '123456789012'
+                },
+                {
+                    key: 'clientEmail',
+                    label: 'Service account email',
+                    help: 'Only for a key pasted as PEM: a JSON key names its own.',
+                    type: 'text'
+                },
+                {
+                    key: 'userTokenAudiences',
+                    label: 'User token audiences',
+                    help: 'Audiences of an add-on’s user ID token taken as proof of who pressed a button. Leave empty not to use them.',
+                    type: 'list'
+                }
+            ],
+            secrets: [
+                {
+                    name: 'SERVICE_ACCOUNT_KEY',
+                    label: 'Service account key',
+                    help: 'The JSON key of the service account that posts as the Chat app, or its PEM key. Not needed to post to incoming webhooks only.',
+                    multiline: true
+                }
+            ],
+            otherSecrets: {
+                help: 'An incoming webhook URL, under the name a channel’s target gives, such as RELEASE_HOOK_URL.'
+            },
+            setup: { kind: 'form' }
+        },
         notifier: {
             platform: 'google_chat',
             modes: ['app', 'webhook'],

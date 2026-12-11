@@ -121,7 +121,7 @@ describe('connections over HTTP', () => {
         call(headers, 'POST', '', {
             kind: 'github',
             name: 'GitHub (acme)',
-            config: { appId: 12345, owner: 'acme' },
+            config: { clientId: 'Iv23liAcme', appId: 12345 },
             secrets: { PRIVATE_KEY, WEBHOOK_SECRET },
             ...overrides
         })
@@ -151,7 +151,7 @@ describe('connections over HTTP', () => {
             kind: 'github',
             kindName: 'GitHub',
             name: 'GitHub (acme)',
-            config: { appId: 12345, owner: 'acme' },
+            config: { clientId: 'Iv23liAcme', appId: 12345 },
             status: 'pending',
             connectorVersion: '0.0.0',
             rowVersion: 1,
@@ -197,7 +197,18 @@ describe('connections over HTTP', () => {
                     name: 'GitHub',
                     version: '0.0.0',
                     capabilities: ['scm', 'executor', 'inbound', 'release_source'],
-                    executorKinds: ['github.workflow_dispatch']
+                    executorKinds: ['github.workflow_dispatch'],
+                    // What the dashboard's form asks for, from the connector's manifest.
+                    connection: {
+                        fields: expect.arrayContaining([
+                            expect.objectContaining({ key: 'clientId', type: 'text', required: true })
+                        ]),
+                        secrets: [
+                            expect.objectContaining({ name: 'PRIVATE_KEY', required: true, multiline: true }),
+                            expect.objectContaining({ name: 'WEBHOOK_SECRET' })
+                        ],
+                        setup: { kind: 'form' }
+                    }
                 },
                 expect.objectContaining({ kind: 'google_chat', capabilities: ['notifier', 'inbound'] })
             ]
@@ -320,7 +331,7 @@ describe('connections over HTTP', () => {
         const secrets = Object.fromEntries(
             ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((name) => [`KEY_${name}`, large])
         )
-        const response = await github(owner, { secrets })
+        const response = await github(owner, { kind: 'google_chat', config: {}, secrets })
 
         expect(response.status).toBe(201)
         expect(await opened(((await response.json()) as View).id, 'KEY_H')).toBe(large)
@@ -335,7 +346,7 @@ describe('connections over HTTP', () => {
         for (const body of [
             { rowVersion: 1 },
             { rowVersion: 1, name: 'GitHub (acme)' },
-            { rowVersion: 1, config: { owner: 'acme', appId: 12345 }, secrets: {} }
+            { rowVersion: 1, config: { appId: 12345, clientId: 'Iv23liAcme' }, secrets: {} }
         ]) {
             const response = await call(owner, 'PATCH', `/${view.id}`, body)
 
@@ -350,6 +361,90 @@ describe('connections over HTTP', () => {
         expect((await store.getConnection({ orgId: org }, view.id))?.rowVersion).toBe(2)
     })
 
+    it('checks settings and secrets against what the connector declares, and says what to change', async () => {
+        const owner = person({ [org]: 'owner' })
+        const refused = async (body: Record<string, unknown>) => {
+            const response = await github(owner, body)
+
+            expect(response.status).toBe(422)
+            return (
+                (await response.json()) as {
+                    errors: Array<{ pointer: string; code: string; message: string }>
+                }
+            ).errors
+        }
+
+        expect(await refused({ config: { appId: 1 } })).toEqual([
+            expect.objectContaining({
+                pointer: '/config/clientId',
+                code: 'required',
+                message: expect.stringContaining('Client ID is needed: On the GitHub App’s settings page')
+            })
+        ])
+        expect(await refused({ config: { clientId: 'x', owner: 'acme' } })).toEqual([
+            expect.objectContaining({
+                pointer: '/config/owner',
+                code: 'unknown_setting',
+                message: 'Not a setting of GitHub connections: use clientId, appId, apiUrl, webUrl'
+            })
+        ])
+        expect(await refused({ config: { clientId: 'x', apiUrl: 'http://ghe.example.com' } })).toEqual([
+            expect.objectContaining({ pointer: '/config/apiUrl', message: 'API URL: An https:// URL' })
+        ])
+        expect(await refused({ config: { clientId: 'x', appId: '12' } })).toEqual([
+            expect.objectContaining({ pointer: '/config/appId', message: 'App ID: A whole number above 0' })
+        ])
+        for (const appId of [0, 1.5]) {
+            expect(await refused({ config: { clientId: 'x', appId } })).toEqual([
+                expect.objectContaining({
+                    pointer: '/config/appId',
+                    message: 'App ID: A whole number above 0'
+                })
+            ])
+        }
+        expect(await refused({ secrets: { WEBHOOK_SECRET: 'w' } })).toEqual([
+            expect.objectContaining({ pointer: '/secrets/PRIVATE_KEY', code: 'required' })
+        ])
+        expect(await refused({ secrets: { PRIVATE_KEY: 'k', TOKEN: 't' } })).toEqual([
+            expect.objectContaining({
+                pointer: '/secrets/TOKEN',
+                message: 'GitHub connections keep PRIVATE_KEY and WEBHOOK_SECRET only'
+            })
+        ])
+        expect(
+            await refused({
+                kind: 'google_chat',
+                config: { registration: 'bot', audiences: ['1', ''] },
+                secrets: {}
+            })
+        ).toEqual([
+            expect.objectContaining({
+                pointer: '/config/registration',
+                message: 'Registration: One of addon, chat_app'
+            }),
+            expect.objectContaining({ pointer: '/config/audiences' })
+        ])
+
+        // Blank settings are left out, as a form left empty means; text is kept trimmed.
+        const kept = await created(owner, {
+            name: 'trimmed',
+            config: { clientId: ' Iv23li ', apiUrl: '', appId: null, webUrl: '  ' }
+        })
+
+        expect(kept).toMatchObject({ config: { clientId: 'Iv23li' } })
+
+        // A secret it needs cannot be removed, only replaced.
+        const removed = await call(owner, 'PATCH', `/${kept.id}`, {
+            rowVersion: 1,
+            secrets: { PRIVATE_KEY: null }
+        })
+
+        expect(removed.status).toBe(422)
+        expect(await removed.json()).toMatchObject({
+            errors: [{ pointer: '/secrets/PRIVATE_KEY', code: 'required' }]
+        })
+    })
+
     it('refuses a second connection of the same name', async () => {
         const owner = person({ [org]: 'owner' })
 
@@ -361,7 +456,7 @@ describe('connections over HTTP', () => {
         expect(await clash.json()).toMatchObject({ code: 'connection.name_taken' })
     })
 
-    it('rotates, adds and removes secrets, each change a new row version', async () => {
+    it('rotates and removes secrets, each change a new row version', async () => {
         const owner = person({ [org]: 'owner' })
         const view = await created(owner)
 
@@ -370,8 +465,8 @@ describe('connections over HTTP', () => {
         const response = await call(owner, 'PATCH', `/${view.id}`, {
             rowVersion: 1,
             name: 'GitHub',
-            config: { appId: 7 },
-            secrets: { PRIVATE_KEY: 'rotated', WEBHOOK_SECRET: null, TOKEN: 'new' }
+            config: { clientId: 'Iv23liAcme', appId: 7 },
+            secrets: { PRIVATE_KEY: 'rotated', WEBHOOK_SECRET: null }
         })
         const text = await response.text()
         const changed = JSON.parse(text) as View
@@ -379,17 +474,13 @@ describe('connections over HTTP', () => {
         expect(response.status).toBe(200)
         expect(changed).toMatchObject({
             name: 'GitHub',
-            config: { appId: 7 },
+            config: { clientId: 'Iv23liAcme', appId: 7 },
             rowVersion: 2,
             updatedAt: now.toISOString()
         })
-        expect(changed.secrets.map(({ name, version }) => [name, version])).toEqual([
-            ['PRIVATE_KEY', 2],
-            ['TOKEN', 1]
-        ])
+        expect(changed.secrets.map(({ name, version }) => [name, version])).toEqual([['PRIVATE_KEY', 2]])
         expect(changed.secrets[0]?.fingerprint).not.toBe(view.secrets[0]?.fingerprint)
         expect(await opened(view.id, 'PRIVATE_KEY')).toBe('rotated')
-        expect(await opened(view.id, 'TOKEN')).toBe('new')
         expect(await opened(view.id, 'WEBHOOK_SECRET')).toBeUndefined()
         expect(text).not.toContain('rotated')
         expect(events.at(-1)).toEqual({
@@ -397,7 +488,7 @@ describe('connections over HTTP', () => {
             connectionId: view.id,
             orgId: org,
             actor: expect.stringMatching(/^user:/),
-            secretsWritten: ['PRIVATE_KEY', 'TOKEN'],
+            secretsWritten: ['PRIVATE_KEY'],
             secretsRemoved: ['WEBHOOK_SECRET']
         })
 
@@ -436,7 +527,8 @@ describe('connections over HTTP', () => {
     it('lets a connection with the most secrets swap one for another', async () => {
         const owner = person({ [org]: 'owner' })
         const full = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`S${i}`, 'x']))
-        const view = await created(owner, { secrets: full })
+        // Google Chat keeps secrets under names of the organization's choosing, such as webhook URLs.
+        const view = await created(owner, { kind: 'google_chat', config: {}, secrets: full })
         const swapped = await call(owner, 'PATCH', `/${view.id}`, {
             rowVersion: 1,
             secrets: { S0: null, NEW_KEY: 'v' }
@@ -606,7 +698,7 @@ describe('connections over HTTP', () => {
             expect((await projects(owner, 'POST', '', { slug: 'web', name: 'Web' })).status).toBe(201)
 
             const repo = await created(owner)
-            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', secrets: {} })
+            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', config: {}, secrets: {} })
             const theirs = await created(person({ [otherOrg]: 'owner' }, otherOrg))
 
             expect(await check(owner, repo.id)).toMatchObject({ valid: true })
@@ -731,7 +823,7 @@ describe('connections over HTTP', () => {
         it("binds an import's connection placeholders to the organization's connections", async () => {
             const owner = person({ [org]: 'owner' })
             const repo = await created(owner)
-            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', secrets: {} })
+            const chat = await created(owner, { kind: 'google_chat', name: 'Chat', config: {}, secrets: {} })
             const imported = (connection: string) =>
                 projects(owner, 'POST', '/import', {
                     envelope: {

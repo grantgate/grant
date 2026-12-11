@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
     alert,
     button,
+    connectionAt,
     container,
     press,
     queries,
@@ -208,8 +209,14 @@ describe('importing a project', () => {
         server.importCheck = checked()
         server.renamedTo = 'shop'
         server.connections = [
-            { id: 'c-github', kind: 'github', kindName: 'GitHub', name: 'GitHub (acme)', status: 'ok' },
-            { id: 'c-chat', kind: 'google_chat', kindName: 'Google Chat', name: 'Chat', status: 'ok' }
+            connectionAt({ id: 'c-github', status: 'ok' }),
+            connectionAt({
+                id: 'c-chat',
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                name: 'Chat',
+                status: 'ok'
+            })
         ]
         const router = await render('/import')
 
@@ -293,7 +300,13 @@ describe('importing a project', () => {
     it('leaves a connection for later when the organization has none of its kind', async () => {
         server.importCheck = checked()
         server.connections = [
-            { id: 'c-chat', kind: 'google_chat', kindName: 'Google Chat', name: 'Chat', status: 'ok' }
+            connectionAt({
+                id: 'c-chat',
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                name: 'Chat',
+                status: 'ok'
+            })
         ]
         await render('/import')
         await type(source(), JSON.stringify(envelope))
