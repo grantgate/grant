@@ -29,6 +29,7 @@ type View = {
     id: string
     name: string
     rowVersion: number
+    updatedAt: string
     secrets: Array<{ name: string; version: number; fingerprint: string }>
 }
 
@@ -306,10 +307,47 @@ describe('connections over HTTP', () => {
         expect((await refused({ name: '   ' })).errors[0]?.pointer).toBe('/name')
         expect((await refused({ extra: true })).code).toBe('validation.failed')
 
-        const tooLarge = await github(owner, { config: { note: 'x'.repeat(130 * 1024) } })
+        const tooLarge = await github(owner, { config: { note: 'x'.repeat(1500 * 1024) } })
 
         expect(tooLarge.status).toBe(413)
         expect(await store.listConnections({ orgId: org })).toEqual([])
+    })
+
+    it('takes every secret at the largest it allows in one request', async () => {
+        const owner = person({ [org]: 'owner' })
+        // A PEM-like value with a line break every 64 characters, escaped as \n in the JSON body.
+        const large = `${'A'.repeat(63)}\n`.repeat(30 * 16)
+        const secrets = Object.fromEntries(
+            ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((name) => [`KEY_${name}`, large])
+        )
+        const response = await github(owner, { secrets })
+
+        expect(response.status).toBe(201)
+        expect(await opened(((await response.json()) as View).id, 'KEY_H')).toBe(large)
+    })
+
+    it('answers a change that changes nothing as it is, without a new version or event', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        events = []
+
+        for (const body of [
+            { rowVersion: 1 },
+            { rowVersion: 1, name: 'GitHub (acme)' },
+            { rowVersion: 1, config: { owner: 'acme', appId: 12345 }, secrets: {} }
+        ]) {
+            const response = await call(owner, 'PATCH', `/${view.id}`, body)
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toMatchObject({ rowVersion: 1, updatedAt: view.updatedAt })
+        }
+
+        expect(events).toEqual([])
+        expect((await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 1, name: 'renamed' })).status).toBe(
+            200
+        )
+        expect((await store.getConnection({ orgId: org }, view.id))?.rowVersion).toBe(2)
     })
 
     it('refuses a second connection of the same name', async () => {
@@ -600,7 +638,7 @@ describe('connections over HTTP', () => {
                 code: 'config.connection_missing',
                 hint: 'Choose another connection in the draft, then publish again.'
             })
-            expect(await store.connectionUsages(repo.id)).toEqual([])
+            expect(await store.connectionUsages({ orgId: org }, repo.id)).toEqual([])
         })
 
         it('checks the connections again when a change to a protected environment is approved', async () => {
@@ -673,6 +711,26 @@ describe('connections over HTTP', () => {
             expect(await wrong.json()).toMatchObject({
                 code: 'import.invalid',
                 errors: [{ code: 'CFG-608', message: expect.stringContaining('needs a github connection') }]
+            })
+
+            // A placeholder that declares nothing is checked where it is used: here, a source's repository.
+            const undeclared = await projects(owner, 'POST', '/import', {
+                envelope: {
+                    kind: 'grant.project',
+                    exportVersion: 1,
+                    grantVersion: '0.0.0',
+                    placeholders: { ANY: { type: 'connection' } },
+                    document: documentOf('${ANY}')
+                },
+                project: { slug: 'other', name: 'Other' },
+                bindings: { ANY: chat.id },
+                reviewedRisks: true
+            })
+
+            expect(undeclared.status).toBe(422)
+            expect(await undeclared.json()).toMatchObject({
+                code: 'import.invalid',
+                errors: [{ code: 'CFG-201', path: 'document.sources[repo].connection' }]
             })
 
             const response = await imported(repo.id)

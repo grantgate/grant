@@ -35,7 +35,12 @@ CREATE TABLE "secret" (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX "connection_org_name" ON "connection" ("org_id","name");--> statement-breakpoint
+CREATE UNIQUE INDEX "connection_org_id" ON "connection" ("org_id","id");--> statement-breakpoint
 CREATE INDEX "connection_org_kind" ON "connection" ("org_id","kind");--> statement-breakpoint
 CREATE UNIQUE INDEX "secret_org_scope_name" ON "secret" ("org_id","scope","name");--> statement-breakpoint
 CREATE INDEX "secret_kek" ON "secret" ("kek_id");--> statement-breakpoint
-ALTER TABLE "project_connection_usage" ADD CONSTRAINT "project_connection_usage_connection_id_connection_id_fkey" FOREIGN KEY ("connection_id") REFERENCES "connection"("id");
+-- Written by hand: usages recorded before connections existed name none (a remote list's connection was
+-- not checked), so the constraint could not be added over them. They are projections of published
+-- configuration, rewritten at its next publish, which now reports such a connection (CFG-200).
+DELETE FROM "project_connection_usage";--> statement-breakpoint
+ALTER TABLE "project_connection_usage" ADD CONSTRAINT "project_connection_usage_connection_fkey" FOREIGN KEY ("org_id","connection_id") REFERENCES "connection"("org_id","id");

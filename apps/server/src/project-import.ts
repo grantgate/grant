@@ -312,7 +312,20 @@ export function importRoutes(options: ImportRouteOptions) {
                         issue.params
                     )
                 ),
-            ...storable(rooted, document)
+            ...storable(rooted, document),
+            // A connection bound where it cannot serve (a GitHub one for a Google Chat channel, say), checked
+            // at each place it is used as publishing will check it, whatever the placeholder declared.
+            ...checkConfig(document, { ...CHECK_CONTEXT, connections, requireBound: false })
+                .errors.filter((issue) => issue.code === 'CFG-200' || issue.code === 'CFG-201')
+                .map((issue) =>
+                    configIssue(
+                        rooted,
+                        issue.code,
+                        ['document', ...issue.pointer],
+                        issue.message,
+                        issue.params
+                    )
+                )
         ]
 
         if (broken.length > 0) {

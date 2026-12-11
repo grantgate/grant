@@ -58,7 +58,10 @@ export interface Guardrails {
 }
 
 export interface ReferenceContext {
-    /** Organization connections by id. Omit to skip connection checks (e.g. while importing). */
+    /**
+     * Organization connections by id; every connection a document names must be one of them (CFG-200, CFG-201).
+     * Omit only where no organization is in question: a check of the document alone skips them.
+     */
     connections?: ReadonlyMap<string, OrgConnection>
     guardrails?: Guardrails
     /** Placeholders must all be bound (publish). Import leaves them for the user to bind. */
@@ -100,7 +103,13 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             ref(set, code, what, id, [...pointer, index])
         })
 
-    const connection = (id: string | undefined, capability: string, pointer: Segment[], kind?: string) => {
+    /** Without a capability, any connection of the organization will do (CFG-200 only). */
+    const connection = (
+        id: string | undefined,
+        capability: string | undefined,
+        pointer: Segment[],
+        kind?: string
+    ) => {
         if (!id || !context.connections || PLACEHOLDER.test(id)) {
             return
         }
@@ -108,7 +117,7 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         if (!found) {
             add('CFG-200', pointer, `Connection \`${id}\` does not exist in this organization`, { id })
         } else if (
-            !found.capabilities.includes(capability) ||
+            (capability !== undefined && !found.capabilities.includes(capability)) ||
             (kind !== undefined && found.kind !== kind && !found.executorKinds?.includes(kind))
         ) {
             add('CFG-201', pointer, `Connection \`${id}\` cannot be used as ${kind ?? capability}`, {
@@ -226,6 +235,13 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             refs(channels, 'CFG-206', 'channel', notify.channels, at('notify', notifyIndex, 'channels'))
         })
         action.inputs.forEach((input, inputIndex) => {
+            // A remote list is fetched with the connection's credentials: it must be the organization's own,
+            // whatever its kind, as every other connection a project names.
+            connection(
+                input.options?.remote?.connection,
+                undefined,
+                at('inputs', inputIndex, 'options', 'remote', 'connection')
+            )
             refs(
                 releaseTypes,
                 'CFG-204',

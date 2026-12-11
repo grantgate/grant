@@ -50,7 +50,7 @@ export interface AppOptions {
             /** Connections too: a document is checked against the organization's (03 §8). */
             store: ConfigRouteOptions['store'] &
                 ProjectRouteOptions['projects'] &
-                Pick<ConnectionStore, 'listConnections'>
+                Pick<ConnectionStore, 'listConnectionKinds'>
             clock: Clock
             ids: IdGenerator
             onProjectEvent?: ProjectRouteOptions['onEvent']

@@ -335,12 +335,54 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         await store.createConnection(kept)
 
         expect(await store.deleteConnection({ orgId: ids.next() }, input.id)).toBe('not_found')
-        expect(await store.deleteConnection({ orgId: org }, input.id)).toBe('deleted')
+        // In capitals it is the same id, and its secrets go with it.
+        expect(await store.deleteConnection({ orgId: org }, input.id.toUpperCase())).toBe('deleted')
         expect(await store.deleteConnection({ orgId: org }, input.id)).toBe('not_found')
         expect(await store.deleteConnection({ orgId: org }, 'not-a-uuid')).toBe('not_found')
         expect(await store.getConnection({ orgId: org }, input.id)).toBeUndefined()
         expect(await store.readConnectionSecret({ orgId: org }, input.id, 'PRIVATE_KEY')).toBeUndefined()
         expect(await store.readConnectionSecret({ orgId: org }, kept.id, 'PRIVATE_KEY')).toBeDefined()
+        expect(await store.secretKekIds()).toEqual(expect.any(Array))
+    })
+
+    scenario(
+        'reaches a connection and its secrets by an id in capitals, as stored in lower case',
+        async () => {
+            const input = connection()
+
+            await store.createConnection(input)
+
+            const upper = input.id.toUpperCase()
+
+            expect((await store.getConnection({ orgId: org }, upper))?.id).toBe(input.id)
+            expect(await store.readConnectionSecret({ orgId: org }, upper, 'PRIVATE_KEY')).toEqual(
+                input.secrets[0]
+            )
+            expect(
+                await store.updateConnection(
+                    { orgId: org },
+                    update(upper, { put: [sealed('TOKEN')], remove: ['WEBHOOK_SECRET'] })
+                )
+            ).toBe('updated')
+            expect(
+                (await store.getConnection({ orgId: org }, input.id))?.secrets.map((item) => item.name)
+            ).toEqual(['PRIVATE_KEY', 'TOKEN'])
+        }
+    )
+
+    scenario('lists only the id and kind of each connection, by name', async () => {
+        const b = connection({ name: 'b' })
+        const a = connection({ name: 'a', kind: 'google_chat' })
+
+        await store.createConnection(b)
+        await store.createConnection(a)
+
+        expect(await store.listConnectionKinds({ orgId: org })).toEqual([
+            { id: a.id, kind: 'google_chat' },
+            { id: b.id, kind: 'github' }
+        ])
+        expect(await store.listConnectionKinds({ orgId: ids.next() })).toEqual([])
+        expect(await store.listConnectionKinds({ orgId: 'not-a-uuid' })).toEqual([])
     })
 
     scenario('keeps a connection a published revision uses, with its secrets', async () => {
@@ -361,6 +403,21 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         expect(await store.getPublished(projectId)).toBeUndefined()
         expect((await store.getProject(projectId))?.publishedRevisionId).toBeNull()
     })
+
+    scenario(
+        "publishes nothing that uses another organization's connection, which it can still delete",
+        async () => {
+            const theirs = connection()
+
+            await store.createConnection(theirs)
+            org = ids.next()
+
+            const { result } = await useIn(theirs.id)
+
+            expect(result).toEqual({ published: false, reason: 'connection_missing' })
+            expect(await store.deleteConnection({ orgId: theirs.orgId }, theirs.id)).toBe('deleted')
+        }
+    )
 
     scenario('names every key that wrapped a stored secret, once', async () => {
         await store.createConnection(

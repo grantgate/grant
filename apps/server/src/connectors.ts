@@ -36,12 +36,12 @@ export type OrgConnections = (orgId: string) => Promise<ReadonlyMap<string, OrgC
 
 export const orgConnections =
     (
-        store: Pick<ConnectionStore, 'listConnections'>,
+        store: Pick<ConnectionStore, 'listConnectionKinds'>,
         registry: ConnectorRegistry = CONNECTORS
     ): OrgConnections =>
     async (orgId) =>
         new Map(
-            (await store.listConnections({ orgId })).map((row) => [
+            (await store.listConnectionKinds({ orgId })).map((row) => [
                 row.id,
                 orgConnectionOf(row.kind, registry)
             ])

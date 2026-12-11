@@ -708,7 +708,7 @@ export function bindExport(
     )
 
     for (const [name, declaration] of Object.entries(envelope.placeholders)) {
-        // Nothing to fill for a connection (not yet), nor for a value the document never uses.
+        // Connections were bound above, against the organization's; nothing to fill for a value never used.
         if (declaration.type !== 'value' || !usedNames.has(name)) {
             continue
         }

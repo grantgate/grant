@@ -29,7 +29,7 @@ describe('the connector registry', () => {
     it("maps an organization's connections by id", async () => {
         const asked: string[] = []
         const connections = orgConnections({
-            listConnections: async ({ orgId }) => {
+            listConnectionKinds: async ({ orgId }) => {
                 asked.push(orgId)
                 return [
                     { id: 'c-1', kind: 'github' },

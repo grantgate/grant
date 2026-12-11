@@ -126,6 +126,14 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
         listConnections,
         getConnection,
 
+        async listConnectionKinds(scope: OrgScope) {
+            return db
+                .select({ id: connection.id, kind: connection.kind })
+                .from(connection)
+                .where(eq(connection.orgId, sameId(scope.orgId)))
+                .orderBy(asc(connection.name))
+        },
+
         async createConnection(input: NewConnection) {
             const at = iso(input.now)
 
@@ -209,7 +217,10 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                     db.run(sql`
                         DELETE FROM connection
                         WHERE org_id = ${orgId} AND id = ${target}
-                              AND NOT EXISTS (SELECT 1 FROM project_connection_usage WHERE connection_id = ${target})`),
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM project_connection_usage
+                                  WHERE org_id = ${orgId} AND connection_id = ${target}
+                              )`),
                 // Only once the connection is gone: one still in use keeps its secrets.
                 (db) =>
                     db.run(sql`

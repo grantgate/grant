@@ -535,15 +535,20 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             }
         },
 
-        async connectionUsages(connectionId) {
-            if (!isUuid(connectionId)) {
+        async connectionUsages(scope, connectionId) {
+            if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
                 return []
             }
 
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)
-                .where(eq(projectConnectionUsage.connectionId, connectionId))
+                .where(
+                    and(
+                        eq(projectConnectionUsage.orgId, scope.orgId),
+                        eq(projectConnectionUsage.connectionId, connectionId)
+                    )
+                )
         }
     }
 }

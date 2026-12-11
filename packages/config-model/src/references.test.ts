@@ -222,6 +222,33 @@ describe('validateReferences', () => {
                 { connections }
             )
         ).toContain('CFG-200 sources[repo].connection')
+
+        // A remote list's connection must be the organization's too, of any kind.
+        const remote = (connection: string) => (d: Doc) => {
+            bound(d)
+            d.actions[0].inputs = [
+                {
+                    key: 'branch',
+                    label: 'Branch',
+                    type: 'select',
+                    options: {
+                        remote: {
+                            connection,
+                            url: 'https://api.example.com/branches',
+                            itemsPath: 'items',
+                            valueField: 'name',
+                            labelField: 'name'
+                        }
+                    }
+                }
+            ]
+        }
+        const missing = '0193f2c4-0000-7000-8000-0000000000ff'
+
+        expect(check(minimal, remote(missing), { connections })).toContain(
+            'CFG-200 actions[deploy].inputs[branch].options.remote.connection'
+        )
+        expect(check(minimal, remote(SLACK), { connections })).toEqual(['CFG-711 project.defaultChannel'])
     })
 
     it('enforces organization guardrails', () => {

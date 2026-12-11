@@ -58,7 +58,8 @@ export const MAX_SECRET_BYTES = 32 * 1024
 export const MAX_SECRETS = 20
 /** A connection's settings as JSON; secrets do not belong in them. */
 export const MAX_CONFIG_BYTES = 16 * 1024
-const BODY_LIMIT = 128 * 1024
+/** Every secret and the settings at their largest, with room to escape them as JSON (line breaks, quotes). */
+const BODY_LIMIT = 2 * (MAX_SECRETS * MAX_SECRET_BYTES + MAX_CONFIG_BYTES) + 64 * 1024
 const NOT_ALLOWED = 'Only owners and admins of the organization can manage its connections.'
 
 /** The same names a configuration's `secrets[]` takes (03 §11). */
@@ -123,6 +124,20 @@ const updateBody = z.strictObject({
     /** A value writes a secret (a new version when it exists); null removes it. */
     secrets: secretMap(secretValue.nullable()).optional()
 })
+
+/** JSON with every object's keys in order, so two settings that differ only in key order compare equal. */
+const canonical = (value: unknown): unknown =>
+    Array.isArray(value)
+        ? value.map(canonical)
+        : value !== null && typeof value === 'object'
+          ? Object.fromEntries(
+                Object.keys(value)
+                    .sort()
+                    .map((key) => [key, canonical((value as Record<string, unknown>)[key])])
+            )
+          : value
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
 /** What may be shown of a connection: never a secret's value. */
 export const connectionView = (row: ConnectionRow, registry: ConnectorRegistry = CONNECTORS) => ({
@@ -196,7 +211,7 @@ export function connectionRoutes(
                 status: 413,
                 code: 'request.too_large',
                 title: 'Body too large',
-                detail: `A connection request may be at most ${BODY_LIMIT / 1024} KB.`
+                detail: `A connection request may be at most ${Math.floor(BODY_LIMIT / 1024)} KB.`
             })
     })
 
@@ -385,6 +400,16 @@ export function connectionRoutes(
             ])
         }
 
+        // Nothing to change: answered as it is, so it neither moves the version under someone else's edit
+        // nor reads as an update.
+        if (
+            (body.value.name === undefined || body.value.name === current.name) &&
+            (body.value.config === undefined || sameJson(body.value.config, current.config)) &&
+            entries.length === 0
+        ) {
+            return c.json(connectionView(current, registry))
+        }
+
         const put: SealedSecretRow[] = []
         const remove: string[] = []
 
@@ -467,7 +492,7 @@ export function connectionRoutes(
         }
 
         if (result === 'in_use') {
-            const usages = await store.connectionUsages(id)
+            const usages = await store.connectionUsages({ orgId }, id)
 
             return problem(c, {
                 status: 409,

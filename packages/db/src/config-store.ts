@@ -3,6 +3,7 @@
 // lifecycle; validation, diff and projections come from @grantgate/config-model and are passed in.
 
 import type { ChangeSummary, Projections } from '@grantgate/config-model'
+import type { OrgScope } from '@grantgate/core'
 import type { RevisionStatus } from './schema/shared.ts'
 
 export interface NewProject {
@@ -80,6 +81,29 @@ export type OpenDraftResult =
     | { created: false; reason: 'rebase'; publishedRevisionId: string | null }
 
 /** The unique project slug per organization, by the name each dialect reports it with. */
+export function isSlugClash(error: unknown): boolean {
+    let current = error
+
+    for (let depth = 0; current && depth < 5; depth++) {
+        const {
+            message = '',
+            constraint,
+            cause
+        } = current as { message?: string; constraint?: string; cause?: unknown }
+
+        if (
+            constraint === 'project_org_slug' ||
+            /project_org_slug|project\.org_id, project\.slug/.test(message)
+        ) {
+            return true
+        }
+
+        current = cause
+    }
+
+    return false
+}
+
 /**
  * A write that would leave a published usage naming no connection: a publish recording a usage of a
  * connection deleted since its check, or (Postgres) a delete under a usage just committed (D-10.31).
@@ -95,31 +119,8 @@ export function isMissingConnection(error: unknown): boolean {
         } = current as { message?: string; constraint?: string; cause?: unknown }
 
         if (
-            constraint === 'project_connection_usage_connection_id_connection_id_fkey' ||
-            /connection_missing|project_connection_usage_connection_id_connection_id_fkey/.test(message)
-        ) {
-            return true
-        }
-
-        current = cause
-    }
-
-    return false
-}
-
-export function isSlugClash(error: unknown): boolean {
-    let current = error
-
-    for (let depth = 0; current && depth < 5; depth++) {
-        const {
-            message = '',
-            constraint,
-            cause
-        } = current as { message?: string; constraint?: string; cause?: unknown }
-
-        if (
-            constraint === 'project_org_slug' ||
-            /project_org_slug|project\.org_id, project\.slug/.test(message)
+            constraint === 'project_connection_usage_connection_fkey' ||
+            /connection_missing|project_connection_usage_connection_fkey/.test(message)
         ) {
             return true
         }
@@ -238,8 +239,8 @@ export interface ConfigStore {
     listRevisions(projectId: string): Promise<RevisionRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>
-    /** Where a connection is used, to refuse deleting one that is still referenced. */
-    connectionUsages(connectionId: string): Promise<{ projectId: string; path: string }[]>
+    /** Where the organization's published configuration uses a connection, to say what keeps it. */
+    connectionUsages(scope: OrgScope, connectionId: string): Promise<{ projectId: string; path: string }[]>
 }
 
 /** Ids are stored lowercase; Postgres compares uuids without case, so SQLite and D1 must too. */

@@ -6,7 +6,7 @@
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, inArray, notExists, sql } from 'drizzle-orm'
-import { isMissingConnection, isUuid } from './config-store.ts'
+import { isMissingConnection, isUuid, sameId } from './config-store.ts'
 import {
     type ConnectionRow,
     type ConnectionStore,
@@ -67,10 +67,12 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
         return byScope
     }
 
-    async function getConnection(scope: OrgScope, id: string) {
-        if (!isUuid(scope.orgId) || !isUuid(id)) {
+    async function getConnection(scope: OrgScope, given: string) {
+        if (!isUuid(scope.orgId) || !isUuid(given)) {
             return undefined
         }
+
+        const id = sameId(given)
 
         const [row] = await db
             .select()
@@ -130,6 +132,18 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
 
         getConnection,
 
+        async listConnectionKinds(scope: OrgScope) {
+            if (!isUuid(scope.orgId)) {
+                return []
+            }
+
+            return db
+                .select({ id: connection.id, kind: connection.kind })
+                .from(connection)
+                .where(eq(connection.orgId, scope.orgId))
+                .orderBy(asc(connection.name))
+        },
+
         async createConnection(input: NewConnection) {
             await db.transaction(async (tx) => {
                 await tx.insert(connection).values({
@@ -161,8 +175,9 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                 return 'not_found' as const
             }
 
-            const orgId = scope.orgId
-            const id = update.id
+            const orgId = sameId(scope.orgId)
+            // Secrets are kept under the id as stored, in lower case: a scope is compared as text.
+            const id = sameId(update.id)
             const written = await db.transaction(async (tx) => {
                 const [row] = await tx
                     .update(connection)
@@ -211,12 +226,14 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return (await getConnection(scope, id)) ? ('stale' as const) : ('not_found' as const)
         },
 
-        async deleteConnection(scope: OrgScope, id: string) {
-            if (!isUuid(scope.orgId) || !isUuid(id)) {
+        async deleteConnection(scope: OrgScope, given: string) {
+            if (!isUuid(scope.orgId) || !isUuid(given)) {
                 return 'not_found' as const
             }
 
-            const orgId = scope.orgId
+            const orgId = sameId(scope.orgId)
+            // Secrets are kept under the id as stored, in lower case: a scope is compared as text.
+            const id = sameId(given)
             let deleted: boolean
 
             try {
@@ -231,7 +248,12 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                                     tx
                                         .select({ one: sql`1` })
                                         .from(projectConnectionUsage)
-                                        .where(eq(projectConnectionUsage.connectionId, id))
+                                        .where(
+                                            and(
+                                                eq(projectConnectionUsage.orgId, orgId),
+                                                eq(projectConnectionUsage.connectionId, id)
+                                            )
+                                        )
                                 )
                             )
                         )
@@ -262,10 +284,12 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return (await getConnection(scope, id)) ? ('in_use' as const) : ('not_found' as const)
         },
 
-        async readConnectionSecret(scope: OrgScope, connectionId: string, name: string) {
-            if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
+        async readConnectionSecret(scope: OrgScope, given: string, name: string) {
+            if (!isUuid(scope.orgId) || !isUuid(given)) {
                 return undefined
             }
+
+            const connectionId = sameId(given)
 
             const [row] = await db
                 .select({

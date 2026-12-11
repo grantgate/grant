@@ -595,11 +595,16 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             }
         },
 
-        async connectionUsages(connectionId) {
+        async connectionUsages(scope, connectionId) {
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)
-                .where(eq(projectConnectionUsage.connectionId, sameId(connectionId)))
+                .where(
+                    and(
+                        eq(projectConnectionUsage.orgId, sameId(scope.orgId)),
+                        eq(projectConnectionUsage.connectionId, sameId(connectionId))
+                    )
+                )
         }
     }
 }

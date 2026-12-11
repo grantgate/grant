@@ -82,6 +82,8 @@ export interface ConnectionStore {
     /** By name. */
     listConnections(scope: OrgScope): Promise<ConnectionRow[]>
     getConnection(scope: OrgScope, id: string): Promise<ConnectionRow | undefined>
+    /** Each connection's id and kind only: what a configuration is checked against, without its secrets. */
+    listConnectionKinds(scope: OrgScope): Promise<Array<{ id: string; kind: string }>>
     /** Throws a name clash (isConnectionNameClash) when the organization has a connection of that name. */
     createConnection(connection: NewConnection): Promise<void>
     /** Throws a name clash when renamed to a name another connection has. */

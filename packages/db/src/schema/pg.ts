@@ -8,6 +8,7 @@ import {
     boolean,
     check,
     customType,
+    foreignKey,
     index,
     integer,
     jsonb,
@@ -272,16 +273,20 @@ export const projectConnectionUsage = pgTable(
     'project_connection_usage',
     {
         ...projectionColumns,
-        // A publish that uses a connection deleted after its check fails here, and a delete that a publish
-        // committed under fails too (D-10.31); SQLite has a trigger, its writes being one at a time.
-        connectionId: uuid('connection_id')
-            .notNull()
-            .references((): AnyPgColumn => connection.id),
+        connectionId: uuid('connection_id').notNull(),
         path: text('path').notNull()
     },
     (t) => [
         primaryKey({ columns: [t.projectId, t.path] }),
-        index('project_connection_usage_connection').on(t.connectionId)
+        index('project_connection_usage_connection').on(t.connectionId),
+        // A usage names a connection of its own organization. A publish that uses a connection deleted after
+        // its check fails here, and so does a delete under a usage just committed (D-10.31); SQLite has a
+        // trigger, its writes being one at a time.
+        foreignKey({
+            name: 'project_connection_usage_connection_fkey',
+            columns: [t.orgId, t.connectionId],
+            foreignColumns: [connection.orgId, connection.id]
+        })
     ]
 )
 
@@ -429,6 +434,8 @@ export const connection = pgTable(
     (t) => [
         check('connection_status_check', connectionStatusCheck),
         uniqueIndex('connection_org_name').on(t.orgId, t.name),
+        // What a usage's foreign key points at: the connection within its organization.
+        uniqueIndex('connection_org_id').on(t.orgId, t.id),
         index('connection_org_kind').on(t.orgId, t.kind)
     ]
 )
