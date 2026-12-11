@@ -59,6 +59,12 @@ describe('exporting a project', () => {
         publish()
         server.exportAnswer = envelope
         const writeText = vi.fn(async () => {})
+        const made: Blob[] = []
+        const madeUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+            made.push(blob as Blob)
+            return `blob:grant/${made.length}`
+        })
+        const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
         vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
         await render('/projects/web/export')
 
@@ -83,17 +89,20 @@ describe('exporting a project', () => {
 
         const download = [...container.querySelectorAll('a')].find((each) => each.textContent === 'Download')
         expect(download?.getAttribute('download')).toBe('web.grant.json')
-        expect(download?.getAttribute('href')).toBe(
-            `data:application/json;charset=utf-8,${encodeURIComponent(text)}`
-        )
+        // A Blob, as large as the file may be: a `data:` URL of a large one would fail to download.
+        expect(download?.getAttribute('href')).toBe('blob:grant/1')
+        expect(await made[0]?.text()).toBe(text)
 
         await press('Copy')
         expect(writeText).toHaveBeenCalledWith(text)
         expect(container.querySelector('[role="status"]')?.textContent).toBe('Copied.')
 
-        // Another choice: the file shown is no longer the one asked for.
+        // Another choice: the file shown is no longer the one asked for, and its URL is let go.
         await click(input('The value of variable REGION'))
         expect(container.querySelector('textarea[aria-label="Exported file"]')).toBeNull()
+        expect(revoked).toHaveBeenCalledWith('blob:grant/1')
+        madeUrl.mockRestore()
+        revoked.mockRestore()
     })
 
     it('exports a template with its metadata, leaving out every channel target and email', async () => {
@@ -195,7 +204,14 @@ describe('exporting a project', () => {
             revisionId: 'r-4',
             number: 4,
             publishedAt: '2026-12-11T10:00:00.000Z',
-            document: { ...document, variables: [{ key: 'AWS_REGION', value: 'eu-west-1' }], sources: [] }
+            document: {
+                ...document,
+                variables: [
+                    { key: 'AWS_REGION', value: 'eu-west-1' },
+                    { key: 'NOTE', value: 'line 1\nline 2' }
+                ],
+                sources: []
+            }
         }
         server.exportAnswer = envelope
         await act(async () => {
@@ -215,6 +231,28 @@ describe('exporting a project', () => {
             choices: { variables: [], repos: [] },
             revision: 4
         })
+    })
+
+    it('tells a ticked value that can no longer be left out from one that is gone', async () => {
+        publish()
+        await render('/projects/web/export')
+        await click(input('The value of variable REGION'))
+
+        server.published = {
+            revisionId: 'r-4',
+            number: 4,
+            publishedAt: '2026-12-11T10:00:00.000Z',
+            document: { ...document, variables: [{ key: 'REGION', value: 'eu\nus' }] }
+        }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['config'] })
+        })
+        await settle()
+
+        expect(alert()).toContain(
+            'you can no longer leave out variable REGION (its value spans lines or holds control characters).'
+        )
+        expect(alert()).not.toContain('no longer has the variable REGION')
     })
 
     it('offers the choices again when a newer revision was published since the page loaded', async () => {

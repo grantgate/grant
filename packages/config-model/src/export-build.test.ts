@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
 import { bindExport, readExport, valuePlaceholderProblem } from './export.ts'
-import { addressesIn, buildExport, holdsAddress, mentionsOf } from './export-build.ts'
+import { addressesIn, buildExport, holdsAddress, mentionsOf, targetIsSecretName } from './export-build.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
 import type { ProjectConfig } from './schema.ts'
@@ -96,25 +96,26 @@ describe('buildExport', () => {
             secrets: [{ name: 'RELEASE_HOOK_URL', description: 'The URL of the release webhook' }]
         })
         expect(built.placeholders).toEqual({
+            // Read by a source and dispatched with by an action: no one capability says what it needs.
             CONNECTION_GITHUB: {
                 type: 'connection',
-                capability: 'source',
                 connectorKind: 'github',
-                description: 'The github connection source repo uses'
+                description: 'The github connection used by source repo, action deploy'
             },
             CONNECTION_GOOGLE_CHAT: {
                 type: 'connection',
                 capability: 'notifier',
                 connectorKind: 'google_chat',
-                description: 'The google_chat connection channel releases uses'
+                description:
+                    'The google_chat connection used by channel releases, channel teams, channel gc and 1 more'
             },
             CONNECTION: {
                 type: 'connection',
-                description: 'The connection the health check of environment production uses'
+                description: 'The connection used by the health check of environment production'
             },
             CONNECTION_2: {
                 type: 'connection',
-                description: 'The connection the options of input region of action deploy uses'
+                description: 'The connection used by the options of input region of action deploy'
             }
         })
         expect(JSON.stringify(built)).not.toContain('0193a3c4')
@@ -231,6 +232,24 @@ describe('buildExport', () => {
         ])
     })
 
+    it('names a connection by the kind any of its uses says, whichever comes first', () => {
+        const built = buildExport(
+            published((document) => {
+                // The health check comes first and names no kind; the action after it does.
+                document.actions[0].executor.connection = MONITOR
+            }),
+            options
+        )
+
+        expect(built.placeholders.CONNECTION_GITHUB_2).toEqual({
+            type: 'connection',
+            capability: 'executor',
+            connectorKind: 'github',
+            description:
+                'The github connection used by the health check of environment production, action deploy'
+        })
+    })
+
     it('never lets a webhook URL written as a channel’s target out, chosen or not', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=K&token=T'
         const built = buildExport(
@@ -247,6 +266,30 @@ describe('buildExport', () => {
         })
         // A target shaped as a secret's name stays: it names where the URL is kept.
         expect(built.document.channels[1]?.target).toBe('RELEASE_HOOK_URL')
+    })
+
+    it('reads a webhook target that is a placeholder as a secret’s name still to be given', () => {
+        expect(targetIsSecretName({ kind: 'webhook', target: '${CHANNEL_DIRECT_TARGET}' })).toBe(true)
+        expect(targetIsSecretName({ kind: 'webhook', target: 'RELEASE_HOOK_URL' })).toBe(true)
+        expect(targetIsSecretName({ kind: 'webhook', target: 'https://hooks.acme.test/T' })).toBe(false)
+        expect(targetIsSecretName({ kind: 'email', mode: 'webhook', target: '${MAIL}' })).toBe(false)
+    })
+
+    it('leaves a repository out of every source that names it, under one placeholder', () => {
+        const built = buildExport(
+            published((document) => {
+                document.sources.push({
+                    id: 'mirror',
+                    connection: GITHUB_OTHER,
+                    kind: 'github',
+                    repo: 'ACME/docs'
+                })
+            }),
+            { ...options, choices: { repos: ['repo'] } }
+        )
+
+        expect(built.document.sources.map((source) => source.repo)).toEqual(['${REPO_REPO}', '${REPO_REPO}'])
+        expect(mentionsOf(built.document, 'acme/docs')).toEqual([])
     })
 
     it('shares a placeholder only between lists of the same people for the same right', () => {
@@ -368,19 +411,32 @@ describe('buildExport', () => {
             'Owner ann@acme.test: approves',
             'Escalate to ops@acme.test:24/7 rota',
             'page ann@acme.test:oncall/primary',
-            'ssh://git@git.acme.test/x,owner=ann@acme.test'
+            'ssh://git@git.acme.test/x,owner=ann@acme.test',
+            'https://api.acme.test/assign?user=ann%40acme.test',
+            'ann@my_host.acme.test',
+            '"ann smith"@acme.test',
+            'GIT@acme.test:oncall'
+        ]
+        // Versions and references that only look like addresses.
+        const others = [
+            'grant-cli@1.0.0-beta.rc',
+            'tool@2.0.0-rc.final',
+            'uses: org/action@release.candidate',
+            'a@b.c1'
         ]
 
         expect(remotes.filter(holdsAddress)).toEqual([])
         expect(addresses.filter(holdsAddress)).toEqual(addresses)
+        expect(others.filter(holdsAddress)).toEqual([])
 
         // Read around each `@` only: a long string costs as much as its length, not its square (a
         // backtracking pattern took some 24 s on 200 KB, far past the test's time limit).
         expect(holdsAddress(`${'a'.repeat(200_000)}@${'b'.repeat(200_000)}`)).toBe(false)
         expect(holdsAddress('@'.repeat(250_000))).toBe(false)
         expect(holdsAddress(`${'x@'.repeat(100_000)}ann@acme.test`)).toBe(true)
-        // Each `host:` is followed by the rest of the string: only so much of it is read as a path.
-        expect(holdsAddress(`${'git@acme.test:'.repeat(100_000)}acme/x.git`)).toBe(false)
+        // Each `host:` is followed by the rest of the string, which ends as a remote's path does: only so much
+        // of it is read as a path, and that much is no remote's, so the first `@` already answers.
+        expect(holdsAddress(`${'git@acme.test:'.repeat(100_000)}acme/x.git`)).toBe(true)
     })
 
     it('leaves no one’s address in a template, which needs its metadata', () => {

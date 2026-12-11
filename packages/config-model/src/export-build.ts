@@ -8,7 +8,7 @@
 import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration, REPO_EXECUTORS } from './export.ts'
 import type { Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
-import { VAR_NAME } from './primitives.ts'
+import { PLACEHOLDER, VAR_NAME } from './primitives.ts'
 import type { ProjectConfig } from './schema.ts'
 
 /** Which values become placeholders, besides connections, which always do. */
@@ -95,7 +95,9 @@ export function postsToWebhook(channel: Omit<ChannelLike, 'target'>) {
  * Nothing else checks that it is one, so a target that is the URL itself, its token in it, is not.
  */
 export const targetIsSecretName = (channel: ChannelLike) =>
-    postsToWebhook(channel) && VAR_NAME.test(channel.target.trim())
+    postsToWebhook(channel) &&
+    // A whole `${NAME}` is a secret's name still to be given: an export puts one there for a URL it left out.
+    (VAR_NAME.test(channel.target.trim()) || PLACEHOLDER.test(channel.target.trim()))
 
 export function buildExport(config: ProjectConfig, options: ExportOptions): BuiltExport {
     const document = cloneJson(config)
@@ -104,65 +106,68 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     const placeholders: Record<string, PlaceholderDeclaration> = {}
     const name = namer()
 
-    // ── connections: one placeholder per connection, named after the kind of the place it is first used ──
-    const connections = new Map<string, string>()
-
-    function connection(
-        id: string | undefined,
-        use: { capability?: 'executor' | 'notifier' | 'source'; kind?: string; where: string }
-    ) {
-        if (id === undefined) {
-            return undefined
-        }
-
-        let placeholder = connections.get(id)
-
-        if (!placeholder) {
-            const connectorKind = use.kind && /^[a-z][a-z0-9_-]{0,39}$/.test(use.kind) ? use.kind : undefined
-
-            placeholder = name(nameOf('CONNECTION', connectorKind ?? ''))
-            connections.set(id, placeholder)
-            placeholders[placeholder] = {
-                type: 'connection',
-                ...(use.capability && { capability: use.capability }),
-                ...(connectorKind && { connectorKind }),
-                description: `The ${connectorKind ? `${connectorKind} ` : ''}connection ${use.where} uses`
-            }
-        }
-
-        return reference(placeholder)
-    }
+    // ── connections: one placeholder per connection, declared from every place that uses it ──
+    type Capability = 'executor' | 'notifier' | 'source'
+    const uses: Array<{
+        id: string
+        capability?: Capability
+        kind?: string
+        where: string
+        set: (ref: string) => void
+    }> = []
 
     for (const source of document.sources) {
-        source.connection = connection(source.connection, {
+        uses.push({
+            id: source.connection,
             capability: 'source',
             kind: source.kind,
-            where: `source ${source.id}`
-        }) as string
-    }
-
-    for (const channel of document.channels) {
-        channel.connection = connection(channel.connection, {
-            capability: 'notifier',
-            kind: channel.kind,
-            where: `channel ${channel.id}`
+            where: `source ${source.id}`,
+            set: (ref) => {
+                source.connection = ref
+            }
         })
     }
 
+    for (const channel of document.channels) {
+        if (channel.connection !== undefined) {
+            uses.push({
+                id: channel.connection,
+                capability: 'notifier',
+                kind: channel.kind,
+                where: `channel ${channel.id}`,
+                set: (ref) => {
+                    channel.connection = ref
+                }
+            })
+        }
+    }
+
     for (const environment of document.environments) {
-        if ('connection' in environment.health && environment.health.connection !== undefined) {
-            environment.health.connection = connection(environment.health.connection, {
-                where: `the health check of environment ${environment.id}`
-            }) as string
+        const health = environment.health
+
+        if ('connection' in health && health.connection !== undefined) {
+            uses.push({
+                id: health.connection,
+                where: `the health check of environment ${environment.id}`,
+                set: (ref) => {
+                    health.connection = ref
+                }
+            })
         }
     }
 
     for (const action of document.actions) {
-        if (action.executor.connection !== undefined) {
-            action.executor.connection = connection(action.executor.connection, {
+        const executor = action.executor
+
+        if (executor.connection !== undefined) {
+            uses.push({
+                id: executor.connection,
                 capability: 'executor',
-                kind: action.executor.kind.split('.')[0],
-                where: `action ${action.id}`
+                kind: executor.kind.split('.')[0],
+                where: `action ${action.id}`,
+                set: (ref) => {
+                    executor.connection = ref
+                }
             })
         }
 
@@ -170,10 +175,47 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
             const remote = input.options?.remote
 
             if (remote?.connection !== undefined) {
-                remote.connection = connection(remote.connection, {
-                    where: `the options of input ${input.key} of action ${action.id}`
+                uses.push({
+                    id: remote.connection,
+                    where: `the options of input ${input.key} of action ${action.id}`,
+                    set: (ref) => {
+                        remote.connection = ref
+                    }
                 })
             }
+        }
+    }
+
+    const byConnection = new Map<string, typeof uses>()
+
+    for (const use of uses) {
+        byConnection.set(use.id, [...(byConnection.get(use.id) ?? []), use])
+    }
+
+    for (const each of byConnection.values()) {
+        // The kind any use names (a health check names none), and the capability only when every use that
+        // names one agrees: a connection a source reads and an action dispatches with needs both.
+        const connectorKind = each
+            .map((use) => use.kind)
+            .find((kind) => kind !== undefined && /^[a-z][a-z0-9_-]{0,39}$/.test(kind))
+        const capabilities = new Set(each.flatMap((use) => (use.capability ? [use.capability] : [])))
+        const [capability] = capabilities.size === 1 ? capabilities : []
+        const placeholder = name(nameOf('CONNECTION', connectorKind ?? ''))
+        const places = each.map((use) => use.where)
+        const where =
+            places.length > 3
+                ? `${places.slice(0, 3).join(', ')} and ${places.length - 3} more`
+                : places.join(', ')
+
+        placeholders[placeholder] = {
+            type: 'connection',
+            ...(capability && { capability }),
+            ...(connectorKind && { connectorKind }),
+            description: `The ${connectorKind ? `${connectorKind} ` : ''}connection used by ${where}`
+        }
+
+        for (const use of each) {
+            use.set(reference(placeholder))
         }
     }
 
@@ -310,16 +352,23 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
                 multiple: false,
                 optional: false
             }
+            const same = (repo: unknown) =>
+                typeof repo === 'string' && repo.trim().toLowerCase() === source.repo.trim().toLowerCase()
+
+            // Other sources of the same repository (on another connection, say): leaving the repository out
+            // leaves it out everywhere, under the one placeholder.
+            for (const other of document.sources) {
+                if (other !== source && !repos.has(other.id) && same(other.repo)) {
+                    other.repo = reference(placeholder)
+                }
+            }
+
             // The workflow actions that dispatch to the same repository (named in any case, as GitHub and
             // Gitea read it): left in, they would name it still, and after an import go on dispatching to it.
             for (const action of document.actions) {
                 const config = action.executor.config as Record<string, unknown>
 
-                if (
-                    REPO_EXECUTORS.includes(action.executor.kind) &&
-                    typeof config.repo === 'string' &&
-                    config.repo.trim().toLowerCase() === source.repo.trim().toLowerCase()
-                ) {
+                if (REPO_EXECUTORS.includes(action.executor.kind) && same(config.repo)) {
                     config.repo = reference(placeholder)
                 }
             }
@@ -344,7 +393,11 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
 /** A character of an address's local part, and of its domain. */
 const LOCAL = /[\p{L}\p{N}._%+-]/u
-const DOMAIN = /[\p{L}\p{N}.-]/u
+const DOMAIN = /[\p{L}\p{N}._-]/u
+/** Longest quoted local part read (`"ann smith"@acme.test`): an address's local part is at most 64. */
+const MAX_QUOTED = 64
+/** A path after `host:` shaped as a repository's: `acme/shop`, `v3/org/project/repo`. */
+const REPO_PATH = /^[\w.~-]+(?:\/[\w.~-]+)+\/?$/
 /** How much of what follows `host:` is read to tell a remote's path: more than any path, bounded. */
 const MAX_PATH = 255
 
@@ -357,12 +410,22 @@ const MAX_PATH = 255
  * user with a path that ends in `.git`). An address followed by a colon and words or a path
  * (`ops@acme.test: they approve`, `ann@acme.test:oncall/primary`) is no remote.
  */
-export function holdsAddress(text: string) {
+export function holdsAddress(written: string) {
+    // `%40` is an `@` in a URL (`?user=ann%40acme.test`).
+    const text = written.replace(/%40/gi, '@')
+
     for (let at = text.indexOf('@'); at !== -1; at = text.indexOf('@', at + 1)) {
         let start = at
 
-        while (start > 0 && LOCAL.test(text[start - 1] as string)) {
-            start -= 1
+        if (text[at - 1] === '"') {
+            // A quoted local part: back to its opening quote, near enough to be one.
+            const open = text.lastIndexOf('"', at - 2)
+
+            start = open !== -1 && at - open <= MAX_QUOTED ? open : at
+        } else {
+            while (start > 0 && LOCAL.test(text[start - 1] as string)) {
+                start -= 1
+            }
         }
 
         let end = at + 1
@@ -372,9 +435,21 @@ export function holdsAddress(text: string) {
         }
 
         const local = text.slice(start, at)
-        const domain = text.slice(at + 1, end)
+        const labels = text
+            .slice(at + 1, end)
+            .replace(/\.+$/, '')
+            .split('.')
+        const domain = labels.join('.')
 
-        if (local === '' || !/\.\p{L}{2,}/u.test(domain)) {
+        // A domain ends in a name of letters (`.test`, not `.rc1`), and is no version (`tool@1.0.0-beta.rc`);
+        // a local part after `/` is a reference (`org/action@release.candidate`), not an address.
+        if (
+            local === '' ||
+            labels.length < 2 ||
+            !/^\p{L}{2,}$/u.test(labels[labels.length - 1] as string) ||
+            /^\d+\.\d+/.test(domain) ||
+            text[start - 1] === '/'
+        ) {
             continue
         }
 
@@ -383,7 +458,9 @@ export function holdsAddress(text: string) {
             text[end] === ':'
                 ? (/^[^\s,;"'`<>()]*/.exec(text.slice(end + 1, end + 1 + MAX_PATH))?.[0] ?? '')
                 : null
-        const scp = path !== null && path !== '' && (local.toLowerCase() === 'git' || /\.git$/i.test(path))
+        // The scp form: user `git` and a repository's path, or any user and a path that ends in `.git`.
+        const scp =
+            path !== null && ((local.toLowerCase() === 'git' && REPO_PATH.test(path)) || /\.git$/i.test(path))
 
         if (!ssh && !scp) {
             return true

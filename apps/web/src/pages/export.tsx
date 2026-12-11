@@ -6,7 +6,7 @@
 import { valuePlaceholderProblem } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
-import { type FormEvent, useRef, useState } from 'react'
+import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
@@ -79,6 +79,21 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [file, setFile] = useState<{ text: string; name: string; revision: number | null } | null>(null)
+    // The file as a Blob: a `data:` URL of a large export passes what browsers take (about 2 MB in Chromium)
+    // and the download fails without a word. Its URL is let go once the file changes or the page closes.
+    const [download, setDownload] = useState<string | null>(null)
+
+    useEffect(() => {
+        if (!file) {
+            setDownload(null)
+            return
+        }
+
+        const url = URL.createObjectURL(new Blob([file.text], { type: 'application/json' }))
+
+        setDownload(url)
+        return () => URL.revokeObjectURL(url)
+    }, [file])
     const queryClient = useQueryClient()
     // Goes up with every change and every export: an answer to an earlier one is not shown.
     const asked = useRef(0)
@@ -97,11 +112,19 @@ function Exporter({ project, organization }: { project: string; organization: Pi
     const moved = basis !== null && current !== null && current !== basis
     const usable = (key: string) =>
         offered.variables.some((variable) => variable.key === key && variable.problem === null)
+    // Ticked, and no longer there; or there still, with a value no placeholder could take back now.
     const gone = moved
         ? [
-              ...variables.filter((key) => !usable(key)).map((key) => `variable ${key}`),
+              ...variables
+                  .filter((key) => !offered.variables.some((variable) => variable.key === key))
+                  .map((key) => `variable ${key}`),
               ...repos.filter((id) => !offered.repos.includes(id)).map((id) => `source ${id}`)
           ]
+        : []
+    const unfit = moved
+        ? offered.variables.flatMap(({ key, problem }) =>
+              problem !== null && variables.includes(key) ? [`variable ${key} (its value ${problem})`] : []
+          )
         : []
     const chooseAgain = () => {
         changing(setVariables)(variables.filter(usable))
@@ -225,7 +248,8 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                             <p>
                                 Revision {current} was published since you chose from revision {basis}: it may
                                 hold values you were not offered to leave out
-                                {gone.length > 0 && `, and no longer has the ${gone.join(', ')} you ticked`}.
+                                {gone.length > 0 && `, and no longer has the ${gone.join(', ')} you ticked`}
+                                {unfit.length > 0 && `; you can no longer leave out ${unfit.join(', ')}`}.
                                 Look at the choices again before exporting.
                             </p>
                             <button
@@ -384,7 +408,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                     <div className="flex gap-3">
                         <a
                             className="rounded-md border px-3 py-2"
-                            href={`data:application/json;charset=utf-8,${encodeURIComponent(file.text)}`}
+                            href={download ?? undefined}
                             download={file.name}
                         >
                             Download

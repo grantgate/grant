@@ -455,6 +455,19 @@ function Risks({
     /** A value as importing will bind it: a whole `${NAME}` filled in, anything else as it is. */
     fill: (text: string) => string
 }) {
+    /**
+     * What a button reaches, its repository as import will bind it: only the trailing ` in <repo>` a
+     * workflow target ends with is filled, never text the workflow's own name happens to hold.
+     */
+    const targetOf = (executor: NonNullable<ImportCheck['risks']>['executors'][number]) => {
+        const target = executor.target ?? ''
+        const tail = executor.repo ? ` in ${executor.repo}` : null
+
+        return tail && target.endsWith(tail)
+            ? `${target.slice(0, -tail.length)} in ${fill(executor.repo as string)}`
+            : target
+    }
+
     const runnersOf = (action: string) => {
         const runners = risks.runners.find((each) => each.action === action)
 
@@ -478,13 +491,7 @@ function Risks({
                         <li key={executor.action}>
                             <strong>{executor.label}</strong>
                             {executor.danger && ' (dangerous)'}: {executor.kind}
-                            {executor.target &&
-                                `, ${
-                                    // The repository is the one part of a target a placeholder can fill.
-                                    executor.repo
-                                        ? executor.target.replace(executor.repo, fill(executor.repo))
-                                        : executor.target
-                                }`}
+                            {executor.target && `, ${targetOf(executor)}`}
                             {executor.environments.length > 0 && ` in ${executor.environments.join(', ')}`}.
                             Who may press it: {runnersOf(executor.action).join(', ') || 'nobody'}.
                         </li>
@@ -525,7 +532,8 @@ function Risks({
             ))}
             {risks.webhooks.map(({ channel, secret }) => (
                 <p key={channel} className="text-sm">
-                    Channel <strong>{channel}</strong> posts to the URL kept in secret <code>{secret}</code>.
+                    Channel <strong>{channel}</strong> posts to the URL kept in secret{' '}
+                    <code>{fill(secret)}</code>.
                 </p>
             ))}
             {risks.hidingRules.map(({ rule, hides }) => (

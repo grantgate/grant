@@ -23,7 +23,9 @@ const document = {
         // An email channel writes to its addresses in any mode: no secret to name.
         { id: 'mail', kind: 'email', mode: 'webhook', target: 'release@acme.test' },
         // A webhook URL written as the target is no secret's name: its host is called.
-        { id: 'direct', kind: 'webhook', target: 'https://hooks.acme.test/T0K3N' }
+        { id: 'direct', kind: 'webhook', target: 'https://hooks.acme.test/T0K3N' },
+        // A placeholder, as an export leaves a URL it took out: a secret's name, given at import.
+        { id: 'given', kind: 'webhook', target: '${CHANNEL_GIVEN_TARGET}' }
     ],
     releaseTypes: [
         {
@@ -182,7 +184,8 @@ describe('importRisks', () => {
         // A webhook channel posts to the URL in a secret: a name, never shown as a host.
         expect(risks.webhooks).toEqual([
             { channel: 'hook', secret: 'RELEASE_WEBHOOK_URL' },
-            { channel: 'team', secret: 'TEAMS_WORKFLOW_URL' }
+            { channel: 'team', secret: 'TEAMS_WORKFLOW_URL' },
+            { channel: 'given', secret: '${CHANNEL_GIVEN_TARGET}' }
         ])
         expect(risks.runners[0]).toEqual({
             action: 'deploy',
