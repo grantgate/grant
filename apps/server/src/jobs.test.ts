@@ -48,6 +48,15 @@ describe('failureOf', () => {
                 new ConnectorError('auth_failed', 'The key was refused', { ...options, retryable: false })
             )
         ).toMatchObject({ code: 'auth_failed', retryable: false })
+        // It may have reached the provider: repeating it could repeat what it did.
+        expect(
+            failureOf(
+                new ConnectorError('timeout', 'GitHub did not answer', {
+                    sentToProvider: 'unknown',
+                    retryable: true
+                })
+            )
+        ).toMatchObject({ code: 'timeout', retryable: false })
         expect(failureOf(new PermanentJobError('invalid_payload', 'No connection'))).toEqual({
             code: 'invalid_payload',
             message: 'No connection',
@@ -55,10 +64,10 @@ describe('failureOf', () => {
         })
     })
 
-    it('reads a timeout as one, and anything else as an internal failure worth another try', () => {
-        expect(failureOf(new DOMException('late', 'TimeoutError'), 50_000)).toEqual({
+    it('keeps what a timeout of the handler’s own says, and reads anything else as worth another try', () => {
+        expect(failureOf(new DOMException('The request took longer than 5 s.', 'TimeoutError'))).toEqual({
             code: 'timeout',
-            message: 'The job did not finish within 50 seconds.',
+            message: 'The request took longer than 5 s.',
             retryable: true
         })
         expect(failureOf(new Error('database is locked'))).toEqual({
@@ -230,15 +239,19 @@ describe('job runner', () => {
         })
     })
 
-    it('keeps the slot of a job out of time until its handler stops, and finishes it no more', async () => {
-        const stuck = await enqueue('stuck', { maxAttempts: 1 })
+    it('keeps the claim and slot of a job out of time until its handler stops', async () => {
+        const stuck = await enqueue('stuck', { maxAttempts: 1, dedupeKey: 'conn:c1:health' })
         const next = await enqueue('next')
         let release = () => {}
+        let told = false
         const jobs = runner(
             {
-                // Does not stop when told.
-                stuck: () =>
+                // Told to stop, it does not.
+                stuck: (_job, { signal }) =>
                     new Promise<void>((resolve) => {
+                        signal.addEventListener('abort', () => {
+                            told = true
+                        })
                         release = resolve
                     }),
                 next: async () => {}
@@ -247,17 +260,52 @@ describe('job runner', () => {
         )
 
         expect(await jobs.poll()).toBe(1)
-        await expect.poll(async () => (await rowOf(stuck.id)).status).toBe('dead')
-        expect(await rowOf(stuck.id)).toMatchObject({ lastError: { code: 'timeout' } })
+        await expect.poll(() => told).toBe(true)
+        // Still its claim, and its dedupe key: nothing queues or runs it again beside itself.
+        expect(await rowOf(stuck.id)).toMatchObject({ status: 'running', lastError: null })
+        expect(
+            await store.enqueue({
+                id: ids.next(),
+                orgId: null,
+                type: 'stuck',
+                payload: {},
+                runAt: now,
+                dedupeKey: 'conn:c1:health'
+            })
+        ).toBe(false)
         expect(await jobs.poll()).toBe(0)
-        expect(await rowOf(next.id)).toMatchObject({ status: 'pending' })
 
         release()
         await jobs.idle()
-        expect(await rowOf(stuck.id)).toMatchObject({ status: 'dead' })
+        expect(await rowOf(stuck.id)).toMatchObject({
+            status: 'dead',
+            lastError: { code: 'timeout', message: 'The job did not finish within 0.02 seconds.' }
+        })
         expect(await jobs.poll()).toBe(1)
         await jobs.idle()
         expect(await rowOf(next.id)).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('waits as long as the provider asked before trying a job again', async () => {
+        const job = await enqueue('limited', { maxAttempts: 3 })
+        const jobs = runner({
+            limited: async () => {
+                throw new ConnectorError('rate_limited', 'GitHub asked to wait.', {
+                    retryable: true,
+                    sentToProvider: 'yes',
+                    retryAfterMs: 120_000
+                })
+            }
+        })
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({
+            status: 'pending',
+            runAt: new Date(now.getTime() + 120_000),
+            lastError: { code: 'rate_limited' }
+        })
     })
 
     it('does not run a finished job again when recording that it finished fails for a moment', async () => {
@@ -423,6 +471,59 @@ describe('job runner', () => {
         await jobs.stop(1000)
 
         expect(errors).toMatchObject([{ message: 'cannot claim jobs; trying again shortly' }])
+    })
+
+    it('stops within its grace period even while a claim hangs, and tells running jobs to stop after it', async () => {
+        const job = await enqueue('long', { maxAttempts: 3 })
+        let claims = 0
+        const jobs = runner(
+            {
+                long: (_job, { signal }) =>
+                    new Promise((_, reject) => {
+                        signal.addEventListener('abort', () => reject(signal.reason))
+                    })
+            },
+            {
+                store: {
+                    // The first claim gets the job; the next never answers (a database gone quiet).
+                    claimJobs: (...args) =>
+                        claims++ === 0 ? store.claimJobs(...args) : new Promise(() => {}),
+                    completeJob: (...args) => store.completeJob(...args),
+                    failJob: (...args) => store.failJob(...args)
+                }
+            }
+        )
+
+        jobs.start()
+        await expect.poll(async () => (await rowOf(job.id)).status).toBe('running')
+        const started = Date.now()
+
+        await jobs.stop(50)
+
+        expect(Date.now() - started).toBeLessThan(1500)
+        expect(await rowOf(job.id)).toMatchObject({
+            status: 'pending',
+            lastError: { code: 'stopped', message: 'The server stopped before the job finished.' }
+        })
+    })
+
+    it('leaves no waits behind while jobs come and go', async () => {
+        for (let index = 0; index < 40; index += 1) {
+            await enqueue('quick')
+        }
+
+        const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length
+        const before = timers()
+        const jobs = runner({ quick: async () => {} }, { concurrency: 1, pollMs: 5000 })
+
+        jobs.start()
+        await expect
+            .poll(async () => (await store.listJobs()).filter((job) => job.status === 'succeeded').length)
+            .toBe(40)
+
+        // A wait cut short by a job is cancelled, timer and listener: only the one under way remains.
+        expect(timers() - before).toBeLessThanOrEqual(2)
+        await jobs.stop(1000)
     })
 })
 

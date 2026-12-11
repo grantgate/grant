@@ -1051,7 +1051,7 @@ describe('connections over HTTP', () => {
             expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
         })
 
-        it('says a test stopped before it finished found nothing, and records nothing', async () => {
+        it('says a test stopped before it finished found nothing, and records nothing, but hides no other error', async () => {
             const owner = person({ [org]: 'owner' })
             const view = await created(owner)
             const stopped = await call(
@@ -1072,6 +1072,22 @@ describe('connections over HTTP', () => {
                 hint: 'Test it again.'
             })
             expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
+
+            const broken = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({
+                    test: async () => {
+                        throw new Error('connection terminated unexpectedly')
+                    }
+                })
+            )
+
+            // A server error, as before: logged, and not passed off as a test to run again.
+            expect(broken.status).toBe(500)
+            expect(await broken.text()).not.toContain('connection.test_interrupted')
         })
     })
 

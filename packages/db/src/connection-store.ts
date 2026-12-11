@@ -112,12 +112,14 @@ export interface ConnectionStore {
     ): Promise<boolean>
     /**
      * Connections of every organization that are due a health check (11 D-11.16): of these kinds, not turned
-     * off, and never checked or last checked before `before`. Longest unchecked first.
+     * off, never checked or last checked before `before`, and without an open job whose dedupe key is
+     * `{prefix}{id}{suffix}` (one already queued, which a scan does not count). Longest unchecked first.
      */
     connectionsToCheck(query: {
         before: Date
         kinds: readonly string[]
         limit: number
+        unlessQueued: { prefix: string; suffix: string }
     }): Promise<Array<{ id: string; orgId: string }>>
     /** A connection's secret, sealed, for the code that opens it to use it. */
     readConnectionSecret(

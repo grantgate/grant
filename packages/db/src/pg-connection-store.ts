@@ -311,7 +311,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             return updated.length === 1
         },
 
-        async connectionsToCheck({ before, kinds, limit }) {
+        async connectionsToCheck({ before, kinds, limit, unlessQueued }) {
             if (kinds.length === 0) {
                 return []
             }
@@ -323,7 +323,9 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
                     and(
                         inArray(connection.kind, [...kinds]),
                         ne(connection.status, 'disabled'),
-                        or(isNull(connection.lastCheckedAt), lt(connection.lastCheckedAt, before))
+                        or(isNull(connection.lastCheckedAt), lt(connection.lastCheckedAt, before)),
+                        sql`NOT EXISTS (SELECT 1 FROM job WHERE job.status IN ('pending', 'running')
+                            AND job.dedupe_key = ${unlessQueued.prefix}::text || ${connection.id}::text || ${unlessQueued.suffix}::text)`
                     )
                 )
                 .orderBy(sql`${connection.lastCheckedAt} ASC NULLS FIRST`, asc(connection.id))

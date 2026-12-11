@@ -281,19 +281,34 @@ function startBackground() {
 
 let stopping = false
 
+/** Resolves with the promise, or after `ms` if it has not settled by then (a database gone quiet). */
+const within = (promise: Promise<unknown> | undefined, ms: number) =>
+    Promise.race([promise, new Promise((resolve) => setTimeout(resolve, ms).unref())])
+
 async function shutdown(signal: string) {
     if (stopping) {
-        return
+        // Asked again: stop now, as Ctrl+C did before there was anything to wait for.
+        log.warn({ signal }, 'stopping now, without waiting')
+        process.exit(1)
     }
 
     stopping = true
     log.info({ signal }, 'stopping')
 
+    // Whatever hangs, the process ends: past the grace period and a moment to close the database.
+    setTimeout(() => {
+        log.error({ graceMs: SHUTDOWN_GRACE_MS }, 'could not stop within the grace period; stopping now')
+        process.exit(1)
+    }, SHUTDOWN_GRACE_MS + 10_000).unref()
+
     try {
-        // No new requests or jobs; those under way get the grace period, then the database closes.
-        await background?.scheduler.stop()
-        await Promise.all([closeServer(SHUTDOWN_GRACE_MS), background?.runner.stop(SHUTDOWN_GRACE_MS)])
-        await store.close()
+        // No new requests, ticks or jobs; those under way share one grace period, then the database closes.
+        await Promise.all([
+            closeServer(SHUTDOWN_GRACE_MS),
+            within(background?.scheduler.stop(), SHUTDOWN_GRACE_MS),
+            background?.runner.stop(SHUTDOWN_GRACE_MS)
+        ])
+        await within(store.close(), 5000)
     } catch (error) {
         log.error({ err: error }, 'could not stop cleanly')
         process.exit(1)

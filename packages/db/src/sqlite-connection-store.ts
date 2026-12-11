@@ -255,7 +255,7 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             return changed === 1
         },
 
-        async connectionsToCheck({ before, kinds, limit }) {
+        async connectionsToCheck({ before, kinds, limit, unlessQueued }) {
             if (kinds.length === 0) {
                 return []
             }
@@ -267,7 +267,9 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
                     and(
                         inArray(connection.kind, [...kinds]),
                         ne(connection.status, 'disabled'),
-                        or(isNull(connection.lastCheckedAt), lt(connection.lastCheckedAt, iso(before)))
+                        or(isNull(connection.lastCheckedAt), lt(connection.lastCheckedAt, iso(before))),
+                        sql`NOT EXISTS (SELECT 1 FROM job WHERE job.status IN ('pending', 'running')
+                            AND job.dedupe_key = ${unlessQueued.prefix} || ${connection.id} || ${unlessQueued.suffix})`
                     )
                 )
                 .orderBy(sql`${connection.lastCheckedAt} ASC NULLS FIRST`, asc(connection.id))

@@ -14,8 +14,13 @@ export const CONNECTION_HEALTH_JOB = 'connection.health'
 export const HEALTH_INTERVAL_MS = 15 * 60_000
 /** How often the scheduler looks for connections due a check. */
 export const HEALTH_SCAN_MS = 60_000
-/** Connections put on the queue in one scan; the rest wait for the next. */
-export const HEALTH_BATCH = 100
+/**
+ * Connections put on the queue in one scan; the rest wait for the next. Those already queued are not counted,
+ * so up to 7,500 connections are checked every 15 minutes (500 a minute).
+ */
+export const HEALTH_BATCH = 500
+/** A health job's dedupe key: `conn:{id}:health` (09 §8.1). */
+const QUEUED = { prefix: 'conn:', suffix: ':health' }
 
 /** Puts a health check on the queue for each connection due one: at most one waiting per connection. */
 export function healthChecks(options: {
@@ -31,7 +36,8 @@ export function healthChecks(options: {
             const due = await options.store.connectionsToCheck({
                 before: new Date(now.getTime() - HEALTH_INTERVAL_MS),
                 kinds: options.kinds,
-                limit: HEALTH_BATCH
+                limit: HEALTH_BATCH,
+                unlessQueued: QUEUED
             })
 
             for (const connection of due) {
@@ -41,7 +47,7 @@ export function healthChecks(options: {
                     type: CONNECTION_HEALTH_JOB,
                     payload: { connectionId: connection.id },
                     runAt: now,
-                    dedupeKey: `conn:${connection.id}:health`,
+                    dedupeKey: `${QUEUED.prefix}${connection.id}${QUEUED.suffix}`,
                     // Not retried: the next scan finds it still due (09 §8.1).
                     maxAttempts: 1,
                     onDuplicate: 'skip'

@@ -61,6 +61,10 @@ export interface ConnectionRouteOptions {
     onEvent?: (event: ConnectionEvent) => void
 }
 
+/** An abort or a timeout: how a test stopped by its caller ends. */
+const stoppedBy = (error: unknown) =>
+    error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')
+
 /** A secret's value: a PEM private key is a few KB, so 32 KB leaves room without inviting files. */
 export const MAX_SECRET_BYTES = 32 * 1024
 export const MAX_SECRETS = 20
@@ -600,9 +604,14 @@ export function connectionRoutes(
 
         try {
             outcome = await tester.test(row, { admit: () => testLimit.take(row.id) })
-        } catch {
+        } catch (error) {
             // The test this request joined was stopped by whoever started it (a health check out of time,
-            // a shutdown): it found nothing about the connection.
+            // a shutdown): it found nothing about the connection. Anything else (the database, a bug) is a
+            // server error, and is logged as one.
+            if (!stoppedBy(error)) {
+                throw error
+            }
+
             return problem(c, {
                 status: 503,
                 code: 'connection.test_interrupted',
