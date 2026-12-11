@@ -1,0 +1,6 @@
+---
+'@grantgate/db': minor
+'@grantgate/server': minor
+---
+
+Run background jobs, starting with connection health. The server now runs the jobs it has handlers for, a few at a time (`GRANT_WORKER_CONCURRENCY`, default 8), polling every `GRANT_JOB_POLL_MS` (default 1000) when there are none. A job that fails in a way that may pass is tried again later, with backoff; one that will not, or that is out of attempts, is dead, and why it failed is kept. A job that runs past its time fails as a timeout before another worker may take it over. Jobs of types this server does not run yet stay queued. Every minute the server looks for connections that can be tested and were never checked, changed since their last check, or last checked over 15 minutes ago, and tests them, recording what it found as the Test button does (the two never test the same version of a connection at once). Finished jobs are deleted after a week, dead ones after a month. `GRANT_ROLE` sets what a process runs: `all` (the default) serves and runs jobs, `web` only serves, and `worker` only runs jobs and answers `/healthz` and `/readyz`. The server stops on SIGTERM or SIGINT, giving running jobs 20 seconds to finish. `RunStore` gains `completeJob`, `failJob` and `pruneJobs`, and `claimJobs` takes the job types to claim; `ConnectionStore` gains `connectionsToCheck`.

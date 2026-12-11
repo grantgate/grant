@@ -6,7 +6,7 @@
 
 import type { ConnectionStatus } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { sameId } from './config-store.ts'
 import {
     type ConnectionRow,
@@ -253,6 +253,25 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             ])
 
             return changed === 1
+        },
+
+        async connectionsToCheck({ before, kinds, limit }) {
+            if (kinds.length === 0) {
+                return []
+            }
+
+            return db
+                .select({ id: connection.id, orgId: connection.orgId })
+                .from(connection)
+                .where(
+                    and(
+                        inArray(connection.kind, [...kinds]),
+                        ne(connection.status, 'disabled'),
+                        or(isNull(connection.lastCheckedAt), lt(connection.lastCheckedAt, iso(before)))
+                    )
+                )
+                .orderBy(sql`${connection.lastCheckedAt} ASC NULLS FIRST`, asc(connection.id))
+                .limit(limit)
         },
 
         async readConnectionSecret(scope: OrgScope, connectionId: string, name: string) {

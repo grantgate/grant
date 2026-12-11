@@ -110,6 +110,15 @@ export interface ConnectionStore {
         id: string,
         result: { rowVersion: number; status: ConnectionStatus; detail: string | null; checkedAt: Date }
     ): Promise<boolean>
+    /**
+     * Connections of every organization that are due a health check (11 D-11.16): of these kinds, not turned
+     * off, and never checked or last checked before `before`. Longest unchecked first.
+     */
+    connectionsToCheck(query: {
+        before: Date
+        kinds: readonly string[]
+        limit: number
+    }): Promise<Array<{ id: string; orgId: string }>>
     /** A connection's secret, sealed, for the code that opens it to use it. */
     readConnectionSecret(
         scope: OrgScope,

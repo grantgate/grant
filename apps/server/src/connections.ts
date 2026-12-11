@@ -18,7 +18,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
 import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
-import type { TestResult } from './connector-runtime.ts'
+import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -55,7 +55,9 @@ export interface ConnectionRouteOptions {
     ids: IdGenerator
     registry?: ConnectorRegistry
     /** Runs the connector's test of a connection (11 §5.2); undefined when it has none. */
-    test?: (connection: ConnectionRow) => Promise<TestResult | undefined>
+    test?: RunTest
+    /** Shared with the health job, so the two never test the same version at once; else made from `test`. */
+    tester?: ConnectionTester
     onEvent?: (event: ConnectionEvent) => void
 }
 
@@ -569,10 +571,10 @@ export function connectionRoutes(
     })
 
     // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
-    // connection's version stays and no one's change is made stale by it. One test of a connection at a
-    // time (a second asks the running one), and a few a minute: each signs in to the provider with the
-    // connection's credentials, whose rate limits its runs share.
-    const running = new Map<string, Promise<TestResult | undefined>>()
+    // connection's version stays and no one's change is made stale by it. One test of a connection version
+    // at a time (a second asks the running one, as does the health job), and a few a minute: each signs in to
+    // the provider with the connection's credentials, whose rate limits its runs share.
+    const tester = options.tester ?? createConnectionTester({ store, test: options.test })
     const testLimit = rateLimit({ ...TEST_RATE, clock })
 
     app.post('/:id/test', manager, async (c) => {
@@ -593,29 +595,20 @@ export function connectionRoutes(
             })
         }
 
-        // One test per version: a request about a newer version does not take an older version's result.
-        const key = `${row.id}@${row.rowVersion}`
-        let test = running.get(key)
+        const outcome = await tester.test(row, { admit: () => testLimit.take(row.id) })
 
-        if (!test) {
-            if (!testLimit.take(row.id)) {
-                c.header('retry-after', String(Math.ceil(testLimit.windowMs / 1000)))
-                return problem(c, {
-                    status: 429,
-                    code: 'connection.test_limited',
-                    title: 'Tested often',
-                    detail: `A connection is tested at most ${testLimit.max} times a minute: each test signs in to the provider, whose limits its runs share.`,
-                    hint: 'Test it again in a minute.'
-                })
-            }
-
-            test = Promise.resolve(options.test?.(row)).finally(() => running.delete(key))
-            running.set(key, test)
+        if (outcome === 'limited') {
+            c.header('retry-after', String(Math.ceil(testLimit.windowMs / 1000)))
+            return problem(c, {
+                status: 429,
+                code: 'connection.test_limited',
+                title: 'Tested often',
+                detail: `A connection is tested at most ${testLimit.max} times a minute: each test signs in to the provider, whose limits its runs share.`,
+                hint: 'Test it again in a minute.'
+            })
         }
 
-        const result = await test
-
-        if (!result) {
+        if (!outcome) {
             return problem(c, {
                 status: 422,
                 code: 'connection.untestable',
@@ -624,13 +617,7 @@ export function connectionRoutes(
             })
         }
 
-        // Only about the version it tested: a change saved meanwhile is not what it found working or not.
-        const recorded = await store.recordConnectionStatus({ orgId }, row.id, {
-            rowVersion: row.rowVersion,
-            status: result.status,
-            detail: result.detail,
-            checkedAt: result.checkedAt
-        })
+        const { result, recorded } = outcome
         const tested = await store.getConnection({ orgId }, row.id)
 
         return c.json({

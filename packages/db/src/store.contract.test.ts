@@ -285,6 +285,179 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         expect(mine.every((item) => claimed.includes(item.id))).toBe(true)
     })
 
+    const claimOne = async (worker: string, type: string) => {
+        const claimed = await store.claimJobs(worker, 100, clock.now(), [type])
+
+        expect(claimed).toHaveLength(1)
+        return claimed[0] as JobRow
+    }
+    const rowOf = async (id: string) => (await store.listJobs()).find((item) => item.id === id)
+
+    scenario('claims only the types asked for, and says whose job it is', async () => {
+        const type = `health:${project}`
+        const other = `other:${project}`
+        const mine = job(ids.next(), { type, maxAttempts: 3 })
+        await store.enqueue(mine)
+        await store.enqueue(job(ids.next(), { type: other }))
+
+        clock.advance(1000)
+        expect(await store.claimJobs('w1', 100, clock.now(), [])).toEqual([])
+        expect(await claimOne('w1', type)).toMatchObject({
+            id: mine.id,
+            orgId: org,
+            type,
+            status: 'running',
+            attempts: 1,
+            maxAttempts: 3,
+            runAt: mine.runAt,
+            lastError: null
+        })
+        expect((await store.listJobs()).filter((item) => item.type === other)).toMatchObject([
+            { status: 'pending', attempts: 0 }
+        ])
+    })
+
+    scenario('completes a job only for the claim that holds it', async () => {
+        const type = `complete:${project}`
+        const mine = job(ids.next(), { type })
+        await store.enqueue(mine)
+
+        clock.advance(1000)
+        const claimed = await claimOne('w1', type)
+
+        expect(await store.completeJob({ id: mine.id, worker: 'w2', attempts: 1 }, clock.now())).toBe(false)
+        expect(await store.completeJob({ id: mine.id, worker: 'w1', attempts: 2 }, clock.now())).toBe(false)
+        expect(await store.completeJob({ id: ids.next(), worker: 'w1', attempts: 1 }, clock.now())).toBe(
+            false
+        )
+        expect(await store.completeJob({ id: 'not-a-uuid', worker: 'w1', attempts: 1 }, clock.now())).toBe(
+            false
+        )
+        expect(
+            await store.completeJob({ id: mine.id, worker: 'w1', attempts: claimed.attempts }, clock.now())
+        ).toBe(true)
+        expect(await rowOf(mine.id)).toMatchObject({ status: 'succeeded' })
+        expect(await store.completeJob({ id: mine.id, worker: 'w1', attempts: 1 }, clock.now())).toBe(false)
+        // Done: a dedupe key is free again.
+        expect(await store.enqueue(job(ids.next(), { type, dedupeKey: `k:${project}` }))).toBe(true)
+    })
+
+    scenario('does not let a worker whose lock lapsed finish the job claimed again', async () => {
+        const type = `lapsed:${project}`
+        const mine = job(ids.next(), { type })
+        await store.enqueue(mine)
+
+        clock.advance(1000)
+        await claimOne('w1', type)
+        clock.advance(61_000)
+        await claimOne('w2', type)
+
+        expect(await store.completeJob({ id: mine.id, worker: 'w1', attempts: 1 }, clock.now())).toBe(false)
+        expect(
+            await store.failJob(
+                { id: mine.id, worker: 'w1', attempts: 1 },
+                { code: 'x', message: 'late', retryable: true },
+                null,
+                clock.now()
+            )
+        ).toBe(false)
+        expect(await rowOf(mine.id)).toMatchObject({ status: 'running', attempts: 2, lastError: null })
+        expect(await store.completeJob({ id: mine.id, worker: 'w2', attempts: 2 }, clock.now())).toBe(true)
+    })
+
+    scenario('retries a failed job at the time given, and keeps why it failed', async () => {
+        const type = `retry:${project}`
+        const mine = job(ids.next(), { type, maxAttempts: 2, dedupeKey: `retry:${project}` })
+        const failure = { code: 'unavailable', message: 'GitHub answered 503', retryable: true }
+        await store.enqueue(mine)
+
+        clock.advance(1000)
+        await claimOne('w1', type)
+        const retryAt = new Date(clock.now().getTime() + 5000)
+
+        expect(
+            await store.failJob({ id: mine.id, worker: 'w1', attempts: 1 }, failure, retryAt, clock.now())
+        ).toBe(true)
+        expect(await rowOf(mine.id)).toMatchObject({
+            status: 'pending',
+            attempts: 1,
+            runAt: retryAt,
+            lastError: failure
+        })
+        // Still open while it waits: the dedupe key stays taken.
+        expect(await store.enqueue(job(ids.next(), { type, dedupeKey: `retry:${project}` }))).toBe(false)
+        clock.advance(4000)
+        expect(await store.claimJobs('w1', 100, clock.now(), [type])).toEqual([])
+        clock.advance(1000)
+        await claimOne('w2', type)
+
+        // Its last attempt: a retry asked for is not given, and the job is dead.
+        expect(
+            await store.failJob(
+                { id: mine.id, worker: 'w2', attempts: 2 },
+                failure,
+                new Date(clock.now().getTime() + 5000),
+                clock.now()
+            )
+        ).toBe(true)
+        expect(await rowOf(mine.id)).toMatchObject({ status: 'dead', attempts: 2, lastError: failure })
+        expect(await store.enqueue(job(ids.next(), { type, dedupeKey: `retry:${project}` }))).toBe(true)
+    })
+
+    scenario('marks a job dead when it fails without a retry', async () => {
+        const type = `final:${project}`
+        const mine = job(ids.next(), { type })
+        const failure = { code: 'invalid_config', message: 'no such connection', retryable: false }
+        await store.enqueue(mine)
+
+        clock.advance(1000)
+        await claimOne('w1', type)
+
+        expect(
+            await store.failJob({ id: mine.id, worker: 'w1', attempts: 1 }, failure, null, clock.now())
+        ).toBe(true)
+        expect(await rowOf(mine.id)).toMatchObject({ status: 'dead', attempts: 1, lastError: failure })
+        clock.advance(60_000)
+        expect(await store.claimJobs('w1', 100, clock.now(), [type])).toEqual([])
+    })
+
+    scenario('prunes finished jobs past their retention, and nothing open', async () => {
+        const type = `prune:${project}`
+        const done = job(ids.next(), { type })
+        const dead = job(ids.next(), { type })
+        const open = job(ids.next(), { type })
+
+        for (const item of [done, dead, open]) {
+            await store.enqueue(item)
+        }
+
+        clock.advance(1000)
+        const claims = await store.claimJobs('w1', 100, clock.now(), [type])
+        const attemptOf = (id: string) => claims.find((item) => item.id === id)?.attempts as number
+
+        await store.completeJob({ id: done.id, worker: 'w1', attempts: attemptOf(done.id) }, clock.now())
+        await store.failJob(
+            { id: dead.id, worker: 'w1', attempts: attemptOf(dead.id) },
+            { code: 'x', message: 'gone', retryable: false },
+            null,
+            clock.now()
+        )
+        const finished = clock.now()
+
+        await store.pruneJobs({ succeeded: finished, dead: finished })
+        expect(await rowOf(done.id)).toMatchObject({ status: 'succeeded' })
+        expect(await rowOf(dead.id)).toMatchObject({ status: 'dead' })
+        clock.advance(1000)
+        const later = clock.now()
+
+        expect(await store.pruneJobs({ succeeded: later, dead: finished })).toBeGreaterThanOrEqual(1)
+        expect(await rowOf(done.id)).toBeUndefined()
+        expect(await rowOf(dead.id)).toMatchObject({ status: 'dead' })
+        expect(await store.pruneJobs({ succeeded: later, dead: later })).toBeGreaterThanOrEqual(1)
+        expect(await rowOf(dead.id)).toBeUndefined()
+        expect(await rowOf(open.id)).toMatchObject({ status: 'running' })
+    })
+
     scenario('marks a job dead once it has used up its attempts', async () => {
         const fragile = job(ids.next(), { type: `fragile:${project}`, maxAttempts: 2 })
         await store.enqueue(fragile)

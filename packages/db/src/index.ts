@@ -33,7 +33,10 @@ export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
 export {
     type AuthDatabase,
     type CreateRunResult,
+    type JobClaim,
+    type JobFailure,
     type JobRow,
+    LOCK_SECONDS,
     MAX_CREATE_ATTEMPTS,
     type NewJob,
     type NewRun,

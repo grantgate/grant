@@ -51,11 +51,32 @@ export interface RunRow {
 
 export interface JobRow {
     id: string
+    orgId: string | null
     type: string
     status: string
     attempts: number
+    maxAttempts: number
     payload: unknown
     dedupeKey: string | null
+    runAt: Date
+    lastError: JobFailure | null
+}
+
+/**
+ * One claim of a job: the worker and the attempt it was claimed for. A worker whose lock lapsed, and whose
+ * job was claimed again, holds an older attempt, so it cannot finish the newer claim.
+ */
+export interface JobClaim {
+    id: string
+    worker: string
+    attempts: number
+}
+
+/** Why a job attempt failed, as kept in `last_error` (.plan/10 §11.1). Never a secret value. */
+export interface JobFailure {
+    code: string
+    message: string
+    retryable: boolean
 }
 
 export type CreateRunResult =
@@ -100,7 +121,16 @@ export interface RunStore extends RunRepository {
      * Claims up to `limit` ready jobs for one worker. Concurrent workers never get the same job, and a
      * job that has used up max_attempts is marked `dead` instead of being claimed again.
      */
-    claimJobs(worker: string, limit: number, now: Date): Promise<JobRow[]>
+    claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]): Promise<JobRow[]>
+    /** Marks the claimed job done. False when the claim is no longer this worker's. */
+    completeJob(claim: JobClaim, now: Date): Promise<boolean>
+    /**
+     * Records why the claimed attempt failed. With `retryAt` and attempts left, the job waits until then;
+     * otherwise it is `dead`. False when the claim is no longer this worker's.
+     */
+    failJob(claim: JobClaim, failure: JobFailure, retryAt: Date | null, now: Date): Promise<boolean>
+    /** Deletes jobs finished before these times (.plan/10 §19): how many. */
+    pruneJobs(before: { succeeded: Date; dead: Date }): Promise<number>
     getRun(id: string): Promise<RunRow | undefined>
     listJobs(): Promise<JobRow[]>
     close(): Promise<void>
@@ -168,6 +198,7 @@ export function cardSeedOf(write: ReleaseWrite): string | undefined {
 /** createRun retries this often when it loses a run-number race or a lock holder finishes meanwhile. */
 export const MAX_CREATE_ATTEMPTS = 5
 
+/** How long a claim holds a job: a worker that has not finished it by then may lose it to another. */
 export const LOCK_SECONDS = 60
 
 /**

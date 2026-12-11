@@ -26,6 +26,21 @@ const schema = z.object({
         .pipe(z.array(base64Key).min(1)),
     GRANT_LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
     GRANT_UPDATE_CHECK: z.stringbool().default(true),
+    // What this process runs (D-09.1): `all` serves and works, `web` only serves, `worker` only works.
+    GRANT_ROLE: z.enum(['all', 'web', 'worker'], { error: 'must be all, web or worker' }).default('all'),
+    // Jobs one process runs at a time, and how long it waits when there are none (09 §16.3).
+    GRANT_WORKER_CONCURRENCY: z.coerce
+        .number({ error: 'must be a number' })
+        .int('must be a whole number')
+        .min(1, 'must be at least 1')
+        .max(64, 'must be at most 64')
+        .default(8),
+    GRANT_JOB_POLL_MS: z.coerce
+        .number({ error: 'must be a number' })
+        .int('must be a whole number')
+        .min(100, 'must be at least 100')
+        .max(60_000, 'must be at most 60000')
+        .default(1000),
     // Login providers (09 §16.2, 12 D-12.24). A provider is on when both its id and secret are set.
     GRANT_AUTH_GITHUB_CLIENT_ID: optional,
     GRANT_AUTH_GITHUB_CLIENT_SECRET: optional,

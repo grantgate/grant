@@ -32,7 +32,7 @@ const options = {
     log,
     kv: memoryKv(clock)
 }
-const moduleTesting = (test: () => Promise<HealthCheck[]>): ConnectorModule => ({
+const moduleTesting = (test: NonNullable<ConnectorModule['test']>): ConnectorModule => ({
     manifest: { id: 'github', version: '0.0.0', displayName: 'GitHub', capabilities: [], sdkVersion: 1 },
     create: () => ({}),
     test
@@ -117,6 +117,23 @@ describe('the connector runtime', () => {
             ]
         })
         expect(await testConnection(options, undefined, connection)).toBeUndefined()
+    })
+
+    it('stops a test when its caller says to, as well as at its own limit', async () => {
+        const signals: AbortSignal[] = []
+        const seen = moduleTesting(async (ctx) => {
+            signals.push(ctx.signal)
+            return [{ id: 'a', status: 'ok', message: 'Fine.' }]
+        })
+        const caller = new AbortController()
+
+        await testConnection(options, seen, connection)
+        await testConnection(options, seen, connection, caller.signal)
+
+        expect(signals.map((signal) => signal.aborted)).toEqual([false, false])
+        caller.abort(new DOMException('The job ran out of time.', 'TimeoutError'))
+        expect(signals[1]?.aborted).toBe(true)
+        expect(signals[0]?.aborted).toBe(false)
     })
 
     it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {

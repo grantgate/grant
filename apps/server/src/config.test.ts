@@ -69,6 +69,34 @@ describe('loadConfig', () => {
         )
     })
 
+    it('reads what the process runs and how many jobs at a time', () => {
+        expect(loadConfig(base())).toMatchObject({
+            GRANT_ROLE: 'all',
+            GRANT_WORKER_CONCURRENCY: 8,
+            GRANT_JOB_POLL_MS: 1000
+        })
+        expect(
+            loadConfig({
+                ...base(),
+                GRANT_ROLE: 'worker',
+                GRANT_WORKER_CONCURRENCY: '2',
+                GRANT_JOB_POLL_MS: '250'
+            })
+        ).toMatchObject({ GRANT_ROLE: 'worker', GRANT_WORKER_CONCURRENCY: 2, GRANT_JOB_POLL_MS: 250 })
+        expect(() => loadConfig({ ...base(), GRANT_ROLE: 'scheduler' })).toThrow(
+            /GRANT_ROLE: must be all, web or worker/
+        )
+        expect(() => loadConfig({ ...base(), GRANT_WORKER_CONCURRENCY: '0' })).toThrow(
+            /GRANT_WORKER_CONCURRENCY: must be at least 1/
+        )
+        expect(() => loadConfig({ ...base(), GRANT_WORKER_CONCURRENCY: '1.5' })).toThrow(
+            /GRANT_WORKER_CONCURRENCY: must be a whole number/
+        )
+        expect(() => loadConfig({ ...base(), GRANT_JOB_POLL_MS: 'soon' })).toThrow(
+            /GRANT_JOB_POLL_MS: must be a number/
+        )
+    })
+
     it('reports a missing provider half together with every other problem', () => {
         expect(() =>
             loadConfig({ GRANT_BASE_URL: 'https://grant.example.com', GRANT_AUTH_GOOGLE_CLIENT_SECRET: 's' })
