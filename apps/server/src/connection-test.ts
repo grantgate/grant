@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a connection and recording what was found (11 §5.2), shared by the Test button and the health job
-// (D-11.16): one test of a connection version runs at a time, and whoever asks meanwhile gets its result.
+// (D-11.16): in one process, one test of a connection version runs at a time, and whoever asks meanwhile
+// gets its result. Replicas apart (a `web` and a `worker`) may each test it, as two people may.
 
 import type { ConnectionRow, ConnectionStore } from '@grantgate/db'
 import type { TestResult } from './connector-runtime.ts'

@@ -4,7 +4,15 @@
 
 import { ConnectorError, type ConnectorModule, type HealthCheck } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
-import { connectorContext, connectorLogger, memoryKv, redact, testConnection } from './connector-runtime.ts'
+import {
+    connectorContext,
+    connectorLogger,
+    memoryKv,
+    redact,
+    TEST_TIMEOUT_MS,
+    testConnection
+} from './connector-runtime.ts'
+import { JOB_TIMEOUT_MS } from './jobs.ts'
 import { createSecretVault } from './secret-vault.ts'
 
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
@@ -134,6 +142,22 @@ describe('the connector runtime', () => {
         caller.abort(new DOMException('The job ran out of time.', 'TimeoutError'))
         expect(signals[1]?.aborted).toBe(true)
         expect(signals[0]?.aborted).toBe(false)
+    })
+
+    it('has no result when its caller stopped it, and stops within a job’s time', async () => {
+        const caller = new AbortController()
+        const stopped = new DOMException('The job ran out of time.', 'TimeoutError')
+        const waiting = moduleTesting(
+            (ctx) =>
+                new Promise((_, reject) => {
+                    ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason))
+                })
+        )
+        const pending = testConnection(options, waiting, connection, caller.signal)
+
+        caller.abort(stopped)
+        await expect(pending).rejects.toBe(stopped)
+        expect(TEST_TIMEOUT_MS).toBeLessThan(JOB_TIMEOUT_MS)
     })
 
     it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {

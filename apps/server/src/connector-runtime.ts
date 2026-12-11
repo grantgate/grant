@@ -29,8 +29,11 @@ export interface ConnectorRuntimeOptions {
     kv: Kv
 }
 
-/** The whole test, sign-ins and all, at most this long (13 §7.1 caps one request at 30 s). */
-export const TEST_TIMEOUT_MS = 60_000
+/**
+ * The whole test, sign-ins and all, at most this long (13 §7.1 caps one request at 30 s): less than a job's
+ * time (JOB_TIMEOUT_MS), so a health check finds what the Test button would, not a job cut short.
+ */
+export const TEST_TIMEOUT_MS = 40_000
 
 /** A per-process cache: tokens and the like, which a restart may lose (11 §5). */
 export function memoryKv(clock: Clock): Kv {
@@ -171,6 +174,12 @@ export async function testConnection(
             )
         )
     } catch (error) {
+        // Stopped by the caller (a job out of time, a shutdown): that says nothing about the connection, so
+        // there is no result to record.
+        if (signal?.aborted) {
+            throw signal.reason
+        }
+
         checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
     }
 

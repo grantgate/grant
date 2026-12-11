@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ConnectorError } from '@grantgate/connector-sdk'
 import { uuidv7Generator } from '@grantgate/core'
 import { type JobRow, type NewJob, openSqlite, type Store } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     backoff,
     createJobRunner,
@@ -202,17 +202,18 @@ describe('job runner', () => {
         expect(warnings.map((item) => item.message)).toEqual(Array(3).fill('a job failed for good'))
     })
 
-    it('fails a job that runs out of time, even one that does not stop when told', async () => {
-        const job = await enqueue('stuck', { maxAttempts: 1 })
+    it('fails a job that runs out of time, and tries it again only once its claim would have lapsed', async () => {
+        const job = await enqueue('slow', { maxAttempts: 3 })
         let told = false
         const jobs = runner(
             {
-                stuck: (_job, { signal }) => {
-                    signal.addEventListener('abort', () => {
-                        told = true
+                slow: (_job, { signal }) =>
+                    new Promise((_, reject) => {
+                        signal.addEventListener('abort', () => {
+                            told = true
+                            reject(signal.reason)
+                        })
                     })
-                    return new Promise(() => {})
-                }
             },
             { timeoutMs: 20 }
         )
@@ -222,9 +223,96 @@ describe('job runner', () => {
 
         expect(told).toBe(true)
         expect(await rowOf(job.id)).toMatchObject({
-            status: 'dead',
+            status: 'pending',
+            // Claimed at `now`: its claim would lapse 60 s later, and the backoff comes after that.
+            runAt: new Date(now.getTime() + 60_000 + 2000),
             lastError: { code: 'timeout', message: 'The job did not finish within 0.02 seconds.' }
         })
+    })
+
+    it('keeps the slot of a job out of time until its handler stops, and finishes it no more', async () => {
+        const stuck = await enqueue('stuck', { maxAttempts: 1 })
+        const next = await enqueue('next')
+        let release = () => {}
+        const jobs = runner(
+            {
+                // Does not stop when told.
+                stuck: () =>
+                    new Promise<void>((resolve) => {
+                        release = resolve
+                    }),
+                next: async () => {}
+            },
+            { timeoutMs: 20, concurrency: 1 }
+        )
+
+        expect(await jobs.poll()).toBe(1)
+        await expect.poll(async () => (await rowOf(stuck.id)).status).toBe('dead')
+        expect(await rowOf(stuck.id)).toMatchObject({ lastError: { code: 'timeout' } })
+        expect(await jobs.poll()).toBe(0)
+        expect(await rowOf(next.id)).toMatchObject({ status: 'pending' })
+
+        release()
+        await jobs.idle()
+        expect(await rowOf(stuck.id)).toMatchObject({ status: 'dead' })
+        expect(await jobs.poll()).toBe(1)
+        await jobs.idle()
+        expect(await rowOf(next.id)).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('does not run a finished job again when recording that it finished fails for a moment', async () => {
+        const job = await enqueue('once')
+        let calls = 0
+        let refusals = 1
+        const jobs = runner(
+            {
+                once: async () => {
+                    calls += 1
+                }
+            },
+            {
+                store: {
+                    claimJobs: (...args) => store.claimJobs(...args),
+                    completeJob: (...args) => {
+                        if (refusals > 0) {
+                            refusals -= 1
+                            return Promise.reject(new Error('connection terminated'))
+                        }
+
+                        return store.completeJob(...args)
+                    },
+                    failJob: (...args) => store.failJob(...args)
+                }
+            }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(calls).toBe(1)
+        expect(await rowOf(job.id)).toMatchObject({ status: 'succeeded', lastError: null })
+        expect(warnings).toEqual([])
+    })
+
+    it('leaves a finished job to its claim when its finish cannot be recorded at all', async () => {
+        const job = await enqueue('once')
+        const jobs = runner(
+            { once: async () => {} },
+            {
+                store: {
+                    claimJobs: (...args) => store.claimJobs(...args),
+                    completeJob: () => Promise.reject(new Error('connection terminated')),
+                    failJob: (...args) => store.failJob(...args)
+                }
+            }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({ status: 'running', lastError: null })
+        expect(errors).toMatchObject([{ message: expect.stringMatching(/could not be recorded/) }])
+        expect(warnings).toEqual([])
     })
 
     it('runs no more jobs at once than it may', async () => {
@@ -335,6 +423,33 @@ describe('job runner', () => {
         await jobs.stop(1000)
 
         expect(errors).toMatchObject([{ message: 'cannot claim jobs; trying again shortly' }])
+    })
+})
+
+describe('stopping the job runner', () => {
+    it('leaves no timer behind when nothing is running', async () => {
+        vi.useFakeTimers()
+
+        try {
+            const jobs = createJobRunner({
+                store: {
+                    claimJobs: async () => [],
+                    completeJob: async () => true,
+                    failJob: async () => true
+                },
+                handlers: {},
+                worker: 'w1',
+                concurrency: 1,
+                pollMs: 10,
+                clock,
+                log: { warn: () => {}, error: () => {} }
+            })
+
+            await jobs.stop(20_000)
+            expect(vi.getTimerCount()).toBe(0)
+        } finally {
+            vi.useRealTimers()
+        }
     })
 })
 

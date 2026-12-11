@@ -1050,6 +1050,29 @@ describe('connections over HTTP', () => {
             // Untested, it stays as it was.
             expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
         })
+
+        it('says a test stopped before it finished found nothing, and records nothing', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const stopped = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({
+                    test: async () => {
+                        throw new DOMException('The job ran out of time.', 'TimeoutError')
+                    }
+                })
+            )
+
+            expect(stopped.status).toBe(503)
+            expect(await stopped.json()).toMatchObject({
+                code: 'connection.test_interrupted',
+                hint: 'Test it again.'
+            })
+            expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
+        })
     })
 
     describe('in projects', () => {

@@ -56,7 +56,7 @@ export interface ConnectionRouteOptions {
     registry?: ConnectorRegistry
     /** Runs the connector's test of a connection (11 §5.2); undefined when it has none. */
     test?: RunTest
-    /** Shared with the health job, so the two never test the same version at once; else made from `test`. */
+    /** Shared with the health job, so in one process the two never test a version at once; else made from `test`. */
     tester?: ConnectionTester
     onEvent?: (event: ConnectionEvent) => void
 }
@@ -572,8 +572,9 @@ export function connectionRoutes(
 
     // Reaches the provider with the stored credentials, and records what it found: not an edit, so the
     // connection's version stays and no one's change is made stale by it. One test of a connection version
-    // at a time (a second asks the running one, as does the health job), and a few a minute: each signs in to
-    // the provider with the connection's credentials, whose rate limits its runs share.
+    // at a time in this process (a second asks the running one, as does the health job here), and a few a
+    // minute: each signs in to the provider with the connection's credentials, whose rate limits its runs
+    // share.
     const tester = options.tester ?? createConnectionTester({ store, test: options.test })
     const testLimit = rateLimit({ ...TEST_RATE, clock })
 
@@ -595,7 +596,21 @@ export function connectionRoutes(
             })
         }
 
-        const outcome = await tester.test(row, { admit: () => testLimit.take(row.id) })
+        let outcome: Awaited<ReturnType<ConnectionTester['test']>>
+
+        try {
+            outcome = await tester.test(row, { admit: () => testLimit.take(row.id) })
+        } catch {
+            // The test this request joined was stopped by whoever started it (a health check out of time,
+            // a shutdown): it found nothing about the connection.
+            return problem(c, {
+                status: 503,
+                code: 'connection.test_interrupted',
+                title: 'Test stopped',
+                detail: 'The test of this connection was stopped before it finished, so it found nothing.',
+                hint: 'Test it again.'
+            })
+        }
 
         if (outcome === 'limited') {
             c.header('retry-after', String(Math.ceil(testLimit.windowMs / 1000)))

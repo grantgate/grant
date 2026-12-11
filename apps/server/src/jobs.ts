@@ -46,8 +46,15 @@ export interface JobRunnerOptions {
     timeoutMs?: number
 }
 
-/** A job's time, short of its claim, so it fails here before another worker may take it over. */
-export const JOB_TIMEOUT_MS = (LOCK_SECONDS - 10) * 1000
+/**
+ * A job's time, short of its claim, so it fails here before another worker may take it over. A claim's end
+ * is reckoned with the claiming worker's clock and read with the others': the workers' clocks must agree
+ * within the 15 s between the two (NTP keeps them far closer).
+ */
+export const JOB_TIMEOUT_MS = (LOCK_SECONDS - 15) * 1000
+/** Recording that a job finished is tried this many times before its claim is left to lapse. */
+const COMPLETE_ATTEMPTS = 3
+const COMPLETE_RETRY_MS = 200
 /** The longest wait before a retry (09 §8.3). */
 export const MAX_BACKOFF_MS = 5 * 60_000
 
@@ -139,47 +146,80 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     const stopping = new AbortController()
     let loop: Promise<void> | undefined
 
-    async function run(job: JobRow) {
-        const claim: JobClaim = { id: job.id, worker, attempts: job.attempts }
-        const signal = AbortSignal.timeout(timeoutMs)
-
-        try {
-            const handler = handlers[job.type]
-
-            if (!handler) {
-                throw new PermanentJobError('no_handler', `This server has no handler for ${job.type} jobs.`)
-            }
-
-            // A handler that does not stop when told still loses its claim here, not mid-way to another worker.
-            await Promise.race([handler(job, { signal }), abortedBy(signal)])
-
-            if (!(await store.completeJob(claim, clock.now()))) {
-                log.warn(
-                    { jobId: job.id, type: job.type },
-                    'a job finished after its claim lapsed; another worker may have run it again'
-                )
-            }
-        } catch (error) {
-            const failure = failureOf(error, timeoutMs)
-            const retryAt =
-                failure.retryable && job.attempts < job.maxAttempts
-                    ? new Date(clock.now().getTime() + backoff(job.attempts, random))
-                    : null
-
-            log.warn(
-                { jobId: job.id, type: job.type, attempts: job.attempts, ...failure, retryAt },
-                retryAt ? 'a job failed and will be tried again' : 'a job failed for good'
-            )
-
+    /** Records the outcome of a finished attempt, trying the write again a few times: the work is done. */
+    async function complete(job: JobRow, claim: JobClaim) {
+        for (let attempt = 1; ; attempt += 1) {
             try {
-                await store.failJob(claim, failure, retryAt, clock.now())
-            } catch (recordError) {
-                log.error(
-                    { err: recordError, jobId: job.id, type: job.type },
-                    'cannot record a job failure; the job is claimed again once its claim lapses'
-                )
+                if (!(await store.completeJob(claim, clock.now()))) {
+                    log.warn(
+                        { jobId: job.id, type: job.type },
+                        'a job finished after its claim lapsed; another worker may have run it again'
+                    )
+                }
+                return
+            } catch (error) {
+                if (attempt >= COMPLETE_ATTEMPTS) {
+                    log.error(
+                        { err: error, jobId: job.id, type: job.type },
+                        'a job finished but that could not be recorded; it runs again once its claim lapses'
+                    )
+                    return
+                }
+
+                await sleep(COMPLETE_RETRY_MS * attempt, new AbortController().signal)
             }
         }
+    }
+
+    async function fail(job: JobRow, claim: JobClaim, failure: JobFailure, earliest: number) {
+        const retryAt =
+            failure.retryable && job.attempts < job.maxAttempts
+                ? new Date(Math.max(clock.now().getTime(), earliest) + backoff(job.attempts, random))
+                : null
+
+        log.warn(
+            { jobId: job.id, type: job.type, attempts: job.attempts, ...failure, retryAt },
+            retryAt ? 'a job failed and will be tried again' : 'a job failed for good'
+        )
+
+        try {
+            await store.failJob(claim, failure, retryAt, clock.now())
+        } catch (recordError) {
+            log.error(
+                { err: recordError, jobId: job.id, type: job.type },
+                'cannot record a job failure; the job is claimed again once its claim lapses'
+            )
+        }
+    }
+
+    async function run(job: JobRow) {
+        const claim: JobClaim = { id: job.id, worker, attempts: job.attempts }
+        const claimedAt = clock.now().getTime()
+        const signal = AbortSignal.timeout(timeoutMs)
+        const handler = handlers[job.type]
+        const handled = handler
+            ? Promise.resolve().then(() => handler(job, { signal }))
+            : Promise.reject(
+                  new PermanentJobError('no_handler', `This server has no handler for ${job.type} jobs.`)
+              )
+
+        try {
+            await Promise.race([handled, abortedBy(signal)])
+        } catch (error) {
+            if (!signal.aborted) {
+                await fail(job, claim, failureOf(error, timeoutMs), 0)
+                return
+            }
+
+            // Out of time. The retry waits until the claim would have lapsed, as if this worker had died, so
+            // a handler that has not stopped yet is not run again beside itself; and its slot stays taken
+            // until it does stop, so this worker never runs more than its concurrency.
+            await fail(job, claim, failureOf(signal.reason, timeoutMs), claimedAt + LOCK_SECONDS * 1000)
+            await handled.catch(() => {})
+            return
+        }
+
+        await complete(job, claim)
     }
 
     async function poll() {
@@ -230,7 +270,11 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
         async stop(graceMs) {
             stopping.abort()
             await loop
-            await Promise.race([idle(), sleep(graceMs, new AbortController().signal)])
+            // The grace timer is cleared as soon as every job is done, so it does not hold the process open.
+            const done = new AbortController()
+
+            await Promise.race([idle().then(() => done.abort()), sleep(graceMs, done.signal)])
+            done.abort()
         }
     }
 }
