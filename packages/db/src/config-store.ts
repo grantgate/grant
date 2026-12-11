@@ -239,8 +239,12 @@ export interface ConfigStore {
     listRevisions(projectId: string): Promise<RevisionRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>
-    /** Where the organization's published configuration uses a connection, to say what keeps it. */
-    connectionUsages(scope: OrgScope, connectionId: string): Promise<{ projectId: string; path: string }[]>
+    /** Where the organization's published configuration uses a connection, to say what keeps it; at most `limit`. */
+    connectionUsages(
+        scope: OrgScope,
+        connectionId: string,
+        limit?: number
+    ): Promise<{ projectId: string; path: string }[]>
 }
 
 /** Ids are stored lowercase; Postgres compares uuids without case, so SQLite and D1 must too. */

@@ -595,7 +595,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             }
         },
 
-        async connectionUsages(scope, connectionId) {
+        async connectionUsages(scope, connectionId, limit) {
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })
                 .from(projectConnectionUsage)
@@ -605,6 +605,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                         eq(projectConnectionUsage.connectionId, sameId(connectionId))
                     )
                 )
+                .orderBy(projectConnectionUsage.projectId, projectConnectionUsage.path)
+                .limit(limit ?? Number.MAX_SAFE_INTEGER)
         }
     }
 }

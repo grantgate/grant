@@ -55,6 +55,8 @@ export const server = {
     createProblem: null as Problem | null,
     /** What checking an export answers. */
     importCheck: null as Record<string, unknown> | null,
+    /** The organization's connections. */
+    connections: [] as Array<{ id: string; kind: string; kindName: string; name: string; status: string }>,
     /** What importing answers when it does not create the project. */
     importProblem: null as Problem | null,
     projectsStatus: 200,
@@ -243,6 +245,10 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return server.projectsStatus === 200
             ? json(200, { items: server.projects, nextCursor: null })
             : json(server.projectsStatus, { code: 'internal', detail: 'The project list could not be read.' })
+    }
+
+    if (url === '/api/v1/connections' && method === 'GET') {
+        return json(200, { items: server.connections })
     }
 
     if (url === '/api/v1/projects/import/check' && method === 'POST') {
@@ -638,6 +644,7 @@ export function scriptedPages() {
             approve: 'published',
             createProblem: null,
             importCheck: null,
+            connections: [],
             importProblem: null,
             projectsStatus: 200,
             gone: false,

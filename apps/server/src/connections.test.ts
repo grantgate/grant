@@ -401,12 +401,16 @@ describe('connections over HTTP', () => {
             secretsRemoved: ['WEBHOOK_SECRET']
         })
 
-        // The same value again is still a new version: whoever sent it meant to write it.
-        const again = (await (
-            await call(owner, 'PATCH', `/${view.id}`, { rowVersion: 2, secrets: { PRIVATE_KEY: 'rotated' } })
-        ).json()) as View
+        // The value it already holds, sent again (a form saved with it typed in), changes nothing.
+        events = []
 
-        expect(again.secrets[0]).toMatchObject({ version: 3, fingerprint: changed.secrets[0]?.fingerprint })
+        const again = await call(owner, 'PATCH', `/${view.id}`, {
+            rowVersion: 2,
+            secrets: { PRIVATE_KEY: 'rotated' }
+        })
+
+        expect(await again.json()).toMatchObject({ rowVersion: 2, secrets: changed.secrets })
+        expect(events).toEqual([])
     })
 
     it('refuses a change made from an older read, and says what to do', async () => {
@@ -470,7 +474,7 @@ describe('connections over HTTP', () => {
         expect((await store.getConnection({ orgId: org }, view.id))?.name).toBe('won')
     })
 
-    it('keeps the fingerprint of a value written again after the master key rotated', async () => {
+    it('takes a value sent again after the master key rotated as unchanged, and a new one as new', async () => {
         const owner = person({ [org]: 'owner' })
         const view = await created(owner)
         const rotated = build({ vault: createSecretVault([Buffer.alloc(32, 8).toString('base64'), KEY]) })
@@ -487,10 +491,12 @@ describe('connections over HTTP', () => {
 
         const same = await patch(1, PRIVATE_KEY)
 
-        expect(same.secrets[0]).toMatchObject({ version: 2, fingerprint: view.secrets[0]?.fingerprint })
+        expect(same.rowVersion).toBe(1)
+        expect(same.secrets[0]).toMatchObject({ version: 1, fingerprint: view.secrets[0]?.fingerprint })
 
-        const changed = await patch(2, 'another key')
+        const changed = await patch(1, 'another key')
 
+        expect(changed.secrets[0]?.version).toBe(2)
         expect(changed.secrets[0]?.fingerprint).not.toBe(view.secrets[0]?.fingerprint)
     })
 
@@ -538,6 +544,47 @@ describe('connections over HTTP', () => {
         expect(events.at(-1)).toMatchObject({ type: 'connection.deleted', connectionId: view.id })
         expect(await store.readConnectionSecret({ orgId: org }, view.id, 'PRIVATE_KEY')).toBeUndefined()
         expect((await call(owner, 'DELETE', `/${view.id}`)).status).toBe(404)
+    })
+
+    it('names a connection deleted by an id in capitals as it was created', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+
+        expect((await call(owner, 'DELETE', `/${view.id.toUpperCase()}`)).status).toBe(204)
+        expect(events.at(-1)).toMatchObject({ type: 'connection.deleted', connectionId: view.id })
+    })
+
+    it('tries a delete again when its last use was published away between the two reads', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner)
+        let first = true
+        // The first delete saw a use that is gone by the time it is listed.
+        const racing: Store = {
+            ...store,
+            deleteConnection: async (scope, id) => {
+                if (first) {
+                    first = false
+                    return 'in_use'
+                }
+
+                return store.deleteConnection(scope, id)
+            }
+        }
+
+        expect((await call(owner, 'DELETE', `/${view.id}`, undefined, build({ store: racing }))).status).toBe(
+            204
+        )
+
+        // Still in use with nothing to list, it says to try again rather than name nothing to change.
+        const stuck: Store = { ...store, deleteConnection: async () => 'in_use' }
+        const other = await created(owner, { name: 'other' })
+        const refused = await call(owner, 'DELETE', `/${other.id}`, undefined, build({ store: stuck }))
+
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toMatchObject({
+            usages: [],
+            hint: 'Projects were published while it was being deleted: try again.'
+        })
     })
 
     describe('in projects', () => {

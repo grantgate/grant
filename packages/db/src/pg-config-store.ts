@@ -535,7 +535,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             }
         },
 
-        async connectionUsages(scope, connectionId) {
+        async connectionUsages(scope, connectionId, limit) {
             if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
                 return []
             }
@@ -549,6 +549,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                         eq(projectConnectionUsage.connectionId, connectionId)
                     )
                 )
+                .orderBy(projectConnectionUsage.projectId, projectConnectionUsage.path)
+                .limit(limit ?? Number.MAX_SAFE_INTEGER)
         }
     }
 }

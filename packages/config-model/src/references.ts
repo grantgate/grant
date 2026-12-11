@@ -48,6 +48,8 @@ export interface OrgConnection {
     capabilities: readonly string[]
     /** Executor kinds the connector provides, such as `github.workflow_dispatch`. */
     executorKinds?: readonly string[]
+    /** False when this installation no longer offers its connector: it can be used for nothing (CFG-201). */
+    offered?: boolean
 }
 
 export interface Guardrails {
@@ -116,6 +118,21 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
         const found = context.connections.get(id)
         if (!found) {
             add('CFG-200', pointer, `Connection \`${id}\` does not exist in this organization`, { id })
+        } else if (found.offered === false) {
+            add(
+                'CFG-201',
+                pointer,
+                `Connection \`${id}\` is a ${found.kind} connection, which this Grant no longer offers: choose another connection`,
+                { id, capability, kind }
+            )
+        } else if (capability === 'health' && !found.capabilities.includes('health')) {
+            // No connector checks environment health yet (argocd is planned to, 11): say what does work.
+            add(
+                'CFG-201',
+                pointer,
+                `Connection \`${id}\` cannot check environment health: no ${found.kind} connector does. Use \`health.kind: http\` with a URL that answers when the environment is up`,
+                { id, capability, kind }
+            )
         } else if (
             (capability !== undefined && !found.capabilities.includes(capability)) ||
             (kind !== undefined && found.kind !== kind && !found.executorKinds?.includes(kind))

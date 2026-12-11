@@ -3,10 +3,16 @@
 // file, check it, name the project, give its placeholders values, read what it would run, then create it
 // with the file as its draft. Nothing is published: the draft goes through review and publish (04 D-04.8).
 
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useId, useState } from 'react'
-import { ApiError, type ConfigIssue, type ImportCheck, type ImportPlaceholder } from '../api.ts'
+import {
+    ApiError,
+    type ConfigIssue,
+    type ConnectionSummary,
+    type ImportCheck,
+    type ImportPlaceholder
+} from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 
@@ -28,6 +34,7 @@ export function ImportProject() {
 }
 
 type ValuePlaceholder = Extract<ImportPlaceholder, { type: 'value' }>
+type ConnectionPlaceholder = Extract<ImportPlaceholder, { type: 'connection' }>
 
 /** What the person typed for a placeholder, as the import sends it: several emails one per line. */
 function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): string | string[] | null {
@@ -49,7 +56,7 @@ function bindingOf(placeholder: ValuePlaceholder, typed: string | undefined): st
 function Importer({ organization }: { organization: PinnedOrganization }) {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
-    const { client, stopped } = organization
+    const { id: org, client, stopped } = organization
     const [text, setText] = useState('')
     // A check belongs to the text it was made for: edited since, it says nothing about it.
     const [checked, setChecked] = useState<{ text: string; envelope: unknown; result: ImportCheck } | null>(
@@ -58,12 +65,19 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     const [slug, setSlug] = useState('')
     const [name, setName] = useState('')
     const [values, setValues] = useState<Record<string, string>>({})
+    /** The connection chosen for each connection placeholder, by id; none chosen leaves it to bind later. */
+    const [chosen, setChosen] = useState<Record<string, string>>({})
+    const orgConnections = useQuery({
+        queryKey: ['connections', org],
+        queryFn: () => client.connections(),
+        enabled: !stopped
+    })
     // The review is of what the values typed make it: changing one, it is read again.
     const [reviewedFor, setReviewedFor] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const shown = checked?.text === text ? checked : null
-    const reviewKey = JSON.stringify(values)
+    const reviewKey = JSON.stringify({ values, chosen })
     const reviewed = reviewedFor === reviewKey
     const refused =
         error instanceof ApiError && Array.isArray(error.body.errors)
@@ -123,6 +137,14 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
             const bindings: Record<string, string | string[] | null> = {}
 
             for (const placeholder of shown.result.placeholders) {
+                if (
+                    placeholder.type === 'connection' &&
+                    placeholder.uses.length > 0 &&
+                    chosen[placeholder.name]
+                ) {
+                    bindings[placeholder.name] = chosen[placeholder.name] as string
+                }
+
                 if (placeholder.type === 'value' && placeholder.uses.length > 0) {
                     // Left at its default, a value is not sent, so the server fills the default itself.
                     if (
@@ -190,7 +212,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
     // Only what the document uses: a placeholder it never uses needs nothing.
     const used = result?.placeholders.filter((each) => each.uses.length > 0) ?? []
     const valuesNeeded = used.filter((each): each is ValuePlaceholder => each.type === 'value')
-    const connections = used.filter((each) => each.type === 'connection')
+    const connections = used.filter((each): each is ConnectionPlaceholder => each.type === 'connection')
     /** A `${NAME}` among a button's users, as the values typed so far make it. */
     const resolve = (user: string): string[] => {
         const name = /^\s*\$\{([A-Z][A-Z0-9_]*)\}\s*$/.exec(user)?.[1]
@@ -301,22 +323,45 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         </section>
                     )}
 
-                    {(connections.length > 0 || result.secrets.length > 0) && (
+                    {connections.length > 0 && (
+                        <section className="space-y-2">
+                            <h2 className="text-xl font-semibold">Connections</h2>
+                            <p className="text-sm">
+                                Choose which of this organization's connections each one is. One left for
+                                later stays as it is in the draft, and publishing reports it until it is
+                                chosen.
+                            </p>
+                            {orgConnections.isError && (
+                                <>
+                                    <p className="text-sm">
+                                        The organization's connections could not be read, so each is left for
+                                        later.
+                                    </p>
+                                    <ErrorNote error={orgConnections.error} />
+                                </>
+                            )}
+                            {connections.map((placeholder) => (
+                                <ConnectionField
+                                    key={placeholder.name}
+                                    placeholder={placeholder}
+                                    connections={orgConnections.data ?? []}
+                                    value={chosen[placeholder.name] ?? ''}
+                                    onValue={(value) =>
+                                        setChosen((all) => ({ ...all, [placeholder.name]: value }))
+                                    }
+                                />
+                            ))}
+                        </section>
+                    )}
+
+                    {result.secrets.length > 0 && (
                         <section className="space-y-1 text-sm">
                             <h2 className="text-xl font-semibold">Set later</h2>
                             <p>
-                                Grant cannot store connections or secret values yet. The draft keeps each
-                                connection as it is, and publishing reports it until it is bound. Publishing
-                                does not check secrets: actions that use one fail when run until Grant can
-                                store it.
+                                Grant cannot store a project's secret values yet. Publishing does not check
+                                secrets: actions that use one fail when run until Grant can store it.
                             </p>
                             <ul className="list-disc pl-6">
-                                {connections.map((placeholder) => (
-                                    <li key={placeholder.name}>
-                                        Connection <code>{placeholder.name}</code>
-                                        {placeholder.description && `: ${placeholder.description}`}
-                                    </li>
-                                ))}
                                 {result.secrets.map((secret) => (
                                     <li key={secret.name}>
                                         Secret <code>{secret.name}</code>
@@ -542,5 +587,52 @@ function Risks({
                 </p>
             ))}
         </section>
+    )
+}
+
+/** A connection placeholder: one of the organization's connections of the kind it asks for, or later. */
+function ConnectionField({
+    placeholder,
+    connections,
+    value,
+    onValue
+}: {
+    placeholder: ConnectionPlaceholder
+    connections: ConnectionSummary[]
+    value: string
+    onValue: (value: string) => void
+}) {
+    const id = useId()
+    const fitting = connections.filter(
+        (each) => placeholder.connectorKind === undefined || each.kind === placeholder.connectorKind
+    )
+
+    return (
+        <div className="text-sm">
+            <label htmlFor={id} className="font-medium">
+                {placeholder.name}
+            </label>
+            {placeholder.description && <p className="text-gray-600">{placeholder.description}</p>}
+            <select
+                id={id}
+                className="mt-1 w-full rounded-md border px-3 py-2"
+                value={value}
+                onChange={(event) => onValue(event.target.value)}
+            >
+                <option value="">Leave for later</option>
+                {fitting.map((each) => (
+                    <option key={each.id} value={each.id}>
+                        {each.name} ({each.kindName})
+                    </option>
+                ))}
+            </select>
+            {fitting.length === 0 && (
+                <p className="text-gray-600">
+                    This organization has no{' '}
+                    {placeholder.connectorKind ? `${placeholder.connectorKind} ` : ''}
+                    connection yet: leave it for later.
+                </p>
+            )}
+        </div>
     )
 }

@@ -590,6 +590,21 @@ describe('bindExport', () => {
         expect(refused({ CONNECTION_CHAT: [CHAT] })).toEqual([
             'Placeholder `CONNECTION_CHAT` takes one connection'
         ])
+        // Blank is left out, not refused.
+        expect(
+            bindExport(read, { ...values, CONNECTION_GITHUB: '  ' }, { connections }).unboundConnections
+        ).toEqual(['CONNECTION_GITHUB', 'CONNECTION_CHAT'])
+
+        // Another connector that provides a github executor fits a github placeholder.
+        const EXPO = '0193f2c4-0000-7000-8000-00000000e790'
+        const provider = new Map([
+            ...connections,
+            [EXPO, { kind: 'expo', capabilities: ['executor'], executorKinds: ['github.workflow_dispatch'] }]
+        ])
+
+        expect(
+            bindExport(read, { ...values, CONNECTION_GITHUB: EXPO }, { connections: provider }).issues
+        ).toEqual([])
         expect(
             bindExport(read, { ...values, CONNECTION_CHAT: CHAT }, { connections }).unboundConnections
         ).toEqual(['CONNECTION_GITHUB'])

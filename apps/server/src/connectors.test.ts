@@ -9,12 +9,14 @@ describe('the connector registry', () => {
         expect(orgConnectionOf('github', CONNECTORS)).toEqual({
             kind: 'github',
             capabilities: ['scm', 'executor', 'inbound', 'release_source'],
-            executorKinds: ['github.workflow_dispatch']
+            executorKinds: ['github.workflow_dispatch'],
+            offered: true
         })
         expect(orgConnectionOf('google_chat', CONNECTORS)).toEqual({
             kind: 'google_chat',
             capabilities: ['notifier', 'inbound'],
-            executorKinds: []
+            executorKinds: [],
+            offered: true
         })
     })
 
@@ -22,7 +24,8 @@ describe('the connector registry', () => {
         expect(orgConnectionOf('jenkins', CONNECTORS)).toEqual({
             kind: 'jenkins',
             capabilities: [],
-            executorKinds: []
+            executorKinds: [],
+            offered: false
         })
     })
 

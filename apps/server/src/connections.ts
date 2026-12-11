@@ -21,7 +21,7 @@ import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { unstorable } from './project-config.ts'
-import type { PreviousSecret, SecretVault } from './secret-vault.ts'
+import type { SecretVault } from './secret-vault.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export type ConnectionEvent = {
@@ -46,7 +46,7 @@ export interface ConnectionRouteOptions {
         | 'readConnectionSecret'
     > &
         Pick<ConfigStore, 'connectionUsages'>
-    vault: Pick<SecretVault, 'seal'>
+    vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
     ids: IdGenerator
     registry?: ConnectorRegistry
@@ -60,6 +60,8 @@ export const MAX_SECRETS = 20
 export const MAX_CONFIG_BYTES = 16 * 1024
 /** Every secret and the settings at their largest, with room to escape them as JSON (line breaks, quotes). */
 const BODY_LIMIT = 2 * (MAX_SECRETS * MAX_SECRET_BYTES + MAX_CONFIG_BYTES) + 64 * 1024
+/** The places a connection in use is named at, in the answer that refuses to delete it. */
+const USAGES_SHOWN = 50
 const NOT_ALLOWED = 'Only owners and admins of the organization can manage its connections.'
 
 /** The same names a configuration's `secrets[]` takes (03 §11). */
@@ -243,13 +245,12 @@ export function connectionRoutes(
         secretName: string,
         version: number,
         value: string,
-        id = ids.next(),
-        previous?: PreviousSecret
+        id = ids.next()
     ): SealedSecretRow => ({
         id,
         name: secretName,
         version,
-        ...vault.seal({ orgId, secretId: id, version }, value, previous)
+        ...vault.seal({ orgId, secretId: id, version }, value)
     })
 
     app.get('/kinds', member, (c) => c.json({ items: [...registry.values()].map(kindView) }))
@@ -400,16 +401,6 @@ export function connectionRoutes(
             ])
         }
 
-        // Nothing to change: answered as it is, so it neither moves the version under someone else's edit
-        // nor reads as an update.
-        if (
-            (body.value.name === undefined || body.value.name === current.name) &&
-            (body.value.config === undefined || sameJson(body.value.config, current.config)) &&
-            entries.length === 0
-        ) {
-            return c.json(connectionView(current, registry))
-        }
-
         const put: SealedSecretRow[] = []
         const remove: string[] = []
 
@@ -419,17 +410,34 @@ export function connectionRoutes(
             if (value === null) {
                 remove.push(secretName)
             } else if (before) {
-                // The version it replaces, so the same value written again keeps its fingerprint.
                 const sealed = await store.readConnectionSecret({ orgId }, current.id, secretName)
-                const previous = sealed && {
-                    slot: { orgId, secretId: sealed.id, version: sealed.version },
-                    sealed
+
+                // The value it already holds (a form saved with the secret typed again) changes nothing.
+                if (
+                    sealed &&
+                    vault.holds(
+                        { slot: { orgId, secretId: sealed.id, version: sealed.version }, sealed },
+                        value
+                    )
+                ) {
+                    continue
                 }
 
-                put.push(seal(orgId, secretName, before.version + 1, value, before.id, previous))
+                put.push(seal(orgId, secretName, before.version + 1, value, before.id))
             } else {
                 put.push(seal(orgId, secretName, 1, value))
             }
+        }
+
+        // Nothing to change: answered as it is, so it neither moves the version under someone else's edit
+        // nor reads as an update.
+        if (
+            (body.value.name === undefined || body.value.name === current.name) &&
+            (body.value.config === undefined || sameJson(body.value.config, current.config)) &&
+            put.length === 0 &&
+            remove.length === 0
+        ) {
+            return c.json(connectionView(current, registry))
         }
 
         let result: Awaited<ReturnType<typeof store.updateConnection>>
@@ -484,24 +492,33 @@ export function connectionRoutes(
 
     app.delete('/:id', manager, async (c) => {
         const { orgId, session } = c.get('access')
-        const id = idOf(c)
-        const result = await store.deleteConnection({ orgId }, id)
+        // As stored: an id typed in capitals is the same connection, and the event names it as created.
+        const id = idOf(c).toLowerCase()
+        let result = await store.deleteConnection({ orgId }, id)
+        let usages = result === 'in_use' ? await store.connectionUsages({ orgId }, id, USAGES_SHOWN) : []
+
+        // Its last use was published away between the two reads: there is nothing left to tell, so try again.
+        if (result === 'in_use' && usages.length === 0) {
+            result = await store.deleteConnection({ orgId }, id)
+            usages = result === 'in_use' ? await store.connectionUsages({ orgId }, id, USAGES_SHOWN) : []
+        }
 
         if (result === 'not_found') {
             return notFound(c)
         }
 
         if (result === 'in_use') {
-            const usages = await store.connectionUsages({ orgId }, id)
-
             return problem(c, {
                 status: 409,
                 code: 'connection.in_use',
                 title: 'Connection in use',
                 detail: 'A project’s published configuration uses this connection, so it was not deleted.',
-                hint: 'Publish those projects without it first.',
+                hint:
+                    usages.length > 0
+                        ? 'Publish those projects without it first.'
+                        : 'Projects were published while it was being deleted: try again.',
                 // Where it is used, so the person knows what to change (the first ones; a project may use it often).
-                usages: usages.slice(0, 50)
+                usages
             })
         }
 

@@ -27,7 +27,8 @@ export function orgConnectionOf(kind: string, registry: ConnectorRegistry): OrgC
     return {
         kind,
         capabilities: manifest?.capabilities ?? [],
-        executorKinds: manifest?.executors?.map((executor) => executor.kind) ?? []
+        executorKinds: manifest?.executors?.map((executor) => executor.kind) ?? [],
+        offered: manifest !== undefined
     }
 }
 

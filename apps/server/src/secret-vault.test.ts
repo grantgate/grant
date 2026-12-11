@@ -86,18 +86,14 @@ describe('the secret vault', () => {
         expect(fingerprint('org-2', 'sec-1')).not.toBe(fingerprint('org-1', 'sec-1'))
     })
 
-    it('keeps the fingerprint of a value written again after the key rotated, and only then', () => {
-        const before = createSecretVault([key(1)]).seal(slot, 'same')
+    it('tells whether a stored version holds a value, also after the key rotated, and never throws', () => {
+        const sealed = createSecretVault([key(1)]).seal(slot, 'same')
         const rotated = createSecretVault([key(2), key(1)])
-        const next = { ...slot, version: 2 }
-        const again = rotated.seal(next, 'same', { slot, sealed: before })
 
-        expect(again.kekId).toBe(rotated.activeKekId)
-        expect(again.fingerprint).toBe(before.fingerprint)
-        expect(rotated.seal(next, 'same').fingerprint).not.toBe(before.fingerprint)
-        expect(rotated.seal(next, 'changed', { slot, sealed: before }).fingerprint).not.toBe(
-            before.fingerprint
-        )
-        expect(rotated.open(next, again)).toBe('same')
+        expect(rotated.holds({ slot, sealed }, 'same')).toBe(true)
+        expect(rotated.holds({ slot, sealed }, 'changed')).toBe(false)
+        // Its key gone, or moved to another slot, it holds nothing that can be told: written as new.
+        expect(createSecretVault([key(2)]).holds({ slot, sealed }, 'same')).toBe(false)
+        expect(rotated.holds({ slot: { ...slot, version: 2 }, sealed }, 'same')).toBe(false)
     })
 })

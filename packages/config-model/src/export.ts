@@ -620,7 +620,8 @@ function connectionMisfit(
     given: Binding | undefined,
     connections: ReadonlyMap<string, OrgConnection> | undefined
 ): string | { id: string } | undefined {
-    if (given === undefined || given === null || given === '') {
+    // Blank is left out, as an empty value is, not refused as an id.
+    if (given === undefined || given === null || (typeof given === 'string' && given.trim() === '')) {
         return undefined
     }
 
@@ -639,7 +640,13 @@ function connectionMisfit(
         return `Placeholder \`${name}\` needs one of this organization's connections: \`${id}\` is not one`
     }
 
-    if (declaration.connectorKind !== undefined && found.kind !== declaration.connectorKind) {
+    // An executor's connector kind is its kind's prefix (`eas` of `eas.workflow`), which another connector
+    // may provide: such a connection fits as publishing would take it.
+    if (
+        declaration.connectorKind !== undefined &&
+        found.kind !== declaration.connectorKind &&
+        !found.executorKinds?.some((kind) => kind.split('.')[0] === declaration.connectorKind)
+    ) {
         return `Placeholder \`${name}\` needs a ${declaration.connectorKind} connection, not a ${found.kind} one`
     }
 

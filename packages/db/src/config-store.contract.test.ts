@@ -538,6 +538,8 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.connectionUsages({ orgId: org }, GITHUB.toUpperCase())).toEqual(usages)
         // Another organization sees none of them.
         expect(await store.connectionUsages({ orgId: ids.next() }, GITHUB)).toEqual([])
+        // At most as many as asked, in a stable order.
+        expect(await store.connectionUsages({ orgId: org }, GITHUB, 1)).toEqual([usages[0]])
     })
 
     it('refuses a draft built from a revision that is no longer published', async () => {
