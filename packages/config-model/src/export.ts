@@ -155,11 +155,15 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
     ['channel_target', ['channels', '#', 'target']],
     ['variable', ['variables', '#', 'value']],
     ['repo', ['sources', '#', 'repo']],
-    // The repository a GitHub action dispatches to, which is a source's own repository more often than not.
+    // The repository a workflow action dispatches to, a source's own more often than not. Only for the
+    // executors in REPO_EXECUTORS: to any other, `config.repo` is a free-form key (findPlaceholders checks).
     ['repo', ['actions', '#', 'executor', 'config', 'repo']],
     ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']],
     ['user', ['environments', '#', 'policies', 'approvals', 'approvers', 'users', '#']]
 ]
+
+/** The executors whose `config.repo` names the repository they dispatch to (a `repo` slot, 03 §21.2). */
+export const REPO_EXECUTORS: readonly string[] = ['github.workflow_dispatch', 'gitea.workflow_dispatch']
 
 /** The slot a value at `pointer` of the document fills, or null where a placeholder is not allowed. */
 export function placeholderSlot(pointer: readonly Segment[]): PlaceholderSlot | null {
@@ -189,6 +193,24 @@ export interface PlaceholderUse {
  * that trim them read it), in document order. Nothing deeper than a document may be is visited: an export
  * nested further is refused anyway (CFG-407), and walking it would only cost time.
  */
+/** The slot at `pointer`, given the document: `config.repo` is a `repo` slot only for REPO_EXECUTORS. */
+function slotIn(document: unknown, pointer: readonly Segment[]): PlaceholderSlot | null {
+    const slot = placeholderSlot(pointer)
+
+    if (slot === 'repo' && pointer[0] === 'actions') {
+        const actions = (document as { actions?: unknown }).actions
+        const action = Array.isArray(actions)
+            ? (actions[pointer[1] as number] as { executor?: { kind?: unknown } })
+            : undefined
+
+        return typeof action?.executor?.kind === 'string' && REPO_EXECUTORS.includes(action.executor.kind)
+            ? slot
+            : null
+    }
+
+    return slot
+}
+
 export function findPlaceholders(document: unknown): PlaceholderUse[] {
     const uses: PlaceholderUse[] = []
 
@@ -201,7 +223,7 @@ export function findPlaceholders(document: unknown): PlaceholderUse[] {
             const match = PLACEHOLDER.exec(value.trim())
 
             if (match) {
-                uses.push({ name: match[1] as string, pointer: [...path], slot: placeholderSlot(path) })
+                uses.push({ name: match[1] as string, pointer: [...path], slot: slotIn(document, path) })
             }
         }
 
@@ -251,7 +273,6 @@ const EMAIL = z.email()
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
 const CONTROL = /[\u0000-\u001f\u007f]/
 
-/** Why `value` cannot fill a value placeholder, or null when it can. */
 /**
  * Why a value could not be given for a value placeholder and bound back as it is, or null when it can:
  * one line, trimmed, of 1 to 1000 characters (as `misfit` and the import page read a value).
@@ -272,6 +293,7 @@ export function valuePlaceholderProblem(value: string): string | null {
     return value.trim() === value ? null : 'has spaces around it'
 }
 
+/** Why `value` cannot fill a value placeholder, or null when it can. */
 function misfit(name: string, declaration: PlaceholderDeclaration, value: unknown): string | null {
     if (declaration.type !== 'value') {
         return null

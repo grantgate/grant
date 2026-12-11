@@ -205,6 +205,23 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
         return bound === null ? [] : Array.isArray(bound) ? bound : [bound]
     }
 
+    /**
+     * Text with each `${NAME}` it holds filled in as importing would: the value typed so far, or else the
+     * file's default. What a button reaches (a repository, say) is then read as it will be, not as a name.
+     */
+    const fill = (text: string) =>
+        text.replace(/\$\{([A-Z][A-Z0-9_]*)\}/g, (whole, name: string) => {
+            const placeholder = valuesNeeded.find((each) => each.name === name)
+
+            if (!placeholder) {
+                return whole
+            }
+
+            const bound = bindingOf(placeholder, values[name])
+
+            return Array.isArray(bound) ? bound.join(', ') : (bound ?? placeholder.default ?? whole)
+        })
+
     return (
         <div className="space-y-4">
             <label className="block">
@@ -309,7 +326,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         </section>
                     )}
 
-                    <Risks risks={result.risks} resolve={resolve} />
+                    <Risks risks={result.risks} resolve={resolve} fill={fill} />
                     <label className="flex gap-2 text-sm">
                         <input
                             type="checkbox"
@@ -428,11 +445,14 @@ function PlaceholderField({
 /** What the configuration would do, for the person to read before creating it (13 §5.5). */
 function Risks({
     risks,
-    resolve
+    resolve,
+    fill
 }: {
     risks: NonNullable<ImportCheck['risks']>
     /** The people a `${NAME}` stands for, with the values typed so far. */
     resolve: (user: string) => string[]
+    /** Text with its `${NAME}`s filled in, with the values typed so far or the file's defaults. */
+    fill: (text: string) => string
 }) {
     const runnersOf = (action: string) => {
         const runners = risks.runners.find((each) => each.action === action)
@@ -457,7 +477,7 @@ function Risks({
                         <li key={executor.action}>
                             <strong>{executor.label}</strong>
                             {executor.danger && ' (dangerous)'}: {executor.kind}
-                            {executor.target && `, ${executor.target}`}
+                            {executor.target && `, ${fill(executor.target)}`}
                             {executor.environments.length > 0 && ` in ${executor.environments.join(', ')}`}.
                             Who may press it: {runnersOf(executor.action).join(', ') || 'nobody'}.
                         </li>

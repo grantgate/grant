@@ -134,6 +134,12 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                   choices: { channelTargets, users, variables: chosenVariables, repos: chosenRepos }
               }
 
+        // Exported only from the revision the choices were offered for: a newer one may add values that
+        // were never offered to leave out.
+        if (config.data) {
+            request.revision = config.data.number
+        }
+
         try {
             const { envelope, revision } = await client.exportProject(project, request)
 
@@ -149,8 +155,11 @@ function Exporter({ project, organization }: { project: string; organization: Pi
             if (ask === asked.current) {
                 setError(caught)
 
-                // What to leave out named what is no longer published: offer what is.
-                if (caught instanceof ApiError && caught.code === 'validation.failed') {
+                // Published since, or what to leave out named what is no longer published: offer what is.
+                if (
+                    caught instanceof ApiError &&
+                    (caught.code === 'validation.failed' || caught.code === 'export.revision_changed')
+                ) {
                     void queryClient.invalidateQueries({ queryKey: ['config', org, project] })
                 }
             }

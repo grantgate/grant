@@ -6,13 +6,16 @@
 
 import {
     addressesIn,
+    type BuiltExport,
     buildExport,
     configIssue,
     EXPORT_KINDS,
     EXPORT_LIMITS,
     LIMITS,
+    mentionsOf,
     parseConfig,
     readExport,
+    type Segment,
     VAR_NAME,
     valuePlaceholderProblem
 } from '@grantgate/config-model'
@@ -51,10 +54,36 @@ const exportBody = z.strictObject({
         .default({}),
     // Checked as import checks them, in the export itself: the issues then name `metadata.…` and `docs.…`.
     metadata: z.record(z.string(), z.unknown()).optional(),
-    docs: z.record(z.string(), z.unknown()).optional()
+    docs: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * The revision the person chose from: what a newer one adds was never offered to leave out, so it is
+     * refused rather than exported.
+     */
+    revision: z.int().min(1).optional()
 })
 
 type Exporting = { Variables: { project: ProjectRow } }
+
+/** How to leave out an address found at `pointer` of a template: it depends on where it is. */
+function addressFix(built: BuiltExport, pointer: readonly Segment[]) {
+    const [part, list, at, field] = pointer
+
+    if (part !== 'document') {
+        return 'write this without one'
+    }
+
+    if (list === 'variables' && field === 'value') {
+        const key = built.document.variables[at as number]?.key
+
+        return `leave the value of variable ${key} out (its box on the Export page)`
+    }
+
+    if (pointer.includes('groups')) {
+        return 'name the group by its team slug, in a draft, and publish'
+    }
+
+    return 'write this without one in a draft and publish, or export as a project'
+}
 
 export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
     const app = new Hono<Exporting>()
@@ -128,6 +157,16 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 title: 'Project not published',
                 detail: `Project ${project.slug} has no published configuration to export.`,
                 hint: 'Publish its configuration first: an export is of what is published.'
+            })
+        }
+
+        if (body.value.revision !== undefined && body.value.revision !== published.number) {
+            return problem(c, {
+                status: 409,
+                code: 'export.revision_changed',
+                title: 'Published since',
+                detail: `Revision ${published.number} is published now, not revision ${body.value.revision} that you chose from: what it adds was not offered to leave out.`,
+                hint: 'Look at the choices again for the revision published now, then export.'
             })
         }
 
@@ -225,13 +264,24 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                               built,
                               'CFG-609',
                               pointer,
-                              pointer[0] === 'document'
-                                  ? 'A template holds no one’s address: write this without one (a group by its team slug), or export as a project'
-                                  : 'A template holds no one’s address: write this without one'
+                              `A template holds no one’s address: ${addressFix(built, pointer)}`
                           )
                   )
                 : []
-        const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses]
+        // A repository chosen to be left out, still named where no placeholder can stand: the file would
+        // name it, and what an import makes would go on using it.
+        const left = config.sources.filter((source) => repos.includes(source.id))
+        const named = left.flatMap((source) =>
+            mentionsOf(built.document, source.repo).map((pointer) =>
+                configIssue(
+                    built,
+                    'CFG-610',
+                    ['document', ...pointer],
+                    `Repository ${source.repo}, chosen to be left out, is still named here: write this without it (in a variable you leave out, say) and publish, or leave the repository in`
+                )
+            )
+        )
+        const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses, ...named]
 
         if (errors.length > 0) {
             const placeholders = Object.keys(built.placeholders).length

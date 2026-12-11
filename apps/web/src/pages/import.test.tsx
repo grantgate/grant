@@ -131,6 +131,31 @@ async function choose(select: HTMLSelectElement, value: string) {
 }
 
 describe('importing a project', () => {
+    it('reads what a button reaches with the values typed so far, or the file’s defaults', async () => {
+        const base = checked()
+        const risks = base.risks as Record<string, any>
+        risks.executors = [
+            {
+                action: 'deploy',
+                label: 'Deploy',
+                kind: 'github.workflow_dispatch',
+                target: 'workflow deploy.yml in ${REPO}, region ${REGION}, ${UNKNOWN}',
+                environments: [],
+                danger: false
+            }
+        ]
+        server.importCheck = base
+        await render('/import')
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+
+        // Not typed yet: a default fills its place, a name with neither stays as it is.
+        expect(container.textContent).toContain('workflow deploy.yml in ${REPO}, region eu, ${UNKNOWN}')
+
+        await type(field('REPO') as HTMLInputElement, ' beta/shop ')
+        expect(container.textContent).toContain('workflow deploy.yml in beta/shop, region eu, ${UNKNOWN}')
+    })
+
     it('checks the export, takes values and a review, and opens the new project’s draft', async () => {
         server.importCheck = checked()
         server.renamedTo = 'shop'

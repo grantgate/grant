@@ -170,6 +170,8 @@ export interface ExportRequest {
     /** A template's (14 §2.2). */
     metadata?: { id: string; name: string; version: string; description: string }
     docs?: { summary?: string; readme?: string }
+    /** The revision the choices were made from: the server refuses to export another (409). */
+    revision?: number
 }
 
 export interface Imported {
@@ -410,8 +412,10 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         },
         createProject: (project: { slug: string; name: string }) =>
             post<Project>(`${API_BASE_PATH}/projects`, project),
-        /** The published configuration as an export (03 §21.1), which import reads. */
-        /** The file, and the revision it was made from (`X-Grant-Revision`), null when not said. */
+        /**
+         * The published configuration as an export (03 §21.1), which import reads: the file, and the revision
+         * it was made from (`X-Grant-Revision`), null when not said.
+         */
         async exportProject(project: string, request: ExportRequest) {
             const { body, headers } = await send<Record<string, unknown>>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/export`,

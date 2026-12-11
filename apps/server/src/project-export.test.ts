@@ -265,6 +265,60 @@ describe('exporting a project over HTTP', () => {
         ])
     })
 
+    it('says how to leave each address out of a template, by where it is', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        document.variables = [{ key: 'OWNER', value: 'ann@acme.test' }]
+        document.actions[0].guards.run.groups = ['release@acme.test']
+        await published(document)
+        const body = await json(
+            await exporting(person('admin'), {
+                kind: 'grant.template',
+                metadata: { id: 'shop', name: 'Shop', version: '1.0.0', description: 'A shop.' }
+            })
+        )
+
+        expect(
+            body.errors.map((issue: { path: string; message: string }) => [issue.path, issue.message])
+        ).toEqual([
+            [
+                'document.actions[deploy].guards.run.groups[0]',
+                'A template holds no one’s address: name the group by its team slug, in a draft, and publish'
+            ],
+            [
+                'document.variables[OWNER].value',
+                'A template holds no one’s address: leave the value of variable OWNER out (its box on the Export page)'
+            ]
+        ])
+    })
+
+    it('refuses to leave a repository out while it is still named where no placeholder goes', async () => {
+        const document = structuredClone(shop) as Record<string, any>
+        // The action's own repository, in another case, is replaced; a link to it cannot be.
+        document.actions[0].executor.config.repo = 'Acme/Shop'
+        document.actions[0].mapping = { link: 'https://github.com/acme/shop/releases' }
+        await published(document)
+        const body = await json(await exporting(person('admin'), { choices: { repos: ['repo'] } }))
+
+        expect(body).toMatchObject({
+            status: 422,
+            code: 'export.invalid',
+            errors: [{ code: 'CFG-610', path: 'document.actions[deploy].mapping.link' }]
+        })
+        expect(body.errors[0].message).toContain(
+            'Repository acme/shop, chosen to be left out, is still named here'
+        )
+    })
+
+    it('exports only the revision the choices were made from', async () => {
+        await published()
+        const admin = person('admin')
+        const moved = await exporting(admin, { revision: 2 })
+
+        expect(moved.status).toBe(409)
+        expect(await json(moved)).toMatchObject({ code: 'export.revision_changed' })
+        expect((await exporting(admin, { revision: 1 })).status).toBe(200)
+    })
+
     it('leaves no value out that whoever imports could not give back as it was', async () => {
         const document = structuredClone(shop) as Record<string, any>
         document.variables = [

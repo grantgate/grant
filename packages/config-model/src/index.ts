@@ -35,6 +35,7 @@ export {
     type PlaceholderSlot,
     type PlaceholderUse,
     placeholderSlot,
+    REPO_EXECUTORS,
     type ReadExport,
     readExport,
     valuePlaceholderProblem
@@ -45,6 +46,8 @@ export {
     buildExport,
     type ExportChoices,
     type ExportOptions,
+    holdsAddress,
+    mentionsOf,
     targetIsSecretName
 } from './export-build.ts'
 export { type ConfigIssue, configIssue, formatPath, type Segment, type Severity } from './issues.ts'

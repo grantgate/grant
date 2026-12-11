@@ -5,7 +5,7 @@
 // repository becomes one where the person exporting chooses, and always in a template, which must hold no
 // one's address (14 D-14.10). Secrets go by name and description only: a document never holds their values.
 
-import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration } from './export.ts'
+import { EXPORT_VERSION, type ExportEnvelope, type PlaceholderDeclaration, REPO_EXECUTORS } from './export.ts'
 import type { Segment } from './issues.ts'
 import { cloneJson, walkJson } from './json.ts'
 import type { ProjectConfig } from './schema.ts'
@@ -81,6 +81,9 @@ const reference = (name: string) => `\${${name}}`
  * `webhook` channel, or any other in webhook mode but email, whose target is its addresses in any mode
  * (03 §10.2, the connector SDK's ChannelTarget).
  */
+// A channel without a `mode` takes its connection's (03 §10.1). Until connections are stored (S4), no
+// connection says it is webhook-only and none defaults to webhook mode, so `mode` decides; when one can,
+// this must read the mode it gives too.
 export function targetIsSecretName(channel: { kind: string; mode?: string | undefined }) {
     return channel.kind === 'webhook' || (channel.mode === 'webhook' && channel.kind !== 'email')
 }
@@ -188,44 +191,47 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
     if (template || choices.users) {
         // One placeholder per list, for every email in it (`multiple`): whoever imports names their own
-        // people, as many as they have, or none (`optional`). Lists of the same people share one.
-        const lists = new Map<string, string>()
+        // people, as many as they have, or none (`optional`). Lists of the same people share one only for
+        // the same right, and it names every place: filling in who may run a button must not quietly make
+        // the same people approvers of an environment.
+        const lists = new Map<string, { placeholder: string; right: string; places: string[] }>()
 
-        const people = (users: string[], base: string, description: string) => {
+        const people = (
+            users: string[],
+            right: 'run' | 'approve' | 'approve runs in',
+            base: string,
+            place: string
+        ) => {
             if (users.length === 0) {
                 return users
             }
 
-            const key = JSON.stringify([...users].sort())
-            let placeholder = lists.get(key)
+            const key = JSON.stringify([right, ...[...users].sort()])
+            let list = lists.get(key)
 
-            if (!placeholder) {
-                placeholder = name(base)
-                lists.set(key, placeholder)
-                placeholders[placeholder] = {
-                    type: 'value',
-                    description,
-                    format: 'email',
-                    multiple: true,
-                    optional: true
-                }
+            if (!list) {
+                list = { placeholder: name(base), right, places: [] }
+                lists.set(key, list)
             }
 
-            return [reference(placeholder)]
+            list.places.push(place)
+            return [reference(list.placeholder)]
         }
 
         for (const action of document.actions) {
             action.guards.run.users = people(
                 action.guards.run.users,
+                'run',
                 nameOf('RUNNERS', action.id),
-                `The people who may run ${action.label}, one email each`
+                action.label
             )
 
             if (action.guards.approve) {
                 action.guards.approve.users = people(
                     action.guards.approve.users,
+                    'approve',
                     nameOf('APPROVERS', action.id),
-                    `The people who may approve ${action.label}, one email each`
+                    action.label
                 )
             }
         }
@@ -236,9 +242,25 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
             if (approvers) {
                 approvers.users = people(
                     approvers.users,
+                    'approve runs in',
                     nameOf('ENV_APPROVERS', environment.id),
-                    `The people who approve runs in ${environment.name}, one email each`
+                    environment.name
                 )
+            }
+        }
+
+        for (const { placeholder, right, places } of lists.values()) {
+            const where =
+                places.length > 3
+                    ? `${places.slice(0, 3).join(', ')} and ${places.length - 3} more`
+                    : places.join(', ')
+
+            placeholders[placeholder] = {
+                type: 'value',
+                description: `The people who may ${right} ${where}, one email each`,
+                format: 'email',
+                multiple: true,
+                optional: true
             }
         }
     }
@@ -272,12 +294,16 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
                 multiple: false,
                 optional: false
             }
-            // The GitHub actions that dispatch to the same repository: left in, they would name it still,
-            // and after an import go on dispatching to it.
+            // The workflow actions that dispatch to the same repository (named in any case, as GitHub and
+            // Gitea read it): left in, they would name it still, and after an import go on dispatching to it.
             for (const action of document.actions) {
                 const config = action.executor.config as Record<string, unknown>
 
-                if (typeof config.repo === 'string' && config.repo.trim() === source.repo.trim()) {
+                if (
+                    REPO_EXECUTORS.includes(action.executor.kind) &&
+                    typeof config.repo === 'string' &&
+                    config.repo.trim().toLowerCase() === source.repo.trim().toLowerCase()
+                ) {
                     config.repo = reference(placeholder)
                 }
             }
@@ -300,21 +326,32 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
     }
 }
 
-/**
- * Something shaped like an email address, anywhere in a string. Not a git remote written the scp way
- * (`git@github.com:acme/shop.git`): its host is followed by `:`, which no address is.
- */
-const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}\b(?!:)/
+/** Something shaped like an email address, anywhere in a string. */
+const ADDRESS = /[^\s@<>"'`(){}[\],;:]+@[^\s@<>"'`(){}[\],;:]+\.[A-Za-z]{2,}/
 
 /**
- * Where a document still holds something shaped like an email address: a template must hold no one's
- * (14 D-14.10), and the fields buildExport replaces are not the only ones a person may write one in.
+ * A git remote, which names a host and a user on it, not someone's address: an `ssh://` URL, or the scp
+ * form (`git@gitlab.acme.test:acme/shop.git`), whose path after the `:` has a `/` or ends in `.git`. An
+ * address followed by a colon and words (`ops@acme.test: they approve`) is no remote.
  */
-export function addressesIn(document: unknown): Segment[][] {
+const REMOTE = /\b(?:git\+)?ssh:\/\/\S+|[\w.-]+@[\w.-]+:[\w.~/-]*(?:\/|\.git\b)[\w.~/-]*/g
+
+/** Whether `text` holds something shaped like an email address, once git remotes are set aside. */
+export function holdsAddress(text: string) {
+    return ADDRESS.test(text.replace(REMOTE, ' '))
+}
+
+/**
+ * Where `value` holds what `matches` finds: in a string, or in a key of a record (a mapping or an executor's
+ * config is keyed by whatever a person writes). Each place once, as the path to it.
+ */
+function placesWhere(value: unknown, matches: (text: string) => boolean): Segment[][] {
     const found: Segment[][] = []
 
-    walkJson(document, (value, path) => {
-        if (typeof value === 'string' && ADDRESS.test(value)) {
+    walkJson(value, (item, path) => {
+        const key = path[path.length - 1]
+
+        if ((typeof key === 'string' && matches(key)) || (typeof item === 'string' && matches(item))) {
             found.push([...path])
         }
 
@@ -322,4 +359,22 @@ export function addressesIn(document: unknown): Segment[][] {
     })
 
     return found
+}
+
+/**
+ * Where a document still holds something shaped like an email address: a template must hold no one's
+ * (14 D-14.10), and the fields buildExport replaces are not the only ones a person may write one in.
+ */
+export const addressesIn = (document: unknown) => placesWhere(document, holdsAddress)
+
+/**
+ * Where a document still names `text` (in any case, as a whole word: `acme/web` is not in `acme/web-admin`,
+ * but is in `acme/web.git`),
+ * as an export finds a repository it was asked to leave out still written somewhere it cannot replace.
+ */
+export function mentionsOf(document: unknown, text: string): Segment[][] {
+    const escaped = text.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const word = new RegExp(`(?<![\\w.-])${escaped}(?![\\w-]|\\.(?!git\\b)\\w)`, 'i')
+
+    return escaped === '' ? [] : placesWhere(document, (each) => word.test(each))
 }

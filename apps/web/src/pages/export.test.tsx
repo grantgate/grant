@@ -70,7 +70,8 @@ describe('exporting a project', () => {
         expect(sent('POST', '/projects/web/export').map((request) => request.body)).toEqual([
             {
                 kind: 'grant.project',
-                choices: { channelTargets: false, users: true, variables: ['REGION'], repos: ['repo'] }
+                choices: { channelTargets: false, users: true, variables: ['REGION'], repos: ['repo'] },
+                revision: 3
             }
         ])
 
@@ -128,7 +129,8 @@ describe('exporting a project', () => {
             kind: 'grant.template',
             choices: { variables: [], repos: [] },
             metadata: { id: 'web', name: 'Web app', version: '1', description: 'Ship a web app.' },
-            docs: { summary: 'On GitHub.' }
+            docs: { summary: 'On GitHub.' },
+            revision: 3
         })
         expect(alert()).toContain('Fix what is listed in errors')
         expect(container.textContent).toContain('metadata.version Expected a version such as 1.2.0')
@@ -203,6 +205,25 @@ describe('exporting a project', () => {
         expect(sent('POST', '/projects/web/export').at(-1)?.body).toMatchObject({
             choices: { variables: [], repos: [] }
         })
+    })
+
+    it('offers the choices again when a newer revision was published since the page loaded', async () => {
+        publish()
+        server.exportAnswer = {
+            status: 409,
+            body: {
+                code: 'export.revision_changed',
+                detail: 'Revision 4 is published now, not revision 3 that you chose from: what it adds was not offered to leave out.'
+            }
+        }
+        await render('/projects/web/export')
+        const reads = () => sent('GET', '/projects/web/config').length
+        const before = reads()
+
+        await press('Export')
+
+        expect(alert()).toContain('Revision 4 is published now, not revision 3')
+        expect(reads()).toBe(before + 1)
     })
 
     it('keeps in a value no placeholder could take back, and says why', async () => {

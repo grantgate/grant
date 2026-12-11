@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { minimal } from './examples.fixtures.ts'
 import { bindExport, readExport, valuePlaceholderProblem } from './export.ts'
-import { addressesIn, buildExport } from './export-build.ts'
+import { addressesIn, buildExport, holdsAddress, mentionsOf } from './export-build.ts'
 import { cloneJson } from './json.ts'
 import { parseConfig } from './parse.ts'
 import type { ProjectConfig } from './schema.ts'
@@ -153,7 +153,7 @@ describe('buildExport', () => {
             },
             APPROVERS_DEPLOY: { type: 'value', format: 'email', multiple: true, optional: true },
             ENV_APPROVERS_PRODUCTION: {
-                description: 'The people who approve runs in Production, one email each'
+                description: 'The people who may approve runs in Production, one email each'
             },
             VAR_REGION: { type: 'value', description: 'The value of variable REGION' },
             REPO_REPO: { type: 'value', example: 'owner/name' }
@@ -231,6 +231,77 @@ describe('buildExport', () => {
         ])
     })
 
+    it('shares a placeholder only between lists of the same people for the same right', () => {
+        const built = buildExport(
+            published((document) => {
+                document.actions.push({
+                    ...cloneJson(document.actions[0]),
+                    id: 'rollback',
+                    label: 'Rollback',
+                    inputs: []
+                })
+                document.environments[0].policies.approvals.approvers.users = [
+                    'ann@acme.test',
+                    'bo@acme.test'
+                ]
+            }),
+            { ...options, choices: { users: true } }
+        )
+
+        // Running Deploy and Rollback is one right; approving production is another, though the same people.
+        expect(built.placeholders.RUNNERS_DEPLOY).toMatchObject({
+            description: 'The people who may run Deploy, Rollback, one email each'
+        })
+        expect(built.document.actions[1]?.guards.run.users).toEqual(['${RUNNERS_DEPLOY}'])
+        expect(built.document.environments[0]?.policies.approvals.approvers?.users).toEqual([
+            '${ENV_APPROVERS_PRODUCTION}'
+        ])
+    })
+
+    it('replaces a repository in a workflow action’s config in any case, and only there', () => {
+        const built = buildExport(
+            published((document) => {
+                document.sources[0].repo = 'Acme/Docs'
+                document.actions.push({
+                    id: 'ping',
+                    label: 'Ping',
+                    availability: { releaseTypes: ['site'], environments: ['production'] },
+                    executor: {
+                        kind: 'http.request',
+                        config: { url: 'https://hooks.acme.test/ping', repo: 'acme/docs' }
+                    }
+                })
+                document.releaseTypes[0].enrich = {
+                    issues: {
+                        pattern: '#(\\d+)',
+                        urlTemplate: 'https://github.com/acme/docs/issues/{{ id }}'
+                    }
+                }
+            }),
+            { ...options, choices: { repos: ['repo'] } }
+        )
+
+        expect(built.document.actions[0]?.executor.config).toMatchObject({ repo: '${REPO_REPO}' })
+        // To an HTTP request, `repo` is a key like any other: no placeholder can stand in it.
+        expect(built.document.actions[1]?.executor.config).toMatchObject({ repo: 'acme/docs' })
+        // Where it is still named, an export can say so.
+        expect(mentionsOf(built.document, 'Acme/Docs')).toEqual([
+            ['releaseTypes', 0, 'enrich', 'issues', 'urlTemplate'],
+            ['actions', 1, 'executor', 'config', 'repo']
+        ])
+        expect(mentionsOf({ other: 'acme/docs-site', also: 'acme/docs.git' }, 'acme/docs')).toEqual([
+            ['also']
+        ])
+
+        const handWritten = cloneJson(built) as Record<string, any>
+        handWritten.document.actions[1].executor.config.repo = '${REPO_REPO}'
+        expect(
+            readExport(JSON.parse(JSON.stringify(handWritten)), { grantVersion: '0.1.0' }).issues.map(
+                (issue) => `${issue.code} ${issue.path}`
+            )
+        ).toEqual(['CFG-605 document.actions[ping].executor.config.repo'])
+    })
+
     it('makes one placeholder of a list however many people it has, so a big team exports too', () => {
         const team = Array.from({ length: 100 }, (_, at) => `person${at}@acme.test`)
         const built = buildExport(
@@ -257,9 +328,29 @@ describe('buildExport', () => {
 
         expect(addressesIn(built.document)).toEqual([['actions', 0, 'mapping', 'requested_by']])
         expect(addressesIn({ note: '{{ actor.email }} at 10:00', at: 'a@b' })).toEqual([])
-        // A git remote written the scp way is a host, not someone's address.
-        expect(addressesIn({ remote: 'git@github.com:acme/shop.git' })).toEqual([])
-        expect(addressesIn({ remote: 'mail git@github.com, then' })).toEqual([['remote']])
+        // A key is written by a person as much as a value is.
+        expect(addressesIn({ mapping: { 'ann@acme.test': 'approver' } })).toEqual([
+            ['mapping', 'ann@acme.test']
+        ])
+    })
+
+    it('tells a git remote, which names a host, from someone’s address', () => {
+        const remotes = [
+            'git@github.com:acme/shop.git',
+            'git@gitlab.acme.test:acme/shop.git',
+            'git@ssh.dev.azure.com:v3/org/project/repo',
+            'ssh://git@github.com/acme/x.git',
+            'clone git+ssh://git@git.acme.test/acme/x then build'
+        ]
+        const addresses = [
+            'mail git@github.com, then',
+            'Escalate to ops@acme.test: they own production',
+            'ann@acme.test:admin',
+            'Owner ann@acme.test: approves'
+        ]
+
+        expect(remotes.filter(holdsAddress)).toEqual([])
+        expect(addresses.filter(holdsAddress)).toEqual(addresses)
     })
 
     it('leaves no one’s address in a template, which needs its metadata', () => {
