@@ -261,7 +261,7 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
             }
 
             return db
-                .select({ id: connection.id, orgId: connection.orgId })
+                .select({ id: connection.id, orgId: connection.orgId, rowVersion: connection.rowVersion })
                 .from(connection)
                 .where(
                     and(

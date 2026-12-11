@@ -543,7 +543,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
                 limit: 1,
                 unlessQueued: queued
             })
-        ).toEqual([{ id: never.id, orgId: org }])
+        ).toEqual([{ id: never.id, orgId: org, rowVersion: 1 }])
 
         // A change since the last check is not checked yet: due at once, with the never checked.
         expect(await store.updateConnection({ orgId: org }, update(late.id, { config: { appId: 9 } }))).toBe(

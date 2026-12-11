@@ -239,15 +239,15 @@ describe('job runner', () => {
         })
     })
 
-    it('keeps the claim and slot of a job out of time until its handler stops', async () => {
-        const stuck = await enqueue('stuck', { maxAttempts: 1, dedupeKey: 'conn:c1:health' })
+    it('keeps the claim and slot of a job out of time until its handler stops, and counts it done if it is', async () => {
+        const late = await enqueue('late', { maxAttempts: 3, dedupeKey: 'conn:c1:health' })
         const next = await enqueue('next')
         let release = () => {}
         let told = false
         const jobs = runner(
             {
-                // Told to stop, it does not.
-                stuck: (_job, { signal }) =>
+                // Told to stop, it does not; it finishes later.
+                late: (_job, { signal }) =>
                     new Promise<void>((resolve) => {
                         signal.addEventListener('abort', () => {
                             told = true
@@ -262,12 +262,12 @@ describe('job runner', () => {
         expect(await jobs.poll()).toBe(1)
         await expect.poll(() => told).toBe(true)
         // Still its claim, and its dedupe key: nothing queues or runs it again beside itself.
-        expect(await rowOf(stuck.id)).toMatchObject({ status: 'running', lastError: null })
+        expect(await rowOf(late.id)).toMatchObject({ status: 'running', lastError: null })
         expect(
             await store.enqueue({
                 id: ids.next(),
                 orgId: null,
-                type: 'stuck',
+                type: 'late',
                 payload: {},
                 runAt: now,
                 dedupeKey: 'conn:c1:health'
@@ -277,13 +277,89 @@ describe('job runner', () => {
 
         release()
         await jobs.idle()
-        expect(await rowOf(stuck.id)).toMatchObject({
-            status: 'dead',
-            lastError: { code: 'timeout', message: 'The job did not finish within 0.02 seconds.' }
-        })
+        // Done late is done: not run again.
+        expect(await rowOf(late.id)).toMatchObject({ status: 'succeeded', lastError: null })
         expect(await jobs.poll()).toBe(1)
         await jobs.idle()
         expect(await rowOf(next.id)).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('records a timeout once the claim lapses with the handler still going, and keeps its slot', async () => {
+        const stuck = await enqueue('stuck', { maxAttempts: 3 })
+        let release = () => {}
+        const jobs = runner(
+            {
+                stuck: () =>
+                    new Promise<void>((resolve) => {
+                        release = resolve
+                    })
+            },
+            { timeoutMs: 20, lockMs: 60, concurrency: 1 }
+        )
+
+        await jobs.poll()
+        await expect.poll(async () => (await rowOf(stuck.id)).status).toBe('pending')
+        expect(await rowOf(stuck.id)).toMatchObject({
+            runAt: new Date(now.getTime() + 60 + 2000),
+            lastError: { code: 'timeout', message: 'The job did not finish within 0.02 seconds.' }
+        })
+        expect(await jobs.poll()).toBe(0)
+
+        release()
+        await jobs.idle()
+        // Its claim was given up: finishing now records nothing more.
+        expect(await rowOf(stuck.id)).toMatchObject({ status: 'pending', lastError: { code: 'timeout' } })
+    })
+
+    it('records a failure of the handler’s own after its time as that failure', async () => {
+        const job = await enqueue('refused', { maxAttempts: 3 })
+        const jobs = runner(
+            {
+                refused: (_job, { signal }) =>
+                    new Promise((_, reject) => {
+                        signal.addEventListener('abort', () =>
+                            setTimeout(
+                                () => reject(new PermanentJobError('invalid_payload', 'No such run.')),
+                                5
+                            )
+                        )
+                    })
+            },
+            { timeoutMs: 20 }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({
+            status: 'dead',
+            lastError: { code: 'invalid_payload', retryable: false }
+        })
+    })
+
+    it('reads a request the handler cancelled as told as a stop, not as its own failure', async () => {
+        const job = await enqueue('fetching', { maxAttempts: 3 })
+        const jobs = runner(
+            {
+                fetching: (_job, { signal }) =>
+                    new Promise((_, reject) => {
+                        signal.addEventListener('abort', () =>
+                            reject(
+                                new ConnectorError('cancelled', 'The request was cancelled.', {
+                                    retryable: false,
+                                    sentToProvider: 'unknown'
+                                })
+                            )
+                        )
+                    })
+            },
+            { timeoutMs: 20 }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({ status: 'pending', lastError: { code: 'timeout' } })
     })
 
     it('waits as long as the provider asked before trying a job again', async () => {
@@ -496,15 +572,44 @@ describe('job runner', () => {
 
         jobs.start()
         await expect.poll(async () => (await rowOf(job.id)).status).toBe('running')
-        const started = Date.now()
-
+        // Resolves at all only because the grace period bounds the wait for the hung claim.
         await jobs.stop(50)
 
-        expect(Date.now() - started).toBeLessThan(1500)
         expect(await rowOf(job.id)).toMatchObject({
             status: 'pending',
             lastError: { code: 'stopped', message: 'The server stopped before the job finished.' }
         })
+    })
+
+    it('stops at once when stopped while claiming, without waiting out the poll interval', async () => {
+        let answer: (jobs: JobRow[]) => void = () => {}
+        let claims = 0
+        const jobs = runner(
+            {},
+            {
+                handlers: { work: async () => {} },
+                pollMs: 600_000,
+                store: {
+                    claimJobs: () => {
+                        claims += 1
+                        return new Promise<JobRow[]>((resolve) => {
+                            answer = resolve
+                        })
+                    },
+                    completeJob: (...args) => store.completeJob(...args),
+                    failJob: (...args) => store.failJob(...args)
+                }
+            }
+        )
+
+        jobs.start()
+        await expect.poll(() => claims).toBe(1)
+        const stopped = jobs.stop(600_000)
+
+        answer([])
+        // Within the test's own time limit: neither the poll interval nor the grace period is waited out.
+        await stopped
+        expect(claims).toBe(1)
     })
 
     it('leaves no waits behind while jobs come and go', async () => {

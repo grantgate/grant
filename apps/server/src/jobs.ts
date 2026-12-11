@@ -44,6 +44,8 @@ export interface JobRunnerOptions {
     random?: () => number
     /** A job's time; JOB_TIMEOUT_MS unless a test needs less. */
     timeoutMs?: number
+    /** How long a claim holds a job; LOCK_SECONDS unless a test needs less. */
+    lockMs?: number
 }
 
 /**
@@ -96,6 +98,10 @@ export function failureOf(error: unknown): JobFailure {
 
     return { code: 'internal', message, retryable: true }
 }
+
+/** The handler stopped because its signal said so: with the signal's reason, or a request it cancelled. */
+const stoppedAsTold = (reason: unknown, signal: AbortSignal) =>
+    reason === signal.reason || (reason instanceof ConnectorError && reason.code === 'cancelled')
 
 /** How long a provider asked to wait before the next try (a 429's Retry-After), if it did. */
 const retryAfterOf = (error: unknown) =>
@@ -154,6 +160,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
     const { store, handlers, worker, concurrency, pollMs, clock, log } = options
     const random = options.random ?? Math.random
     const timeoutMs = options.timeoutMs ?? JOB_TIMEOUT_MS
+    const lockMs = options.lockMs ?? LOCK_SECONDS * 1000
     const types = Object.keys(handlers)
     const running = new Set<Promise<void>>()
     const stopping = new AbortController()
@@ -217,7 +224,10 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 
     async function run(job: JobRow) {
         const claim: JobClaim = { id: job.id, worker, attempts: job.attempts }
-        const lapsesAt = clock.now().getTime() + LOCK_SECONDS * 1000
+        // When the claim lapses, as stored (the Clock, which wrote locked_until), for the retry time; and how
+        // long that is from here, as waited (timers), so the two time sources are never mixed.
+        const lapsesAt = clock.now().getTime() + lockMs
+        const claimedAt = performance.now()
         const timeout = AbortSignal.timeout(timeoutMs)
         const signal = AbortSignal.any([timeout, halting.signal])
         const handler = handlers[job.type]
@@ -238,22 +248,42 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             // Out of time, or the server is stopping. The claim is kept (and with it the job's dedupe key)
             // until the handler stops or the claim lapses, so the job never runs beside itself, here or
             // elsewhere; the slot stays taken until the handler stops, so this worker never runs more than its
-            // concurrency. A retry waits until the claim would have lapsed.
-            const failure: JobFailure = timeout.aborted
-                ? {
-                      code: 'timeout',
-                      message: `The job did not finish within ${timeoutMs / 1000} seconds.`,
-                      retryable: true
-                  }
-                : { code: 'stopped', message: 'The server stopped before the job finished.', retryable: true }
-            const settled = handled.then(
-                () => undefined,
-                () => undefined
+            // concurrency. What the handler then did is what is recorded: done late is done, a failure of
+            // its own is that failure, and stopping as told (or never) is a timeout or a stop, retried no
+            // sooner than the claim would have lapsed.
+            const outcome = handled.then(
+                () => ({ done: true as const }),
+                (reason: unknown) => ({ done: false as const, reason })
             )
+            const result = await Promise.race([
+                outcome,
+                wait(Math.max(0, lockMs - (performance.now() - claimedAt))).then(() => undefined)
+            ])
 
-            await Promise.race([settled, wait(Math.max(0, lapsesAt - clock.now().getTime()))])
-            await fail(job, claim, failure, lapsesAt)
-            await settled
+            if (result?.done) {
+                await complete(job, claim)
+            } else if (result && !stoppedAsTold(result.reason, signal)) {
+                await fail(job, claim, failureOf(result.reason), lapsesAt, retryAfterOf(result.reason))
+            } else {
+                await fail(
+                    job,
+                    claim,
+                    timeout.aborted
+                        ? {
+                              code: 'timeout',
+                              message: `The job did not finish within ${timeoutMs / 1000} seconds.`,
+                              retryable: true
+                          }
+                        : {
+                              code: 'stopped',
+                              message: 'The server stopped before the job finished.',
+                              retryable: true
+                          },
+                    lapsesAt
+                )
+            }
+
+            await outcome
             return
         }
 
@@ -294,7 +324,8 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 
             // Busy or nothing to claim: wait for the poll interval, or for a slot to free up. The wait is
             // cancelled when a job wins, so no timer or listener is left behind each time round.
-            if (started === 0 || running.size >= concurrency) {
+            // Stopped while claiming: do not start a wait that nothing would cut short.
+            if ((started === 0 || running.size >= concurrency) && !stopping.signal.aborted) {
                 const woken = new AbortController()
                 const wake = () => woken.abort()
 

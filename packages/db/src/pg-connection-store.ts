@@ -317,7 +317,7 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
             }
 
             return db
-                .select({ id: connection.id, orgId: connection.orgId })
+                .select({ id: connection.id, orgId: connection.orgId, rowVersion: connection.rowVersion })
                 .from(connection)
                 .where(
                     and(

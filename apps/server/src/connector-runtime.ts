@@ -183,6 +183,11 @@ export async function testConnection(
         checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
     }
 
+    // A connector may turn its cancelled requests into failed checks and return: still nothing found.
+    if (signal?.aborted) {
+        throw signal.reason
+    }
+
     const failed = checks.find((check) => check.status === 'fail')
     const warned = checks.find((check) => check.status === 'warn')
 

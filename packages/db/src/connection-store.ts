@@ -120,7 +120,7 @@ export interface ConnectionStore {
         kinds: readonly string[]
         limit: number
         unlessQueued: { prefix: string; suffix: string }
-    }): Promise<Array<{ id: string; orgId: string }>>
+    }): Promise<Array<{ id: string; orgId: string; rowVersion: number }>>
     /** A connection's secret, sealed, for the code that opens it to use it. */
     readConnectionSecret(
         scope: OrgScope,

@@ -172,6 +172,53 @@ describe('connection health', () => {
         })
     })
 
+    it('queues a check that keeps failing once per interval, and a changed connection at once', async () => {
+        const id = await create()
+        const scanner = healthChecks({ store, ids, kinds: ['github'] })
+        const failing = createJobRunner({
+            store,
+            handlers: {
+                [CONNECTION_HEALTH_JOB]: async () => {
+                    throw new Error('database is locked')
+                }
+            },
+            worker: 'w1',
+            concurrency: 4,
+            pollMs: 10,
+            clock,
+            log: { warn: () => {}, error: () => {} }
+        })
+        const fail = async () => {
+            await failing.poll()
+            await failing.idle()
+        }
+
+        await scanner.run(now)
+        await fail()
+        now = new Date(now.getTime() + 60_000)
+        await scanner.run(now)
+        expect(await healthJobs()).toMatchObject([{ status: 'dead' }])
+
+        // A change is a new version: checked at once.
+        expect(
+            await store.updateConnection(
+                { orgId: org },
+                { id, expectedRowVersion: 1, config: { clientId: 'Iv1.new' }, by: 'alice', now }
+            )
+        ).toBe('updated')
+        await scanner.run(now)
+        expect(await healthJobs()).toHaveLength(2)
+        await fail()
+
+        // The same version again only once the interval has passed.
+        now = new Date(now.getTime() + HEALTH_INTERVAL_MS - 1000)
+        await scanner.run(now)
+        expect(await healthJobs()).toHaveLength(2)
+        now = new Date(now.getTime() + 1000)
+        await scanner.run(now)
+        expect(await healthJobs()).toHaveLength(3)
+    })
+
     it('does nothing for a connection deleted since its check was queued', async () => {
         const id = await create()
 

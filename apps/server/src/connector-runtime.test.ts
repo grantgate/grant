@@ -157,6 +157,27 @@ describe('the connector runtime', () => {
 
         caller.abort(stopped)
         await expect(pending).rejects.toBe(stopped)
+
+        // A connector that turns its cancelled request into a failed check, and returns.
+        const another = new AbortController()
+        const swallowed = testConnection(
+            options,
+            moduleTesting(
+                (ctx) =>
+                    new Promise((resolve) => {
+                        ctx.signal.addEventListener('abort', () =>
+                            resolve([
+                                { id: 'sign_in', status: 'fail', message: 'The request was cancelled.' }
+                            ])
+                        )
+                    })
+            ),
+            connection,
+            another.signal
+        )
+
+        another.abort(stopped)
+        await expect(swallowed).rejects.toBe(stopped)
         expect(TEST_TIMEOUT_MS).toBeLessThan(JOB_TIMEOUT_MS)
     })
 

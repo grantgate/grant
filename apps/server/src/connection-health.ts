@@ -29,10 +29,21 @@ export function healthChecks(options: {
     /** The connector kinds that have a test. */
     kinds: readonly string[]
 }): ScheduledTask {
+    // What this process queued, by connection version, and when. A version is queued once per interval:
+    // a check that keeps failing without recording anything (the database, a test stopped each time) does
+    // not come back every scan, while a changed connection (a new version) is checked at once.
+    const queued = new Map<string, number>()
+
     return {
         name: 'connection.health',
         everyMs: HEALTH_SCAN_MS,
         async run(now) {
+            for (const [key, at] of queued) {
+                if (now.getTime() - at >= HEALTH_INTERVAL_MS) {
+                    queued.delete(key)
+                }
+            }
+
             const due = await options.store.connectionsToCheck({
                 before: new Date(now.getTime() - HEALTH_INTERVAL_MS),
                 kinds: options.kinds,
@@ -41,6 +52,13 @@ export function healthChecks(options: {
             })
 
             for (const connection of due) {
+                const key = `${connection.id}@${connection.rowVersion}`
+
+                if (queued.has(key)) {
+                    continue
+                }
+
+                queued.set(key, now.getTime())
                 await options.store.enqueue({
                     id: options.ids.next(),
                     orgId: connection.orgId,
