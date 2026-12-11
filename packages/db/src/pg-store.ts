@@ -327,6 +327,20 @@ export function createPgStore(db: PgDb): RunStore {
             return result.rows.length === 1
         },
 
+        async deferJob(claim: JobClaim, runAt: Date, now: Date) {
+            if (!isUuid(claim.id)) {
+                return false
+            }
+
+            const result = await db.execute<{ id: string }>(sql`
+                UPDATE job SET status = 'pending', run_at = ${runAt}::timestamptz, attempts = attempts - 1,
+                               locked_by = NULL, locked_until = NULL, updated_at = ${now}::timestamptz
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return result.rows.length === 1
+        },
+
         async pruneJobs(before: { succeeded: Date; dead: Date }) {
             const result = await db.execute<{ id: string }>(sql`
                 DELETE FROM job

@@ -20,6 +20,7 @@ type Row = typeof cardMessage.$inferSelect
 const toRow = ({ leaseBy: _by, leaseUntil: _until, ...row }: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
+    channelMode: row.channelMode as CardMessageRow['channelMode'],
     platformRef: row.platformRef === null ? null : (JSON.parse(row.platformRef) as Record<string, string>),
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt)
@@ -49,7 +50,7 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                         eq(cardMessage.projectId, lease.projectId),
                         eq(cardMessage.channelId, lease.channelId),
                         eq(cardMessage.cardKey, lease.cardKey),
-                        sql`(${cardMessage.leaseBy} IS NULL OR ${cardMessage.leaseUntil} <= ${at})`
+                        sql`(${cardMessage.leaseBy} IS NULL OR ${cardMessage.leaseBy} = ${lease.holder} OR ${cardMessage.leaseUntil} <= ${at})`
                     )
                 )
                 .returning()
@@ -63,7 +64,9 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                 .set({
                     connectionId: record.connectionId,
                     updateMode: record.updateMode,
-                    platformRef: JSON.stringify(record.platformRef),
+                    target: record.target,
+                    channelMode: record.channelMode,
+                    platformRef: record.platformRef === null ? null : JSON.stringify(record.platformRef),
                     threadKey: record.threadKey,
                     lastEvent: record.lastEvent,
                     configRevisionId: record.configRevisionId,

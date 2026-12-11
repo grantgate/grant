@@ -92,6 +92,7 @@ export {
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
+    releaseEventNamespace,
     releaseNamespace,
     routeEvent,
     selectCardTemplate

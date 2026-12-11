@@ -18,6 +18,8 @@ import {
     apiTokenKindCheck,
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
+    cardChannelModeCheck,
+    cardUpdateModeCheck,
     channelModeCheck,
     connectionStatusCheck,
     envHoldingPredicate,
@@ -458,9 +460,12 @@ export const cardMessage = sqliteTable(
         updateMode: text('update_mode').notNull(),
         releaseId: text('release_id'),
         threadKey: text('thread_key'),
+        // Where it was posted, and how: a card moved elsewhere is posted anew, not edited where it was.
+        target: text('target'),
+        channelMode: text('channel_mode'),
         platformRef: text('platform_ref'),
         lastEvent: text('last_event'),
-        // Up by one each time the card is posted or updated.
+        // Up by one each time a card job sends the card (D-10.32).
         seq: integer('seq').notNull().default(0),
         configRevisionId: text('config_revision_id'),
         leaseBy: text('lease_by'),
@@ -469,7 +474,8 @@ export const cardMessage = sqliteTable(
         updatedAt: text('updated_at').notNull()
     },
     (t) => [
-        check('card_message_update_mode_check', sql`update_mode IN ('in_place', 'thread', 'new')`),
+        check('card_message_update_mode_check', cardUpdateModeCheck),
+        check('card_message_channel_mode_check', cardChannelModeCheck),
         check('card_message_platform_ref_json', sql`platform_ref IS NULL OR json_valid(platform_ref)`),
         uniqueIndex('card_message_key').on(t.projectId, t.channelId, t.cardKey),
         index('card_message_release').on(t.releaseId)

@@ -377,6 +377,16 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
             return rows.length === 1
         },
 
+        async deferJob(claim: JobClaim, runAt: Date, now: Date) {
+            const rows = await db.all(sql`
+                UPDATE job SET status = 'pending', run_at = ${iso(runAt)}, attempts = attempts - 1,
+                               locked_by = NULL, locked_until = NULL, updated_at = ${iso(now)}
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return rows.length === 1
+        },
+
         async pruneJobs(before: { succeeded: Date; dead: Date }) {
             const rows = await db.all(sql`
                 DELETE FROM job

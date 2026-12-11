@@ -123,7 +123,8 @@ const stored = (fields: Readonly<Record<string, FieldValue>> | undefined, key: s
     fields && Object.hasOwn(fields, key) ? (fields[key] as FieldValue) : null
 
 /** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
-function branchOf(ref: string | null, tag: string): string | null {
+/** The branch a ref names (`refs/heads/main` → `main`); null for a tag build. */
+export function branchOf(ref: string | null, tag: string): string | null {
     if (!ref || ref === tag || ref.startsWith('refs/tags/')) {
         return null
     }

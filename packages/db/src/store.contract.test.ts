@@ -404,6 +404,34 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         expect(await store.enqueue(job(ids.next(), { type, dedupeKey: `retry:${project}` }))).toBe(true)
     })
 
+    scenario('puts a job back until later without counting the attempt', async () => {
+        const type = `defer:${project}`
+        const mine = job(ids.next(), { type, maxAttempts: 1, dedupeKey: `defer:${project}` })
+        await store.enqueue(mine)
+
+        clock.advance(1000)
+        await claimOne('w1', type)
+        const later = new Date(clock.now().getTime() + 5000)
+
+        expect(await store.deferJob({ id: mine.id, worker: 'w2', attempts: 1 }, later, clock.now())).toBe(
+            false
+        )
+        expect(await store.deferJob({ id: mine.id, worker: 'w1', attempts: 1 }, later, clock.now())).toBe(
+            true
+        )
+        expect(await rowOf(mine.id)).toMatchObject({
+            status: 'pending',
+            attempts: 0,
+            runAt: later,
+            lastError: null
+        })
+        // Still open, and not out of attempts: claimed again once it is time.
+        expect(await store.enqueue(job(ids.next(), { type, dedupeKey: `defer:${project}` }))).toBe(false)
+        expect(await store.claimJobs('w1', 100, clock.now(), [type])).toEqual([])
+        clock.advance(5000)
+        expect(await claimOne('w1', type)).toMatchObject({ id: mine.id, attempts: 1 })
+    })
+
     scenario('marks a job dead when it fails without a retry', async () => {
         const type = `final:${project}`
         const mine = job(ids.next(), { type })

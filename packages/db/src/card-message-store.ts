@@ -3,9 +3,10 @@
 // and reads what it shows only once it holds the lease: one job at a time, so a card is never posted twice,
 // and the last job to hold it shows the newest state, never an older one over it.
 
+import type { CardUpdateMode, ChannelMode } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 
-export type CardUpdateMode = 'in_place' | 'thread' | 'new'
+export type { CardUpdateMode }
 
 export interface CardMessageRow {
     id: string
@@ -17,10 +18,16 @@ export interface CardMessageRow {
     updateMode: CardUpdateMode
     releaseId: string | null
     threadKey: string | null
-    /** The platform's reference to the message (11 `MessageRef`); null until it is first posted. */
+    /** The channel's target and mode it was posted to: moved elsewhere, it is posted anew. */
+    target: string | null
+    channelMode: ChannelMode | null
+    /**
+     * The platform's reference to the message (11 `MessageRef`). Null until it is posted, and also when a post
+     * may have reached the platform without saying where: `lastEvent` then says which event it carried.
+     */
     platformRef: Record<string, string> | null
     lastEvent: string | null
-    /** How many times it was posted or updated. */
+    /** How many times a card job sent it (posted, updated, or posted without a reply saying where). */
     seq: number
     configRevisionId: string | null
     createdAt: Date
@@ -36,7 +43,10 @@ export interface CardLease {
     connectionId: string
     updateMode: CardUpdateMode
     releaseId: string | null
-    /** The card job: only it may record what it posted, or give the lease up. */
+    /**
+     * The card job: only it may record what it posted, or give the lease up. A later attempt of the same job
+     * takes its own lease back.
+     */
     holder: string
     now: Date
     until: Date
@@ -47,7 +57,10 @@ export interface CardRecord {
     holder: string
     connectionId: string
     updateMode: CardUpdateMode
-    platformRef: Record<string, string>
+    target: string
+    channelMode: ChannelMode
+    /** Null when the post may have reached the platform but it did not say where (see `CardMessageRow`). */
+    platformRef: Record<string, string> | null
     threadKey: string | null
     lastEvent: string
     configRevisionId: string

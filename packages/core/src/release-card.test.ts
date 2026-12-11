@@ -6,6 +6,7 @@ import {
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
+    releaseEventNamespace,
     releaseNamespace,
     routeEvent,
     selectCardTemplate
@@ -249,11 +250,59 @@ describe('release cards', () => {
         ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
     })
 
+    it('gives the branch a ref names, and none for a tag build', () => {
+        const config = configOf()
+        const branch = (ref: string | null) => releaseNamespace(release({ ref }), config).commit.branch
+
+        expect(branch('refs/heads/main')).toBe('main')
+        expect(branch('refs/tags/v1.4.2')).toBeNull()
+        expect(branch('v1.4.2')).toBeNull()
+        expect(branch(null)).toBeNull()
+    })
+
+    it('has every documented path, so a route may ask whether one is null', () => {
+        const config = configOf((document) => {
+            document.project.defaultChannel = null
+            document.routing = [
+                {
+                    id: 'release-events',
+                    when: "event.run == null && event.environment == null && event.release.buildUrl == null && size(event.release.changes) == 0 && event.release.commit.branch == 'main'",
+                    channels: ['audit']
+                }
+            ]
+        })
+        const routed = routeEvent(config, {
+            event: releaseEventNamespace(release({ ref: 'refs/heads/main' }), config, 'release.ready'),
+            project: { slug: 'web', name: 'Web', vars: {} },
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+
+        expect(routed).toMatchObject({ channels: [{ id: 'audit' }], failed: [] })
+    })
+
+    it('leaves out a field the release does not have, whatever its key', () => {
+        const config = configOf((document) => {
+            document.releaseTypes[0].fields.push({ key: 'constructor', label: 'Ctor', type: 'text' })
+        })
+
+        expect(
+            releaseCardInput({
+                release: release({ fields: {} }),
+                config,
+                project,
+                event: 'release.ready',
+                channel: config.channels[0] as ProjectConfig['channels'][0],
+                revision: 1,
+                baseUrl: 'https://grant.example.com'
+            }).releaseFields
+        ).toEqual([])
+    })
+
     it('reads a release with no commit and fields that are not text', () => {
         const config = configOf()
         const namespace = releaseNamespace(release({ commitSha: null, fields: { note: 3 } }), config)
 
-        expect(namespace.commit).toEqual({ sha: null, shortSha: null, branch: 'main' })
+        expect(namespace.commit).toEqual({ sha: null, shortSha: null, message: null, branch: 'main' })
         expect(
             releaseCardInput({
                 release: release({ fields: { note: 3 } }),

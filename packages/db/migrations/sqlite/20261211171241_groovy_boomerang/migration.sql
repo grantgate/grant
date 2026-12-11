@@ -8,6 +8,8 @@ CREATE TABLE `card_message` (
 	`update_mode` text NOT NULL,
 	`release_id` text,
 	`thread_key` text,
+	`target` text,
+	`channel_mode` text,
 	`platform_ref` text,
 	`last_event` text,
 	`seq` integer DEFAULT 0 NOT NULL,
@@ -17,6 +19,7 @@ CREATE TABLE `card_message` (
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
 	CONSTRAINT "card_message_update_mode_check" CHECK(update_mode IN ('in_place', 'thread', 'new')),
+	CONSTRAINT "card_message_channel_mode_check" CHECK(channel_mode IS NULL OR channel_mode IN ('app', 'webhook')),
 	CONSTRAINT "card_message_platform_ref_json" CHECK(platform_ref IS NULL OR json_valid(platform_ref))
 );
 --> statement-breakpoint

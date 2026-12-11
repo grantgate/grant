@@ -52,6 +52,8 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         holder,
         connectionId: connection,
         updateMode: 'in_place' as const,
+        target: 'spaces/A',
+        channelMode: 'app' as const,
         platformRef: { name },
         threadKey: null,
         lastEvent: 'release.ready',
@@ -94,6 +96,8 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
 
         expect(again).toMatchObject({
             id,
+            target: 'spaces/A',
+            channelMode: 'app',
             platformRef: { name: 'spaces/A/messages/1' },
             lastEvent: 'release.ready',
             seq: 1
@@ -104,6 +108,27 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         expect(await store.listCardMessages({ orgId: org }, project, `release:${release}`)).toMatchObject([
             { id, seq: 2 }
         ])
+    })
+
+    scenario('lets a later attempt of the same job take its own lease back', async () => {
+        await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toBeUndefined()
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-1'))).toMatchObject({ seq: 0 })
+    })
+
+    scenario('records a post that may have arrived without saying where, by its event', async () => {
+        const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+        const id = card?.id as string
+
+        expect(
+            await store.recordCardMessage({ orgId: org }, { ...record(id, 'job-1'), platformRef: null })
+        ).toBe(true)
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toMatchObject({
+            platformRef: null,
+            lastEvent: 'release.ready',
+            seq: 1
+        })
     })
 
     scenario('gives a lease back without recording anything', async () => {

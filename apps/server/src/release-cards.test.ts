@@ -29,8 +29,14 @@ import {
 } from '@grantgate/core'
 import { type JobRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createJobRunner } from './jobs.ts'
-import { type CardNotifier, feasibleMode, releaseCardHandler } from './release-cards.ts'
+import { createJobRunner, DeferJob } from './jobs.ts'
+import {
+    type CardNotifier,
+    feasibleMode,
+    mayHaveArrived,
+    type ReleaseCardOptions,
+    releaseCardHandler
+} from './release-cards.ts'
 
 let now = new Date('2026-12-11T10:00:00Z')
 const clock = { now: () => now }
@@ -55,6 +61,7 @@ describe('release cards', () => {
     let project: string
     let sent: Sent[]
     let failNext: Error | undefined
+    let failUpdate: Error | undefined
     let manifest: NotifierManifest
     const warnings: string[] = []
 
@@ -64,6 +71,7 @@ describe('release cards', () => {
         store = openSqlite(join(dir, 'grant.db'))
         sent = []
         failNext = undefined
+        failUpdate = undefined
         manifest = {
             platform: 'google_chat',
             modes: ['app', 'webhook'],
@@ -118,6 +126,12 @@ describe('release cards', () => {
                 return { name: `${target.address}/messages/${sent.length}` }
             },
             async update(ref, message) {
+                if (failUpdate) {
+                    const error = failUpdate
+                    failUpdate = undefined
+                    throw error
+                }
+
                 sent.push({ op: 'update', connection, ref, title: titleOf(message.body) })
             },
             reply: () => ({ status: 200, headers: {}, body: {} })
@@ -249,6 +263,26 @@ describe('release cards', () => {
             log: { warn: (_fields, message) => warnings.push(message) }
         })
 
+    /** A handler over the store with some of its calls replaced. */
+    const handlerOver = (overrides: Partial<ReleaseCardOptions['store']>) =>
+        releaseCardHandler({
+            store: {
+                getRelease: (...args) => store.getRelease(...args),
+                getProject: (...args) => store.getProject(...args),
+                getPublished: (...args) => store.getPublished(...args),
+                getConnection: (...args) => store.getConnection(...args),
+                leaseCardMessage: (...args) => store.leaseCardMessage(...args),
+                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+                recordCardMessage: (...args) => store.recordCardMessage(...args),
+                ...overrides
+            },
+            notifierFor: (connection) => notifierOf(connection.id),
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: (_fields, message) => warnings.push(message) }
+        })
+
     const job = (releaseId: string, attempts = 1): JobRow => ({
         id: ids.next(),
         orgId: org,
@@ -358,7 +392,7 @@ describe('release cards', () => {
             ['post', `grant-${release}`, 'Release failed']
         ])
         expect(await cards(release)).toMatchObject([
-            { updateMode: 'thread', threadKey: `grant-${release}`, seq: 3 }
+            { updateMode: 'thread', threadKey: `grant-${release}`, seq: 2 }
         ])
     })
 
@@ -396,19 +430,24 @@ describe('release cards', () => {
             }
         )
 
-        await expect(run(release)).rejects.toMatchObject({ code: 'conflict', options: { retryable: true } })
+        // Waited for, not failed: no attempt is used up.
+        await expect(run(release)).rejects.toBeInstanceOf(DeferJob)
         expect(sent).toEqual([])
     })
 
-    it('frees the card when posting fails, so a retry posts it', async () => {
+    it('frees the card when posting fails before it reached Chat, so a retry posts it', async () => {
         await publish()
         const release = await announce()
 
-        failNext = new ConnectorError('unavailable', 'Chat answered 503', {
+        failNext = new ConnectorError('rate_limited', 'Chat asked to wait', {
             retryable: true,
-            sentToProvider: 'unknown'
+            sentToProvider: 'no',
+            retryAfterMs: 30_000
         })
-        await expect(run(release)).rejects.toMatchObject({ code: 'unavailable' })
+        await expect(run(release)).rejects.toMatchObject({
+            code: 'rate_limited',
+            options: { retryable: true, sentToProvider: 'no', retryAfterMs: 30_000 }
+        })
         expect(await cards(release)).toMatchObject([{ platformRef: null, seq: 0 }])
 
         await run(release)
@@ -434,8 +473,12 @@ describe('release cards', () => {
                     connection.id === OTHER_CHAT ? undefined : notifierOf(connection.id)
                 )
             )
-        ).rejects.toMatchObject({ code: 'channel_unsupported' })
+        ).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining('elsewhere: google_chat connections cannot post cards yet')
+        })
         expect(sent.map((item) => item.target?.address)).toEqual(['spaces/AAA'])
+        expect(warnings).toContain('a release card could not be sent to a channel')
     })
 
     it('asks for a retry when a channel may get the card later, even if another never will', async () => {
@@ -450,9 +493,9 @@ describe('release cards', () => {
         })
         const release = await announce()
 
-        failNext = new ConnectorError('unavailable', 'Chat answered 503', {
+        failNext = new ConnectorError('unavailable', 'Chat answered 503 before taking the message', {
             retryable: true,
-            sentToProvider: 'unknown'
+            sentToProvider: 'no'
         })
         await expect(
             run(
@@ -484,37 +527,155 @@ describe('release cards', () => {
         ])
     })
 
-    it('shows the release as it is once the card is held, not as it was when the job started', async () => {
+    it('leaves a card to the next job when the event changed while it waited for it', async () => {
         await publish()
         const release = await announce()
-        const changing = releaseCardHandler({
-            store: {
-                getRelease: (...args) => store.getRelease(...args),
-                getProject: (...args) => store.getProject(...args),
-                getPublished: (...args) => store.getPublished(...args),
-                getConnection: (...args) => store.getConnection(...args),
-                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
-                recordCardMessage: (...args) => store.recordCardMessage(...args),
-                listCardMessages: (...args) => store.listCardMessages(...args),
-                // The build failed while this job waited for the card.
-                leaseCardMessage: async (...args) => {
-                    const leased = await store.leaseCardMessage(...args)
+        const changing = handlerOver({
+            // The build failed while this job waited for the card.
+            leaseCardMessage: async (...args) => {
+                const leased = await store.leaseCardMessage(...args)
 
-                    await setStatus(release, 'failed')
-                    return leased
-                }
-            },
-            notifierFor: (connection) => notifierOf(connection.id),
-            baseUrl: BASE,
-            clock,
-            ids,
-            log: { warn: () => {} }
+                await setStatus(release, 'failed')
+                return leased
+            }
         })
 
         await changing(job(release), { signal: new AbortController().signal })
+        // Routed for `ready`, it sends nothing: the failure's own job routes and sends that event.
+        expect(sent).toEqual([])
+        expect(await cards(release)).toMatchObject([{ platformRef: null, seq: 0 }])
 
+        await run(release)
         expect(sent).toMatchObject([{ op: 'post', title: 'Release failed' }])
-        expect(await cards(release)).toMatchObject([{ lastEvent: 'release.failed' }])
+    })
+
+    it('posts a card that may have reached Chat only once, and posts the next event anew', async () => {
+        await publish()
+        const release = await announce()
+
+        failNext = new ConnectorError('timeout', 'Chat did not answer', {
+            retryable: true,
+            sentToProvider: 'unknown'
+        })
+        await run(release)
+        expect(await cards(release)).toMatchObject([
+            { platformRef: null, lastEvent: 'release.ready', seq: 1 }
+        ])
+        expect(warnings).toContain(
+            'a release card may have been posted without the platform saying where; it is not posted again'
+        )
+
+        // A retry of the same event sends nothing; the next event cannot edit it, so it is a new card.
+        await run(release)
+        expect(sent).toEqual([])
+        await setStatus(release, 'failed')
+        await run(release)
+        expect(sent).toMatchObject([{ op: 'post', title: 'Release failed' }])
+    })
+
+    it('posts the card again when the one in Chat is gone or no longer Grant’s to edit', async () => {
+        await publish()
+        const release = await announce()
+
+        await run(release)
+        await setStatus(release, 'failed')
+        failUpdate = new ConnectorError('not_found', 'The message is gone', {
+            retryable: false,
+            sentToProvider: 'yes'
+        })
+        await run(release)
+
+        expect(sent.map((item) => [item.op, item.title])).toEqual([
+            ['post', 'Release ready'],
+            ['post', 'Release failed']
+        ])
+        expect(await cards(release)).toMatchObject([{ platformRef: { name: 'spaces/AAA/messages/2' } }])
+    })
+
+    it('posts a new card when the channel moved to another space or mode, rather than editing the old one', async () => {
+        await publish()
+        const release = await announce()
+
+        await run(release)
+        await publish((document) => {
+            document.channels[0].target = 'spaces/BBB'
+        })
+        await setStatus(release, 'failed')
+        await run(release)
+        await publish((document) => {
+            document.channels[0].target = 'RELEASES_WEBHOOK'
+            document.channels[0].mode = 'webhook'
+        })
+        await setStatus(release, 'ready')
+        await run(release)
+
+        expect(sent.map((item) => [item.op, item.target?.address, item.threadKey])).toEqual([
+            ['post', 'spaces/AAA', undefined],
+            ['post', 'spaces/BBB', undefined],
+            ['post', 'RELEASES_WEBHOOK', `grant-${release}`]
+        ])
+        expect(await cards(release)).toMatchObject([
+            { target: 'RELEASES_WEBHOOK', channelMode: 'webhook', updateMode: 'thread' }
+        ])
+    })
+
+    it('does not post a card twice when recording it fails for a moment, and gives up rather than repost', async () => {
+        await publish()
+        const release = await announce()
+        let refusals = 1
+        const flaky = handlerOver({
+            recordCardMessage: (...args) => {
+                if (refusals > 0) {
+                    refusals -= 1
+                    return Promise.reject(new Error('database is locked'))
+                }
+
+                return store.recordCardMessage(...args)
+            }
+        })
+
+        await run(release, flaky)
+        expect(sent).toHaveLength(1)
+        expect(await cards(release)).toMatchObject([
+            { platformRef: { name: 'spaces/AAA/messages/1' }, seq: 1 }
+        ])
+
+        // Never recorded: the job fails for good instead of posting the card again.
+        const second = await announce('ready', 'v1.4.3')
+        const broken = handlerOver({
+            recordCardMessage: () => Promise.reject(new Error('database is locked'))
+        })
+
+        await expect(run(second, broken)).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining('could not be recorded')
+        })
+        expect(sent).toHaveLength(2)
+    })
+
+    it('skips a card job queued over a day ago', async () => {
+        await publish()
+        const release = await announce()
+        const old = { ...job(release), runAt: new Date(now.getTime() - 24 * 60 * 60_000 - 1) }
+
+        await handler()(old, { signal: new AbortController().signal })
+        expect(sent).toEqual([])
+        expect(warnings).toContain(
+            'skipped a release card job queued over a day ago; the card would be old news'
+        )
+    })
+
+    it('tells a post that may have arrived from one that certainly did not', () => {
+        const error = (
+            code: 'unknown' | 'timeout' | 'invalid_request',
+            sentToProvider: 'no' | 'yes' | 'unknown'
+        ) => new ConnectorError(code, 'x', { retryable: false, sentToProvider })
+
+        expect(mayHaveArrived(error('timeout', 'unknown'))).toBe(true)
+        expect(mayHaveArrived(error('unknown', 'yes'))).toBe(true)
+        expect(mayHaveArrived(error('invalid_request', 'yes'))).toBe(false)
+        expect(mayHaveArrived(error('timeout', 'no'))).toBe(false)
+        expect(mayHaveArrived(new Error('x'))).toBe(false)
     })
 
     it('posts and updates a real Google Chat card, through the app and through an incoming webhook', async () => {
@@ -566,6 +727,62 @@ describe('release cards', () => {
             { channelId: 'ops', updateMode: 'thread', seq: 2 },
             { channelId: 'releases', updateMode: 'in_place', seq: 2 }
         ])
+    })
+
+    it('waits on the job queue for a held card without using up attempts', async () => {
+        await publish()
+        const release = await announce()
+        const jobId = ids.next()
+
+        await store.leaseCardMessage(
+            { orgId: org },
+            {
+                id: ids.next(),
+                projectId: project,
+                channelId: 'releases',
+                cardKey: `release:${release}`,
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                releaseId: release,
+                holder: 'another-job',
+                now,
+                until: new Date(now.getTime() + 60_000)
+            }
+        )
+        await store.enqueue({
+            id: jobId,
+            orgId: org,
+            type: RELEASE_CARD_JOB,
+            payload: { releaseId: release },
+            runAt: now,
+            maxAttempts: 1
+        })
+        const jobs = createJobRunner({
+            store,
+            handlers: { [RELEASE_CARD_JOB]: handler() },
+            worker: 'w1',
+            concurrency: 2,
+            pollMs: 10,
+            clock,
+            log: { warn: () => {}, error: () => {} }
+        })
+
+        await jobs.poll()
+        await jobs.idle()
+        expect((await store.listJobs()).find((item) => item.id === jobId)).toMatchObject({
+            status: 'pending',
+            attempts: 0,
+            runAt: new Date(now.getTime() + 5000)
+        })
+
+        // The holder's lease lapses; the job's one attempt is still there.
+        now = new Date(now.getTime() + 60_000)
+        await jobs.poll()
+        await jobs.idle()
+        expect(sent).toHaveLength(1)
+        expect((await store.listJobs()).find((item) => item.id === jobId)).toMatchObject({
+            status: 'succeeded'
+        })
     })
 
     it('runs from the job queue', async () => {

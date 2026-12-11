@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     backoff,
     createJobRunner,
+    DeferJob,
     failureOf,
     type JobHandler,
     type JobRunnerOptions,
@@ -362,6 +363,26 @@ describe('job runner', () => {
         expect(await rowOf(job.id)).toMatchObject({ status: 'pending', lastError: { code: 'timeout' } })
     })
 
+    it('puts a job that waits on something else back without using up an attempt', async () => {
+        const job = await enqueue('waiting', { maxAttempts: 1 })
+        const jobs = runner({
+            waiting: async () => {
+                throw new DeferJob(new Date(now.getTime() + 5000), 'Another job holds the card.')
+            }
+        })
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({
+            status: 'pending',
+            attempts: 0,
+            runAt: new Date(now.getTime() + 5000),
+            lastError: null
+        })
+        expect(warnings).toEqual([])
+    })
+
     it('waits as long as the provider asked before trying a job again', async () => {
         const job = await enqueue('limited', { maxAttempts: 3 })
         const jobs = runner({
@@ -405,7 +426,8 @@ describe('job runner', () => {
 
                         return store.completeJob(...args)
                     },
-                    failJob: (...args) => store.failJob(...args)
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: (...args) => store.deferJob(...args)
                 }
             }
         )
@@ -426,7 +448,8 @@ describe('job runner', () => {
                 store: {
                     claimJobs: (...args) => store.claimJobs(...args),
                     completeJob: () => Promise.reject(new Error('connection terminated')),
-                    failJob: (...args) => store.failJob(...args)
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: (...args) => store.deferJob(...args)
                 }
             }
         )
@@ -536,7 +559,8 @@ describe('job runner', () => {
                         return store.claimJobs(...args)
                     },
                     completeJob: (...args) => store.completeJob(...args),
-                    failJob: (...args) => store.failJob(...args)
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: (...args) => store.deferJob(...args)
                 }
             }
         )
@@ -565,7 +589,8 @@ describe('job runner', () => {
                     claimJobs: (...args) =>
                         claims++ === 0 ? store.claimJobs(...args) : new Promise(() => {}),
                     completeJob: (...args) => store.completeJob(...args),
-                    failJob: (...args) => store.failJob(...args)
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: (...args) => store.deferJob(...args)
                 }
             }
         )
@@ -597,7 +622,8 @@ describe('job runner', () => {
                         })
                     },
                     completeJob: (...args) => store.completeJob(...args),
-                    failJob: (...args) => store.failJob(...args)
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: (...args) => store.deferJob(...args)
                 }
             }
         )
@@ -641,7 +667,8 @@ describe('stopping the job runner', () => {
                 store: {
                     claimJobs: async () => [],
                     completeJob: async () => true,
-                    failJob: async () => true
+                    failJob: async () => true,
+                    deferJob: async () => true
                 },
                 handlers: {},
                 worker: 'w1',

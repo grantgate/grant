@@ -5,6 +5,7 @@
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
 import type { CardEvent, Channel, ProjectConfig, ReleaseStatus } from '@grantgate/config-model'
 import { evaluateCondition } from '@grantgate/expression'
+import { branchOf } from './announce.ts'
 import type { ReleaseRecord } from './ports.ts'
 
 /**
@@ -35,7 +36,11 @@ export function projectNamespace(project: CardProject, config: ProjectConfig) {
     }
 }
 
-/** The `release` namespace (07 §4.1), as far as the release row holds it. */
+/**
+ * The `release` namespace (07 §4.1). Every documented path is there (D-07.2): what the release row does not
+ * hold yet (enrichment, deployments) is null or empty, so a condition such as `release.buildUrl == null`
+ * evaluates instead of failing.
+ */
 export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const sha = release.commitSha
@@ -49,6 +54,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         revision: release.revision,
         source: release.source,
         url: release.url,
+        buildUrl: null,
         createdAt: release.createdAt,
         version: {
             raw: release.version.raw,
@@ -59,8 +65,33 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
             prerelease: release.version.prerelease.join('.') || null,
             build: release.version.build.join('.') || null
         },
-        commit: { sha, shortSha: sha ? sha.slice(0, 9) : null, branch: release.ref },
-        fields: release.fields
+        commit: {
+            sha,
+            shortSha: sha ? sha.slice(0, 9) : null,
+            message: null,
+            branch: branchOf(release.ref, release.tag)
+        },
+        fields: release.fields,
+        changes: [],
+        changesTruncated: false,
+        changedPaths: [],
+        authors: [],
+        pullRequests: [],
+        deployments: {},
+        succeededEnvironments: []
+    }
+}
+
+/** The `event` namespace of a release event (07 §4.8): what a release event does not have is null. */
+export function releaseEventNamespace(release: ReleaseRecord, config: ProjectConfig, event: CardEvent) {
+    return {
+        type: event,
+        status: release.status,
+        release: releaseNamespace(release, config),
+        environment: null,
+        action: null,
+        run: null,
+        actor: null
     }
 }
 
@@ -176,13 +207,13 @@ export function releaseCardInput(options: {
             timezone: channel.timezone ?? config.project.timezone
         }),
         context: {
-            event: { type: event, status: release.status, release: releaseValue },
+            event: releaseEventNamespace(release, config, event),
             project: projectNamespace(project, config),
             release: releaseValue,
             recommendations: []
         },
         releaseFields: (type?.fields ?? [])
-            .filter((field) => field.showOnCard && release.fields[field.key] !== undefined)
+            .filter((field) => field.showOnCard && Object.hasOwn(release.fields, field.key))
             .map((field) => {
                 const value = release.fields[field.key]
 

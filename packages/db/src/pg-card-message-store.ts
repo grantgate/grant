@@ -20,6 +20,7 @@ type Row = typeof cardMessage.$inferSelect
 const toRow = ({ leaseBy: _by, leaseUntil: _until, ...row }: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
+    channelMode: row.channelMode as CardMessageRow['channelMode'],
     platformRef: row.platformRef as Record<string, string> | null
 })
 
@@ -57,7 +58,7 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                         eq(cardMessage.projectId, lease.projectId),
                         eq(cardMessage.channelId, lease.channelId),
                         eq(cardMessage.cardKey, lease.cardKey),
-                        sql`(${cardMessage.leaseBy} IS NULL OR ${cardMessage.leaseUntil} <= ${lease.now}::timestamptz)`
+                        sql`(${cardMessage.leaseBy} IS NULL OR ${cardMessage.leaseBy} = ${lease.holder} OR ${cardMessage.leaseUntil} <= ${lease.now}::timestamptz)`
                     )
                 )
                 .returning()
@@ -75,6 +76,8 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                 .set({
                     connectionId: record.connectionId,
                     updateMode: record.updateMode,
+                    target: record.target,
+                    channelMode: record.channelMode,
                     platformRef: record.platformRef,
                     threadKey: record.threadKey,
                     lastEvent: record.lastEvent,

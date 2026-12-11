@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "8562c2cc-9f36-4d9b-8810-71bd36e15f5c",
+  "id": "e41ed3f7-6bb3-43ac-b020-c80b8ea59823",
   "prevIds": [
     "792bb0ec-974c-4fbb-8a0c-206f9a9a2a16"
   ],
@@ -228,6 +228,38 @@
       "row": {
         "schema": "public",
         "table": "card_message",
+        "name": "target",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "channel_mode",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
         "name": "platform_ref",
         "type": "jsonb",
         "typeSchema": null,
@@ -431,6 +463,16 @@
         "table": "card_message",
         "name": "card_message_update_mode_check",
         "value": "update_mode IN ('in_place', 'thread', 'new')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "card_message_channel_mode_check",
+        "value": "channel_mode IS NULL OR channel_mode IN ('app', 'webhook')",
         "entityType": "checks"
       }
     }

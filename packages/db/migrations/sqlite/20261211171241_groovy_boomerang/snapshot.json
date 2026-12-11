@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "7c271096-d727-427f-a24b-d4fd9a89755b",
+  "id": "5a893dfc-1749-4726-8133-716f188d0080",
   "prevIds": [
     "630921d6-4554-499a-9a32-36f8f6598c9f"
   ],
@@ -367,6 +367,26 @@
     {
       "table": "card_message",
       "name": "thread_key",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
+      "name": "target",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
+      "name": "channel_mode",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -4534,6 +4554,12 @@
       "table": "card_message",
       "name": "card_message_update_mode_check",
       "value": "update_mode IN ('in_place', 'thread', 'new')",
+      "entityType": "checks"
+    },
+    {
+      "table": "card_message",
+      "name": "card_message_channel_mode_check",
+      "value": "channel_mode IS NULL OR channel_mode IN ('app', 'webhook')",
       "entityType": "checks"
     },
     {
