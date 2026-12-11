@@ -552,10 +552,10 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, late.id, early.id])
 
         // One with a check already queued is not counted again; a job of another kind does not hide it.
-        const job = (id: string, dedupeKey: string) => ({
+        const job = (id: string, dedupeKey: string, type = 'connection.health') => ({
             id,
             orgId: org,
-            type: 'connection.health',
+            type,
             payload: {},
             runAt: clock.now(),
             dedupeKey
@@ -563,13 +563,13 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         const healthJob = ids.next()
 
         await store.enqueue(job(healthJob, `conn:${never.id}:health`))
-        await store.enqueue(job(ids.next(), `conn:${late.id}:other`))
+        await store.enqueue(job(ids.next(), `conn:${late.id}:other`, 'connection.other'))
         expect(await due(5000, [kind])).toEqual([elsewhere.id, late.id, early.id])
 
         // Once it has run, the connection is due again if its check is still old.
-        const [claimed] = await store.claimJobs('w1', 10, clock.now(), ['connection.health'])
+        const claimed = await store.claimJobs('w1', 10, clock.now(), ['connection.health'])
 
-        expect(claimed?.id).toBe(healthJob)
+        expect(claimed.map((item) => item.id)).toEqual([healthJob])
         expect(await due(5000, [kind])).toEqual([elsewhere.id, late.id, early.id])
         await store.completeJob({ id: healthJob, worker: 'w1', attempts: 1 }, clock.now())
         expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, late.id, early.id])
