@@ -494,6 +494,87 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         }
     })
 
+    scenario('lists what is due a health check in every organization, longest unchecked first', async () => {
+        const kind = `kind-${org.slice(-8)}`
+        const queued = { prefix: 'conn:', suffix: ':health' }
+        const other = `other-${org.slice(-8)}`
+        const start = clock.now()
+        const never = connection({ kind, name: 'never' })
+        const elsewhere = connection({ kind, name: 'elsewhere', orgId: ids.next() })
+        const early = connection({ kind, name: 'early' })
+        const late = connection({ kind, name: 'late' })
+        const otherKind = connection({ kind: other, name: 'other kind' })
+
+        for (const item of [never, elsewhere, early, late, otherKind]) {
+            await store.createConnection(item)
+        }
+
+        const check = async (item: NewConnection, at: Date) =>
+            store.recordConnectionStatus({ orgId: item.orgId }, item.id, {
+                rowVersion: 1,
+                status: 'ok',
+                detail: null,
+                checkedAt: at
+            })
+
+        await check(late, new Date(start.getTime() + 10_000))
+        await check(early, start)
+
+        const due = async (before: number, kinds: string[], limit = 10) =>
+            (
+                await store.connectionsToCheck({
+                    before: new Date(start.getTime() + before),
+                    kinds,
+                    limit,
+                    unlessQueued: queued
+                })
+            ).map((item) => item.id)
+
+        expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, early.id])
+        expect(await due(0, [kind])).toEqual([never.id, elsewhere.id])
+        expect(await due(20_000, [kind])).toEqual([never.id, elsewhere.id, early.id, late.id])
+        expect(await due(20_000, [kind], 3)).toEqual([never.id, elsewhere.id, early.id])
+        expect(await due(20_000, [kind, other])).toContain(otherKind.id)
+        expect(await due(20_000, [])).toEqual([])
+        expect(
+            await store.connectionsToCheck({
+                before: new Date(start.getTime() + 5000),
+                kinds: [kind],
+                limit: 1,
+                unlessQueued: queued
+            })
+        ).toEqual([{ id: never.id, orgId: org, rowVersion: 1 }])
+
+        // A change since the last check is not checked yet: due at once, with the never checked.
+        expect(await store.updateConnection({ orgId: org }, update(late.id, { config: { appId: 9 } }))).toBe(
+            'updated'
+        )
+        expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, late.id, early.id])
+
+        // One with a check already queued is not counted again; a job of another kind does not hide it.
+        const job = (id: string, dedupeKey: string, type = 'connection.health') => ({
+            id,
+            orgId: org,
+            type,
+            payload: {},
+            runAt: clock.now(),
+            dedupeKey
+        })
+        const healthJob = ids.next()
+
+        await store.enqueue(job(healthJob, `conn:${never.id}:health`))
+        await store.enqueue(job(ids.next(), `conn:${late.id}:other`, 'connection.other'))
+        expect(await due(5000, [kind])).toEqual([elsewhere.id, late.id, early.id])
+
+        // Once it has run, the connection is due again if its check is still old.
+        const claimed = await store.claimJobs('w1', 10, clock.now(), ['connection.health'])
+
+        expect(claimed.map((item) => item.id)).toEqual([healthJob])
+        expect(await due(5000, [kind])).toEqual([elsewhere.id, late.id, early.id])
+        await store.completeJob({ id: healthJob, worker: 'w1', attempts: 1 }, clock.now())
+        expect(await due(5000, [kind])).toEqual([never.id, elsewhere.id, late.id, early.id])
+    })
+
     scenario('names every key that wrapped a stored secret, once', async () => {
         await store.createConnection(
             connection({ secrets: [sealed('A'), { ...sealed('B'), kekId: '0000000000000001' }] })

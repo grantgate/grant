@@ -7,10 +7,12 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { job, run, runEvent } from './schema/pg.ts'
+import { run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
+    type JobClaim,
+    type JobFailure,
     type JobRow,
     LOCK_SECONDS,
     MAX_CREATE_ATTEMPTS,
@@ -37,6 +39,52 @@ const runColumns = {
 }
 
 const dedupeSkip = sql`ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('pending', 'running') DO NOTHING`
+
+interface RawJob {
+    id: string
+    org_id: string | null
+    type: string
+    status: string
+    attempts: number
+    max_attempts: number
+    payload: unknown
+    dedupe_key: string | null
+    run_at: Date | string
+    last_error: JobFailure | null
+}
+
+const jobColumns = sql.raw(
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+)
+
+const toJobRow = (row: RawJob): JobRow => ({
+    id: row.id,
+    orgId: row.org_id,
+    type: row.type,
+    status: row.status,
+    attempts: row.attempts,
+    maxAttempts: row.max_attempts,
+    payload: row.payload,
+    dedupeKey: row.dedupe_key,
+    // A raw query may hand timestamps back as text.
+    runAt: new Date(row.run_at),
+    lastError: row.last_error
+})
+
+/** Jobs of these types only (a worker claims the types it has handlers for), or every type. */
+const typeFilter = (types?: readonly string[]) =>
+    types === undefined
+        ? sql`true`
+        : types.length === 0
+          ? sql`false`
+          : sql`type IN (${sql.join(
+                types.map((type) => sql`${type}`),
+                sql`, `
+            )})`
+
+/** The job is still running under this claim: this worker, this attempt. */
+const heldBy = (claim: JobClaim) =>
+    sql`id = ${claim.id}::uuid AND status = 'running' AND locked_by = ${claim.worker} AND attempts = ${claim.attempts}`
 
 /** Inserts one job. Conflicts abort the transaction unless the job asks to skip a dedupe duplicate. */
 export async function insertJob(tx: Tx, item: NewJob): Promise<number> {
@@ -218,37 +266,75 @@ export function createPgStore(db: PgDb): RunStore {
             return db.transaction(async (tx) => (await insertJob(tx, { onDuplicate: 'skip', ...item })) === 1)
         },
 
-        async claimJobs(worker: string, limit: number, now: Date) {
+        async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
+            const ofType = typeFilter(types)
+
             return db.transaction(async (tx) => {
                 await tx.execute(sql`
                     UPDATE job SET status = 'dead', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz
-                    WHERE attempts >= max_attempts
+                    WHERE attempts >= max_attempts AND ${ofType}
                       AND (status = 'pending' OR (status = 'running' AND locked_until < ${now}::timestamptz))`)
 
-                const result = await tx.execute<{
-                    id: string
-                    type: string
-                    status: string
-                    attempts: number
-                    payload: unknown
-                    dedupe_key: string | null
-                }>(sql`
+                const result = await tx.execute<RawJob>(sql`
                     UPDATE job SET status = 'running', locked_by = ${worker},
                                    locked_until = ${now}::timestamptz + make_interval(secs => ${LOCK_SECONDS}),
                                    attempts = attempts + 1, updated_at = ${now}::timestamptz
                     WHERE id IN (
                         SELECT id FROM job
-                        WHERE attempts < max_attempts
+                        WHERE attempts < max_attempts AND ${ofType}
                           AND ((status = 'pending' AND run_at <= ${now}::timestamptz)
                             OR (status = 'running' AND locked_until < ${now}::timestamptz))
                         ORDER BY priority DESC, run_at
                         LIMIT ${limit}
                         FOR UPDATE SKIP LOCKED
                     )
-                    RETURNING id, type, status, attempts, payload, dedupe_key`)
+                    RETURNING ${jobColumns}`)
 
-                return result.rows.map(({ dedupe_key, ...row }) => ({ ...row, dedupeKey: dedupe_key }))
+                return result.rows.map(toJobRow)
             })
+        },
+
+        async completeJob(claim: JobClaim, now: Date) {
+            if (!isUuid(claim.id)) {
+                return false
+            }
+
+            const result = await db.execute<{ id: string }>(sql`
+                UPDATE job SET status = 'succeeded', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+                               locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return result.rows.length === 1
+        },
+
+        async failJob(claim: JobClaim, failure: JobFailure, retryAt: Date | null, now: Date) {
+            if (!isUuid(claim.id)) {
+                return false
+            }
+
+            const retries = retryAt ? sql`attempts < max_attempts` : sql`false`
+            const result = await db.execute<{ id: string }>(sql`
+                UPDATE job SET
+                    status = CASE WHEN ${retries} THEN 'pending' ELSE 'dead' END,
+                    finished_at = CASE WHEN ${retries} THEN NULL ELSE ${now}::timestamptz END,
+                    run_at = COALESCE(${retryAt}::timestamptz, run_at),
+                    last_error = ${JSON.stringify(failure)}::jsonb, updated_at = ${now}::timestamptz,
+                    locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return result.rows.length === 1
+        },
+
+        async pruneJobs(before: { succeeded: Date; dead: Date }) {
+            const result = await db.execute<{ id: string }>(sql`
+                DELETE FROM job
+                WHERE (status = 'succeeded' AND finished_at < ${before.succeeded}::timestamptz)
+                   OR (status = 'dead' AND finished_at < ${before.dead}::timestamptz)
+                RETURNING id`)
+
+            return result.rows.length
         },
 
         getRun,
@@ -308,7 +394,7 @@ export function createPgStore(db: PgDb): RunStore {
         },
 
         async listJobs(): Promise<JobRow[]> {
-            return db.select().from(job)
+            return (await db.execute<RawJob>(sql`SELECT ${jobColumns} FROM job`)).rows.map(toJobRow)
         },
 
         close: () => db.$client.end()

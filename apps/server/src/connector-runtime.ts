@@ -29,8 +29,11 @@ export interface ConnectorRuntimeOptions {
     kv: Kv
 }
 
-/** The whole test, sign-ins and all, at most this long (13 §7.1 caps one request at 30 s). */
-export const TEST_TIMEOUT_MS = 60_000
+/**
+ * The whole test, sign-ins and all, at most this long (13 §7.1 caps one request at 30 s): less than a job's
+ * time (JOB_TIMEOUT_MS), so a health check finds what the Test button would, not a job cut short.
+ */
+export const TEST_TIMEOUT_MS = 40_000
 
 /** A per-process cache: tokens and the like, which a restart may lose (11 §5). */
 export function memoryKv(clock: Clock): Kv {
@@ -150,7 +153,9 @@ const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('
 export async function testConnection(
     options: ConnectorRuntimeOptions,
     module: ConnectorModule | undefined,
-    connection: ConnectionInfo & { rowVersion?: number }
+    connection: ConnectionInfo & { rowVersion?: number },
+    /** The caller's own limit, such as a job's: the test stops at whichever comes first. */
+    signal?: AbortSignal
 ): Promise<TestResult | undefined> {
     if (!module?.test) {
         return undefined
@@ -160,10 +165,27 @@ export async function testConnection(
 
     try {
         checks = await module.test(
-            connectorContext(options, connection, AbortSignal.timeout(TEST_TIMEOUT_MS))
+            connectorContext(
+                options,
+                connection,
+                signal
+                    ? AbortSignal.any([AbortSignal.timeout(TEST_TIMEOUT_MS), signal])
+                    : AbortSignal.timeout(TEST_TIMEOUT_MS)
+            )
         )
     } catch (error) {
+        // Stopped by the caller (a job out of time, a shutdown): that says nothing about the connection, so
+        // there is no result to record.
+        if (signal?.aborted) {
+            throw signal.reason
+        }
+
         checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
+    }
+
+    // A connector may turn its cancelled requests into failed checks and return: still nothing found.
+    if (signal?.aborted) {
+        throw signal.reason
     }
 
     const failed = checks.find((check) => check.status === 'fail')

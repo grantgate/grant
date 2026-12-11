@@ -7,9 +7,11 @@ import type { RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { lockHoldingList } from './schema/shared.ts'
-import { job, run, runEvent } from './schema/sqlite.ts'
+import { run, runEvent } from './schema/sqlite.ts'
 import {
     type CreateRunResult,
+    type JobClaim,
+    type JobFailure,
     type JobRow,
     LOCK_SECONDS,
     MAX_CREATE_ATTEMPTS,
@@ -111,6 +113,51 @@ export function jobIf(item: NewJob, condition: ReturnType<typeof sql>): Statemen
             WHERE ${condition}
             ${item.onDuplicate === 'skip' ? dedupeSkip : sql``}`)
 }
+
+interface RawJob {
+    id: string
+    org_id: string | null
+    type: string
+    status: string
+    attempts: number
+    max_attempts: number
+    payload: string
+    dedupe_key: string | null
+    run_at: string
+    last_error: string | null
+}
+
+const jobColumns = sql.raw(
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+)
+
+const toJobRow = (row: RawJob): JobRow => ({
+    id: row.id,
+    orgId: row.org_id,
+    type: row.type,
+    status: row.status,
+    attempts: row.attempts,
+    maxAttempts: row.max_attempts,
+    payload: JSON.parse(row.payload),
+    dedupeKey: row.dedupe_key,
+    runAt: new Date(row.run_at),
+    lastError: row.last_error === null ? null : (JSON.parse(row.last_error) as JobFailure)
+})
+
+/** Jobs of these types only (a worker claims the types it has handlers for), or every type. */
+const typeFilter = (types?: readonly string[]) =>
+    types === undefined
+        ? sql`1 = 1`
+        : types.length === 0
+          ? sql`1 = 0`
+          : sql`type IN (${sql.join(
+                types.map((type) => sql`${type}`),
+                sql`, `
+            )})`
+
+/** The job is still running under this claim: this worker, this attempt. */
+const heldBy = (claim: JobClaim) =>
+    sql`id = ${claim.id} AND status = 'running' AND locked_by = ${claim.worker} AND attempts = ${claim.attempts}`
 
 export function createSqliteStore(driver: SqliteDriver): RunStore {
     const { db } = driver
@@ -278,47 +325,72 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
             return changes[0] === 1
         },
 
-        async claimJobs(worker: string, limit: number, now: Date) {
+        async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
             // SQLite has one writer, so a single UPDATE … RETURNING is already exclusive.
             const at = iso(now)
             const lockedUntil = iso(new Date(now.getTime() + LOCK_SECONDS * 1000))
+            const ofType = typeFilter(types)
 
             await db.run(sql`
                 UPDATE job SET status = 'dead', finished_at = ${at}, updated_at = ${at}
-                WHERE attempts >= max_attempts
+                WHERE attempts >= max_attempts AND ${ofType}
                   AND (status = 'pending' OR (status = 'running' AND locked_until < ${at}))`)
 
-            const rows = await db.all<{
-                id: string
-                type: string
-                status: string
-                attempts: number
-                payload: string
-                dedupe_key: string | null
-            }>(sql`
+            const rows = await db.all<RawJob>(sql`
                 UPDATE job SET status = 'running', locked_by = ${worker}, locked_until = ${lockedUntil},
                                attempts = attempts + 1, updated_at = ${at}
                 WHERE id IN (
                     SELECT id FROM job
-                    WHERE attempts < max_attempts
+                    WHERE attempts < max_attempts AND ${ofType}
                       AND ((status = 'pending' AND run_at <= ${at}) OR (status = 'running' AND locked_until < ${at}))
                     ORDER BY priority DESC, run_at LIMIT ${limit}
                 )
-                RETURNING id, type, status, attempts, payload, dedupe_key`)
+                RETURNING ${jobColumns}`)
 
-            return rows.map(({ dedupe_key, payload, ...row }) => ({
-                ...row,
-                payload: JSON.parse(payload),
-                dedupeKey: dedupe_key
-            }))
+            return rows.map(toJobRow)
+        },
+
+        async completeJob(claim: JobClaim, now: Date) {
+            const at = iso(now)
+            const rows = await db.all(sql`
+                UPDATE job SET status = 'succeeded', finished_at = ${at}, updated_at = ${at},
+                               locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return rows.length === 1
+        },
+
+        async failJob(claim: JobClaim, failure: JobFailure, retryAt: Date | null, now: Date) {
+            const at = iso(now)
+            const retry = retryAt ? iso(retryAt) : null
+            const rows = await db.all(sql`
+                UPDATE job SET
+                    status = CASE WHEN ${retry} IS NOT NULL AND attempts < max_attempts THEN 'pending' ELSE 'dead' END,
+                    finished_at = CASE WHEN ${retry} IS NOT NULL AND attempts < max_attempts THEN NULL ELSE ${at} END,
+                    run_at = COALESCE(${retry}, run_at),
+                    last_error = ${JSON.stringify(failure)}, updated_at = ${at},
+                    locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return rows.length === 1
+        },
+
+        async pruneJobs(before: { succeeded: Date; dead: Date }) {
+            const rows = await db.all(sql`
+                DELETE FROM job
+                WHERE (status = 'succeeded' AND finished_at < ${iso(before.succeeded)})
+                   OR (status = 'dead' AND finished_at < ${iso(before.dead)})
+                RETURNING id`)
+
+            return rows.length
         },
 
         getRun,
 
         async listJobs(): Promise<JobRow[]> {
-            const rows = await db.select().from(job)
-
-            return rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }))
+            return (await db.all<RawJob>(sql`SELECT ${jobColumns} FROM job`)).map(toJobRow)
         },
 
         close: () => driver.close()

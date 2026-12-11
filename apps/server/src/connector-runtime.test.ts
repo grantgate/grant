@@ -4,7 +4,15 @@
 
 import { ConnectorError, type ConnectorModule, type HealthCheck } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
-import { connectorContext, connectorLogger, memoryKv, redact, testConnection } from './connector-runtime.ts'
+import {
+    connectorContext,
+    connectorLogger,
+    memoryKv,
+    redact,
+    TEST_TIMEOUT_MS,
+    testConnection
+} from './connector-runtime.ts'
+import { JOB_TIMEOUT_MS } from './jobs.ts'
 import { createSecretVault } from './secret-vault.ts'
 
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
@@ -32,7 +40,7 @@ const options = {
     log,
     kv: memoryKv(clock)
 }
-const moduleTesting = (test: () => Promise<HealthCheck[]>): ConnectorModule => ({
+const moduleTesting = (test: NonNullable<ConnectorModule['test']>): ConnectorModule => ({
     manifest: { id: 'github', version: '0.0.0', displayName: 'GitHub', capabilities: [], sdkVersion: 1 },
     create: () => ({}),
     test
@@ -117,6 +125,60 @@ describe('the connector runtime', () => {
             ]
         })
         expect(await testConnection(options, undefined, connection)).toBeUndefined()
+    })
+
+    it('stops a test when its caller says to, as well as at its own limit', async () => {
+        const signals: AbortSignal[] = []
+        const seen = moduleTesting(async (ctx) => {
+            signals.push(ctx.signal)
+            return [{ id: 'a', status: 'ok', message: 'Fine.' }]
+        })
+        const caller = new AbortController()
+
+        await testConnection(options, seen, connection)
+        await testConnection(options, seen, connection, caller.signal)
+
+        expect(signals.map((signal) => signal.aborted)).toEqual([false, false])
+        caller.abort(new DOMException('The job ran out of time.', 'TimeoutError'))
+        expect(signals[1]?.aborted).toBe(true)
+        expect(signals[0]?.aborted).toBe(false)
+    })
+
+    it('has no result when its caller stopped it, and stops within a job’s time', async () => {
+        const caller = new AbortController()
+        const stopped = new DOMException('The job ran out of time.', 'TimeoutError')
+        const waiting = moduleTesting(
+            (ctx) =>
+                new Promise((_, reject) => {
+                    ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason))
+                })
+        )
+        const pending = testConnection(options, waiting, connection, caller.signal)
+
+        caller.abort(stopped)
+        await expect(pending).rejects.toBe(stopped)
+
+        // A connector that turns its cancelled request into a failed check, and returns.
+        const another = new AbortController()
+        const swallowed = testConnection(
+            options,
+            moduleTesting(
+                (ctx) =>
+                    new Promise((resolve) => {
+                        ctx.signal.addEventListener('abort', () =>
+                            resolve([
+                                { id: 'sign_in', status: 'fail', message: 'The request was cancelled.' }
+                            ])
+                        )
+                    })
+            ),
+            connection,
+            another.signal
+        )
+
+        another.abort(stopped)
+        await expect(swallowed).rejects.toBe(stopped)
+        expect(TEST_TIMEOUT_MS).toBeLessThan(JOB_TIMEOUT_MS)
     })
 
     it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {

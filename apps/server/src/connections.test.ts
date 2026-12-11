@@ -1050,6 +1050,45 @@ describe('connections over HTTP', () => {
             // Untested, it stays as it was.
             expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
         })
+
+        it('says a test stopped before it finished found nothing, and records nothing, but hides no other error', async () => {
+            const owner = person({ [org]: 'owner' })
+            const view = await created(owner)
+            const stopped = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({
+                    test: async () => {
+                        throw new DOMException('The job ran out of time.', 'TimeoutError')
+                    }
+                })
+            )
+
+            expect(stopped.status).toBe(503)
+            expect(await stopped.json()).toMatchObject({
+                code: 'connection.test_interrupted',
+                hint: 'Test it again.'
+            })
+            expect((await store.getConnection({ orgId: org }, view.id))?.status).toBe('pending')
+
+            const broken = await call(
+                owner,
+                'POST',
+                `/${view.id}/test`,
+                undefined,
+                build({
+                    test: async () => {
+                        throw new Error('connection terminated unexpectedly')
+                    }
+                })
+            )
+
+            // A server error, as before: logged, and not passed off as a test to run again.
+            expect(broken.status).toBe(500)
+            expect(await broken.text()).not.toContain('connection.test_interrupted')
+        })
     })
 
     describe('in projects', () => {

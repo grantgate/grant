@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest'
+import { createScheduler, type ScheduledTask } from './scheduler.ts'
+
+describe('scheduler', () => {
+    let now = new Date('2026-12-11T10:00:00Z')
+    const clock = { now: () => now }
+
+    it('runs each task at the first tick, then once its interval has passed', async () => {
+        const runs: string[] = []
+        const task = (name: string, everyMs: number): ScheduledTask => ({
+            name,
+            everyMs,
+            run: async (at) => void runs.push(`${name}@${at.getTime() - Date.parse('2026-12-11T10:00:00Z')}`)
+        })
+        const scheduler = createScheduler({
+            tasks: [task('scan', 60_000), task('prune', 3_600_000)],
+            clock,
+            log: { error: () => {} }
+        })
+
+        await scheduler.tick()
+        now = new Date(now.getTime() + 59_999)
+        await scheduler.tick()
+        now = new Date(now.getTime() + 1)
+        await scheduler.tick()
+
+        expect(runs).toEqual(['scan@0', 'prune@0', 'scan@60000'])
+    })
+
+    it('logs a failed task, runs the others, and tries it again at its next time', async () => {
+        now = new Date('2026-12-11T10:00:00Z')
+        const errors: Array<{ fields: object; message: string }> = []
+        let calls = 0
+        const scheduler = createScheduler({
+            tasks: [
+                {
+                    name: 'broken',
+                    everyMs: 1000,
+                    run: async () => {
+                        calls += 1
+                        throw new Error('database is locked')
+                    }
+                },
+                {
+                    name: 'fine',
+                    everyMs: 1000,
+                    run: async () => {
+                        calls += 10
+                    }
+                }
+            ],
+            clock,
+            log: { error: (fields, message) => errors.push({ fields, message }) }
+        })
+
+        await scheduler.tick()
+        now = new Date(now.getTime() + 1000)
+        await scheduler.tick()
+
+        expect(calls).toBe(22)
+        expect(errors).toHaveLength(2)
+        expect(errors[0]).toMatchObject({
+            fields: { task: 'broken' },
+            message: expect.stringMatching(/failed/)
+        })
+    })
+
+    it('does not start a tick while one is under way', async () => {
+        let release = () => {}
+        let calls = 0
+        const scheduler = createScheduler({
+            tasks: [
+                {
+                    name: 'slow',
+                    everyMs: 0,
+                    run: () => {
+                        calls += 1
+                        return new Promise<void>((resolve) => {
+                            release = resolve
+                        })
+                    }
+                }
+            ],
+            clock,
+            log: { error: () => {} }
+        })
+
+        const first = scheduler.tick()
+        const second = scheduler.tick()
+
+        expect(second).toBe(first)
+        release()
+        await first
+        const third = scheduler.tick()
+
+        expect(third).not.toBe(first)
+        release()
+        await third
+        expect(calls).toBe(2)
+    })
+
+    it('ticks on its own once started, until stopped', async () => {
+        let calls = 0
+        const scheduler = createScheduler({
+            tasks: [
+                {
+                    name: 'often',
+                    everyMs: 0,
+                    run: async () => {
+                        calls += 1
+                    }
+                }
+            ],
+            clock,
+            log: { error: () => {} }
+        })
+
+        scheduler.start(5)
+        await expect.poll(() => calls).toBeGreaterThanOrEqual(3)
+        await scheduler.stop()
+        const stopped = calls
+
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        expect(calls).toBe(stopped)
+    })
+})

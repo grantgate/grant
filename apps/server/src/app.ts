@@ -66,6 +66,7 @@ export interface AppOptions {
             ids: IdGenerator
             registry?: ConnectorRegistry
             test?: ConnectionRouteOptions['test']
+            tester?: ConnectionRouteOptions['tester']
             onEvent?: ConnectionRouteOptions['onEvent']
         }
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
@@ -82,18 +83,25 @@ export interface AppOptions {
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hono {
+/** The probes alone: all a worker (GRANT_ROLE=worker) answers over HTTP (09 §4.2). */
+export function probeApp(): Hono {
     const app = new Hono()
-    const origin = new URL(baseUrl).origin
-    const sessionCookie = `${sessionCookieName(baseUrl)}=`
-    /** The request carries Grant's session cookie; other cookies (a load balancer's, say) sign nobody in. */
-    const signedIn = (cookie: string | undefined) =>
-        (cookie ?? '').split(';').some((pair) => pair.trim().startsWith(sessionCookie))
 
     app.get('/healthz', (c) => c.json({ ok: true }))
 
     // Phase 1 adds the database and migration checks here (09 §13.1).
     app.get('/readyz', (c) => c.json({ ok: true }))
+
+    return app
+}
+
+export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hono {
+    const app = probeApp()
+    const origin = new URL(baseUrl).origin
+    const sessionCookie = `${sessionCookieName(baseUrl)}=`
+    /** The request carries Grant's session cookie; other cookies (a load balancer's, say) sign nobody in. */
+    const signedIn = (cookie: string | undefined) =>
+        (cookie ?? '').split(';').some((pair) => pair.trim().startsWith(sessionCookie))
 
     // Runtime config for the SPA, so the image never bakes settings in at build time (D-09.9).
     app.get('/api/v1/meta', async (c) =>
