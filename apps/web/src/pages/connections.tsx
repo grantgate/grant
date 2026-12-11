@@ -18,6 +18,8 @@ import { Button, ErrorNote } from '../ui.tsx'
 
 const MANAGE = 'org.connections.manage'
 const field = 'mt-1 w-full rounded-md border px-3 py-2'
+/** Each character drawn as a dot, as a password field does (a text area has no `type=password`). */
+const MASKED = '[-webkit-text-security:disc]'
 
 const STATUS: Record<ConnectionView['status'], string> = {
     pending: 'not checked yet',
@@ -34,6 +36,25 @@ const issueAt = (error: unknown, pointer: string) =>
               (issue) => issue.pointer === pointer
           )?.message
         : undefined
+
+/**
+ * Whether a stored setting is what its field holds (text, a number, a list of text). One that is not, stored
+ * through the API before, cannot be shown in the field without changing it.
+ */
+function fits(spec: ConnectionFieldSpec, value: unknown): boolean {
+    if (value === undefined || value === null) {
+        return true
+    }
+
+    switch (spec.type) {
+        case 'number':
+            return typeof value === 'number'
+        case 'list':
+            return Array.isArray(value) && value.every((item) => typeof item === 'string')
+        default:
+            return typeof value === 'string'
+    }
+}
 
 /** A setting as the form holds it: text, a list one per line. */
 function shown(value: unknown): string {
@@ -170,15 +191,35 @@ function Unplaced({ error, claimed }: { error: unknown; claimed: ReadonlySet<str
     )
 }
 
-/** What a row of other secrets lacks: a value with no name would be dropped, a name with no value refused. */
-function rowProblems(others: Other[]): Array<string | undefined> {
-    return others.map((other) =>
-        other.value !== '' && other.name.trim() === ''
-            ? 'Name it, such as RELEASE_HOOK_URL, or clear its value'
-            : other.name.trim() !== '' && other.value === ''
-              ? 'Give it a value, or clear its name'
-              : undefined
-    )
+/**
+ * What a row of other secrets lacks or clashes with: a value with no name would be dropped, a name with no
+ * value refused, and two values under one name (another row's, or a secret with its own field) would leave
+ * only one of them.
+ */
+function rowProblems(others: Other[], taken: ReadonlySet<string>): Array<string | undefined> {
+    const names = others.map((other) => other.name.trim())
+
+    return others.map((other, index) => {
+        const name = names[index] as string
+
+        if (other.value !== '' && name === '') {
+            return 'Name it, such as RELEASE_HOOK_URL, or clear its value'
+        }
+
+        if (name !== '' && other.value === '') {
+            return 'Give it a value, or clear its name'
+        }
+
+        if (name !== '' && taken.has(name)) {
+            return `${name} has its own field above: type its value there`
+        }
+
+        if (name !== '' && names.indexOf(name) !== index) {
+            return `Row ${names.indexOf(name) + 1} has this name too: keep one of them`
+        }
+
+        return undefined
+    })
 }
 
 /** Other secrets as the server takes them, by name; rows left empty are not sent. */
@@ -222,7 +263,7 @@ function Creator({ organization }: { organization: PinnedOrganization }) {
     async function submit(event: FormEvent) {
         event.preventDefault()
 
-        const problems = rowProblems(others)
+        const problems = rowProblems(others, new Set(connection.secrets.map((secret) => secret.name)))
 
         setRows(problems)
 
@@ -457,12 +498,15 @@ function Changes({
     const declared = new Set(connection.secrets.map((secret) => secret.name))
     const extra = view.secrets.filter((secret) => !declared.has(secret.name))
     const declaredKeys = new Set(connection.fields.map((spec) => spec.key))
+    const unshown = new Set(
+        connection.fields.filter((spec) => !fits(spec, view.config[spec.key])).map((spec) => spec.key)
+    )
 
     async function submit(event: FormEvent) {
         event.preventDefault()
         onSaved(false)
 
-        const problems = rowProblems(others)
+        const problems = rowProblems(others, new Set([...declared, ...extra.map((secret) => secret.name)]))
 
         setRows(problems)
 
@@ -492,11 +536,17 @@ function Changes({
             const write: ConnectionWrite = {
                 name,
                 // Settings the connector does not declare (set by a setup flow) are sent back as stored.
+                // So are those the form cannot show (stored through the API as another type).
                 config: {
                     ...Object.fromEntries(
-                        Object.entries(view.config).filter(([key]) => !declaredKeys.has(key))
+                        Object.entries(view.config).filter(
+                            ([key]) => !declaredKeys.has(key) || unshown.has(key)
+                        )
                     ),
-                    ...configOf(connection.fields, typed)
+                    ...configOf(
+                        connection.fields.filter((spec) => !unshown.has(spec.key)),
+                        typed
+                    )
                 },
                 secrets: changes
             }
@@ -549,7 +599,13 @@ function Changes({
                 </p>
             )}
             <TextField label="Name" value={name} onValue={setName} problem={issueAt(error, '/name')} />
-            <Settings fields={connection.fields} typed={typed} onTyped={setTyped} error={error} />
+            <Settings
+                fields={connection.fields}
+                typed={typed}
+                onTyped={setTyped}
+                error={error}
+                unshown={unshown}
+            />
             <section className="space-y-2">
                 <h3 className="font-semibold">Secrets</h3>
                 <p className="text-sm">Leave a value empty to keep what is set.</p>
@@ -582,6 +638,9 @@ function Changes({
                                 Secret <code>{secret.name}</code> is not one {kind.name} connections keep.
                             </p>
                             {removable(secret.name)}
+                            {issueAt(error, `/secrets/${secret.name}`) && (
+                                <p className="text-red-700">{issueAt(error, `/secrets/${secret.name}`)}</p>
+                            )}
                         </div>
                     ))}
                 {connection.otherSecrets && (
@@ -635,6 +694,8 @@ function Deleter({ view, organization }: { view: ConnectionView; organization: P
 
         try {
             await client.deleteConnection(view.id)
+            // Gone: going back to its page must not show it from the cache, with a form that saves to nothing.
+            queryClient.removeQueries({ queryKey: ['connection', org, view.id] })
             await queryClient.invalidateQueries({ queryKey: ['connections', org] })
             await navigate({ to: '/connections' })
         } catch (caught) {
@@ -672,12 +733,15 @@ function Settings({
     fields,
     typed,
     onTyped,
-    error
+    error,
+    unshown = new Set()
 }: {
     fields: ConnectionFieldSpec[]
     typed: Record<string, string>
     onTyped: (update: (all: Record<string, string>) => Record<string, string>) => void
     error: unknown
+    /** Settings stored as something their field cannot show: kept as they are, not edited here. */
+    unshown?: ReadonlySet<string>
 }) {
     if (fields.length === 0) {
         return null
@@ -692,16 +756,36 @@ function Settings({
                 const onValue = (next: string) => onTyped((all) => ({ ...all, [spec.key]: next }))
                 const problem = issueAt(error, `/config/${spec.key}`)
 
+                if (unshown.has(spec.key)) {
+                    return (
+                        <div key={spec.key} className="text-sm">
+                            <p className="font-medium">{label}</p>
+                            <p>
+                                Stored as something this form cannot show, so it is kept as it is. Change it
+                                through the API.
+                            </p>
+                            {problem && <p className="text-red-700">{problem}</p>}
+                        </div>
+                    )
+                }
+
+                // A stored value the connector no longer offers is shown as it is, so choosing another is seen.
+                const offered = spec.options ?? []
+                const options: Array<[string, string]> = [
+                    ['', 'Not set'],
+                    ...(value !== '' && !offered.includes(value)
+                        ? [[value, `${value} (not offered)`] as [string, string]]
+                        : []),
+                    ...offered.map((option) => [option, option] as [string, string])
+                ]
+
                 return spec.type === 'choice' ? (
                     <SelectField
                         key={spec.key}
                         label={label}
                         help={spec.help}
                         value={value}
-                        options={[
-                            ['', 'Not set'],
-                            ...(spec.options ?? []).map((option) => [option, option] as [string, string])
-                        ]}
+                        options={options}
                         onValue={onValue}
                         problem={problem}
                     />
@@ -844,6 +928,8 @@ function SecretField({
     problem?: string
 }) {
     const id = useId()
+    // A key pasted in is masked like a password until asked for, so it is not on screen or in a screenshot.
+    const [visible, setVisible] = useState(false)
 
     return (
         <div className="text-sm">
@@ -852,15 +938,20 @@ function SecretField({
             </label>
             {help && <p className="text-gray-600">{help}</p>}
             {multiline ? (
-                <textarea
-                    id={id}
-                    className={`${field} font-mono`}
-                    value={value}
-                    disabled={disabled}
-                    autoComplete="off"
-                    spellCheck={false}
-                    onChange={(event) => onValue(event.target.value)}
-                />
+                <>
+                    <textarea
+                        id={id}
+                        className={`${field} font-mono ${visible ? '' : MASKED}`}
+                        value={value}
+                        disabled={disabled}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(event) => onValue(event.target.value)}
+                    />
+                    <button type="button" className="underline" onClick={() => setVisible((shown) => !shown)}>
+                        {visible ? `Hide ${label}` : `Show ${label}`}
+                    </button>
+                </>
             ) : (
                 <input
                     id={id}

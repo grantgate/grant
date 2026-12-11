@@ -456,6 +456,18 @@ describe('connections over HTTP', () => {
             webUrl: 'https://ghe.example.com'
         })
 
+        // An empty `?` or `#` is still a query or fragment.
+        for (const apiUrl of ['https://ghe.example.com/api/v3?', 'https://ghe.example.com/#']) {
+            expect((await refused({ config: { clientId: 'x', apiUrl } }))[0]?.pointer).toBe('/config/apiUrl')
+        }
+
+        // A line break or tab copied around a value is trimmed, as spaces are.
+        expect((await created(owner, { name: 'copied', config: { clientId: 'Iv23li\n\t' } })).config).toEqual(
+            {
+                clientId: 'Iv23li'
+            }
+        )
+
         // A whole number too large to send exactly says so.
         expect(await refused({ config: { clientId: 'x', appId: '99999999999999999999' } })).toEqual([
             expect.objectContaining({ message: `App ID: At most ${Number.MAX_SAFE_INTEGER}` })
@@ -501,14 +513,45 @@ describe('connections over HTTP', () => {
         expect(kept.status).toBe(200)
         expect(((await kept.json()) as { config: unknown }).config).toEqual({ clientId: 'y', owner: 'acme' })
 
-        const changed = await call(owner, 'PATCH', `/${id}`, {
+        // Sent empty, it is cleared like any setting.
+        const cleared = await call(owner, 'PATCH', `/${id}`, {
             rowVersion: 3,
+            config: { clientId: 'y', owner: '' }
+        })
+
+        expect(((await cleared.json()) as View).config).toEqual({ clientId: 'y' })
+
+        const changed = await call(owner, 'PATCH', `/${id}`, {
+            rowVersion: 4,
             config: { clientId: 'y', owner: 'other' }
         })
 
         expect(changed.status).toBe(422)
         expect(await changed.json()).toMatchObject({
             errors: [{ pointer: '/config/owner', code: 'unknown_setting' }]
+        })
+    })
+
+    it('renames a connection that lacks a secret its connector now needs, and asks for it only when secrets change', async () => {
+        const owner = person({ [org]: 'owner' })
+        const { id } = await created(owner, { name: 'older' })
+
+        // Stored before GitHub connections needed a private key.
+        await store.updateConnection(
+            { orgId: org },
+            { id, expectedRowVersion: 1, remove: ['PRIVATE_KEY'], by: ids.next(), now }
+        )
+
+        expect((await call(owner, 'PATCH', `/${id}`, { rowVersion: 2, name: 'renamed' })).status).toBe(200)
+
+        const secretsSent = await call(owner, 'PATCH', `/${id}`, {
+            rowVersion: 3,
+            secrets: { WEBHOOK_SECRET: 'w2' }
+        })
+
+        expect(secretsSent.status).toBe(422)
+        expect(await secretsSent.json()).toMatchObject({
+            errors: [{ pointer: '/secrets/PRIVATE_KEY', code: 'required' }]
         })
     })
 

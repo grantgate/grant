@@ -434,12 +434,16 @@ export function connectionRoutes(
         const misfits = connector?.connection
             ? [
                   ...(checked?.issues ?? []),
-                  ...checkSecrets(
-                      connector.displayName,
-                      connector.connection,
-                      entries.filter(([, value]) => value !== null).map(([secretName]) => secretName),
-                      after
-                  )
+                  // Secrets are checked when they change, as settings are when sent: a rename alone is not
+                  // refused for a secret the connection lacked before its connector declared it.
+                  ...(body.value.secrets === undefined
+                      ? []
+                      : checkSecrets(
+                            connector.displayName,
+                            connector.connection,
+                            entries.filter(([, value]) => value !== null).map(([secretName]) => secretName),
+                            after
+                        ))
               ]
             : []
 

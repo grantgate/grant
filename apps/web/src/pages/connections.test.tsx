@@ -531,4 +531,141 @@ describe('connections', () => {
             sent('PATCH', '/connections/c-1').map((each) => (each.body as { rowVersion: number }).rowVersion)
         ).toEqual([1, 2])
     })
+
+    it('refuses two values under one secret name, rather than keep only one', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [
+            connectionAt({
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                config: {},
+                secrets: [
+                    {
+                        name: 'OLD_HOOK',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        await render('/connections/c-1')
+
+        for (const [index, name] of ['RELEASE_HOOK_URL', 'RELEASE_HOOK_URL', 'OLD_HOOK'].entries()) {
+            await press('Add another secret')
+            await type(field(`Name ${index + 1}`) as HTMLInputElement, name)
+            await type(field(`Value ${index + 1}`) as HTMLInputElement, `https://chat.example/${index}`)
+        }
+
+        await press('Save')
+
+        expect(sent('PATCH', '/connections/c-1')).toEqual([])
+        expect(container.textContent).toContain('Row 1 has this name too: keep one of them')
+        expect(container.textContent).toContain('OLD_HOOK has its own field above: type its value there')
+    })
+
+    it('keeps a stored setting the form cannot show as it is, and shows a choice no longer offered', async () => {
+        manage()
+        server.connectorKinds = [CHAT]
+        server.connections = [
+            connectionAt({
+                kind: 'google_chat',
+                kindName: 'Google Chat',
+                config: { audiences: { project: 1 }, registration: 'Addon' },
+                secrets: []
+            })
+        ]
+        await render('/connections/c-1')
+
+        expect(container.textContent).toContain(
+            'Stored as something this form cannot show, so it is kept as it is.'
+        )
+        expect(
+            [...(field('Registration (optional)') as HTMLSelectElement).options].map(
+                (option) => option.textContent
+            )
+        ).toEqual(['Not set', 'Addon (not offered)', 'addon', 'chat_app'])
+
+        await choose(field('Registration (optional)') as HTMLSelectElement, '')
+        await press('Save')
+
+        expect(
+            (sent('PATCH', '/connections/c-1')[0]?.body as { config: unknown } | undefined)?.config
+        ).toEqual({
+            audiences: { project: 1 }
+        })
+    })
+
+    it('masks a pasted key until asked to show it', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        await render('/connections/new')
+
+        const key = field('Private key') as HTMLTextAreaElement
+
+        await type(key, PEM)
+        expect(key.className).toContain('[-webkit-text-security:disc]')
+        await press('Show Private key')
+        expect(key.className).not.toContain('text-security')
+        await press('Hide Private key')
+        expect(key.className).toContain('[-webkit-text-security:disc]')
+    })
+
+    it('says what the server refuses about a secret the connector no longer keeps', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [
+            connectionAt({
+                secrets: [
+                    {
+                        name: 'PRIVATE_KEY',
+                        version: 1,
+                        fingerprint: 'a1b2c3d4',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    },
+                    {
+                        name: 'TOKEN',
+                        version: 1,
+                        fingerprint: 'e5f6a7b8',
+                        updatedAt: '2026-12-11T09:00:00.000Z'
+                    }
+                ]
+            })
+        ]
+        server.connectionProblem = {
+            status: 422,
+            body: {
+                code: 'validation.failed',
+                detail: 'Some settings do not fit GitHub connections.',
+                errors: [{ pointer: '/secrets/TOKEN', code: 'unknown_secret', message: 'Remove it instead' }]
+            }
+        }
+        await render('/connections/c-1')
+        await press('Save')
+
+        const block = [...container.querySelectorAll('div')].find((each) =>
+            each.textContent?.startsWith('Secret TOKEN is not one GitHub connections keep.')
+        )
+
+        expect(block?.textContent).toContain('Remove it instead')
+    })
+
+    it('forgets a deleted connection, so going back to it shows it is gone', async () => {
+        manage()
+        server.connectorKinds = [GITHUB]
+        server.connections = [connectionAt()]
+        const router = await render('/connections/c-1')
+
+        await press('Delete…')
+        await press('Delete GitHub (acme) and its secrets')
+        expect(router.state.location.pathname).toBe('/connections')
+
+        await act(async () => router.history.back())
+        await settle()
+
+        expect(router.state.location.pathname).toBe('/connections/c-1')
+        expect(alert()).toContain('There is no such connection in this organization.')
+        expect(button('Save')).toBeUndefined()
+    })
 })

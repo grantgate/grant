@@ -22,11 +22,12 @@ const blank = (value: unknown) =>
     (typeof value === 'string' && value.trim() === '') ||
     (Array.isArray(value) && value.length === 0)
 
+/** One line of text, as it will be kept: a line break or tab copied around it is trimmed like a space. */
 const text = (value: unknown) =>
     typeof value === 'string' &&
     value.trim().length <= MAX_TEXT &&
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
-    !/[\u0000-\u001f\u007f]/.test(value) &&
+    !/[\u0000-\u001f\u007f]/.test(value.trim()) &&
     !UNSTORABLE.test(value)
 
 /**
@@ -40,9 +41,11 @@ function baseUrl(value: unknown): string | undefined {
     }
 
     try {
-        const url = new URL((value as string).trim())
+        const given = (value as string).trim()
+        const url = new URL(given)
 
-        return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+        // An empty `?` or `#` leaves search and hash empty but stays in href: refused as written.
+        return url.protocol === 'https:' && !url.username && !url.password && !/[?#]/.test(given)
             ? url.href.replace(/\/+$/, '')
             : undefined
     } catch {
@@ -111,6 +114,11 @@ export function checkConfig(
     for (const [key, value] of Object.entries(config)) {
         const field = fields.get(key)
 
+        // Left empty is left out, a setting the connector does not declare included (clearing one, say).
+        if (blank(value)) {
+            continue
+        }
+
         if (!field) {
             // Kept as stored: set by a setup flow (a GitHub App's owner, say) or before the connector said
             // what it takes. Only a new or changed one is refused.
@@ -127,10 +135,6 @@ export function checkConfig(
                         ? `Not a setting of ${kindName} connections: use ${[...fields.keys()].join(', ')}`
                         : `${kindName} connections take no settings`
             })
-            continue
-        }
-
-        if (blank(value)) {
             continue
         }
 
