@@ -50,11 +50,12 @@ interface RawJob {
     payload: unknown
     dedupe_key: string | null
     run_at: Date | string
+    created_at: Date | string
     last_error: JobFailure | null
 }
 
 const jobColumns = sql.raw(
-    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, created_at, last_error'
 )
 
 const toJobRow = (row: RawJob): JobRow => ({
@@ -68,6 +69,7 @@ const toJobRow = (row: RawJob): JobRow => ({
     dedupeKey: row.dedupe_key,
     // A raw query may hand timestamps back as text.
     runAt: new Date(row.run_at),
+    createdAt: new Date(row.created_at),
     lastError: row.last_error
 })
 

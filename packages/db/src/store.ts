@@ -60,6 +60,8 @@ export interface JobRow {
     payload: unknown
     dedupeKey: string | null
     runAt: Date
+    /** When it was queued; `runAt` moves on with each retry or deferral. */
+    createdAt: Date
     lastError: JobFailure | null
 }
 

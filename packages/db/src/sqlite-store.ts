@@ -124,11 +124,12 @@ interface RawJob {
     payload: string
     dedupe_key: string | null
     run_at: string
+    created_at: string
     last_error: string | null
 }
 
 const jobColumns = sql.raw(
-    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, created_at, last_error'
 )
 
 const toJobRow = (row: RawJob): JobRow => ({
@@ -141,6 +142,7 @@ const toJobRow = (row: RawJob): JobRow => ({
     payload: JSON.parse(row.payload),
     dedupeKey: row.dedupe_key,
     runAt: new Date(row.run_at),
+    createdAt: new Date(row.created_at),
     lastError: row.last_error === null ? null : (JSON.parse(row.last_error) as JobFailure)
 })
 

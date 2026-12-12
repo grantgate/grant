@@ -310,6 +310,7 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
             attempts: 1,
             maxAttempts: 3,
             runAt: mine.runAt,
+            createdAt: mine.runAt,
             lastError: null
         })
         expect((await store.listJobs()).filter((item) => item.type === other)).toMatchObject([

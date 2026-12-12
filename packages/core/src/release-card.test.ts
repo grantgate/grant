@@ -266,7 +266,7 @@ describe('release cards', () => {
             document.routing = [
                 {
                     id: 'release-events',
-                    when: "event.run == null && event.environment == null && event.release.buildUrl == null && size(event.release.changes) == 0 && event.release.commit.branch == 'main'",
+                    when: "event.run == null && event.environment == null && event.release.buildUrl == null && size(event.release.changes) == 0 && event.release.commit.branch == 'main' && event.release.deployments.production.status == null",
                     channels: ['audit']
                 }
             ]

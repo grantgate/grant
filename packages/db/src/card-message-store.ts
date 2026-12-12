@@ -29,6 +29,8 @@ export interface CardMessageRow {
     lastEvent: string | null
     /** How many times a card job sent it (posted, updated, or posted without a reply saying where). */
     seq: number
+    /** The release row version and configuration revision it was last sent from. */
+    releaseVersion: number | null
     configRevisionId: string | null
     createdAt: Date
     updatedAt: Date
@@ -44,8 +46,8 @@ export interface CardLease {
     updateMode: CardUpdateMode
     releaseId: string | null
     /**
-     * The card job: only it may record what it posted, or give the lease up. A later attempt of the same job
-     * takes its own lease back.
+     * The card job's attempt: only it may record what it posted, or give the lease up, and it may take its own
+     * lease again. Another attempt waits for the lease to lapse, so it never sends beside one still running.
      */
     holder: string
     now: Date
@@ -63,6 +65,7 @@ export interface CardRecord {
     platformRef: Record<string, string> | null
     threadKey: string | null
     lastEvent: string
+    releaseVersion: number
     configRevisionId: string
     now: Date
 }

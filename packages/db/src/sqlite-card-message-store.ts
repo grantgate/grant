@@ -69,6 +69,7 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                     platformRef: record.platformRef === null ? null : JSON.stringify(record.platformRef),
                     threadKey: record.threadKey,
                     lastEvent: record.lastEvent,
+                    releaseVersion: record.releaseVersion,
                     configRevisionId: record.configRevisionId,
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,

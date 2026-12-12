@@ -3,18 +3,12 @@
 // template it uses and what it is rendered with. Pure: the job that posts it reads and writes through ports.
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
-import type { CardEvent, Channel, ProjectConfig, ReleaseStatus } from '@grantgate/config-model'
+import type { CardEvent, Channel, ProjectConfig } from '@grantgate/config-model'
 import { evaluateCondition } from '@grantgate/expression'
-import { branchOf } from './announce.ts'
 import type { ReleaseRecord } from './ports.ts'
+import { branchOf, releaseCardEvent } from './release-status.ts'
 
-/**
- * The card event a release in this status shows, if any. A release still building has no card yet; what a
- * superseded or withdrawn release's card shows is not decided (08), so its card stays as it was.
- */
-export function releaseCardEvent(status: ReleaseStatus): CardEvent | undefined {
-    return status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
-}
+export { releaseCardEvent }
 
 /** The same card for every event of a release (08 D-08.3). */
 export const releaseCardKey = (releaseId: string) => `release:${releaseId}`
@@ -77,7 +71,13 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         changedPaths: [],
         authors: [],
         pullRequests: [],
-        deployments: {},
+        // Every environment of the project, with what is not known yet as null (07 D-07.16).
+        deployments: Object.fromEntries(
+            config.environments.map((environment) => [
+                environment.id,
+                { status: null, runNumber: null, finishedAt: null }
+            ])
+        ),
         succeededEnvironments: []
     }
 }

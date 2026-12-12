@@ -386,6 +386,18 @@ describe('post and update', () => {
         })
     })
 
+    it('says a message was never sent when signing in failed first, whatever the sign-in said', async () => {
+        const { chat, notifier } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        chat.failNext('token', { status: 503 })
+        await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
+            code: 'unavailable',
+            options: { retryable: true, sentToProvider: 'no' }
+        })
+        expect(chat.counts.create).toBe(0)
+    })
+
     it('does not mistake a word containing "iat" for a clock problem', async () => {
         const { chat, notifier } = await setup()
 

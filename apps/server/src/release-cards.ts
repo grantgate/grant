@@ -50,6 +50,10 @@ export const CARD_BUSY_RETRY_MS = 5000
 export const CARD_STALE_MS = 24 * 60 * 60_000
 /** Recording what was posted is tried this many times: the post itself must not be repeated. */
 const RECORD_ATTEMPTS = 3
+const RECORD_RETRY_MS = 200
+
+/** A wait that does not hold the process open. */
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref())
 
 export interface CardNotifier {
     notifier: Notifier
@@ -93,17 +97,33 @@ export function feasibleMode(
     return 'new'
 }
 
-/** The platform may have the message though the call failed: a timeout, a 5xx, or an answer without its name. */
+/** What a platform answers when it refused a message: it did not take it. */
+const REFUSED = new Set([
+    'auth_failed',
+    'permission_denied',
+    'not_found',
+    'invalid_request',
+    'conflict',
+    'rate_limited'
+])
+
+/**
+ * The platform may have the message though the call failed: anything after the request may have reached it
+ * (a timeout, a 5xx, a broken or oversized answer, an answer without the message's name), unless the platform
+ * plainly refused it. A connector says `sentToProvider: 'no'` for what failed before the message was sent
+ * (signing in, a refused destination).
+ */
 export const mayHaveArrived = (error: unknown) =>
-    error instanceof ConnectorError &&
-    (error.options.sentToProvider === 'unknown' ||
-        (error.options.sentToProvider === 'yes' && error.code === 'unknown'))
+    error instanceof ConnectorError && error.options.sentToProvider !== 'no' && !REFUSED.has(error.code)
 
 /** The message is gone, or Grant may no longer edit it: post the card again (the connector's hint says so). */
 const cannotUpdate = (error: unknown) =>
     error instanceof ConnectorError && (error.code === 'not_found' || error.code === 'permission_denied')
 
-type Outcome = { kind: 'done' | 'skipped' | 'busy' } | { kind: 'failed'; channel: string; error: unknown }
+type Outcome =
+    | { kind: 'done' | 'skipped' | 'busy' }
+    /** `unrecorded`: the card went out but could not be recorded, so nothing may send it again. */
+    | { kind: 'failed' | 'unrecorded'; channel: string; error: unknown }
 
 interface Routed {
     releaseId: string
@@ -125,9 +145,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             throw new PermanentJobError('invalid_payload', 'A notify.card job names no release.')
         }
 
-        if (clock.now().getTime() - job.runAt.getTime() > CARD_STALE_MS) {
+        if (clock.now().getTime() - job.createdAt.getTime() > CARD_STALE_MS) {
             log.warn(
-                { jobId: job.id, releaseId, queuedAt: job.runAt },
+                { jobId: job.id, releaseId, queuedAt: job.createdAt },
                 'skipped a release card job queued over a day ago; the card would be old news'
             )
             return
@@ -189,6 +209,12 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             }
         }
 
+        // Stopped (shutdown, out of time): what failed was cut short, not refused, so the job is stopped as
+        // told and tried again, not failed for good.
+        if (signal.aborted && !outcomes.some((outcome) => outcome.kind === 'unrecorded')) {
+            throw signal.reason
+        }
+
         settle(job, outcomes)
     }
 
@@ -198,7 +224,10 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
      * using up an attempt; one that will not pass fails the job for good once the others are done.
      */
     function settle(job: JobRow, outcomes: Outcome[]) {
-        const failed = outcomes.filter((outcome) => outcome.kind === 'failed')
+        const failed = outcomes.filter(
+            (outcome): outcome is Extract<Outcome, { error: unknown }> =>
+                outcome.kind === 'failed' || outcome.kind === 'unrecorded'
+        )
         const failures = failed.map((outcome) => ({ ...outcome, failure: failureOf(outcome.error) }))
 
         for (const { channel, failure } of failures) {
@@ -206,6 +235,15 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         const said = failures.map(({ channel, failure }) => `${channel}: ${failure.message}`).join('; ')
+
+        // A card went out but is not recorded: any retry would send it again, so none is made.
+        if (failed.some((outcome) => outcome.kind === 'unrecorded')) {
+            throw new PermanentJobError(
+                'card_not_recorded',
+                `The card could not be sent or recorded: ${said}`
+            )
+        }
+
         const retryable = failures.filter(({ failure }) => failure.retryable)
 
         if (retryable.length > 0) {
@@ -217,7 +255,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 )
             )
 
-            // Nothing of these reached a platform (failureOf keeps no retry for one that may have).
+            // None of these reached a platform: a post that may have is recorded as sent (mayHaveArrived),
+            // and failureOf keeps no retry for a connector error that may have been sent.
             throw new ConnectorError(
                 first instanceof ConnectorError ? first.code : 'unknown',
                 `The card could not be sent to ${retryable.length} channel(s) yet: ${said}`,
@@ -265,7 +304,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        const holder = job.id
+        if (channel.kind !== card.manifest.platform) {
+            throw new PermanentJobError(
+                'channel_unsupported',
+                `Channel ${channel.id} is a ${channel.kind} channel, but its connection posts to ${card.manifest.platform}; choose a ${channel.kind} connection for it.`
+            )
+        }
+
+        // Per attempt: another attempt of this job waits for the lease to lapse, so it never sends beside an
+        // earlier one still running (its claim may have lapsed while it waits on the platform or the database).
+        const holder = `${job.id}:${job.attempts}`
         const now = clock.now()
         const leased = await store.leaseCardMessage(scope, {
             id: ids.next(),
@@ -298,7 +346,13 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return { kind: 'skipped' }
         }
 
-        await record(scope, { ...sent.record, id: leased.id, holder })
+        try {
+            await record(scope, channel.id, { ...sent.record, id: leased.id, holder })
+        } catch (error) {
+            // The lease is kept: it lapses on its own, after which a later event posts a new card.
+            return { kind: 'unrecorded', channel: channel.id, error }
+        }
+
         return { kind: 'done' }
     }
 
@@ -326,21 +380,28 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const mode: ChannelMode = channel.mode ?? 'app'
         const template = selectCardTemplate(context.config, event, channel, release.releaseTypeId)
         const updateMode = feasibleMode(template.updateMode, mode, card)
-        const message = card.notifier.render(
-            renderCard(
-                template,
-                releaseCardInput({
-                    release,
-                    config: context.config,
-                    project: context.project,
-                    event,
-                    channel,
-                    revision: context.revision,
-                    baseUrl: options.baseUrl
-                })
-            ),
-            { mode }
+        const document = renderCard(
+            template,
+            releaseCardInput({
+                release,
+                config: context.config,
+                project: context.project,
+                event,
+                channel,
+                revision: context.revision,
+                baseUrl: options.baseUrl
+            })
         )
+        const message = card.notifier.render(document, { mode })
+
+        // What was cut or left out, so a card that looks short says why (08 §12).
+        for (const warning of [...document.warnings, ...message.warnings]) {
+            log.warn(
+                { project: context.project.slug, channel: channel.id, ...warning },
+                'a release card was rendered with a warning'
+            )
+        }
+
         const target = { mode, address: channel.target }
         // Where the card is now, posted the same way: anything else (another connection, space, mode or update
         // mode) is a new card, not an edit of the old one.
@@ -360,6 +421,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 platformRef: ref === null ? null : { ...ref },
                 threadKey: updateMode === 'thread' ? threadKey : null,
                 lastEvent: event,
+                releaseVersion: release.rowVersion,
                 configRevisionId: context.revisionId
             }
         })
@@ -391,6 +453,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return post()
         }
 
+        // Already showing this event of this release, as this configuration renders it: a retry or a deferral
+        // of this job, not a change.
+        if (
+            leased.lastEvent === event &&
+            leased.releaseVersion === release.rowVersion &&
+            leased.configRevisionId === context.revisionId
+        ) {
+            return undefined
+        }
+
         if (updateMode === 'in_place' && card.notifier.update) {
             try {
                 await card.notifier.update(leased.platformRef, message)
@@ -409,12 +481,12 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
     }
 
     /** Records what was sent, trying the write again: the post must not be repeated. */
-    async function record(scope: { orgId: string }, entry: CardRecord | Omit<CardRecord, 'now'>) {
+    async function record(scope: { orgId: string }, channel: string, entry: Omit<CardRecord, 'now'>) {
         for (let attempt = 1; ; attempt += 1) {
             try {
                 if (!(await store.recordCardMessage(scope, { ...entry, now: clock.now() }))) {
                     log.warn(
-                        { cardId: entry.id, channel: entry.target },
+                        { cardId: entry.id, channel, target: entry.target },
                         'a release card was sent after its lease lapsed; another card job may send it again'
                     )
                 }
@@ -427,6 +499,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                         `The card was sent but could not be recorded (${error instanceof Error ? error.message : String(error)}); the next event posts a new card.`
                     )
                 }
+
+                await wait(RECORD_RETRY_MS * attempt)
             }
         }
     }

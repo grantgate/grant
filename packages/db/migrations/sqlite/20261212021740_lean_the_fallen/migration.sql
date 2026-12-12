@@ -13,6 +13,7 @@ CREATE TABLE `card_message` (
 	`platform_ref` text,
 	`last_event` text,
 	`seq` integer DEFAULT 0 NOT NULL,
+	`release_version` integer,
 	`config_revision_id` text,
 	`lease_by` text,
 	`lease_until` text,

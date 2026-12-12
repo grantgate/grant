@@ -467,6 +467,8 @@ export const cardMessage = sqliteTable(
         lastEvent: text('last_event'),
         // Up by one each time a card job sends the card (D-10.32).
         seq: integer('seq').notNull().default(0),
+        // The release row version the card shows: the same event of the same release unchanged is not sent again.
+        releaseVersion: integer('release_version'),
         configRevisionId: text('config_revision_id'),
         leaseBy: text('lease_by'),
         leaseUntil: text('lease_until'),

@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5a893dfc-1749-4726-8133-716f188d0080",
+  "id": "ecc01635-520b-4ea6-bb2c-cbe23989b315",
   "prevIds": [
     "630921d6-4554-499a-9a32-36f8f6598c9f"
   ],
@@ -421,6 +421,16 @@
       "notNull": true,
       "autoincrement": false,
       "default": "0",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
+      "name": "release_version",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
       "generated": null,
       "entityType": "columns"
     },

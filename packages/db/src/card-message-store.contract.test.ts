@@ -57,6 +57,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         platformRef: { name },
         threadKey: null,
         lastEvent: 'release.ready',
+        releaseVersion: 3,
         configRevisionId: ids.next(),
         now: clock.now()
     })
@@ -98,6 +99,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
             id,
             target: 'spaces/A',
             channelMode: 'app',
+            releaseVersion: 3,
             platformRef: { name: 'spaces/A/messages/1' },
             lastEvent: 'release.ready',
             seq: 1
@@ -110,7 +112,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         ])
     })
 
-    scenario('lets a later attempt of the same job take its own lease back', async () => {
+    scenario('lets the holder take its own lease again', async () => {
         await store.leaseCardMessage({ orgId: org }, lease('job-1'))
 
         expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toBeUndefined()

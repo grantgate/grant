@@ -13,6 +13,7 @@ CREATE TABLE "card_message" (
 	"platform_ref" jsonb,
 	"last_event" text,
 	"seq" integer DEFAULT 0 NOT NULL,
+	"release_version" integer,
 	"config_revision_id" uuid,
 	"lease_by" text,
 	"lease_until" timestamp with time zone,

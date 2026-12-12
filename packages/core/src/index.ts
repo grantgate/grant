@@ -97,6 +97,7 @@ export {
     routeEvent,
     selectCardTemplate
 } from './release-card.ts'
+export { branchOf } from './release-status.ts'
 export {
     type FieldIssue,
     type FieldValue,

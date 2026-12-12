@@ -70,6 +70,7 @@ describe('release cards', () => {
         dir = mkdtempSync(join(tmpdir(), 'grant-cards-'))
         store = openSqlite(join(dir, 'grant.db'))
         sent = []
+        warnings.length = 0
         failNext = undefined
         failUpdate = undefined
         manifest = {
@@ -293,6 +294,7 @@ describe('release cards', () => {
         payload: { releaseId },
         dedupeKey: null,
         runAt: now,
+        createdAt: now,
         lastError: null
     })
 
@@ -326,6 +328,10 @@ describe('release cards', () => {
                 seq: 1
             }
         ])
+
+        // Again with nothing changed (a retry or a deferral of the job): not sent again.
+        await run(release)
+        expect(sent).toHaveLength(1)
 
         await setStatus(release, 'failed')
         await run(release)
@@ -647,7 +653,7 @@ describe('release cards', () => {
         })
 
         await expect(run(second, broken)).rejects.toMatchObject({
-            code: 'card_not_sent',
+            code: 'card_not_recorded',
             message: expect.stringContaining('could not be recorded')
         })
         expect(sent).toHaveLength(2)
@@ -656,7 +662,7 @@ describe('release cards', () => {
     it('skips a card job queued over a day ago', async () => {
         await publish()
         const release = await announce()
-        const old = { ...job(release), runAt: new Date(now.getTime() - 24 * 60 * 60_000 - 1) }
+        const old = { ...job(release), createdAt: new Date(now.getTime() - 24 * 60 * 60_000 - 1) }
 
         await handler()(old, { signal: new AbortController().signal })
         expect(sent).toEqual([])
@@ -665,15 +671,175 @@ describe('release cards', () => {
         )
     })
 
+    it('makes no retry when a card went out unrecorded, though another channel could be retried', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'oncall',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'spaces/BBB'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'oncall'] }]
+        })
+        const release = await announce()
+        // releases: posted, never recorded. oncall: refused for now, before it reached Chat.
+        const chat = notifierOf(CHAT)
+        const notify = releaseCardHandler({
+            store: {
+                getRelease: (...args) => store.getRelease(...args),
+                getProject: (...args) => store.getProject(...args),
+                getPublished: (...args) => store.getPublished(...args),
+                getConnection: (...args) => store.getConnection(...args),
+                leaseCardMessage: (...args) => store.leaseCardMessage(...args),
+                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+                recordCardMessage: () => Promise.reject(new Error('database is locked'))
+            },
+            notifierFor: () => ({
+                ...chat,
+                notifier: {
+                    ...chat.notifier,
+                    post: async (target, message, postOptions) => {
+                        if (target.address === 'spaces/BBB') {
+                            throw new ConnectorError('rate_limited', 'Chat asked to wait', {
+                                retryable: true,
+                                sentToProvider: 'no'
+                            })
+                        }
+
+                        return chat.notifier.post(target, message, postOptions)
+                    }
+                }
+            }),
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: (_fields, message) => warnings.push(message) }
+        })
+
+        await expect(run(release, notify)).rejects.toMatchObject({ code: 'card_not_recorded' })
+        expect(sent).toHaveLength(1)
+    })
+
+    it('stops as told when the job is stopped, so it is tried again rather than failed', async () => {
+        await publish()
+        const release = await announce()
+        const stopping = new AbortController()
+        const stopped = new DOMException('The server is stopping.', 'AbortError')
+
+        failNext = new ConnectorError('cancelled', 'The request was cancelled.', {
+            retryable: false,
+            sentToProvider: 'no'
+        })
+        stopping.abort(stopped)
+        await expect(handler()(job(release), { signal: stopping.signal })).rejects.toBe(stopped)
+    })
+
+    it('does not send beside an earlier attempt of the same job that still holds the card', async () => {
+        await publish()
+        const release = await announce()
+        const first = job(release, 1)
+        let release1 = () => {}
+        const chat = notifierOf(CHAT)
+        // The first attempt is stuck in its post (its claim lapsed meanwhile, so the job was claimed again).
+        const stuck = handler(() => ({
+            ...chat,
+            notifier: {
+                ...chat.notifier,
+                post: async (target, message, postOptions) => {
+                    await new Promise<void>((resolve) => {
+                        release1 = resolve
+                    })
+                    return chat.notifier.post(target, message, postOptions)
+                }
+            }
+        }))
+        const running = stuck(first, { signal: new AbortController().signal })
+
+        await expect.poll(async () => (await cards(release)).length).toBe(1)
+        await expect(
+            handler()({ ...first, attempts: 2 }, { signal: new AbortController().signal })
+        ).rejects.toBeInstanceOf(DeferJob)
+        expect(sent).toEqual([])
+
+        release1()
+        await running
+        expect(sent).toHaveLength(1)
+    })
+
+    it('waits a little between tries to record a card', async () => {
+        await publish()
+        const release = await announce()
+        const calls: number[] = []
+        const slow = handlerOver({
+            recordCardMessage: (...args) => {
+                calls.push(performance.now())
+                return calls.length < 3
+                    ? Promise.reject(new Error('database is locked'))
+                    : store.recordCardMessage(...args)
+            }
+        })
+
+        await run(release, slow)
+        expect(calls).toHaveLength(3)
+        // 200 ms, then 400 ms: a timer never fires early.
+        expect((calls[1] as number) - (calls[0] as number)).toBeGreaterThanOrEqual(190)
+        expect((calls[2] as number) - (calls[1] as number)).toBeGreaterThanOrEqual(390)
+    })
+
+    it('says what was cut or left out of a card', async () => {
+        await publish((document) => {
+            document.cards = [
+                {
+                    event: 'release.ready',
+                    blocks: [
+                        { type: 'header', title: 'One' },
+                        { type: 'header', title: 'Two' }
+                    ]
+                }
+            ]
+        })
+        const release = await announce()
+
+        await run(release)
+        expect(warnings).toContain('a release card was rendered with a warning')
+    })
+
+    it('refuses a channel whose kind is not what its connection posts to', async () => {
+        await publish((document) => {
+            document.channels[0].kind = 'slack'
+            document.channels[0].target = 'C0123ABCD'
+        })
+        const release = await announce()
+
+        await expect(run(release)).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining(
+                'releases is a slack channel, but its connection posts to google_chat'
+            )
+        })
+        expect(sent).toEqual([])
+    })
+
     it('tells a post that may have arrived from one that certainly did not', () => {
         const error = (
-            code: 'unknown' | 'timeout' | 'invalid_request',
+            code:
+                | 'unknown'
+                | 'timeout'
+                | 'invalid_request'
+                | 'unavailable'
+                | 'response_too_large'
+                | 'rate_limited',
             sentToProvider: 'no' | 'yes' | 'unknown'
         ) => new ConnectorError(code, 'x', { retryable: false, sentToProvider })
 
         expect(mayHaveArrived(error('timeout', 'unknown'))).toBe(true)
         expect(mayHaveArrived(error('unknown', 'yes'))).toBe(true)
+        // Chat answered, and the answer broke or was too large: the message is there.
+        expect(mayHaveArrived(error('unavailable', 'yes'))).toBe(true)
+        expect(mayHaveArrived(error('response_too_large', 'yes'))).toBe(true)
         expect(mayHaveArrived(error('invalid_request', 'yes'))).toBe(false)
+        expect(mayHaveArrived(error('rate_limited', 'yes'))).toBe(false)
+        // Signing in failed first: the message was never sent.
         expect(mayHaveArrived(error('timeout', 'no'))).toBe(false)
         expect(mayHaveArrived(new Error('x'))).toBe(false)
     })

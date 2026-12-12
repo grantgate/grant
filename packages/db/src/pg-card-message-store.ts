@@ -81,6 +81,7 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                     platformRef: record.platformRef,
                     threadKey: record.threadKey,
                     lastEvent: record.lastEvent,
+                    releaseVersion: record.releaseVersion,
                     configRevisionId: record.configRevisionId,
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
