@@ -159,6 +159,27 @@ describe('release cards', () => {
 
         expect(routed.channels.map((channel) => channel.id)).toEqual(['audit'])
         expect(routed.failed).toMatchObject([{ routeId: 'broken' }])
+
+        // A failed `stop` route stops the routes after it, and no route failed falls back to the default.
+        const stopping = configOf((document) => {
+            document.routing = [
+                { id: 'prod', when: "event.release.fields.env == 'prod'", channels: ['oncall'], stop: true },
+                { id: 'rest', when: 'true', channels: ['audit'] }
+            ]
+        })
+        const fallback = configOf((document) => {
+            document.routing = [{ id: 'broken', when: "project.vars.MISSING == 'x'", channels: ['oncall'] }]
+        })
+        const fieldless = {
+            ...activation(stopping),
+            event: { ...activation(stopping).event, release: { fields: {} } }
+        }
+
+        expect(routeEvent(stopping, fieldless)).toMatchObject({ channels: [], failed: [{ routeId: 'prod' }] })
+        expect(routeEvent(fallback, activation(fallback))).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'broken' }]
+        })
     })
 
     it('picks the most specific template, then the default one', () => {
@@ -210,7 +231,8 @@ describe('release cards', () => {
             event: 'release.ready',
             channel: config.channels[0] as ProjectConfig['channels'][0],
             revision: 7,
-            baseUrl: 'https://grant.example.com/'
+            baseUrl: 'https://grant.example.com/',
+            now: new Date('2026-12-11T10:00:00Z')
         })
 
         expect(input).toMatchObject({
@@ -226,6 +248,11 @@ describe('release cards', () => {
                     'https://grant.example.com/projects/web/releases/0193d1f2-0000-7000-8000-0000000000r1',
                 releaseNotes: 'https://github.com/acme/web/releases/tag/v1.4.2'
             }
+        })
+        expect(input.context).toMatchObject({
+            now: new Date('2026-12-11T10:00:00Z'),
+            run: null,
+            freeze: null
         })
         expect(input.context).toMatchObject({
             event: { type: 'release.ready', status: 'ready' },
@@ -245,7 +272,8 @@ describe('release cards', () => {
                 event: 'release.failed',
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 7,
-                baseUrl: 'https://grant.example.com'
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
             })
         ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
     })
@@ -293,7 +321,8 @@ describe('release cards', () => {
                 event: 'release.ready',
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 1,
-                baseUrl: 'https://grant.example.com'
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([])
     })
@@ -311,7 +340,8 @@ describe('release cards', () => {
                 event: 'release.ready',
                 channel: config.channels[0] as ProjectConfig['channels'][0],
                 revision: 1,
-                baseUrl: 'https://grant.example.com'
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([{ label: 'Note', value: '3' }])
     })

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "7b375f28-a47a-4697-a127-beb95d21db3f",
+  "id": "573f55d9-cec1-4dd6-b988-3b9817851519",
   "prevIds": [
     "792bb0ec-974c-4fbb-8a0c-206f9a9a2a16"
   ],
@@ -324,6 +324,22 @@
       "row": {
         "schema": "public",
         "table": "card_message",
+        "name": "release_revision",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
         "name": "config_revision_id",
         "type": "uuid",
         "typeSchema": null,
@@ -341,6 +357,38 @@
         "schema": "public",
         "table": "card_message",
         "name": "lease_by",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "lease_event",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "lapsed_event",
         "type": "text",
         "typeSchema": null,
         "notNull": false,

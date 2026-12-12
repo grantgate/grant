@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ecc01635-520b-4ea6-bb2c-cbe23989b315",
+  "id": "967e21c0-4ab8-46f0-a134-7d54e1a7b012",
   "prevIds": [
     "630921d6-4554-499a-9a32-36f8f6598c9f"
   ],
@@ -436,6 +436,16 @@
     },
     {
       "table": "card_message",
+      "name": "release_revision",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
       "name": "config_revision_id",
       "type": "text",
       "notNull": false,
@@ -447,6 +457,26 @@
     {
       "table": "card_message",
       "name": "lease_by",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
+      "name": "lease_event",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "card_message",
+      "name": "lapsed_event",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

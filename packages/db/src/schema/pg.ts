@@ -466,8 +466,14 @@ export const cardMessage = pgTable(
         seq: integer('seq').notNull().default(0),
         // The release row version the card shows: the same event of the same release unchanged is not sent again.
         releaseVersion: integer('release_version'),
+        // The release revision it shows: a thread or `new` channel hears of a rebuild of the same event.
+        releaseRevision: integer('release_revision'),
         configRevisionId: uuid('config_revision_id'),
         leaseBy: text('lease_by'),
+        // The event the holder is sending, and that of a lease taken over after it lapsed unrecorded: that
+        // event may be there, sent by a holder that could not record it.
+        leaseEvent: text('lease_event'),
+        lapsedEvent: text('lapsed_event'),
         leaseUntil: timestamp('lease_until', tz),
         createdAt: timestamp('created_at', tz).notNull(),
         updatedAt: timestamp('updated_at', tz).notNull()

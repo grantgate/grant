@@ -17,7 +17,7 @@ import { iso, type SqliteDriver } from './sqlite-store.ts'
 
 type Row = typeof cardMessage.$inferSelect
 
-const toRow = ({ leaseBy: _by, leaseUntil: _until, ...row }: Row): CardMessageRow => ({
+const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseEvent: _event, ...row }: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
     channelMode: row.channelMode as CardMessageRow['channelMode'],
@@ -43,7 +43,13 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
 
             const [row] = await db
                 .update(cardMessage)
-                .set({ leaseBy: lease.holder, leaseUntil: iso(lease.until) })
+                .set({
+                    leaseBy: lease.holder,
+                    leaseUntil: iso(lease.until),
+                    leaseEvent: lease.event,
+                    // From the row as it was: a lease another holder let lapse unrecorded.
+                    lapsedEvent: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseEvent} ELSE NULL END`
+                })
                 .where(
                     and(
                         eq(cardMessage.orgId, orgId),
@@ -70,10 +76,13 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                     threadKey: record.threadKey,
                     lastEvent: record.lastEvent,
                     releaseVersion: record.releaseVersion,
+                    releaseRevision: record.releaseRevision,
                     configRevisionId: record.configRevisionId,
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
                     leaseUntil: null,
+                    leaseEvent: null,
+                    lapsedEvent: null,
                     updatedAt: iso(record.now)
                 })
                 .where(
@@ -91,7 +100,7 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
         async releaseCardMessage(scope: OrgScope, id: string, holder: string) {
             await db
                 .update(cardMessage)
-                .set({ leaseBy: null, leaseUntil: null })
+                .set({ leaseBy: null, leaseUntil: null, leaseEvent: null, lapsedEvent: null })
                 .where(
                     and(
                         eq(cardMessage.orgId, sameId(scope.orgId)),

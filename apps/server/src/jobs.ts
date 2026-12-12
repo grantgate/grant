@@ -238,7 +238,12 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 
     async function defer(job: JobRow, claim: JobClaim, deferral: DeferJob) {
         try {
-            await store.deferJob(claim, deferral.until, clock.now())
+            if (!(await store.deferJob(claim, deferral.until, clock.now()))) {
+                log.warn(
+                    { jobId: job.id, type: job.type },
+                    'a waiting job could not be put back: its claim lapsed and another worker may have it'
+                )
+            }
         } catch (error) {
             log.error(
                 { err: error, jobId: job.id, type: job.type },

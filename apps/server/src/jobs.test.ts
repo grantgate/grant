@@ -383,6 +383,29 @@ describe('job runner', () => {
         expect(warnings).toEqual([])
     })
 
+    it('says so when a waiting job cannot be put back because its claim lapsed', async () => {
+        await enqueue('waiting')
+        const jobs = runner(
+            {
+                waiting: async () => {
+                    throw new DeferJob(new Date(now.getTime() + 5000), 'Another job holds the card.')
+                }
+            },
+            {
+                store: {
+                    claimJobs: (...args) => store.claimJobs(...args),
+                    completeJob: (...args) => store.completeJob(...args),
+                    failJob: (...args) => store.failJob(...args),
+                    deferJob: async () => false
+                }
+            }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+        expect(warnings).toMatchObject([{ message: expect.stringMatching(/could not be put back/) }])
+    })
+
     it('waits as long as the provider asked before trying a job again', async () => {
         const job = await enqueue('limited', { maxAttempts: 3 })
         const jobs = runner({

@@ -104,6 +104,10 @@ export interface RoutedChannels {
 /**
  * The channels an event goes to (03 §11): every matching route in order, until one says `stop`; when none
  * matches, the project's default channel; with neither, no channel (the event shows on the web only).
+ *
+ * A route that cannot be evaluated fails closed (07 §8): it sends nowhere, a failed `stop` route still stops
+ * the routes after it (they were written to come after it only when it does not match), and with any route
+ * failed there is no fallback to the default channel.
  */
 export function routeEvent(config: ProjectConfig, activation: Record<string, unknown>): RoutedChannels {
     const ids: string[] = []
@@ -120,6 +124,10 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
                 routeId: route.id,
                 message: error instanceof Error ? error.message : String(error)
             })
+
+            if (route.stop) {
+                break
+            }
         }
 
         if (!matches) {
@@ -139,7 +147,7 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         }
     }
 
-    if (!matched && config.project.defaultChannel) {
+    if (!matched && failed.length === 0 && config.project.defaultChannel) {
         ids.push(config.project.defaultChannel)
     }
 
@@ -193,6 +201,7 @@ export function releaseCardInput(options: {
     revision: number
     /** GRANT_BASE_URL, for "Open in Grant". */
     baseUrl: string
+    now: Date
 }): CardInput {
     const { release, config, project, event, channel } = options
     const releaseValue = releaseNamespace(release, config)
@@ -210,7 +219,16 @@ export function releaseCardInput(options: {
             event: releaseEventNamespace(release, config, event),
             project: projectNamespace(project, config),
             release: releaseValue,
-            recommendations: []
+            now: options.now,
+            // Every namespace of the card context is there (08 §6.1): what a release event has none of is null.
+            environment: null,
+            action: null,
+            run: null,
+            actor: null,
+            recommendations: [],
+            approval: null,
+            result: null,
+            freeze: null
         },
         releaseFields: (type?.fields ?? [])
             .filter((field) => field.showOnCard && Object.hasOwn(release.fields, field.key))

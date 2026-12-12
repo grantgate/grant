@@ -239,12 +239,21 @@ describe('release cards', () => {
         return release.id
     }
 
-    const setStatus = async (releaseId: string, status: 'ready' | 'failed' | 'building') => {
+    const setStatus = async (
+        releaseId: string,
+        status: 'ready' | 'failed' | 'building',
+        more: { revision?: number } = {}
+    ) => {
         const release = await store.getRelease({ orgId: org }, releaseId)
 
         const updated = await store.updateRelease(
             { orgId: org },
-            { id: releaseId, expected: { rowVersion: release?.rowVersion as number }, set: { status }, now },
+            {
+                id: releaseId,
+                expected: { rowVersion: release?.rowVersion as number },
+                set: { status, ...more },
+                now
+            },
             { events: [], jobs: [] }
         )
 
@@ -261,7 +270,10 @@ describe('release cards', () => {
             baseUrl: BASE,
             clock,
             ids,
-            log: { warn: (_fields, message) => warnings.push(message) }
+            log: {
+                warn: (_fields, message) => warnings.push(message),
+                info: (_fields, message) => warnings.push(message)
+            }
         })
 
     /** A handler over the store with some of its calls replaced. */
@@ -281,7 +293,10 @@ describe('release cards', () => {
             baseUrl: BASE,
             clock,
             ids,
-            log: { warn: (_fields, message) => warnings.push(message) }
+            log: {
+                warn: (_fields, message) => warnings.push(message),
+                info: (_fields, message) => warnings.push(message)
+            }
         })
 
     const job = (releaseId: string, attempts = 1): JobRow => ({
@@ -394,11 +409,11 @@ describe('release cards', () => {
         await run(release)
 
         expect(sent.map((item) => [item.op, item.threadKey, item.title])).toEqual([
-            ['post', `grant-${release}`, 'Release ready'],
-            ['post', `grant-${release}`, 'Release failed']
+            ['post', `grant-releases-${release}`, 'Release ready'],
+            ['post', `grant-releases-${release}`, 'Release failed']
         ])
         expect(await cards(release)).toMatchObject([
-            { updateMode: 'thread', threadKey: `grant-${release}`, seq: 2 }
+            { updateMode: 'thread', threadKey: `grant-releases-${release}`, seq: 2 }
         ])
     })
 
@@ -430,6 +445,7 @@ describe('release cards', () => {
                 connectionId: CHAT,
                 updateMode: 'in_place',
                 releaseId: release,
+                event: 'release.ready',
                 holder: 'another-job',
                 now,
                 until: new Date(now.getTime() + 60_000)
@@ -618,7 +634,7 @@ describe('release cards', () => {
         expect(sent.map((item) => [item.op, item.target?.address, item.threadKey])).toEqual([
             ['post', 'spaces/AAA', undefined],
             ['post', 'spaces/BBB', undefined],
-            ['post', 'RELEASES_WEBHOOK', `grant-${release}`]
+            ['post', 'RELEASES_WEBHOOK', `grant-releases-${release}`]
         ])
         expect(await cards(release)).toMatchObject([
             { target: 'RELEASES_WEBHOOK', channelMode: 'webhook', updateMode: 'thread' }
@@ -820,6 +836,144 @@ describe('release cards', () => {
         expect(sent).toEqual([])
     })
 
+    it('tries an edit that may pass again, and gives up on one Chat refused', async () => {
+        await publish()
+        const release = await announce()
+
+        await run(release)
+        await setStatus(release, 'failed')
+        failUpdate = new ConnectorError('unavailable', 'Chat answered 503', {
+            retryable: true,
+            sentToProvider: 'unknown',
+            providerStatus: 503
+        })
+        await expect(run(release)).rejects.toMatchObject({ options: { retryable: true } })
+        await run(release)
+        expect(sent.map((item) => [item.op, item.title])).toEqual([
+            ['post', 'Release ready'],
+            ['update', 'Release failed']
+        ])
+
+        await setStatus(release, 'ready')
+        failUpdate = new ConnectorError('invalid_request', 'Chat refused the card', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 400
+        })
+        await expect(run(release)).rejects.toMatchObject({ code: 'card_not_sent' })
+    })
+
+    it('does not send what a job that stopped mid-send may have sent, and sends the next event', async () => {
+        await publish()
+        const release = await announce()
+
+        await store.leaseCardMessage(
+            { orgId: org },
+            {
+                id: ids.next(),
+                projectId: project,
+                channelId: 'releases',
+                cardKey: `release:${release}`,
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                releaseId: release,
+                event: 'release.ready',
+                holder: 'dead-job:1',
+                now,
+                until: new Date(now.getTime() + 90_000)
+            }
+        )
+        now = new Date(now.getTime() + 90_000)
+        await run(release)
+        expect(sent).toEqual([])
+        expect(warnings).toContain(
+            'a release card job stopped while sending this card and never recorded it; it is not sent again'
+        )
+
+        await setStatus(release, 'failed')
+        await run(release)
+        expect(sent).toMatchObject([{ op: 'post', title: 'Release failed' }])
+    })
+
+    it('records a post that failed in a way it cannot explain as possibly sent', async () => {
+        await publish()
+        const release = await announce()
+
+        failNext = new TypeError('Cannot read properties of undefined')
+        await run(release)
+        expect(await cards(release)).toMatchObject([{ platformRef: null, lastEvent: 'release.ready' }])
+        await run(release)
+        expect(sent).toEqual([])
+    })
+
+    it('tells a thread of a rebuild of the same event', async () => {
+        await publish((document) => {
+            document.channels[0].mode = 'webhook'
+            document.channels[0].target = 'RELEASES_WEBHOOK'
+        })
+        const release = await announce()
+
+        await run(release)
+        await setStatus(release, 'building', { revision: 2 })
+        await setStatus(release, 'ready')
+        await run(release)
+
+        expect(sent.map((item) => [item.op, item.threadKey])).toEqual([
+            ['post', `grant-releases-${release}`],
+            ['post', `grant-releases-${release}`]
+        ])
+        expect(await cards(release)).toMatchObject([{ releaseRevision: 2 }])
+    })
+
+    it('finishes a job stopped only after every card went out', async () => {
+        await publish()
+        const release = await announce()
+        const stopping = new AbortController()
+        const chat = notifierOf(CHAT)
+        const late = handler(() => ({
+            ...chat,
+            notifier: {
+                ...chat.notifier,
+                post: async (target, message, postOptions) => {
+                    const ref = await chat.notifier.post(target, message, postOptions)
+
+                    stopping.abort(new DOMException('The job ran out of time.', 'TimeoutError'))
+                    return ref
+                }
+            }
+        }))
+
+        await late(job(release), { signal: stopping.signal })
+        expect(sent).toHaveLength(1)
+        expect(await cards(release)).toMatchObject([{ platformRef: { name: 'spaces/AAA/messages/1' } }])
+    })
+
+    it('does not warn of a duplicate when a record was written but its answer was lost', async () => {
+        await publish()
+        const release = await announce()
+        let calls = 0
+        const lost = handlerOver({
+            recordCardMessage: async (...args) => {
+                calls += 1
+
+                if (calls === 1) {
+                    await store.recordCardMessage(...args)
+                    throw new Error('connection reset')
+                }
+
+                return store.recordCardMessage(...args)
+            }
+        })
+
+        await run(release, lost)
+        expect(warnings).not.toContain(
+            'a release card was sent after its lease lapsed; another card job may send it again'
+        )
+        expect(warnings).toContain(
+            'a release card was recorded on a try whose answer was lost, or after its lease lapsed'
+        )
+    })
+
     it('tells a post that may have arrived from one that certainly did not', () => {
         const error = (
             code:
@@ -839,9 +993,20 @@ describe('release cards', () => {
         expect(mayHaveArrived(error('response_too_large', 'yes'))).toBe(true)
         expect(mayHaveArrived(error('invalid_request', 'yes'))).toBe(false)
         expect(mayHaveArrived(error('rate_limited', 'yes'))).toBe(false)
+        // 413: Chat refused it as too large.
+        expect(
+            mayHaveArrived(
+                new ConnectorError('response_too_large', 'x', {
+                    retryable: false,
+                    sentToProvider: 'yes',
+                    providerStatus: 413
+                })
+            )
+        ).toBe(false)
         // Signing in failed first: the message was never sent.
         expect(mayHaveArrived(error('timeout', 'no'))).toBe(false)
-        expect(mayHaveArrived(new Error('x'))).toBe(false)
+        // Anything else thrown is no proof it was not sent.
+        expect(mayHaveArrived(new Error('x'))).toBe(true)
     })
 
     it('posts and updates a real Google Chat card, through the app and through an incoming webhook', async () => {
@@ -910,6 +1075,7 @@ describe('release cards', () => {
                 connectionId: CHAT,
                 updateMode: 'in_place',
                 releaseId: release,
+                event: 'release.ready',
                 holder: 'another-job',
                 now,
                 until: new Date(now.getTime() + 60_000)
@@ -941,8 +1107,11 @@ describe('release cards', () => {
             runAt: new Date(now.getTime() + 5000)
         })
 
-        // The holder's lease lapses; the job's one attempt is still there.
-        now = new Date(now.getTime() + 60_000)
+        // The holder finishes and gives the card back; the job's one attempt is still there.
+        const held = await store.listCardMessages({ orgId: org }, project, `release:${release}`)
+
+        await store.releaseCardMessage({ orgId: org }, held[0]?.id as string, 'another-job')
+        now = new Date(now.getTime() + 5000)
         await jobs.poll()
         await jobs.idle()
         expect(sent).toHaveLength(1)

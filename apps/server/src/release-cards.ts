@@ -49,7 +49,8 @@ export const CARD_BUSY_RETRY_MS = 5000
  */
 export const CARD_STALE_MS = 24 * 60 * 60_000
 /** Recording what was posted is tried this many times: the post itself must not be repeated. */
-const RECORD_ATTEMPTS = 3
+const RECORD_ATTEMPTS = 5
+/** Doubling from this: 0.2, 0.4, 0.8 and 1.6 s, long enough to outlast a database blip. */
 const RECORD_RETRY_MS = 200
 
 /** A wait that does not hold the process open. */
@@ -114,7 +115,26 @@ const REFUSED = new Set([
  * (signing in, a refused destination).
  */
 export const mayHaveArrived = (error: unknown) =>
-    error instanceof ConnectorError && error.options.sentToProvider !== 'no' && !REFUSED.has(error.code)
+    // Anything else thrown (a connector's bug reading the answer) is no proof the message was not sent.
+    !(error instanceof ConnectorError) || (error.options.sentToProvider !== 'no' && !refused(error))
+
+/** The platform answered 4xx, or refused it by name: it did not take the message. */
+const refused = (error: ConnectorError) =>
+    REFUSED.has(error.code) ||
+    (error.options.providerStatus !== undefined &&
+        error.options.providerStatus >= 400 &&
+        error.options.providerStatus < 500)
+
+/** An update that failed in a way that may pass: the same edit again is safe, so it is retried. */
+class RepeatableUpdate extends Error {
+    readonly error: unknown
+
+    constructor(error: unknown) {
+        super(error instanceof Error ? error.message : String(error))
+        this.name = 'RepeatableUpdate'
+        this.error = error
+    }
+}
 
 /** The message is gone, or Grant may no longer edit it: post the card again (the connector's hint says so). */
 const cannotUpdate = (error: unknown) =>
@@ -122,8 +142,11 @@ const cannotUpdate = (error: unknown) =>
 
 type Outcome =
     | { kind: 'done' | 'skipped' | 'busy' }
-    /** `unrecorded`: the card went out but could not be recorded, so nothing may send it again. */
-    | { kind: 'failed' | 'unrecorded'; channel: string; error: unknown }
+    /**
+     * `unrecorded`: the card went out but could not be recorded, so nothing may send it again. `repeatable`:
+     * an edit that may pass, retried whatever the error says of a send (editing again is safe).
+     */
+    | { kind: 'failed' | 'unrecorded'; channel: string; error: unknown; repeatable?: boolean }
 
 interface Routed {
     releaseId: string
@@ -205,13 +228,24 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             try {
                 outcomes.push(await deliver(job, channel, context))
             } catch (error) {
-                outcomes.push({ kind: 'failed', channel: channel.id, error })
+                outcomes.push(
+                    error instanceof RepeatableUpdate
+                        ? { kind: 'failed', channel: channel.id, error: error.error, repeatable: true }
+                        : { kind: 'failed', channel: channel.id, error }
+                )
             }
         }
 
         // Stopped (shutdown, out of time): what failed was cut short, not refused, so the job is stopped as
         // told and tried again, not failed for good.
-        if (signal.aborted && !outcomes.some((outcome) => outcome.kind === 'unrecorded')) {
+        const cutShort = outcomes.some(
+            (outcome) =>
+                outcome.kind === 'failed' &&
+                (outcome.error === signal.reason ||
+                    (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
+        )
+
+        if (signal.aborted && cutShort && !outcomes.some((outcome) => outcome.kind === 'unrecorded')) {
             throw signal.reason
         }
 
@@ -244,7 +278,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        const retryable = failures.filter(({ failure }) => failure.retryable)
+        const retryable = failures.filter(({ failure, repeatable }) => failure.retryable || repeatable)
 
         if (retryable.length > 0) {
             const first = retryable[0]?.error
@@ -323,6 +357,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             connectionId: connection.id,
             updateMode: 'in_place',
             releaseId: context.releaseId,
+            event: context.event,
             holder,
             now,
             until: new Date(now.getTime() + CARD_LEASE_MS)
@@ -389,7 +424,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 event,
                 channel,
                 revision: context.revision,
-                baseUrl: options.baseUrl
+                baseUrl: options.baseUrl,
+                now: clock.now()
             })
         )
         const message = card.notifier.render(document, { mode })
@@ -410,7 +446,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             leased.target === channel.target &&
             leased.channelMode === mode &&
             leased.updateMode === updateMode
-        const threadKey = `grant-${context.releaseId}`
+        // Its own thread per channel: two channels on one space do not reply in each other's thread.
+        const threadKey = `grant-${channel.id}-${context.releaseId}`
         const record = (ref: MessageRef | null) => ({
             ref,
             record: {
@@ -422,10 +459,24 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 threadKey: updateMode === 'thread' ? threadKey : null,
                 lastEvent: event,
                 releaseVersion: release.rowVersion,
+                releaseRevision: release.revision,
                 configRevisionId: context.revisionId
             }
         })
+        // A holder before this one let its lease lapse while sending this event: it may be there, unrecorded.
+        // Not sent again; the next event goes out as usual.
+        const lapsed = (ref: MessageRef | null) => {
+            log.warn(
+                { channel: channel.id, event },
+                'a release card job stopped while sending this card and never recorded it; it is not sent again'
+            )
+            return record(ref)
+        }
         const post = async () => {
+            if (leased.lapsedEvent === event) {
+                return lapsed(sameHome ? leased.platformRef : null)
+            }
+
             try {
                 return record(
                     await card.notifier.post(target, message, updateMode === 'thread' ? { threadKey } : {})
@@ -468,23 +519,32 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 await card.notifier.update(leased.platformRef, message)
                 return record(leased.platformRef)
             } catch (error) {
-                if (!cannotUpdate(error)) {
-                    throw error
+                if (cannotUpdate(error)) {
+                    return post()
                 }
 
-                return post()
+                throw error instanceof ConnectorError && refused(error) ? error : new RepeatableUpdate(error)
             }
         }
 
-        // A thread gets the next event as a reply; `new` posts it again. The same event again is already there.
-        return leased.lastEvent === event ? undefined : post()
+        // A thread gets the next event as a reply, and so does a rebuild (a new revision) of the same event; `new`
+        // posts them again. The same event of the same build is already there.
+        return leased.lastEvent === event && leased.releaseRevision === release.revision ? undefined : post()
     }
 
     /** Records what was sent, trying the write again: the post must not be repeated. */
     async function record(scope: { orgId: string }, channel: string, entry: Omit<CardRecord, 'now'>) {
         for (let attempt = 1; ; attempt += 1) {
             try {
-                if (!(await store.recordCardMessage(scope, { ...entry, now: clock.now() }))) {
+                const recorded = await store.recordCardMessage(scope, { ...entry, now: clock.now() })
+
+                if (!recorded && attempt > 1) {
+                    // An earlier try may have been written, its answer lost: that try released the lease.
+                    log.info?.(
+                        { cardId: entry.id, channel },
+                        'a release card was recorded on a try whose answer was lost, or after its lease lapsed'
+                    )
+                } else if (!recorded) {
                     log.warn(
                         { cardId: entry.id, channel, target: entry.target },
                         'a release card was sent after its lease lapsed; another card job may send it again'
@@ -500,7 +560,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                     )
                 }
 
-                await wait(RECORD_RETRY_MS * attempt)
+                await wait(RECORD_RETRY_MS * 2 ** (attempt - 1))
             }
         }
     }

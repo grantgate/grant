@@ -41,6 +41,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         connectionId: connection,
         updateMode: 'in_place',
         releaseId: release,
+        event: 'release.ready',
         holder,
         now: clock.now(),
         until: new Date(clock.now().getTime() + 60_000),
@@ -58,6 +59,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         threadKey: null,
         lastEvent: 'release.ready',
         releaseVersion: 3,
+        releaseRevision: 1,
         configRevisionId: ids.next(),
         now: clock.now()
     })
@@ -130,6 +132,31 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
             platformRef: null,
             lastEvent: 'release.ready',
             seq: 1
+        })
+    })
+
+    scenario('says which event a holder was sending when its lease lapsed unrecorded', async () => {
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-1'))).toMatchObject({
+            lapsedEvent: null
+        })
+        // Its own lease again: nothing lapsed.
+        expect(
+            await store.leaseCardMessage({ orgId: org }, lease('job-1', { event: 'release.failed' }))
+        ).toMatchObject({ lapsedEvent: null })
+
+        clock.advance(60_000)
+        const taken = await store.leaseCardMessage({ orgId: org }, lease('job-2'))
+
+        expect(taken).toMatchObject({ lapsedEvent: 'release.failed' })
+        await store.recordCardMessage({ orgId: org }, record(taken?.id as string, 'job-2'))
+
+        // Recorded, then given back cleanly: nothing lapsed for the next holder.
+        const next = await store.leaseCardMessage({ orgId: org }, lease('job-3'))
+
+        expect(next).toMatchObject({ lapsedEvent: null, releaseRevision: 1 })
+        await store.releaseCardMessage({ orgId: org }, next?.id as string, 'job-3')
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-4'))).toMatchObject({
+            lapsedEvent: null
         })
     })
 
