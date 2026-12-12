@@ -20,6 +20,7 @@ import type {
     ReleaseRepository,
     ReleaseWrite
 } from './ports.ts'
+import { branchOf, releaseCardEvent } from './release-status.ts'
 import {
     type FieldIssue,
     type FieldValue,
@@ -102,10 +103,6 @@ const MAX_ATTEMPT = 2_147_483_647
 const fail = (error: AnnounceError): AnnounceResult => ({ ok: false, error })
 const refuse = (error: AnnounceError) => ({ ok: false as const, error })
 
-/** The card for a status, if the status has one (`building` and `superseded`: none, 10 §13). */
-const cardEvent = (status: ReleaseStatus) =>
-    status === 'ready' ? 'release.ready' : status === 'failed' ? 'release.failed' : undefined
-
 /** `ci_run from repository web, workflow build.yml, with conclusion failure`. */
 const describeSource = (source: TagSource) =>
     [
@@ -121,17 +118,6 @@ const describeSource = (source: TagSource) =>
 /** A field's stored value, read as data only: `constructor` must not find Object's own (03 D-03.31). */
 const stored = (fields: Readonly<Record<string, FieldValue>> | undefined, key: string): FieldValue =>
     fields && Object.hasOwn(fields, key) ? (fields[key] as FieldValue) : null
-
-/** The branch a ref names; a tag ref names none, nor does the tag's own name (CI's GITHUB_REF_NAME). */
-function branchOf(ref: string | null, tag: string): string | null {
-    if (!ref || ref === tag || ref.startsWith('refs/tags/')) {
-        return null
-    }
-
-    // Any other ref (refs/pull/42/merge, refs/remotes/…) is kept whole: a type that lists branches takes it
-    // only if a glob names it, so a pull request build cannot pass for `main` (03 D-03.30).
-    return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref
-}
 
 /** Two SHAs of one commit: a short SHA is a prefix of the full one. An unknown SHA is no evidence of another. */
 const sameCommit = (a: string | null, b: string | null) => !a || !b || a.startsWith(b) || b.startsWith(a)
@@ -580,7 +566,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                         }
                     ],
                     jobs: [
-                        ...(cardEvent(status) ? [cardJob(ports, release, now)] : []),
+                        ...(releaseCardEvent(status) ? [cardJob(ports, release, now)] : []),
                         ...(status !== 'failed' ? [enrichJob(ports, release, 1, now)] : [])
                     ],
                     supersede: supersedes(status),
@@ -771,7 +757,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             jobs: [
                 // A card for a status that has one, for leaving a status that had one (ready to building), and
                 // for a superseded release whose build or link changed.
-                ...(cardEvent(next) || statusChanged || next === 'superseded'
+                ...(releaseCardEvent(next) || statusChanged || next === 'superseded'
                     ? [cardJob(ports, existing, now)]
                     : []),
                 // A new revision is a new build to enrich; the same build is enriched if it never was,

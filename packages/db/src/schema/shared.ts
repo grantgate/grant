@@ -2,6 +2,8 @@
 // SQL fragments shared by the Postgres and SQLite schemas, so both dialects enforce the same rules.
 
 import {
+    CARD_UPDATE_MODES,
+    CHANNEL_MODES,
     CONNECTION_STATUSES,
     LOCK_HOLDING_STATUSES,
     RELEASE_EVENT_TYPES,
@@ -101,4 +103,6 @@ export const apiTokenOwnerCheck = sql`(kind = 'pat') = (user_id IS NOT NULL) AND
 
 /** `connection` and `secret` rules both dialects enforce (.plan/10 §6.1, §6.2). */
 export const connectionStatusCheck = sql`status IN (${list(CONNECTION_STATUSES)})`
+export const cardUpdateModeCheck = sql`update_mode IN (${list(CARD_UPDATE_MODES)})`
+export const cardChannelModeCheck = sql`channel_mode IS NULL OR channel_mode IN (${list(CHANNEL_MODES)})`
 export const secretVersionCheck = sql`version >= 1`

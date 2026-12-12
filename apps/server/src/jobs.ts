@@ -26,13 +26,27 @@ export class PermanentJobError extends Error {
     }
 }
 
+/**
+ * Not a failure: the job waits on something else (a card another job holds) and runs again at `until`,
+ * without using up an attempt.
+ */
+export class DeferJob extends Error {
+    readonly until: Date
+
+    constructor(until: Date, reason: string) {
+        super(reason)
+        this.name = 'DeferJob'
+        this.until = until
+    }
+}
+
 export interface JobLog {
     warn(fields: object, message: string): void
     error(fields: object, message: string): void
 }
 
 export interface JobRunnerOptions {
-    store: Pick<RunStore, 'claimJobs' | 'completeJob' | 'failJob'>
+    store: Pick<RunStore, 'claimJobs' | 'completeJob' | 'failJob' | 'deferJob'>
     handlers: Readonly<Record<string, JobHandler>>
     /** This process, as `locked_by`: unique among the workers sharing the queue. */
     worker: string
@@ -222,6 +236,22 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
         }
     }
 
+    async function defer(job: JobRow, claim: JobClaim, deferral: DeferJob) {
+        try {
+            if (!(await store.deferJob(claim, deferral.until, clock.now()))) {
+                log.warn(
+                    { jobId: job.id, type: job.type },
+                    'a waiting job could not be put back: its claim lapsed and another worker may have it'
+                )
+            }
+        } catch (error) {
+            log.error(
+                { err: error, jobId: job.id, type: job.type },
+                'cannot put a waiting job back; it is claimed again once its claim lapses'
+            )
+        }
+    }
+
     async function run(job: JobRow) {
         const claim: JobClaim = { id: job.id, worker, attempts: job.attempts }
         // When the claim lapses, as stored (the Clock, which wrote locked_until), for the retry time; and how
@@ -241,7 +271,12 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             await Promise.race([handled, abortedBy(signal)])
         } catch (error) {
             if (!signal.aborted) {
-                await fail(job, claim, failureOf(error), 0, retryAfterOf(error))
+                if (error instanceof DeferJob) {
+                    await defer(job, claim, error)
+                } else {
+                    await fail(job, claim, failureOf(error), 0, retryAfterOf(error))
+                }
+
                 return
             }
 
@@ -262,6 +297,16 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 
             if (result?.done) {
                 await complete(job, claim)
+            } else if (result && result.reason instanceof DeferJob) {
+                // It waits on something else: not a failure, though its time ran out on the way.
+                await defer(
+                    job,
+                    claim,
+                    new DeferJob(
+                        new Date(Math.max(result.reason.until.getTime(), lapsesAt)),
+                        result.reason.message
+                    )
+                )
             } else if (result && !stoppedAsTold(result.reason, signal)) {
                 await fail(job, claim, failureOf(result.reason), lapsesAt, retryAfterOf(result.reason))
             } else {

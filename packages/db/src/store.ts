@@ -17,6 +17,7 @@ import type {
     RunTransition,
     SetupRepository
 } from '@grantgate/core'
+import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
 
@@ -59,6 +60,8 @@ export interface JobRow {
     payload: unknown
     dedupeKey: string | null
     runAt: Date
+    /** When it was queued; `runAt` moves on with each retry or deferral. */
+    createdAt: Date
     lastError: JobFailure | null
 }
 
@@ -129,6 +132,11 @@ export interface RunStore extends RunRepository {
      * otherwise it is `dead`. False when the claim is no longer this worker's.
      */
     failJob(claim: JobClaim, failure: JobFailure, retryAt: Date | null, now: Date): Promise<boolean>
+    /**
+     * Puts the claimed job back until `runAt` without counting the attempt: it waited on something else (a
+     * card another job holds), not failed. False when the claim is no longer this worker's.
+     */
+    deferJob(claim: JobClaim, runAt: Date, now: Date): Promise<boolean>
     /** Deletes jobs finished before these times (.plan/10 §19): how many. */
     pruneJobs(before: { succeeded: Date; dead: Date }): Promise<number>
     getRun(id: string): Promise<RunRow | undefined>
@@ -217,4 +225,5 @@ export type Store = RunStore &
     ConfigStore &
     SetupRepository &
     ApiTokenRepository &
-    ConnectionStore & { authDatabase: AuthDatabase }
+    ConnectionStore &
+    CardMessageStore & { authDatabase: AuthDatabase }

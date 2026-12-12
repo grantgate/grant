@@ -18,6 +18,8 @@ import {
     apiTokenKindCheck,
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
+    cardChannelModeCheck,
+    cardUpdateModeCheck,
     channelModeCheck,
     connectionStatusCheck,
     envHoldingPredicate,
@@ -440,6 +442,51 @@ export const connection = sqliteTable(
         check('connection_config_json', sql`json_valid(config)`),
         uniqueIndex('connection_org_name').on(t.orgId, t.name),
         index('connection_org_kind').on(t.orgId, t.kind)
+    ]
+)
+
+// A card Grant posted to a channel (.plan/10 §10.1): where it is, to update it in place, or reply in its thread.
+// One row per project, channel and card key. `platform_ref` is null while a card job is posting it; a lease
+// lets one card job at a time post or update it, so cards are never posted twice nor updated out of order.
+export const cardMessage = sqliteTable(
+    'card_message',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        projectId: text('project_id').notNull(),
+        channelId: text('channel_id').notNull(),
+        connectionId: text('connection_id').notNull(),
+        cardKey: text('card_key').notNull(),
+        updateMode: text('update_mode').notNull(),
+        releaseId: text('release_id'),
+        threadKey: text('thread_key'),
+        // Where it was posted, and how: a card moved elsewhere is posted anew, not edited where it was.
+        target: text('target'),
+        channelMode: text('channel_mode'),
+        platformRef: text('platform_ref'),
+        lastEvent: text('last_event'),
+        // Up by one each time a card job sends the card (D-10.32).
+        seq: integer('seq').notNull().default(0),
+        // The release row version the card shows: the same event of the same release unchanged is not sent again.
+        releaseVersion: integer('release_version'),
+        // The release revision it shows: a thread or `new` channel hears of a rebuild of the same event.
+        releaseRevision: integer('release_revision'),
+        configRevisionId: text('config_revision_id'),
+        leaseBy: text('lease_by'),
+        // What the holder is sending (its event and where), and what a holder whose lease lapsed unrecorded was
+        // sending: that may be there, sent by a holder that could not record it. Kept until a record.
+        leaseSend: text('lease_send'),
+        lapsedSend: text('lapsed_send'),
+        leaseUntil: text('lease_until'),
+        createdAt: text('created_at').notNull(),
+        updatedAt: text('updated_at').notNull()
+    },
+    (t) => [
+        check('card_message_update_mode_check', cardUpdateModeCheck),
+        check('card_message_channel_mode_check', cardChannelModeCheck),
+        check('card_message_platform_ref_json', sql`platform_ref IS NULL OR json_valid(platform_ref)`),
+        uniqueIndex('card_message_key').on(t.projectId, t.channelId, t.cardKey),
+        index('card_message_release').on(t.releaseId)
     ]
 )
 

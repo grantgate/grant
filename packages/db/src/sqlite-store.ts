@@ -124,11 +124,12 @@ interface RawJob {
     payload: string
     dedupe_key: string | null
     run_at: string
+    created_at: string
     last_error: string | null
 }
 
 const jobColumns = sql.raw(
-    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, created_at, last_error'
 )
 
 const toJobRow = (row: RawJob): JobRow => ({
@@ -141,6 +142,7 @@ const toJobRow = (row: RawJob): JobRow => ({
     payload: JSON.parse(row.payload),
     dedupeKey: row.dedupe_key,
     runAt: new Date(row.run_at),
+    createdAt: new Date(row.created_at),
     lastError: row.last_error === null ? null : (JSON.parse(row.last_error) as JobFailure)
 })
 
@@ -371,6 +373,16 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                     run_at = COALESCE(${retry}, run_at),
                     last_error = ${JSON.stringify(failure)}, updated_at = ${at},
                     locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return rows.length === 1
+        },
+
+        async deferJob(claim: JobClaim, runAt: Date, now: Date) {
+            const rows = await db.all(sql`
+                UPDATE job SET status = 'pending', run_at = ${iso(runAt)}, attempts = attempts - 1,
+                               locked_by = NULL, locked_until = NULL, updated_at = ${iso(now)}
                 WHERE ${heldBy(claim)}
                 RETURNING id`)
 

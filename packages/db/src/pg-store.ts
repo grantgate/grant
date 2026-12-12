@@ -50,11 +50,12 @@ interface RawJob {
     payload: unknown
     dedupe_key: string | null
     run_at: Date | string
+    created_at: Date | string
     last_error: JobFailure | null
 }
 
 const jobColumns = sql.raw(
-    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, last_error'
+    'id, org_id, type, status, attempts, max_attempts, payload, dedupe_key, run_at, created_at, last_error'
 )
 
 const toJobRow = (row: RawJob): JobRow => ({
@@ -68,6 +69,7 @@ const toJobRow = (row: RawJob): JobRow => ({
     dedupeKey: row.dedupe_key,
     // A raw query may hand timestamps back as text.
     runAt: new Date(row.run_at),
+    createdAt: new Date(row.created_at),
     lastError: row.last_error
 })
 
@@ -321,6 +323,20 @@ export function createPgStore(db: PgDb): RunStore {
                     run_at = COALESCE(${retryAt}::timestamptz, run_at),
                     last_error = ${JSON.stringify(failure)}::jsonb, updated_at = ${now}::timestamptz,
                     locked_by = NULL, locked_until = NULL
+                WHERE ${heldBy(claim)}
+                RETURNING id`)
+
+            return result.rows.length === 1
+        },
+
+        async deferJob(claim: JobClaim, runAt: Date, now: Date) {
+            if (!isUuid(claim.id)) {
+                return false
+            }
+
+            const result = await db.execute<{ id: string }>(sql`
+                UPDATE job SET status = 'pending', run_at = ${runAt}::timestamptz, attempts = attempts - 1,
+                               locked_by = NULL, locked_until = NULL, updated_at = ${now}::timestamptz
                 WHERE ${heldBy(claim)}
                 RETURNING id`)
 

@@ -79,19 +79,33 @@ export function connectorContext(
     signal: AbortSignal
 ): ConnectorContext {
     const read = async (name: string) => {
-        const sealed = await options.store.readConnectionSecret(
-            { orgId: connection.orgId },
-            connection.id,
-            name
-        )
-
-        return (
-            sealed &&
-            options.vault.open(
-                { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
-                sealed
+        try {
+            const sealed = await options.store.readConnectionSecret(
+                { orgId: connection.orgId },
+                connection.id,
+                name
             )
-        )
+
+            return (
+                sealed &&
+                (await options.vault.open(
+                    { orgId: connection.orgId, secretId: sealed.id, version: sealed.version },
+                    sealed
+                ))
+            )
+        } catch (error) {
+            // Before any request: whatever failed (the database, the vault), nothing was sent to the provider,
+            // so a caller deciding whether a message may already be there is not misled.
+            throw new ConnectorError(
+                'unavailable',
+                `Grant could not open the connection's secret ${name}: ${error instanceof Error ? error.message : String(error)}`,
+                {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    hint: 'Grant tries again; if it keeps happening, check the database and GRANT_MASTER_KEY.'
+                }
+            )
+        }
     }
 
     // GRANT_BASE_URL may end in a slash: joined as it is, the hook URL Google signs for would not match.

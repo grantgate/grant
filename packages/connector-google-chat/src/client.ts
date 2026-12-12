@@ -138,14 +138,32 @@ export class ChatClient {
                 operation: options.operation,
                 signal: this.#ctx.signal
             })
+        // Signing in is not the call: whatever went wrong there, the call itself was never sent, so a caller
+        // deciding whether the message may already be there is not misled by the sign-in's own outcome.
+        const signIn = async (fresh: boolean) => {
+            try {
+                return await this.#token(fresh)
+            } catch (error) {
+                throw error instanceof ConnectorError
+                    ? new ConnectorError(error.code, error.message, {
+                          ...error.options,
+                          sentToProvider: 'no'
+                      })
+                    : new ConnectorError(
+                          'unknown',
+                          `Signing in to Google failed: ${error instanceof Error ? error.message : String(error)}`,
+                          { retryable: true, sentToProvider: 'no' }
+                      )
+            }
+        }
         const auth = options.auth ?? true
-        let signedIn = auth ? await this.#token() : undefined
+        let signedIn = auth ? await signIn(false) : undefined
         let response = await send(signedIn?.token)
 
         if (response.status === 401 && signedIn) {
             // A cached token Google no longer accepts (a rotated key): sign in again and try once more.
             await this.#ctx.kv.delete(signedIn.cacheKey)
-            signedIn = await this.#token(true)
+            signedIn = await signIn(true)
             response = await send(signedIn.token)
         }
 

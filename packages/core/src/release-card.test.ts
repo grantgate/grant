@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: Apache-2.0
+import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { describe, expect, it } from 'vitest'
+import type { ReleaseRecord } from './ports.ts'
+import {
+    releaseCardEvent,
+    releaseCardInput,
+    releaseCardKey,
+    releaseEventNamespace,
+    releaseNamespace,
+    routeEvent,
+    selectCardTemplate
+} from './release-card.ts'
+
+const CONNECTION = '0193d1f2-0000-7000-8000-00000000c001'
+
+function configOf(change: (document: Record<string, any>) => void = () => {}): ProjectConfig {
+    const document: Record<string, any> = {
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: 'web', name: 'Web', defaultChannel: 'releases', timezone: 'Asia/Bangkok' },
+        environments: [{ id: 'production', name: 'Production', protected: true }],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web app',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                fields: [
+                    { key: 'image', label: 'Image', type: 'image_ref' },
+                    { key: 'note', label: 'Note', type: 'text' },
+                    { key: 'hidden', label: 'Hidden', type: 'text', showOnCard: false }
+                ]
+            }
+        ],
+        channels: [
+            { id: 'releases', kind: 'google_chat', connection: CONNECTION, target: 'spaces/AAA' },
+            { id: 'oncall', kind: 'google_chat', connection: CONNECTION, target: 'spaces/BBB', locale: 'th' },
+            { id: 'audit', kind: 'google_chat', connection: CONNECTION, target: 'spaces/CCC' }
+        ]
+    }
+
+    change(document)
+    const parsed = parseConfig(document)
+
+    if (!parsed.config) {
+        throw new Error(JSON.stringify(parsed.issues))
+    }
+
+    return parsed.config
+}
+
+const release = (overrides: Partial<ReleaseRecord> = {}): ReleaseRecord => ({
+    id: '0193d1f2-0000-7000-8000-0000000000r1',
+    orgId: '0193d1f2-0000-7000-8000-0000000000o1',
+    projectId: '0193d1f2-0000-7000-8000-0000000000p1',
+    releaseTypeId: 'web',
+    tag: 'v1.4.2',
+    version: {
+        scheme: 'semver',
+        raw: '1.4.2',
+        major: 1,
+        minor: 4,
+        patch: 2,
+        prerelease: ['rc', '1'],
+        build: []
+    },
+    versionSort: 's:1',
+    commitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+    ref: 'main',
+    url: 'https://github.com/acme/web/releases/tag/v1.4.2',
+    status: 'ready',
+    source: 'api',
+    fields: { image: 'ghcr.io/acme/web:1.4.2', hidden: 'x' },
+    revision: 2,
+    configRevisionId: '0193d1f2-0000-7000-8000-0000000000v1',
+    announcedBy: 'token:t1',
+    supersededBy: null,
+    enrichedAt: null,
+    readyAt: new Date('2026-12-11T10:00:00Z'),
+    createdAt: new Date('2026-12-11T09:00:00Z'),
+    updatedAt: new Date('2026-12-11T10:00:00Z'),
+    rowVersion: 3,
+    buildPending: false,
+    buildAttempt: null,
+    ...overrides
+})
+
+const project = { id: '0193d1f2-0000-7000-8000-0000000000p1', slug: 'web', name: 'Web' }
+const activation = (config: ProjectConfig, status = 'ready') => ({
+    event: { type: status === 'ready' ? 'release.ready' : 'release.failed', status },
+    project: { slug: 'web', name: config.project.name, vars: {} },
+    now: new Date('2026-12-11T10:00:00Z')
+})
+
+describe('release cards', () => {
+    it('shows ready and failed releases, and nothing for the other statuses yet', () => {
+        expect(releaseCardEvent('ready')).toBe('release.ready')
+        expect(releaseCardEvent('failed')).toBe('release.failed')
+        expect(
+            ['building', 'superseded', 'withdrawn'].map((status) => releaseCardEvent(status as never))
+        ).toEqual([undefined, undefined, undefined])
+        expect(releaseCardKey('r1')).toBe('release:r1')
+    })
+
+    it('routes an event through matching routes in order until one stops', () => {
+        const config = configOf((document) => {
+            document.routing = [
+                {
+                    id: 'failures',
+                    when: "event.status == 'failed'",
+                    channels: ['oncall', 'releases'],
+                    stop: true
+                },
+                { id: 'all', when: 'true', channels: ['releases', 'audit'] }
+            ]
+        })
+
+        expect(
+            routeEvent(config, activation(config, 'failed')).channels.map((channel) => channel.id)
+        ).toEqual(['oncall', 'releases'])
+        expect(routeEvent(config, activation(config)).channels.map((channel) => channel.id)).toEqual([
+            'releases',
+            'audit'
+        ])
+    })
+
+    it('falls back to the default channel, and to none, when no route matches', () => {
+        const routed = configOf((document) => {
+            document.routing = [{ id: 'never', when: 'false', channels: ['oncall'] }]
+        })
+        const silent = configOf((document) => {
+            document.project.defaultChannel = null
+        })
+
+        expect(routeEvent(routed, activation(routed)).channels.map((channel) => channel.id)).toEqual([
+            'releases'
+        ])
+        expect(routeEvent(silent, activation(silent))).toEqual({ channels: [], failed: [] })
+
+        // A matching route decides alone: the default channel is only for when none matches.
+        const elsewhere = configOf((document) => {
+            document.routing = [{ id: 'audit', when: 'true', channels: ['audit'] }]
+        })
+
+        expect(routeEvent(elsewhere, activation(elsewhere)).channels.map((channel) => channel.id)).toEqual([
+            'audit'
+        ])
+    })
+
+    it('lets routes written for run events pass release events by, to the default channel', () => {
+        // The example of 03 §11.
+        const config = configOf((document) => {
+            document.routing = [
+                {
+                    id: 'prod-failures',
+                    when: "event.environment.id == 'production' && event.status in ['failed', 'timed_out', 'dispatch_failed']",
+                    channels: ['oncall', 'releases'],
+                    stop: true
+                },
+                { id: 'prod', when: 'event.environment.protected', channels: ['releases'] }
+            ]
+        })
+        const releaseEvent = (status: string) => ({
+            ...activation(config, status),
+            event: {
+                ...activation(config, status).event,
+                environment: null,
+                action: null,
+                run: null,
+                actor: null
+            }
+        })
+
+        expect(routeEvent(config, releaseEvent('ready'))).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+        expect(routeEvent(config, releaseEvent('failed'))).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
+    it('leaves out a route whose condition fails, and says which', () => {
+        const config = configOf((document) => {
+            document.project.defaultChannel = null
+            document.routing = [
+                { id: 'broken', when: "project.vars.MISSING == 'x'", channels: ['oncall'] },
+                { id: 'fine', when: 'true', channels: ['audit'] }
+            ]
+        })
+        const routed = routeEvent(config, activation(config))
+
+        expect(routed.channels.map((channel) => channel.id)).toEqual(['audit'])
+        expect(routed.failed).toMatchObject([{ routeId: 'broken' }])
+
+        // A failed `stop` route stops the routes after it, and no route failed falls back to the default.
+        const stopping = configOf((document) => {
+            document.routing = [
+                { id: 'prod', when: "event.release.fields.env == 'prod'", channels: ['oncall'], stop: true },
+                { id: 'rest', when: 'true', channels: ['audit'] }
+            ]
+        })
+        const fallback = configOf((document) => {
+            document.routing = [{ id: 'broken', when: "project.vars.MISSING == 'x'", channels: ['oncall'] }]
+        })
+        const fieldless = {
+            ...activation(stopping),
+            event: { ...activation(stopping).event, release: { fields: {} } }
+        }
+
+        expect(routeEvent(stopping, fieldless)).toMatchObject({ channels: [], failed: [{ routeId: 'prod' }] })
+        expect(routeEvent(fallback, activation(fallback))).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'broken' }]
+        })
+    })
+
+    it('picks the most specific template, then the default one', () => {
+        const blocks = (title: string) => [{ type: 'header', title }]
+        const config = configOf((document) => {
+            document.cards = [
+                { event: 'release.ready', channel: null, releaseTypes: [], blocks: blocks('any') },
+                { event: 'release.ready', channel: 'oncall', releaseTypes: [], blocks: blocks('oncall') },
+                { event: 'release.ready', channel: null, releaseTypes: ['web'], blocks: blocks('web') },
+                {
+                    event: 'release.ready',
+                    channel: 'oncall',
+                    releaseTypes: ['web'],
+                    blocks: blocks('oncall web'),
+                    updateMode: 'thread'
+                }
+            ]
+        })
+        const channel = (id: string) =>
+            config.channels.find((item) => item.id === id) as ProjectConfig['channels'][0]
+        const title = (template: ReturnType<typeof selectCardTemplate>) =>
+            (template.blocks[0] as { title: string }).title
+
+        expect(title(selectCardTemplate(config, 'release.ready', channel('oncall'), 'web'))).toBe(
+            'oncall web'
+        )
+        expect(selectCardTemplate(config, 'release.ready', channel('oncall'), 'web').updateMode).toBe(
+            'thread'
+        )
+        expect(title(selectCardTemplate(config, 'release.ready', channel('releases'), 'web'))).toBe('web')
+        expect(title(selectCardTemplate(config, 'release.ready', channel('oncall'), 'mobile'))).toBe('oncall')
+        expect(title(selectCardTemplate(config, 'release.ready', channel('releases'), 'mobile'))).toBe('any')
+
+        const fallback = selectCardTemplate(config, 'release.failed', channel('oncall'), 'web')
+
+        // The default one, in the channel's language, updating in place.
+        expect(fallback).toMatchObject({ event: 'release.failed', updateMode: 'in_place' })
+        expect(JSON.stringify(fallback.blocks)).not.toBe(
+            JSON.stringify(selectCardTemplate(config, 'release.failed', channel('releases'), 'web').blocks)
+        )
+    })
+
+    it('renders a release card with the release, its fields on the card and a link to Grant', () => {
+        const config = configOf()
+        const input = releaseCardInput({
+            release: release(),
+            config,
+            project,
+            event: 'release.ready',
+            channel: config.channels[0] as ProjectConfig['channels'][0],
+            revision: 7,
+            baseUrl: 'https://grant.example.com/',
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+
+        expect(input).toMatchObject({
+            cardKey: 'release:0193d1f2-0000-7000-8000-0000000000r1',
+            rev: 7,
+            locale: 'en',
+            timezone: 'Asia/Bangkok',
+            releaseFields: [{ label: 'Image', value: 'ghcr.io/acme/web:1.4.2', mono: true }],
+            status: null,
+            buttons: { auto: [] },
+            urls: {
+                openInGrant:
+                    'https://grant.example.com/projects/web/releases/0193d1f2-0000-7000-8000-0000000000r1',
+                releaseNotes: 'https://github.com/acme/web/releases/tag/v1.4.2'
+            }
+        })
+        expect(input.context).toMatchObject({
+            now: new Date('2026-12-11T10:00:00Z'),
+            run: null,
+            freeze: null
+        })
+        expect(input.context).toMatchObject({
+            event: { type: 'release.ready', status: 'ready' },
+            project: { slug: 'web', name: 'Web', timezone: 'Asia/Bangkok' },
+            release: {
+                tag: 'v1.4.2',
+                typeName: 'Web app',
+                version: { raw: '1.4.2', prerelease: 'rc.1', build: null },
+                commit: { shortSha: 'a1b2c3d4e', branch: 'main' }
+            }
+        })
+        expect(
+            releaseCardInput({
+                release: release({ status: 'failed', url: null }),
+                config,
+                project,
+                event: 'release.failed',
+                channel: config.channels[0] as ProjectConfig['channels'][0],
+                revision: 7,
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
+            })
+        ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
+    })
+
+    it('gives the branch a ref names, and none for a tag build', () => {
+        const config = configOf()
+        const branch = (ref: string | null) => releaseNamespace(release({ ref }), config).commit.branch
+
+        expect(branch('refs/heads/main')).toBe('main')
+        expect(branch('refs/tags/v1.4.2')).toBeNull()
+        expect(branch('v1.4.2')).toBeNull()
+        expect(branch(null)).toBeNull()
+    })
+
+    it('has every documented path, so a route may ask whether one is null', () => {
+        const config = configOf((document) => {
+            document.project.defaultChannel = null
+            document.routing = [
+                {
+                    id: 'release-events',
+                    when: "event.run == null && event.environment == null && event.release.buildUrl == null && size(event.release.changes) == 0 && event.release.commit.branch == 'main' && event.release.deployments.production.status == null",
+                    channels: ['audit']
+                }
+            ]
+        })
+        const routed = routeEvent(config, {
+            event: releaseEventNamespace(release({ ref: 'refs/heads/main' }), config, 'release.ready'),
+            project: { slug: 'web', name: 'Web', vars: {} },
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+
+        expect(routed).toMatchObject({ channels: [{ id: 'audit' }], failed: [] })
+    })
+
+    it('leaves out a field the release does not have, whatever its key', () => {
+        const config = configOf((document) => {
+            document.releaseTypes[0].fields.push({ key: 'constructor', label: 'Ctor', type: 'text' })
+        })
+
+        expect(
+            releaseCardInput({
+                release: release({ fields: {} }),
+                config,
+                project,
+                event: 'release.ready',
+                channel: config.channels[0] as ProjectConfig['channels'][0],
+                revision: 1,
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
+            }).releaseFields
+        ).toEqual([])
+    })
+
+    it('reads a release with no commit and fields that are not text', () => {
+        const config = configOf()
+        const namespace = releaseNamespace(release({ commitSha: null, fields: { note: 3 } }), config)
+
+        expect(namespace.commit).toEqual({ sha: null, shortSha: null, message: null, branch: 'main' })
+        expect(
+            releaseCardInput({
+                release: release({ fields: { note: 3 } }),
+                config,
+                project,
+                event: 'release.ready',
+                channel: config.channels[0] as ProjectConfig['channels'][0],
+                revision: 1,
+                baseUrl: 'https://grant.example.com',
+                now: new Date('2026-12-11T10:00:00Z')
+            }).releaseFields
+        ).toEqual([{ label: 'Note', value: '3' }])
+    })
+})
