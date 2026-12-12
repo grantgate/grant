@@ -20,6 +20,7 @@ import type {
 import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
+import type { ProjectRoleStore } from './project-role-store.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -226,4 +227,5 @@ export type Store = RunStore &
     SetupRepository &
     ApiTokenRepository &
     ConnectionStore &
-    CardMessageStore & { authDatabase: AuthDatabase }
+    CardMessageStore &
+    ProjectRoleStore & { authDatabase: AuthDatabase }

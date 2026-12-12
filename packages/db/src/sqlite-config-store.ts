@@ -198,7 +198,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     }
 
     return {
-        async createProject({ id, orgId, slug, name, now, draft }: NewProject) {
+        async createProject({ id, orgId, slug, name, now, draft, admin }: NewProject) {
             const at = iso(now)
 
             await driver.atomic([
@@ -212,6 +212,16 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                                                                created_at, updated_at)
                                   VALUES (${draft.id}, ${orgId}, ${id}, 'draft', ${draft.schemaVersion}, ${json(draft.document)},
                                           NULL, 1, ${draft.authorId}, ${json([draft.authorId])}, ${at}, ${at})`)) as Statement
+                      ]
+                    : []),
+                ...(admin
+                    ? [
+                          ((db) =>
+                              db.run(sql`
+                                  INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role,
+                                                            expires_at, created_by, created_at)
+                                  VALUES (${admin.bindingId}, ${orgId}, ${id}, 'user', ${admin.userId}, 'project_admin',
+                                          NULL, ${admin.userId}, ${at})`)) as Statement
                       ]
                     : [])
             ])

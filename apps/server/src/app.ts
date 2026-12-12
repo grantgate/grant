@@ -19,6 +19,7 @@ import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { problem } from './problem.ts'
+import { type ProjectAccessOptions, projectAccessRoutes } from './project-access.ts'
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
 import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
@@ -50,11 +51,13 @@ export interface AppOptions {
             /** Connections too: a document is checked against the organization's (03 §8). */
             store: ConfigRouteOptions['store'] &
                 ProjectRouteOptions['projects'] &
+                ProjectAccessOptions['store'] &
                 Pick<ConnectionStore, 'listConnectionKinds'>
             clock: Clock
             ids: IdGenerator
             onProjectEvent?: ProjectRouteOptions['onEvent']
             onConfigEvent?: ConfigRouteOptions['onEvent']
+            onAccessEvent?: ProjectAccessOptions['onEvent']
             /** Reading releases with the session (09 §13.4); absent in tests that need none of it. */
             releases?: ReleaseReadOptions['releases']
         }
@@ -185,13 +188,24 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
             )
             app.route(
                 '/api/v1/projects',
-                exportRoutes({ auth: identity.auth, store, clock, grantVersion: version })
+                exportRoutes({ auth: identity.auth, store, roles: store, clock, grantVersion: version })
+            )
+            app.route(
+                '/api/v1/projects',
+                projectAccessRoutes({
+                    auth: identity.auth,
+                    store,
+                    clock,
+                    ids,
+                    onEvent: identity.projects.onAccessEvent
+                })
             )
             app.route(
                 '/api/v1/projects',
                 configRoutes({
                     auth: identity.auth,
                     store,
+                    roles: store,
                     clock,
                     ids,
                     connections,

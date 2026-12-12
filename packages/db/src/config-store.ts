@@ -17,6 +17,11 @@ export interface NewProject {
      * left behind without the draft it was created for.
      */
     draft?: { id: string; document: unknown; schemaVersion: number; authorId: string }
+    /**
+     * A member who creates a project becomes its `project_admin` (.plan/12 §12.3 P2): the binding is written in
+     * the same atomic group, so the project is never left with nobody of theirs to run it.
+     */
+    admin?: { bindingId: string; userId: string }
 }
 
 export interface ProjectRow {

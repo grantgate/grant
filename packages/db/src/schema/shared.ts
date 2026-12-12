@@ -6,6 +6,7 @@ import {
     CHANNEL_MODES,
     CONNECTION_STATUSES,
     LOCK_HOLDING_STATUSES,
+    PROJECT_ROLES,
     RELEASE_EVENT_TYPES,
     RELEASE_SOURCE_KINDS,
     RELEASE_STATUSES,
@@ -103,6 +104,7 @@ export const apiTokenOwnerCheck = sql`(kind = 'pat') = (user_id IS NOT NULL) AND
 
 /** `connection` and `secret` rules both dialects enforce (.plan/10 §6.1, §6.2). */
 export const connectionStatusCheck = sql`status IN (${list(CONNECTION_STATUSES)})`
+export const projectRoleCheck = sql`role IN (${list(PROJECT_ROLES)})`
 export const cardUpdateModeCheck = sql`update_mode IN (${list(CARD_UPDATE_MODES)})`
 export const cardChannelModeCheck = sql`channel_mode IS NULL OR channel_mode IN (${list(CHANNEL_MODES)})`
 export const secretVersionCheck = sql`version >= 1`

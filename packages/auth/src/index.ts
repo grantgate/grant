@@ -25,7 +25,7 @@ export {
     SESSION,
     sessionCookieName
 } from './better-auth.ts'
-export { ORG_ROLES, type OrgRole, permissionsOfOrgRole } from './rbac.ts'
+export { ORG_ROLES, type OrgRole, permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
 export {
     createRunToken,
     createRunTokens,
