@@ -270,14 +270,6 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         const said = failures.map(({ channel, failure }) => `${channel}: ${failure.message}`).join('; ')
 
-        // A card went out but is not recorded: any retry would send it again, so none is made.
-        if (failed.some((outcome) => outcome.kind === 'unrecorded')) {
-            throw new PermanentJobError(
-                'card_not_recorded',
-                `The card could not be sent or recorded: ${said}`
-            )
-        }
-
         const retryable = failures.filter(({ failure, repeatable }) => failure.retryable || repeatable)
 
         if (retryable.length > 0) {
@@ -290,7 +282,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
 
             // None of these reached a platform: a post that may have is recorded as sent (mayHaveArrived),
-            // and failureOf keeps no retry for a connector error that may have been sent.
+            // and failureOf keeps no retry for a connector error that may have been sent. A card that went out
+            // unrecorded is not sent again by the retry: its lease is kept, and once it lapses, what it was
+            // sending is known (`lapsedSend`), so the retry skips it.
             throw new ConnectorError(
                 first instanceof ConnectorError ? first.code : 'unknown',
                 `The card could not be sent to ${retryable.length} channel(s) yet: ${said}`,
@@ -306,7 +300,12 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         if (failures.length > 0) {
-            throw new PermanentJobError('card_not_sent', `The card could not be sent: ${said}`)
+            throw new PermanentJobError(
+                failed.some((outcome) => outcome.kind === 'unrecorded')
+                    ? 'card_not_recorded'
+                    : 'card_not_sent',
+                `The card could not be sent or recorded: ${said}`
+            )
         }
     }
 
@@ -348,6 +347,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         // Per attempt: another attempt of this job waits for the lease to lapse, so it never sends beside an
         // earlier one still running (its claim may have lapsed while it waits on the platform or the database).
         const holder = `${job.id}:${job.attempts}`
+        const mode: ChannelMode = channel.mode ?? 'app'
+        // What this holder sends, and where: a later holder skips it only if it would send the same there.
+        const sending = [context.event, connection.id, mode, channel.target].join(' ')
         const now = clock.now()
         const leased = await store.leaseCardMessage(scope, {
             id: ids.next(),
@@ -357,7 +359,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             connectionId: connection.id,
             updateMode: 'in_place',
             releaseId: context.releaseId,
-            event: context.event,
+            send: sending,
             holder,
             now,
             until: new Date(now.getTime() + CARD_LEASE_MS)
@@ -370,7 +372,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         let sent: { ref: MessageRef | null; record: Omit<CardRecord, 'id' | 'holder' | 'now'> } | undefined
 
         try {
-            sent = await send(scope, channel, connection, card, leased, context)
+            sent = await send(scope, channel, connection, card, leased, context, sending)
         } catch (error) {
             await giveBack(scope, leased.id, holder)
             throw error
@@ -401,7 +403,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         connection: ConnectionRow,
         card: CardNotifier,
         leased: CardMessageRow,
-        context: Routed
+        context: Routed,
+        sending: string
     ) {
         // Read under the lease. A different event than the one routed is the next write's to send: that write
         // queued its own card job, which routes it to its own channels.
@@ -412,7 +415,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return undefined
         }
 
-        const mode: ChannelMode = channel.mode ?? 'app'
+        const mode = (channel.mode ?? 'app') as ChannelMode
         const template = selectCardTemplate(context.config, event, channel, release.releaseTypeId)
         const updateMode = feasibleMode(template.updateMode, mode, card)
         const document = renderCard(
@@ -463,8 +466,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 configRevisionId: context.revisionId
             }
         })
-        // A holder before this one let its lease lapse while sending this event: it may be there, unrecorded.
-        // Not sent again; the next event goes out as usual.
+        // A holder before this one let its lease lapse while sending this same card to this same place: it may
+        // be there, unrecorded. Not sent again; the next event goes out as usual.
         const lapsed = (ref: MessageRef | null) => {
             log.warn(
                 { channel: channel.id, event },
@@ -472,8 +475,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
             return record(ref)
         }
-        const post = async () => {
-            if (leased.lapsedEvent === event) {
+        /** `afterGone`: the card there was deleted, so whatever a lapsed holder did to it, a new one is due. */
+        const post = async (afterGone = false) => {
+            if (!afterGone && leased.lapsedSend === sending) {
                 return lapsed(sameHome ? leased.platformRef : null)
             }
 
@@ -496,8 +500,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         if (!sameHome || leased.platformRef === null) {
-            // This event may already be there from a post that did not say where.
-            if (sameHome && leased.lastEvent === event) {
+            // This event of this build may already be there from a post that did not say where (a rebuild is
+            // news: in a thread or as a new card, it goes out).
+            if (sameHome && leased.lastEvent === event && leased.releaseRevision === release.revision) {
                 return undefined
             }
 
@@ -520,10 +525,15 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 return record(leased.platformRef)
             } catch (error) {
                 if (cannotUpdate(error)) {
-                    return post()
+                    return post(true)
                 }
 
-                throw error instanceof ConnectorError && refused(error) ? error : new RepeatableUpdate(error)
+                // The same edit again is safe, for what may pass: not a refusal, nor what its connector says
+                // will not pass (an egress block, a too large answer).
+                const passing =
+                    !(error instanceof ConnectorError) || (error.options.retryable && !refused(error))
+
+                throw passing ? new RepeatableUpdate(error) : error
             }
         }
 

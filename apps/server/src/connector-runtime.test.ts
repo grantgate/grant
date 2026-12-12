@@ -181,6 +181,30 @@ describe('the connector runtime', () => {
         expect(TEST_TIMEOUT_MS).toBeLessThan(JOB_TIMEOUT_MS)
     })
 
+    it('says a secret that could not be opened was never sent anywhere', async () => {
+        const broken = connectorContext(
+            {
+                ...options,
+                store: {
+                    readConnectionSecret: async () => {
+                        throw new Error('connection terminated')
+                    }
+                }
+            },
+            connection,
+            new AbortController().signal
+        )
+
+        await expect(broken.secrets.get('PRIVATE_KEY')).rejects.toMatchObject({
+            code: 'unavailable',
+            message: expect.stringContaining('PRIVATE_KEY: connection terminated'),
+            options: { retryable: true, sentToProvider: 'no' }
+        })
+        await expect(broken.secrets.getOptional('PRIVATE_KEY')).rejects.toMatchObject({
+            options: { sentToProvider: 'no' }
+        })
+    })
+
     it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {
         const ctx = connectorContext(
             { ...options, baseUrl: 'https://grant.example.com//' },

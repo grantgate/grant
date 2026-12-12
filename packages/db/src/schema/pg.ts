@@ -470,10 +470,10 @@ export const cardMessage = pgTable(
         releaseRevision: integer('release_revision'),
         configRevisionId: uuid('config_revision_id'),
         leaseBy: text('lease_by'),
-        // The event the holder is sending, and that of a lease taken over after it lapsed unrecorded: that
-        // event may be there, sent by a holder that could not record it.
-        leaseEvent: text('lease_event'),
-        lapsedEvent: text('lapsed_event'),
+        // What the holder is sending (its event and where), and what a holder whose lease lapsed unrecorded was
+        // sending: that may be there, sent by a holder that could not record it. Kept until a record.
+        leaseSend: text('lease_send'),
+        lapsedSend: text('lapsed_send'),
         leaseUntil: timestamp('lease_until', tz),
         createdAt: timestamp('created_at', tz).notNull(),
         updatedAt: timestamp('updated_at', tz).notNull()

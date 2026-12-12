@@ -297,6 +297,16 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 
             if (result?.done) {
                 await complete(job, claim)
+            } else if (result && result.reason instanceof DeferJob) {
+                // It waits on something else: not a failure, though its time ran out on the way.
+                await defer(
+                    job,
+                    claim,
+                    new DeferJob(
+                        new Date(Math.max(result.reason.until.getTime(), lapsesAt)),
+                        result.reason.message
+                    )
+                )
             } else if (result && !stoppedAsTold(result.reason, signal)) {
                 await fail(job, claim, failureOf(result.reason), lapsesAt, retryAfterOf(result.reason))
             } else {

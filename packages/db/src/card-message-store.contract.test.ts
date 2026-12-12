@@ -41,7 +41,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         connectionId: connection,
         updateMode: 'in_place',
         releaseId: release,
-        event: 'release.ready',
+        send: 'release.ready spaces/A',
         holder,
         now: clock.now(),
         until: new Date(clock.now().getTime() + 60_000),
@@ -135,30 +135,42 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         })
     })
 
-    scenario('says which event a holder was sending when its lease lapsed unrecorded', async () => {
-        expect(await store.leaseCardMessage({ orgId: org }, lease('job-1'))).toMatchObject({
-            lapsedEvent: null
-        })
-        // Its own lease again: nothing lapsed.
-        expect(
-            await store.leaseCardMessage({ orgId: org }, lease('job-1', { event: 'release.failed' }))
-        ).toMatchObject({ lapsedEvent: null })
+    scenario(
+        'remembers what a holder was sending when its lease lapsed unrecorded, until a record',
+        async () => {
+            expect(await store.leaseCardMessage({ orgId: org }, lease('job-1'))).toMatchObject({
+                lapsedSend: null
+            })
+            // Its own lease again: nothing lapsed.
+            expect(
+                await store.leaseCardMessage(
+                    { orgId: org },
+                    lease('job-1', { send: 'release.failed spaces/A' })
+                )
+            ).toMatchObject({ lapsedSend: null })
 
-        clock.advance(60_000)
-        const taken = await store.leaseCardMessage({ orgId: org }, lease('job-2'))
+            clock.advance(60_000)
+            const taken = await store.leaseCardMessage({ orgId: org }, lease('job-2'))
 
-        expect(taken).toMatchObject({ lapsedEvent: 'release.failed' })
-        await store.recordCardMessage({ orgId: org }, record(taken?.id as string, 'job-2'))
+            expect(taken).toMatchObject({ lapsedSend: 'release.failed spaces/A' })
 
-        // Recorded, then given back cleanly: nothing lapsed for the next holder.
-        const next = await store.leaseCardMessage({ orgId: org }, lease('job-3'))
+            // Given back, or taken again by its holder, without a record: still known to have lapsed.
+            await store.releaseCardMessage({ orgId: org }, taken?.id as string, 'job-2')
+            expect(await store.leaseCardMessage({ orgId: org }, lease('job-3'))).toMatchObject({
+                lapsedSend: 'release.failed spaces/A'
+            })
+            expect(await store.leaseCardMessage({ orgId: org }, lease('job-3'))).toMatchObject({
+                lapsedSend: 'release.failed spaces/A'
+            })
 
-        expect(next).toMatchObject({ lapsedEvent: null, releaseRevision: 1 })
-        await store.releaseCardMessage({ orgId: org }, next?.id as string, 'job-3')
-        expect(await store.leaseCardMessage({ orgId: org }, lease('job-4'))).toMatchObject({
-            lapsedEvent: null
-        })
-    })
+            // A record settles it.
+            await store.recordCardMessage({ orgId: org }, record(taken?.id as string, 'job-3'))
+            expect(await store.leaseCardMessage({ orgId: org }, lease('job-4'))).toMatchObject({
+                lapsedSend: null,
+                releaseRevision: 1
+            })
+        }
+    )
 
     scenario('gives a lease back without recording anything', async () => {
         const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))

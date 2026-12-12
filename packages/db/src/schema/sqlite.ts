@@ -473,10 +473,10 @@ export const cardMessage = sqliteTable(
         releaseRevision: integer('release_revision'),
         configRevisionId: text('config_revision_id'),
         leaseBy: text('lease_by'),
-        // The event the holder is sending, and that of a lease taken over after it lapsed unrecorded: that
-        // event may be there, sent by a holder that could not record it.
-        leaseEvent: text('lease_event'),
-        lapsedEvent: text('lapsed_event'),
+        // What the holder is sending (its event and where), and what a holder whose lease lapsed unrecorded was
+        // sending: that may be there, sent by a holder that could not record it. Kept until a record.
+        leaseSend: text('lease_send'),
+        lapsedSend: text('lapsed_send'),
         leaseUntil: text('lease_until'),
         createdAt: text('created_at').notNull(),
         updatedAt: text('updated_at').notNull()

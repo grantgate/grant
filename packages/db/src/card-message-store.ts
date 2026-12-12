@@ -34,10 +34,10 @@ export interface CardMessageRow {
     releaseRevision: number | null
     configRevisionId: string | null
     /**
-     * The event a previous holder was sending when its lease lapsed without a record: it may be there, sent by
-     * a holder that could not record it (or that stopped before sending).
+     * What a previous holder was sending (`CardLease.send`) when its lease lapsed without a record: it may be
+     * there, sent by a holder that could not record it (or that stopped before sending). Kept until a record.
      */
-    lapsedEvent: string | null
+    lapsedSend: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -51,8 +51,8 @@ export interface CardLease {
     connectionId: string
     updateMode: CardUpdateMode
     releaseId: string | null
-    /** The event this holder is about to send. */
-    event: string
+    /** What this holder is about to send: its event and where, as the caller spells it; opaque to the store. */
+    send: string
     /**
      * The card job's attempt: only it may record what it posted, or give the lease up, and it may take its own
      * lease again. Another attempt waits for the lease to lapse, so it never sends beside one still running.

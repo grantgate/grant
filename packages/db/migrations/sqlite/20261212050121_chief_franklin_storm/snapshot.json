@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "967e21c0-4ab8-46f0-a134-7d54e1a7b012",
+  "id": "dcec63cb-b5bd-4046-9bef-6a8832dee366",
   "prevIds": [
     "630921d6-4554-499a-9a32-36f8f6598c9f"
   ],
@@ -466,7 +466,7 @@
     },
     {
       "table": "card_message",
-      "name": "lease_event",
+      "name": "lease_send",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -476,7 +476,7 @@
     },
     {
       "table": "card_message",
-      "name": "lapsed_event",
+      "name": "lapsed_send",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

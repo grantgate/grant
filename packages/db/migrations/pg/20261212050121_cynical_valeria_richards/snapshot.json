@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "573f55d9-cec1-4dd6-b988-3b9817851519",
+  "id": "9e8573e3-6090-478a-86b1-48312313b6ea",
   "prevIds": [
     "792bb0ec-974c-4fbb-8a0c-206f9a9a2a16"
   ],
@@ -372,7 +372,7 @@
       "row": {
         "schema": "public",
         "table": "card_message",
-        "name": "lease_event",
+        "name": "lease_send",
         "type": "text",
         "typeSchema": null,
         "notNull": false,
@@ -388,7 +388,7 @@
       "row": {
         "schema": "public",
         "table": "card_message",
-        "name": "lapsed_event",
+        "name": "lapsed_send",
         "type": "text",
         "typeSchema": null,
         "notNull": false,

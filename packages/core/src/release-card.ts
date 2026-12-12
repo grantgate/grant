@@ -107,7 +107,9 @@ export interface RoutedChannels {
  *
  * A route that cannot be evaluated fails closed (07 §8): it sends nowhere, a failed `stop` route still stops
  * the routes after it (they were written to come after it only when it does not match), and with any route
- * failed there is no fallback to the default channel.
+ * failed there is no fallback to the default channel. A route that fails only because it reads into a part of
+ * the event this kind of event does not have (`event.environment.id` of a release event, whose environment is
+ * null) is about other events: it does not match, and is no failure.
  */
 export function routeEvent(config: ProjectConfig, activation: Record<string, unknown>): RoutedChannels {
     const ids: string[] = []
@@ -120,6 +122,10 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         try {
             matches = evaluateCondition(route.when, activation, 'routing.when')
         } catch (error) {
+            if (readsAbsentPart(route.when, activation)) {
+                continue
+            }
+
             failed.push({
                 routeId: route.id,
                 message: error instanceof Error ? error.message : String(error)
@@ -155,6 +161,17 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         channels: ids.flatMap((id) => config.channels.filter((channel) => channel.id === id)),
         failed
     }
+}
+
+/** The parts an event may lack (07 §4.8): a route reading into one is about another kind of event. */
+const EVENT_PARTS = ['environment', 'action', 'run', 'actor'] as const
+
+const readsAbsentPart = (when: string, activation: Record<string, unknown>) => {
+    const event = activation.event as Record<string, unknown> | undefined
+
+    return EVENT_PARTS.some(
+        (part) => event?.[part] === null && new RegExp(`\\bevent\\.${part}\\s*\\.`).test(when)
+    )
 }
 
 /**

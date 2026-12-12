@@ -17,7 +17,7 @@ import { cardMessage } from './schema/pg.ts'
 
 type Row = typeof cardMessage.$inferSelect
 
-const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseEvent: _event, ...row }: Row): CardMessageRow => ({
+const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseSend: _send, ...row }: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
     channelMode: row.channelMode as CardMessageRow['channelMode'],
@@ -54,9 +54,10 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                 .set({
                     leaseBy: lease.holder,
                     leaseUntil: lease.until,
-                    leaseEvent: lease.event,
-                    // From the row as it was: a lease another holder let lapse unrecorded.
-                    lapsedEvent: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseEvent} ELSE NULL END`
+                    leaseSend: lease.send,
+                    // From the row as it was: what a lease another holder let lapse unrecorded was sending; else
+                    // what was already known to have lapsed, until a record clears it.
+                    lapsedSend: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseSend} ELSE ${cardMessage.lapsedSend} END`
                 })
                 .where(
                     and(
@@ -93,8 +94,8 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
                     leaseUntil: null,
-                    leaseEvent: null,
-                    lapsedEvent: null,
+                    leaseSend: null,
+                    lapsedSend: null,
                     updatedAt: record.now
                 })
                 .where(
@@ -116,7 +117,7 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
 
             await db
                 .update(cardMessage)
-                .set({ leaseBy: null, leaseUntil: null, leaseEvent: null, lapsedEvent: null })
+                .set({ leaseBy: null, leaseUntil: null, leaseSend: null })
                 .where(
                     and(
                         eq(cardMessage.orgId, scope.orgId),

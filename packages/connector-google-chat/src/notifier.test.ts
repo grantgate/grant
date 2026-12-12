@@ -398,6 +398,20 @@ describe('post and update', () => {
         expect(chat.counts.create).toBe(0)
     })
 
+    it('says a message was never sent when its credentials could not be read', async () => {
+        const { ctx, notifier, chat } = await setup()
+        const message = notifier.render(readyCard(), { mode: 'app' })
+
+        ctx.secrets.get = async () => {
+            throw new Error('the vault is sealed')
+        }
+        await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
+            message: expect.stringContaining('the vault is sealed'),
+            options: { retryable: true, sentToProvider: 'no' }
+        })
+        expect(chat.counts.create).toBe(0)
+    })
+
     it('does not mistake a word containing "iat" for a clock problem', async () => {
         const { chat, notifier } = await setup()
 

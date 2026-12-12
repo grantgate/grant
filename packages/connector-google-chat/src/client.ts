@@ -149,7 +149,11 @@ export class ChatClient {
                           ...error.options,
                           sentToProvider: 'no'
                       })
-                    : error
+                    : new ConnectorError(
+                          'unknown',
+                          `Signing in to Google failed: ${error instanceof Error ? error.message : String(error)}`,
+                          { retryable: true, sentToProvider: 'no' }
+                      )
             }
         }
         const auth = options.auth ?? true

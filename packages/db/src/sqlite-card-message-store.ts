@@ -17,7 +17,7 @@ import { iso, type SqliteDriver } from './sqlite-store.ts'
 
 type Row = typeof cardMessage.$inferSelect
 
-const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseEvent: _event, ...row }: Row): CardMessageRow => ({
+const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseSend: _send, ...row }: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
     channelMode: row.channelMode as CardMessageRow['channelMode'],
@@ -46,9 +46,10 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                 .set({
                     leaseBy: lease.holder,
                     leaseUntil: iso(lease.until),
-                    leaseEvent: lease.event,
-                    // From the row as it was: a lease another holder let lapse unrecorded.
-                    lapsedEvent: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseEvent} ELSE NULL END`
+                    leaseSend: lease.send,
+                    // From the row as it was: what a lease another holder let lapse unrecorded was sending; else
+                    // what was already known to have lapsed, until a record clears it.
+                    lapsedSend: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseSend} ELSE ${cardMessage.lapsedSend} END`
                 })
                 .where(
                     and(
@@ -81,8 +82,8 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
                     leaseUntil: null,
-                    leaseEvent: null,
-                    lapsedEvent: null,
+                    leaseSend: null,
+                    lapsedSend: null,
                     updatedAt: iso(record.now)
                 })
                 .where(
@@ -100,7 +101,7 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
         async releaseCardMessage(scope: OrgScope, id: string, holder: string) {
             await db
                 .update(cardMessage)
-                .set({ leaseBy: null, leaseUntil: null, leaseEvent: null, lapsedEvent: null })
+                .set({ leaseBy: null, leaseUntil: null, leaseSend: null })
                 .where(
                     and(
                         eq(cardMessage.orgId, sameId(scope.orgId)),

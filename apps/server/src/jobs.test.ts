@@ -383,6 +383,40 @@ describe('job runner', () => {
         expect(warnings).toEqual([])
     })
 
+    it('puts a job that waits on something else back even when its time ran out on the way', async () => {
+        const job = await enqueue('waiting', { maxAttempts: 1 })
+        const jobs = runner(
+            {
+                waiting: (_job, { signal }) =>
+                    new Promise((_, reject) => {
+                        signal.addEventListener('abort', () =>
+                            setTimeout(
+                                () =>
+                                    reject(
+                                        new DeferJob(
+                                            new Date(now.getTime() + 5000),
+                                            'Another job holds the card.'
+                                        )
+                                    ),
+                                5
+                            )
+                        )
+                    })
+            },
+            { timeoutMs: 20, lockMs: 60 }
+        )
+
+        await jobs.poll()
+        await jobs.idle()
+
+        expect(await rowOf(job.id)).toMatchObject({
+            status: 'pending',
+            attempts: 0,
+            runAt: new Date(now.getTime() + 5000),
+            lastError: null
+        })
+    })
+
     it('says so when a waiting job cannot be put back because its claim lapsed', async () => {
         await enqueue('waiting')
         const jobs = runner(

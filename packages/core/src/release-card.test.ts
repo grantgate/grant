@@ -147,6 +147,40 @@ describe('release cards', () => {
         ])
     })
 
+    it('lets routes written for run events pass release events by, to the default channel', () => {
+        // The example of 03 §11.
+        const config = configOf((document) => {
+            document.routing = [
+                {
+                    id: 'prod-failures',
+                    when: "event.environment.id == 'production' && event.status in ['failed', 'timed_out', 'dispatch_failed']",
+                    channels: ['oncall', 'releases'],
+                    stop: true
+                },
+                { id: 'prod', when: 'event.environment.protected', channels: ['releases'] }
+            ]
+        })
+        const releaseEvent = (status: string) => ({
+            ...activation(config, status),
+            event: {
+                ...activation(config, status).event,
+                environment: null,
+                action: null,
+                run: null,
+                actor: null
+            }
+        })
+
+        expect(routeEvent(config, releaseEvent('ready'))).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+        expect(routeEvent(config, releaseEvent('failed'))).toMatchObject({
+            channels: [{ id: 'releases' }],
+            failed: []
+        })
+    })
+
     it('leaves out a route whose condition fails, and says which', () => {
         const config = configOf((document) => {
             document.project.defaultChannel = null
