@@ -248,7 +248,13 @@ async function handleFailure(
             from: ['queued'],
             to: 'queued',
             now: at,
-            patch: { dispatchUncertain: false, nextReconcileAt: null },
+            patch: {
+                dispatchUncertain: false,
+                callbackTokenHash: null,
+                callbackTokenExpiresAt: null,
+                timeoutAt: null,
+                nextReconcileAt: null
+            },
             events: [{ type: 'dispatch_result', actor, payload: { retry: true, code: error.code } }]
         })
 
