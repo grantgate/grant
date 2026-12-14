@@ -18,7 +18,9 @@ type InputResult =
 
 const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
 const storable = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)
-const integerInput = (input: Input) => Number.isInteger(input.validation.step ?? 1)
+const stepBase = (input: Input) => input.validation.min ?? 0
+const integerInput = (input: Input) =>
+    Number.isInteger(input.validation.step ?? 1) && Number.isInteger(stepBase(input))
 
 /** Express the JSON number as a decimal coefficient and a power of ten, including scientific notation. */
 function decimal(value: number): [bigint, number] {
@@ -64,8 +66,9 @@ function checkValue(input: Input, value: unknown, now: Date): string | undefined
             if (v.max !== undefined && value > v.max) return `Enter a number no larger than ${v.max}.`
             if (integerInput(input) && !Number.isSafeInteger(value)) return 'Enter a safe whole number.'
             const step = v.step ?? 1
-            if (!onStep(value, v.min ?? 0, step)) {
-                return `Enter a number in increments of ${step} from ${v.min ?? 0}.`
+            const base = stepBase(input)
+            if (!onStep(value, base, step)) {
+                return `Enter a number in increments of ${step} from ${base}.`
             }
             return undefined
         }

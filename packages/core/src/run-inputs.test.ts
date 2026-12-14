@@ -55,6 +55,26 @@ describe('run inputs', () => {
         expect(check(field('boolean'), 'false').ok).toBe(false)
     })
 
+    it.each([undefined, 1])('validates fractional step bases with step %s', (step) => {
+        const quantity = field('number', { validation: { min: 0.5, max: 2.5, step } })
+        for (const value of [0.5, 1.5, 2.5]) expect(check(quantity, value).ok).toBe(true)
+        for (const value of [0, 1, 1.6, 3.5]) expect(check(quantity, value).ok).toBe(false)
+        expect(check(field('number', { validation: { step } }), Number.MAX_SAFE_INTEGER + 1).ok).toBe(false)
+    })
+
+    it('passes fractional-base inputs to CEL as numbers and preserves their stored values', () => {
+        const amount = field('number', { key: 'amount', validation: { min: 0.5, step: 1 } })
+        const note = field('text', { key: 'note', visibleWhen: 'inputs.amount / 2.0 > 0.5' })
+        expect(validateRunInputs([amount, note], { amount: 0.5 }, context)).toEqual({
+            ok: true,
+            inputs: { amount: 0.5, note: null }
+        })
+        expect(validateRunInputs([amount, note], { amount: 1.5 }, context)).toMatchObject({
+            ok: false,
+            issues: [{ pointer: '/inputs/note' }]
+        })
+    })
+
     it('allows only configured static choices and rejects duplicate selections', () => {
         const single = field('select', { options })
         const multiple = field('multiselect', { options, validation: { minItems: 1, maxItems: 2 } })

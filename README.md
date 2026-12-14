@@ -34,6 +34,10 @@ and published configuration, permissions, action rules and inputs. Run allowlist
 email addresses, not team membership. Grant rejects requests for environments with freeze windows, freeze dates
 or business hours because it cannot yet evaluate those policies.
 
+For number inputs, the minimum is the step base (zero if omitted). CEL treats the input as a `double`
+if either the base or the step is fractional. Use double literals in arithmetic with these inputs,
+for example `inputs.amount / 2.0`.
+
 An accepted request is queued or awaits approval. New requests that require approval are refused if there are
 not enough eligible approvers at the time of the check. An authorized replay returns the current run status
 without rechecking quorum. Approval requests expire; queued runs do not dispatch yet
