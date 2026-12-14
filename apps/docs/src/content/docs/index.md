@@ -19,7 +19,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
 - Submit an action request using `POST /api/v1/runs` with a signed-in session, an `Origin` matching the Grant
   instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
-  action rules, and inputs. Run allowlists support roles and verified email addresses, not team membership.
+  action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
+  support roles and verified email addresses, not team membership.
   Requests for environments with freeze windows, freeze dates or business hours are rejected because those
   policies cannot yet be evaluated.
 

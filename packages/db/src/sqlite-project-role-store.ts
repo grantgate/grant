@@ -25,7 +25,7 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
         )
 
     return {
-        async listApprovalCandidates(scope, projectId, now) {
+        async listApprovalCandidates(scope, projectId, now, userId) {
             const rows = await db
                 .select({
                     userId: authMember.userId,
@@ -33,7 +33,8 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                     verifiedEmail: sql<
                         string | null
                     >`CASE WHEN ${authUser.emailVerified} = 1 THEN ${authUser.email} END`,
-                    projectRole: roleBinding.role
+                    projectRole: roleBinding.role,
+                    expiresAt: roleBinding.expiresAt
                 })
                 .from(project)
                 .innerJoin(authMember, eq(authMember.organizationId, project.orgId))
@@ -46,7 +47,13 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                         eq(roleBinding.subjectId, authMember.userId)
                     )
                 )
-                .where(and(eq(project.orgId, sameId(scope.orgId)), eq(project.id, sameId(projectId))))
+                .where(
+                    and(
+                        eq(project.orgId, sameId(scope.orgId)),
+                        eq(project.id, sameId(projectId)),
+                        userId === undefined ? undefined : eq(authMember.userId, userId)
+                    )
+                )
                 .orderBy(asc(authMember.userId), asc(roleBinding.role))
             return groupApprovalCandidates(rows)
         },

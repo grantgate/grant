@@ -2,7 +2,13 @@
 // Admit a session's run against the current published configuration and release (09 §7.2, 12 §13).
 
 import { createHash } from 'node:crypto'
-import { isFresh, ORG_ROLES, permissionsOfProjectRoles } from '@grantgate/auth'
+import {
+    isFresh,
+    isRunApproverEligible,
+    ORG_ROLES,
+    permissionsOfOrgRole,
+    permissionsOfProjectRoles
+} from '@grantgate/auth'
 import {
     type Action,
     canonicalJson,
@@ -38,7 +44,7 @@ import { UNSTORABLE } from './unstorable.ts'
 export interface RunStartOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'getProject' | 'getPublished'> &
-        Pick<ProjectRoleStore, 'projectRolesOf'> &
+        Pick<ProjectRoleStore, 'projectRolesOf' | 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
     clock: Clock
@@ -195,15 +201,13 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
             const actorId = `user:${user.id}`
             const requestKey = `${actorId}:${key}`
             const hash = createHash('sha256').update(canonicalJson(request)).digest('hex')
-            const replyToExisting = async (run: RunRow, requestHash: string | null | undefined) => {
-                // Return the current status even before the next background sweep. Only a matching,
-                // authorized replay gets here, and an expired key never creates a replacement run.
-                if (requestHash === hash && run.status === 'awaiting_approval') {
-                    await store.expireRunApproval(scope, run.id, clock.now())
-                    run = (await store.findRunRequest(scope, requestKey))?.run ?? run
-                }
-                return replay(c, run, requestHash, hash)
-            }
+            const replayUnavailable = () =>
+                problem(c, {
+                    status: 503,
+                    code: 'run.replay_unavailable',
+                    title: 'Could not check the existing run',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
             const repeated = await store.findRunRequest(scope, requestKey)
             if (repeated && repeated.requestHash !== hash)
                 return replay(c, repeated.run, repeated.requestHash, hash)
@@ -217,8 +221,8 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                     title: 'Release not found',
                     detail: 'Choose a release in your current organization.'
                 })
-            const now = clock.now()
-            const held = await store.projectRolesOf(scope, project.id, user.id, now)
+            const evaluatedAt = clock.now()
+            const held = await store.projectRolesOf(scope, project.id, user.id, evaluatedAt)
             const orgCanRun = access.permissions.has('action.run')
             if (!orgCanRun && !permissionsOfProjectRoles(held).has('action.run'))
                 return forbidden(
@@ -227,13 +231,69 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                     'Ask a project admin for a role that can run actions in this project.'
                 )
             const roles = projectRoles(held, access.permissions.has('org.manage'))
-            if (repeated) return replyToExisting(repeated.run, repeated.requestHash)
+            type Candidate = Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>>[number]
+            const liveRoles = (candidate: Candidate, at: Date) =>
+                candidate.projectRoles.filter((role) => {
+                    const expires = candidate.roleExpiries[role]
+                    return expires === null || (expires !== undefined && expires > at)
+                })
+            const checkLiveAccess = async () => {
+                let current: Candidate | undefined
+                try {
+                    const rows = await store.listApprovalCandidates(scope, project.id, clock.now(), user.id)
+                    current = rows[0]
+                } catch {
+                    return problem(c, {
+                        status: 503,
+                        code: 'run.access_unavailable',
+                        title: 'Could not check project access',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
+                }
+                if (
+                    !current ||
+                    (!permissionsOfOrgRole(current.orgRole).has('action.run') &&
+                        !permissionsOfProjectRoles(liveRoles(current, clock.now())).has('action.run'))
+                ) {
+                    return forbidden(
+                        c,
+                        'action.run',
+                        'Ask a project admin for a role that can run actions in this project.'
+                    )
+                }
+            }
+            const replyToExisting = async (run: RunRow, requestHash: string | null | undefined) => {
+                // Return the current status even before the next background sweep. Only a matching,
+                // authorized replay gets here, and an expired key never creates a replacement run.
+                if (requestHash === hash && run.status === 'awaiting_approval') {
+                    try {
+                        await store.expireRunApproval(scope, run.id, clock.now())
+                        run = (await store.findRunRequest(scope, requestKey))?.run ?? run
+                    } catch {
+                        return replayUnavailable()
+                    }
+                }
+                return (await checkLiveAccess()) ?? replay(c, run, requestHash, hash)
+            }
+            const checkReplay = async (run: RunRow, requestHash: string | null | undefined) => {
+                if (requestHash !== hash) return replay(c, run, requestHash, hash)
+                const denied = await checkLiveAccess()
+                if (denied) return denied
+                return run.status === 'awaiting_approval'
+                    ? replyToExisting(run, requestHash)
+                    : replay(c, run, requestHash, hash)
+            }
+            if (repeated) return checkReplay(repeated.run, repeated.requestHash)
 
-            // The first lookup can miss a concurrent winner. It may have seen different time-dependent
-            // rules or inputs even if the release and config revisions are still the same.
-            const refuseUnlessReplayed = async (refuse: () => Response) => {
-                const accepted = await store.findRunRequest(scope, requestKey)
-                return accepted ? replyToExisting(accepted.run, accepted.requestHash) : refuse()
+            // The first lookup can miss a concurrent winner.
+            const refuseUnlessReplayed = async (refuse: () => Response | Promise<Response>) => {
+                let accepted: Awaited<ReturnType<RunStore['findRunRequest']>>
+                try {
+                    accepted = await store.findRunRequest(scope, requestKey)
+                } catch {
+                    return replayUnavailable()
+                }
+                return accepted ? checkReplay(accepted.run, accepted.requestHash) : refuse()
             }
             const refuse = (description: Parameters<typeof problem>[1]) =>
                 refuseUnlessReplayed(() => problem(c, description))
@@ -273,218 +333,290 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                     detail: 'This server does not yet evaluate freeze windows or business hours. Do not remove the policy to retry; use your approved release process.'
                 })
 
-            const { commit, version, ...releaseFields } = releaseNamespace(release, config)
-            const asInt = (value: number | null) => (value === null ? null : BigInt(value))
-            // Do not interpret unavailable history as an empty history, including in CEL presence checks.
-            const context = {
-                unavailableReleaseFacts,
-                release: {
-                    ...Object.fromEntries(
-                        Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
-                    ),
-                    type: release.releaseTypeId,
-                    status: release.status,
-                    revision: BigInt(release.revision),
-                    version: {
-                        ...version,
-                        major: asInt(version.major),
-                        minor: asInt(version.minor),
-                        patch: asInt(version.patch)
+            let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
+            let refreshedCandidates = false
+            // Re-evaluate time-sensitive validation after the candidate query, without an unbounded retry.
+            for (;;) {
+                const now = clock.now()
+                const { commit, version, ...releaseFields } = releaseNamespace(release, config)
+                const asInt = (value: number | null) => (value === null ? null : BigInt(value))
+                // Do not interpret unavailable history as an empty history, including in CEL presence checks.
+                const context = {
+                    unavailableReleaseFacts,
+                    release: {
+                        ...Object.fromEntries(
+                            Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
+                        ),
+                        type: release.releaseTypeId,
+                        status: release.status,
+                        revision: BigInt(release.revision),
+                        version: {
+                            ...version,
+                            major: asInt(version.major),
+                            minor: asInt(version.minor),
+                            patch: asInt(version.patch)
+                        },
+                        commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
                     },
-                    commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
-                },
-                project: projectNamespace({ ...project, slug: config.project.slug }, config),
-                environment: environment && {
-                    id: environment.id,
-                    name: environment.name,
-                    order: BigInt(environment.order ?? config.environments.indexOf(environment)),
-                    protected: environment.protected,
-                    frozen: false,
-                    freezeReason: null,
-                    locked: false,
-                    lockReason: null,
-                    withinBusinessHours: true
-                },
-                now
-            }
-            const available = actionAvailability(action, context)
-            if (!available.visible)
-                return refuse({
-                    status: 409,
-                    code: 'run.unavailable',
-                    title: 'Action unavailable',
-                    detail: 'Refresh the release, or choose an action available for its current status and environment.',
-                    reason: available.reason
-                })
-            const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
-            if (effects.visibility === 'hidden' || effects.visibility === 'disabled')
-                return refuse({
-                    status: 409,
-                    code: 'run.rule_blocked',
-                    title: 'A project rule blocks this action',
-                    detail: 'Choose another action, or ask a project builder to review the matching rules.',
-                    reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
-                })
-            const protectedEnvironment = environment?.protected === true
-            const typed =
-                effects.visibility === 'warned' ||
-                action.guards.confirm === 'typed' ||
-                (protectedEnvironment && action.style === 'danger')
-            const confirm = c.req.header('X-Grant-Confirm')?.trim()
-            // JSON string encoding also permits a non-ASCII environment name in an HTTP header.
-            const expected = (environment?.name ?? release.tag).trim()
-            if (
-                typed
-                    ? confirm !== expected && confirm !== asciiJsonString(expected)
-                    : (protectedEnvironment || action.guards.confirm === 'dialog') && confirm !== 'yes'
-            ) {
-                return refuse({
-                    status: 428,
-                    code: 'run.confirm_required',
-                    title: 'Confirmation required',
-                    detail: typed
-                        ? 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
-                        : 'Confirm the action and send X-Grant-Confirm: yes.',
-                    ...(typed && { expected, headerValue: asciiJsonString(expected) }),
-                    ...(effects.visibility === 'warned' && {
-                        warnings: effects.reasons
-                            .filter(({ outcomes }) => outcomes.warn.includes(action.id))
-                            .map(({ ruleId, reason }) => ({ ruleId, reason }))
-                    })
-                })
-            }
-            if (
-                (protectedEnvironment || action.guards.stepUp || environment?.policies.stepUp) &&
-                !isFresh(access.session, now)
-            ) {
-                return refuse({
-                    status: 403,
-                    code: 'auth.step_up_required',
-                    title: 'Sign in again',
-                    detail: 'Sign in again to confirm your identity, then retry with the same idempotency key.'
-                })
-            }
-            if ((typed || action.guards.reasonRequired) && [...(request.reason ?? '')].length < MIN_REASON) {
-                return refuse({
-                    status: 422,
-                    code: 'validation.failed',
-                    title: 'A reason is required',
-                    detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
-                })
-            }
-            const inputs = validateRunInputs(action.inputs, request.inputs, {
-                ...context,
-                action: {
-                    id: action.id,
-                    label: action.label,
-                    style: action.style,
-                    executorKind: action.executor.kind
-                },
-                actor: {
-                    id: user.id,
-                    email: user.emailVerified ? user.email : null,
-                    name: user.name,
-                    orgRole:
-                        ORG_ROLES.find((role) =>
-                            access.orgRole.split(',').some((held) => held.trim() === role)
-                        ) ?? null,
-                    roles,
-                    groups: [],
-                    source: 'web'
+                    project: projectNamespace({ ...project, slug: config.project.slug }, config),
+                    environment: environment && {
+                        id: environment.id,
+                        name: environment.name,
+                        order: BigInt(environment.order ?? config.environments.indexOf(environment)),
+                        protected: environment.protected,
+                        frozen: false,
+                        freezeReason: null,
+                        locked: false,
+                        lockReason: null,
+                        withinBusinessHours: true
+                    },
+                    now
                 }
-            })
-            if (!inputs.ok)
-                return refuse({
-                    status: 422,
-                    code: 'validation.failed',
-                    title: 'Invalid run inputs',
-                    detail: 'Correct the listed inputs and retry.',
-                    errors: inputs.issues
-                })
-
-            const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
-                action,
-                environment,
-                effects.requiresApproval,
-                now
-            )
-            const id = ids.next()
-            const runAt = approvalsRequired
-                ? null
-                : new Date(now.getTime() + (protectedEnvironment ? 0 : UNDO_MS))
-            const jobs: NewJob[] = runAt
-                ? [
-                      {
-                          id: ids.next(),
-                          orgId: scope.orgId,
-                          type: 'run.dispatch',
-                          payload: { runId: id },
-                          runAt,
-                          priority: 10,
-                          dedupeKey: `run:${id}:dispatch`
-                      }
-                  ]
-                : []
-            const target = {
-                projectId: project.id,
-                releaseId: release.id,
-                actionId: action.id,
-                environmentId: environment?.id ?? null
-            }
-            const created = await store.createRun(
-                {
-                    ...scope,
-                    ...target,
-                    ...runLocks(action.lock, target),
-                    id,
-                    actorId,
-                    source: 'web',
-                    now,
-                    status: approvalsRequired ? 'awaiting_approval' : 'queued',
-                    idempotencyKey: requestKey,
-                    admission: {
-                        configRevisionId: published.id,
-                        releaseRevision: release.revision,
-                        releaseRowVersion: release.rowVersion,
-                        projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
-                        clock,
-                        inputs: inputs.inputs,
-                        reason: request.reason || null,
-                        approvalsRequired,
-                        expiresAt,
-                        queuedAt: runAt ? now : null,
-                        dispatchAt: runAt,
-                        requestHash: hash,
-                        rerun: action.rerun
+                const available = actionAvailability(action, context)
+                if (!available.visible)
+                    return refuse({
+                        status: 409,
+                        code: 'run.unavailable',
+                        title: 'Action unavailable',
+                        detail: 'Refresh the release, or choose an action available for its current status and environment.',
+                        reason: available.reason
+                    })
+                const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
+                if (effects.visibility === 'hidden' || effects.visibility === 'disabled')
+                    return refuse({
+                        status: 409,
+                        code: 'run.rule_blocked',
+                        title: 'A project rule blocks this action',
+                        detail: 'Choose another action, or ask a project builder to review the matching rules.',
+                        reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
+                    })
+                const protectedEnvironment = environment?.protected === true
+                const typed =
+                    effects.visibility === 'warned' ||
+                    action.guards.confirm === 'typed' ||
+                    (protectedEnvironment && action.style === 'danger')
+                const confirm = c.req.header('X-Grant-Confirm')?.trim()
+                // JSON string encoding also permits a non-ASCII environment name in an HTTP header.
+                const expected = (environment?.name ?? release.tag).trim()
+                if (
+                    typed
+                        ? confirm !== expected && confirm !== asciiJsonString(expected)
+                        : (protectedEnvironment || action.guards.confirm === 'dialog') && confirm !== 'yes'
+                ) {
+                    return refuse({
+                        status: 428,
+                        code: 'run.confirm_required',
+                        title: 'Confirmation required',
+                        detail: typed
+                            ? 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
+                            : 'Confirm the action and send X-Grant-Confirm: yes.',
+                        ...(typed && { expected, headerValue: asciiJsonString(expected) }),
+                        ...(effects.visibility === 'warned' && {
+                            warnings: effects.reasons
+                                .filter(({ outcomes }) => outcomes.warn.includes(action.id))
+                                .map(({ ruleId, reason }) => ({ ruleId, reason }))
+                        })
+                    })
+                }
+                if (
+                    (protectedEnvironment || action.guards.stepUp || environment?.policies.stepUp) &&
+                    !isFresh(access.session, now)
+                ) {
+                    return refuse({
+                        status: 403,
+                        code: 'auth.step_up_required',
+                        title: 'Sign in again',
+                        detail: 'Sign in again to confirm your identity, then retry with the same idempotency key.'
+                    })
+                }
+                if (
+                    (typed || action.guards.reasonRequired) &&
+                    [...(request.reason ?? '')].length < MIN_REASON
+                ) {
+                    return refuse({
+                        status: 422,
+                        code: 'validation.failed',
+                        title: 'A reason is required',
+                        detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
+                    })
+                }
+                const inputs = validateRunInputs(action.inputs, request.inputs, {
+                    ...context,
+                    action: {
+                        id: action.id,
+                        label: action.label,
+                        style: action.style,
+                        executorKind: action.executor.kind
+                    },
+                    actor: {
+                        id: user.id,
+                        email: user.emailVerified ? user.email : null,
+                        name: user.name,
+                        orgRole:
+                            ORG_ROLES.find((role) =>
+                                access.orgRole.split(',').some((held) => held.trim() === role)
+                            ) ?? null,
+                        roles,
+                        groups: [],
+                        source: 'web'
                     }
-                },
-                jobs
-            )
-
-            if (created.created) return c.json({ run: runView(created.run) }, 201)
-            if (created.reason === 'stale') return stale(c)
-            if (created.reason === 'access_changed')
-                return problem(c, {
-                    status: 403,
-                    code: 'run.access_changed',
-                    title: 'Project access changed',
-                    detail: 'Reload the release and check your current project roles before trying again.'
                 })
-            if (created.reason === 'duplicate') return replyToExisting(created.existing, created.requestHash)
-            if (created.reason === 'locked')
+                if (!inputs.ok)
+                    return refuse({
+                        status: 422,
+                        code: 'validation.failed',
+                        title: 'Invalid run inputs',
+                        detail: 'Correct the listed inputs and retry.',
+                        errors: inputs.issues
+                    })
+
+                const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
+                    action,
+                    environment,
+                    effects.requiresApproval,
+                    now
+                )
+                if (approvalsRequired > 0) {
+                    // A feasibility check, not an approval snapshot. Decision handling must check live access again.
+                    if (candidates === undefined) {
+                        try {
+                            candidates = await store.listApprovalCandidates(scope, project.id, clock.now())
+                        } catch {
+                            candidates = null
+                        }
+                        const denied = await checkLiveAccess()
+                        if (denied) return denied
+                        let stillCurrent: boolean
+                        try {
+                            const current = await store.getPublished(project.id)
+                            const currentRelease = await store.getRelease(scope, release.id)
+                            stillCurrent =
+                                current?.id === published.id &&
+                                currentRelease?.rowVersion === release.rowVersion
+                        } catch {
+                            return refuse({
+                                status: 503,
+                                code: 'run.snapshot_unavailable',
+                                title: 'Could not recheck the release and configuration',
+                                detail: 'Try again with the same idempotency key and request body.'
+                            })
+                        }
+                        if (!stillCurrent) return refuseUnlessReplayed(() => stale(c))
+                        continue
+                    }
+                    if (candidates === null)
+                        return refuse({
+                            status: 503,
+                            code: 'run.approvers_unavailable',
+                            title: 'Could not check eligible approvers',
+                            detail: 'Try again with the same idempotency key and request body.'
+                        })
+                    let eligible = 0
+                    let expiredBinding = false
+                    for (const candidate of candidates) {
+                        const roles = liveRoles(candidate, now)
+                        expiredBinding ||= roles.length < candidate.projectRoles.length
+                        if (
+                            isRunApproverEligible(action, environment, actorId, {
+                                ...candidate,
+                                projectRoles: roles
+                            })
+                        )
+                            eligible++
+                        if (eligible >= approvalsRequired) break
+                    }
+                    if (eligible < approvalsRequired) {
+                        if (expiredBinding && !refreshedCandidates) {
+                            refreshedCandidates = true
+                            candidates = undefined
+                            continue
+                        }
+                        return refuse({
+                            status: 409,
+                            code: 'run.no_eligible_approver',
+                            title: 'Not enough eligible approvers',
+                            detail: 'Ask a project admin to allow enough eligible members by role or verified email, then try again. Teams are not supported for approvals yet.'
+                        })
+                    }
+                }
+                const id = ids.next()
+                const runAt = approvalsRequired
+                    ? null
+                    : new Date(now.getTime() + (protectedEnvironment ? 0 : UNDO_MS))
+                const jobs: NewJob[] = runAt
+                    ? [
+                          {
+                              id: ids.next(),
+                              orgId: scope.orgId,
+                              type: 'run.dispatch',
+                              payload: { runId: id },
+                              runAt,
+                              priority: 10,
+                              dedupeKey: `run:${id}:dispatch`
+                          }
+                      ]
+                    : []
+                const target = {
+                    projectId: project.id,
+                    releaseId: release.id,
+                    actionId: action.id,
+                    environmentId: environment?.id ?? null
+                }
+                const created = await store.createRun(
+                    {
+                        ...scope,
+                        ...target,
+                        ...runLocks(action.lock, target),
+                        id,
+                        actorId,
+                        source: 'web',
+                        now,
+                        status: approvalsRequired ? 'awaiting_approval' : 'queued',
+                        idempotencyKey: requestKey,
+                        admission: {
+                            configRevisionId: published.id,
+                            releaseRevision: release.revision,
+                            releaseRowVersion: release.rowVersion,
+                            projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
+                            clock,
+                            inputs: inputs.inputs,
+                            reason: request.reason || null,
+                            approvalsRequired,
+                            expiresAt,
+                            queuedAt: runAt ? now : null,
+                            dispatchAt: runAt,
+                            requestHash: hash,
+                            rerun: action.rerun
+                        }
+                    },
+                    jobs
+                )
+
+                if (created.created) return c.json({ run: runView(created.run) }, 201)
+                if (created.reason === 'stale') return stale(c)
+                if (created.reason === 'access_changed')
+                    return refuse({
+                        status: 403,
+                        code: 'run.access_changed',
+                        title: 'Project access changed',
+                        detail: 'Reload the release and check your current project roles before trying again.'
+                    })
+                if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
+                if (created.reason === 'locked')
+                    return problem(c, {
+                        status: 409,
+                        code: 'run.lock_conflict',
+                        title: 'Another run holds the lock',
+                        detail: 'Wait for the other run to finish before retrying.',
+                        holder: runView(created.holder)
+                    })
                 return problem(c, {
                     status: 409,
-                    code: 'run.lock_conflict',
-                    title: 'Another run holds the lock',
-                    detail: 'Wait for the other run to finish before retrying.',
-                    holder: runView(created.holder)
+                    code: 'run.rerun_not_allowed',
+                    title: 'Rerun not allowed',
+                    detail: 'The action’s rerun policy does not allow another run for this release revision and environment.'
                 })
-            return problem(c, {
-                status: 409,
-                code: 'run.rerun_not_allowed',
-                title: 'Rerun not allowed',
-                detail: 'The action’s rerun policy does not allow another run for this release revision and environment.'
-            })
+            }
         }
     )
 

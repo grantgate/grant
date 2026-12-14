@@ -443,7 +443,280 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toHaveLength(1)
     })
 
+    it('rejects an unreachable approval quorum without reserving the request or lock', async () => {
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        const owner = person('owner')
+        const reviewer = person('member')
+        person('owner', ids.next())
+        const roles = ['approver', 'project_admin'] as const
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId: reviewer,
+            roles,
+            expiresAt: null,
+            ids: roles.map(() => ids.next()),
+            by: owner,
+            now
+        })
+        const headers = { 'idempotency-key': ids.next() }
+        const refused = await start(owner, {}, headers)
+        expect(refused.status).toBe(409)
+        expect(await json(refused)).toMatchObject({ code: 'run.no_eligible_approver' })
+        expect(await store.listJobs()).toEqual([])
+
+        person('admin')
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        expect(await json(accepted)).toMatchObject({ run: { status: 'awaiting_approval' } })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it.each(['unavailable', 'insufficient'])(
+        'replays a concurrent winner when quorum is %s',
+        async (failure) => {
+            await publish({ action: { guards: { approvals: { required: 1 } } } })
+            const owner = person('owner')
+            person('admin')
+            const headers = { 'idempotency-key': ids.next() }
+            let winner: Awaited<ReturnType<typeof json>> | undefined
+            app = build({
+                listApprovalCandidates: async (...args) => {
+                    if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                    app = build()
+                    const accepted = await start(owner, {}, headers)
+                    if (accepted.status !== 201) throw new Error('test winner did not admit')
+                    winner = await json(accepted)
+                    if (failure === 'unavailable') throw new Error('candidate lookup unavailable')
+                    return []
+                }
+            })
+            const replay = await start(owner, {}, headers)
+            expect(winner).toBeDefined()
+            expect(replay.status).toBe(200)
+            expect(await json(replay)).toEqual(winner)
+        }
+    )
+
+    it('does not return a concurrent winner after the requester loses run permission', async () => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const owner = person('member')
+        const binding = { projectId, userId: owner, expiresAt: null, by: owner, now }
+        await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                app = build()
+                expect((await start(owner, {}, headers)).status).toBe(201)
+                await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+                return []
+            }
+        })
+        const denied = await start(owner, {}, headers)
+        expect(denied.status).toBe(403)
+        expect(await json(denied)).not.toHaveProperty('run')
+    })
+
+    it('rechecks the approval requirement even if candidate lookup failed', async () => {
+        await publish({
+            rules: [operation({ requireApproval: ['ship'] }, 'now < timestamp("2026-12-14T10:01:00Z")')]
+        })
+        const owner = person('owner')
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                requestTime = new Date(now.getTime() + 60_000)
+                throw new Error('test lookup failure')
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(201)
+        expect(await json(response)).toMatchObject({ run: { status: 'queued' } })
+    })
+
+    it('does not spend the approval window waiting for the candidate query', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const owner = person('owner')
+        person('admin')
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                requestTime = new Date(now.getTime() + 61_000)
+                return store.listApprovalCandidates(...args)
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        expect(await store.getRunAdmission(scope, run.id)).toMatchObject({
+            expiresAt: new Date(requestTime.getTime() + 60_000)
+        })
+    })
+
+    it('rechecks time-dependent rules after fetching approvers', async () => {
+        await publish({
+            rules: [
+                operation({ requireApproval: ['ship'] }),
+                {
+                    ...operation({ disable: ['ship'] }, 'now >= timestamp("2026-12-14T10:01:00Z")'),
+                    id: 'later'
+                }
+            ]
+        })
+        const owner = person('owner')
+        person('admin')
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                requestTime = new Date(now.getTime() + 60_000)
+                return store.listApprovalCandidates(...args)
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(409)
+        expect(await json(response)).toMatchObject({ code: 'run.rule_blocked' })
+    })
+
+    it.each([false, true])(
+        'refreshes an expiring grant once (replacement available: %s)',
+        async (replacement) => {
+            await publish({ action: { guards: { approvals: { required: 1 } } } })
+            const owner = person('owner')
+            const reviewer = person('member')
+            const until = new Date(now.getTime() + 1000)
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId: reviewer,
+                roles: ['approver'],
+                expiresAt: until,
+                ids: [ids.next()],
+                by: owner,
+                now
+            })
+            let lookups = 0
+            app = build({
+                listApprovalCandidates: async (...args) => {
+                    const candidates = await store.listApprovalCandidates(...args)
+                    if (args[3] === undefined && ++lookups === 1) {
+                        if (replacement) person('admin')
+                        requestTime = until
+                    }
+                    return candidates
+                }
+            })
+            const response = await start(owner)
+            expect(lookups).toBe(2)
+            if (replacement) {
+                expect(response.status).toBe(201)
+                expect(await json(response)).toMatchObject({ run: { status: 'awaiting_approval' } })
+            } else {
+                expect(response.status).toBe(409)
+                expect(await json(response)).toMatchObject({ code: 'run.no_eligible_approver' })
+            }
+        }
+    )
+
+    it('returns a retryable failure if candidates are unavailable and there is no replay', async () => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const owner = person('owner')
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                throw new Error('test lookup failure')
+            }
+        })
+        const failed = await start(owner, {}, headers)
+        expect(failed.status).toBe(503)
+        expect(await json(failed)).toMatchObject({ code: 'run.approvers_unavailable' })
+        app = build()
+        expect((await start(owner, {}, headers)).status).toBe(201)
+    })
+
+    it('does not re-evaluate quorum for an accepted request replay', async () => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const owner = person('owner')
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        const response = await start(owner, {}, headers)
+        expect(response.status).toBe(201)
+        const accepted = await json(response)
+        let lookups = 0
+        app = build({
+            listApprovalCandidates: async (...args) => {
+                if (args[3] === undefined) lookups++
+                return store.listApprovalCandidates(...args)
+            }
+        })
+        const replay = await start(owner, {}, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toEqual(accepted)
+        expect(lookups).toBe(0)
+    })
+
+    it('does not disclose the refreshed run status if access was revoked during expiry', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const requester = person('member')
+        person('admin')
+        const binding = { projectId, userId: requester, expiresAt: null, by: requester, now }
+        await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+        const headers = { 'idempotency-key': ids.next() }
+        expect((await start(requester, {}, headers)).status).toBe(201)
+        requestTime = new Date(now.getTime() + 60_000)
+        app = build({
+            expireRunApproval: async (...args) => {
+                const expired = await store.expireRunApproval(...args)
+                await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+                return expired
+            }
+        })
+        const denied = await start(requester, {}, headers)
+        expect(denied.status).toBe(403)
+        expect(await json(denied)).not.toHaveProperty('run')
+    })
+
+    it('replays a winner when the post-quorum revision read fails', async () => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const owner = person('owner')
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        let reads = 0
+        app = build({
+            getPublished: async (id) => {
+                if (++reads > 1) throw new Error('test configuration data unavailable')
+                return store.getPublished(id)
+            },
+            listApprovalCandidates: async (...args) => {
+                if (args[3] !== undefined) return store.listApprovalCandidates(...args)
+                app = build()
+                expect((await start(owner, {}, headers)).status).toBe(201)
+                throw new Error('test candidate data unavailable')
+            }
+        })
+        expect((await start(owner, {}, headers)).status).toBe(200)
+        expect(reads).toBe(2)
+    })
+
+    it('returns a retryable problem when the concurrent replay lookup is unavailable', async () => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const owner = person('owner')
+        let reads = 0
+        app = build({
+            findRunRequest: async (...args) => {
+                if (++reads > 1) throw new Error('test replay lookup failure')
+                return store.findRunRequest(...args)
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(503)
+        expect(await json(response)).toMatchObject({ code: 'run.replay_unavailable' })
+        expect(await store.listJobs()).toEqual([])
+    })
+
     it('holds rule-gated runs for approval without adding a dispatch job', async () => {
+        person('admin')
         await publish({ rules: [operation({ requireApproval: ['ship'] })] })
         const response = await start(person('owner'))
         expect(response.status).toBe(201)
@@ -477,6 +750,7 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('preserves restrictive rules that test for the presence of unavailable facts', async () => {
+        person('admin')
         await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.deployments)')] })
         const response = await start(person('owner'))
         expect(response.status).toBe(201)
@@ -485,6 +759,7 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('does not interpret an unavailable commit message as an absent message', async () => {
+        person('admin')
         await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.commit.message)')] })
         const response = await start(person('owner'))
         expect(response.status).toBe(201)
@@ -535,6 +810,7 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('expires the overdue holder and admits a new approval request at the deadline', async () => {
+        person('admin')
         await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }
@@ -559,6 +835,7 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('returns an expired approval on a replay even before a sweep or another press', async () => {
+        person('admin')
         await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }
@@ -592,6 +869,8 @@ describe('POST /api/v1/runs', () => {
 
     it('releases the approval lock when its action changes but not for unrelated publishes', async () => {
         const initial = { guards: { approvals: { required: 1 } } }
+        person('admin')
+        person('admin')
         await publish({ action: initial })
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }
@@ -627,6 +906,7 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('enforces protected confirmation, fresh sign-in and the approval floor', async () => {
+        person('admin')
         await publish({
             environment: { protected: true, policies: { approvals: { required: 0 }, stepUp: false } },
             action: { guards: { confirm: 'none', stepUp: false } }

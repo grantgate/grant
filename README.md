@@ -34,7 +34,9 @@ and published configuration, permissions, action rules and inputs. Run allowlist
 email addresses, not team membership. Grant rejects requests for environments with freeze windows, freeze dates
 or business hours because it cannot yet evaluate those policies.
 
-An accepted request is queued or awaits approval. Approval requests expire; queued runs do not dispatch yet
+An accepted request is queued or awaits approval. New requests that require approval are refused if there are
+not enough eligible approvers at the time of the check. An authorized replay returns the current run status
+without rechecking quorum. Approval requests expire; queued runs do not dispatch yet
 and can hold their configured lock indefinitely, blocking other requests for the same lock. There is no
 cancellation API. Run approvals, run event and result callbacks, run action buttons in the dashboard and chat,
 a project role management page, and the Action Builder are not available yet. Configuration approval is

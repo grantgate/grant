@@ -273,19 +273,32 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                    (${ids.next()}, ${candidateOrg}, ${candidateProject}, ${reviewer}, 'user', 'viewer', ${now.toISOString()})`
         if (dialect === 'postgres') await authDb().execute(binding)
         else await authDb().run(binding)
-        const owner = { userId, orgRole: 'owner', verifiedEmail: null, projectRoles: [] }
+        const owner = { userId, orgRole: 'owner', verifiedEmail: null, projectRoles: [], roleExpiries: {} }
         const member = { userId: reviewer, orgRole: 'member', verifiedEmail: 'reviewer@acme.test' }
         const mine = (at: Date) => store.listApprovalCandidates(candidateScope, candidateProject, at)
         expect(await mine(now)).toEqual([
             owner,
-            { ...member, projectRoles: ['approver', 'deployer', 'viewer'] }
+            {
+                ...member,
+                projectRoles: ['approver', 'deployer', 'viewer'],
+                roleExpiries: { approver: expiresAt, deployer: expiresAt, viewer: null }
+            }
         ])
-        expect(await mine(expiresAt)).toEqual([owner, { ...member, projectRoles: ['viewer'] }])
+        expect(await mine(expiresAt)).toEqual([
+            owner,
+            { ...member, projectRoles: ['viewer'], roleExpiries: { viewer: null } }
+        ])
+        expect(
+            await store.listApprovalCandidates(candidateScope, candidateProject, expiresAt, reviewer)
+        ).toEqual([{ ...member, projectRoles: ['viewer'], roleExpiries: { viewer: null } }])
+        expect(await store.listApprovalCandidates(candidateScope, candidateProject, now, otherUser)).toEqual(
+            []
+        )
         if (dialect !== 'postgres') {
             await authDb().run(sql`UPDATE auth_user SET email_verified = 2 WHERE id = ${reviewer}`)
             expect(await mine(expiresAt)).toEqual([
                 owner,
-                { ...member, verifiedEmail: null, projectRoles: ['viewer'] }
+                { ...member, verifiedEmail: null, projectRoles: ['viewer'], roleExpiries: { viewer: null } }
             ])
         }
         expect(await store.listApprovalCandidates({ orgId: ids.next() }, candidateProject, now)).toEqual([])

@@ -24,8 +24,9 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
         )
 
     return {
-        async listApprovalCandidates(scope, projectId, now) {
-            if (!isUuid(scope.orgId) || !isUuid(projectId)) return []
+        async listApprovalCandidates(scope, projectId, now, userId) {
+            if (!isUuid(scope.orgId) || !isUuid(projectId) || (userId !== undefined && !isUuid(userId)))
+                return []
             const rows = await db
                 .select({
                     userId: authMember.userId,
@@ -33,7 +34,8 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                     verifiedEmail: sql<
                         string | null
                     >`CASE WHEN ${authUser.emailVerified} THEN ${authUser.email} END`,
-                    projectRole: roleBinding.role
+                    projectRole: roleBinding.role,
+                    expiresAt: roleBinding.expiresAt
                 })
                 .from(project)
                 .innerJoin(authMember, eq(authMember.organizationId, project.orgId))
@@ -46,7 +48,13 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                         eq(roleBinding.subjectId, sql`${authMember.userId}::text`)
                     )
                 )
-                .where(and(eq(project.orgId, scope.orgId), eq(project.id, projectId)))
+                .where(
+                    and(
+                        eq(project.orgId, scope.orgId),
+                        eq(project.id, projectId),
+                        userId === undefined ? undefined : eq(authMember.userId, userId)
+                    )
+                )
                 .orderBy(asc(authMember.userId), asc(roleBinding.role))
             return groupApprovalCandidates(rows)
         },
