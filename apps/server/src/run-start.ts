@@ -22,6 +22,7 @@ import {
     type Clock,
     evaluateActionRules,
     type IdGenerator,
+    matchesActionTarget,
     type NewJob,
     projectNamespace,
     releaseNamespace,
@@ -343,6 +344,16 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Not on the action’s run list',
                     detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.'
                 })
+            const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN') =>
+                refuse({
+                    status: 409,
+                    code: 'run.unavailable',
+                    title: 'Action unavailable',
+                    detail: 'Refresh the release, or choose an action available for its current status and environment.',
+                    reason
+                })
+            if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
+                return unavailableAction('AVAILABILITY')
             if (hasCalendarPolicy(environment))
                 return refuse({
                     status: 409,
@@ -391,14 +402,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     now
                 }
                 const available = actionAvailability(action, context)
-                if (!available.visible)
-                    return refuse({
-                        status: 409,
-                        code: 'run.unavailable',
-                        title: 'Action unavailable',
-                        detail: 'Refresh the release, or choose an action available for its current status and environment.',
-                        reason: available.reason
-                    })
+                if (!available.visible) return unavailableAction(available.reason)
                 const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
                 if (effects.visibility === 'hidden' || effects.visibility === 'disabled')
                     return refuse({

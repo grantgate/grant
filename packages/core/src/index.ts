@@ -9,6 +9,7 @@ export {
     type AppliedActionRule,
     actionAvailability,
     evaluateActionRules,
+    matchesActionTarget,
     ruleEffectsFor
 } from './action-rules.ts'
 export {

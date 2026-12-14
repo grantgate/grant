@@ -57,17 +57,25 @@ function actionConditionActivation<T extends { release: Record<string, unknown> 
 }
 
 /** An empty environment list means an action without an environment, not every environment. */
+export function matchesActionTarget(
+    { availability }: Pick<Action, 'availability'>,
+    releaseType: string,
+    releaseStatus: ReleaseStatus,
+    environmentId: string | null
+): boolean {
+    return (
+        availability.releaseTypes.includes(releaseType) &&
+        availability.releaseStatuses.includes(releaseStatus) &&
+        (environmentId === null
+            ? availability.environments.length === 0
+            : availability.environments.includes(environmentId))
+    )
+}
+
 export function actionAvailability(action: Action, context: ActionRuleContext): ActionAvailability {
     const { release, environment } = context
     const availability = action.availability
-
-    if (
-        !availability.releaseTypes.includes(release.type) ||
-        !availability.releaseStatuses.includes(release.status) ||
-        (environment
-            ? !availability.environments.includes(environment.id)
-            : availability.environments.length !== 0)
-    ) {
+    if (!matchesActionTarget(action, release.type, release.status, environment?.id ?? null)) {
         return { visible: false, reason: 'AVAILABILITY' }
     }
 

@@ -104,7 +104,13 @@ function build(overrides: Partial<Store> = {}, log?: { error(message: string): v
 }
 
 async function publish(
-    options: { slug?: string; action?: object; environment?: object; rules?: unknown[] } = {}
+    options: {
+        slug?: string
+        action?: object
+        environment?: object
+        rules?: unknown[]
+        extraReleaseTypes?: object[]
+    } = {}
 ) {
     const result = parseConfig({
         schemaVersion: SCHEMA_VERSION,
@@ -116,7 +122,8 @@ async function publish(
                 name: 'Web',
                 detection: { sources: [{ kind: 'api' }] },
                 matching: { tagPattern: { value: 'v*' } }
-            }
+            },
+            ...(options.extraReleaseTypes ?? [])
         ],
         actions: [{ ...action, ...options.action }],
         rules: options.rules ?? []
@@ -1138,6 +1145,58 @@ describe('POST /api/v1/runs', () => {
         expect(await json(await start(owner))).toMatchObject({ code: 'run.policy_unavailable' })
         expect(await store.listJobs()).toEqual([])
     })
+
+    it.each(['environment', 'status', 'release type', 'expression'] as const)(
+        'checks static %s availability before refusing an unsupported calendar policy',
+        async (criterion) => {
+            await publish({
+                ...(criterion === 'release type' && {
+                    extraReleaseTypes: [
+                        {
+                            id: 'ops',
+                            name: 'Ops',
+                            detection: { sources: [{ kind: 'api' }] },
+                            matching: { tagPattern: { value: 'ops-*' } }
+                        }
+                    ]
+                }),
+                action: {
+                    availability: {
+                        ...action.availability,
+                        ...(criterion === 'environment' && { environments: [] }),
+                        ...(criterion === 'status' && { releaseStatuses: ['failed'] }),
+                        ...(criterion === 'release type' && { releaseTypes: ['ops'] }),
+                        ...(criterion === 'expression' && {
+                            visibleWhen: 'environment.withinBusinessHours == false'
+                        })
+                    }
+                },
+                environment: {
+                    policies: {
+                        freezeDates: [
+                            {
+                                id: 'maintenance',
+                                start: '2026-12-14T09:00:00Z',
+                                end: '2026-12-14T11:00:00Z',
+                                reason: 'Maintenance'
+                            }
+                        ]
+                    }
+                }
+            })
+            const owner = person('owner')
+            const key = ids.next()
+            const response = await start(owner, {}, { 'idempotency-key': key })
+            expect(response.status).toBe(409)
+            expect(await json(response)).toMatchObject(
+                criterion === 'expression'
+                    ? { code: 'run.policy_unavailable' }
+                    : { code: 'run.unavailable', reason: 'AVAILABILITY' }
+            )
+            expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
 
     it('rejects invalid form values and an obsolete published revision', async () => {
         const owner = person('owner')
