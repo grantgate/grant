@@ -359,6 +359,106 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('published revision history', () => {
+        const path = '/web/config/revisions'
+
+        it('lists only published metadata, newest first, with stable cursor pages', async () => {
+            const owner = person('owner')
+            const member = person('member')
+            expect((await create(owner)).status).toBe(201)
+            expect(await (await call(member, 'GET', path)).json()).toEqual({
+                items: [],
+                nextCursor: null
+            })
+            expect((await write(owner, documentOf())).ok).toBe(true)
+            const first = await publish(owner, await tagOf(owner))
+            expect(first.status).toBe(200)
+            const firstId = ((await first.json()) as { revisionId: string }).revisionId
+            expect((await write(owner, documentOf(), undefined, 'web', firstId)).ok).toBe(true)
+            const second = await publish(owner, await tagOf(owner))
+            expect(second.status).toBe(200)
+            const secondId = ((await second.json()) as { revisionId: string }).revisionId
+            expect((await write(owner, documentOf(), undefined, 'web', secondId)).ok).toBe(true)
+            const page = await call(member, 'GET', `${path}?limit=1`)
+            expect(page.status).toBe(200)
+            expect(page.headers.get('cache-control')).toBe('no-store')
+            const { items, nextCursor } = (await page.json()) as { items: unknown[]; nextCursor: string }
+            expect(items).toEqual([
+                { revisionId: secondId, number: 2, status: 'published', publishedAt: now.toISOString() }
+            ])
+            expect((await call(member, 'GET', `${path}?cursor=${nextCursor}!`)).status).toBe(422)
+            const [projectId] = JSON.parse(Buffer.from(nextCursor, 'base64url').toString('utf8')) as [
+                string,
+                number
+            ]
+            const unsafe = Buffer.from(JSON.stringify([projectId, Number.MAX_SAFE_INTEGER + 1])).toString(
+                'base64url'
+            )
+            expect((await call(member, 'GET', `${path}?cursor=${unsafe}`)).status).toBe(422)
+            expect((await create(owner, 'another')).status).toBe(201)
+            expect((await call(member, 'GET', `/another/config/revisions?cursor=${nextCursor}`)).status).toBe(
+                422
+            )
+            const older = await call(member, 'GET', `${path}?limit=1&cursor=${nextCursor}`)
+            expect(await older.json()).toEqual({
+                items: [
+                    { revisionId: firstId, number: 1, status: 'superseded', publishedAt: now.toISOString() }
+                ],
+                nextCursor: null
+            })
+        })
+
+        it('requires organization membership and rejects invalid pages', async () => {
+            const owner = person('owner')
+            await create(owner)
+            expect((await call({ headers: {} }, 'GET', path)).status).toBe(401)
+            const other = person('owner')
+            const otherOrg = ids.next()
+            people.set(other.id, { id: other.id, active: otherOrg, roles: { [otherOrg]: 'owner' } })
+            expect((await call(other, 'GET', path)).status).toBe(404)
+            for (const query of [
+                'limit=0',
+                'cursor=invalid',
+                `cursor=${Buffer.from('[9007199254740992]').toString('base64url')}`
+            ]) {
+                expect((await call(owner, 'GET', `${path}?${query}`)).status).toBe(422)
+            }
+        })
+        it.each(['findProject', 'pageRevisionHistory'] as const)(
+            'returns a retryable problem when %s fails',
+            async (method) => {
+                const owner = person('owner')
+                await create(owner)
+                app = build({
+                    [method]: async () => {
+                        throw new Error('test history read failure')
+                    }
+                })
+                const response = await call(owner, 'GET', path)
+                expect(response.status).toBe(503)
+                expect(await response.json()).toMatchObject({ code: 'config.history_unavailable' })
+            }
+        )
+        it('refuses unreadable stored revision dates', async () => {
+            const owner = person('owner')
+            await create(owner)
+            app = build({
+                pageRevisionHistory: async () => [
+                    {
+                        id: ids.next(),
+                        number: 1,
+                        status: 'published',
+                        publishedAt: new Date(NaN)
+                    }
+                ]
+            })
+            const response = await call(owner, 'GET', path)
+            expect(response.status).toBe(503)
+            expect(response.headers.get('cache-control')).toBe('no-store')
+            expect(await response.json()).toMatchObject({ code: 'config.history_unavailable' })
+        })
+    })
+
     describe('validate and publish', () => {
         it('checks the draft or a document, and says what publishing it would need', async () => {
             const owner = person('owner')
