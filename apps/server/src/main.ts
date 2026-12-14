@@ -177,6 +177,7 @@ async function webApp() {
                 ids,
                 onProjectEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 onConfigEvent: (event) => log.info({ event: event.type, ...event }, event.type),
+                onAccessEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 releases: store
             },
             connections: {

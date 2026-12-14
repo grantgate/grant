@@ -108,7 +108,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
     }
 
     return {
-        async createProject({ id, orgId, slug, name, now, draft }: NewProject) {
+        async createProject({ id, orgId, slug, name, now, draft, admin }: NewProject) {
             await db.transaction(async (tx) => {
                 await tx.insert(project).values({ id, orgId, slug, name, createdAt: now, updatedAt: now })
 
@@ -120,6 +120,14 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                         VALUES (${draft.id}::uuid, ${orgId}::uuid, ${id}::uuid, 'draft', ${draft.schemaVersion},
                                 ${JSON.stringify(draft.document)}::jsonb, NULL, 1, ${draft.authorId},
                                 ${JSON.stringify([draft.authorId])}::jsonb, ${now}::timestamptz, ${now}::timestamptz)`)
+                }
+
+                if (admin) {
+                    await tx.execute(sql`
+                        INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role, expires_at,
+                                                  created_by, created_at)
+                        VALUES (${admin.bindingId}::uuid, ${orgId}::uuid, ${id}::uuid, 'user', ${admin.userId},
+                                'project_admin', NULL, ${admin.userId}, ${now}::timestamptz)`)
                 }
             })
         },

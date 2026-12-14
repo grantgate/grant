@@ -27,6 +27,7 @@ import {
     jobStatusCheck,
     lockHoldingPredicate,
     openRevisionPredicate,
+    projectRoleCheck,
     reconcilePredicate,
     releaseEventTypeCheck,
     releaseSourceCheck,
@@ -442,6 +443,29 @@ export const connection = sqliteTable(
         check('connection_config_json', sql`json_valid(config)`),
         uniqueIndex('connection_org_name').on(t.orgId, t.name),
         index('connection_org_kind').on(t.orgId, t.kind)
+    ]
+)
+
+// Who holds which project role (.plan/10 §5.2, 12 §12.1): org roles live with Better Auth's members, project
+// roles here, never in the config document (D-17). A binding past `expires_at` grants nothing.
+export const roleBinding = sqliteTable(
+    'role_binding',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        projectId: text('project_id').notNull(),
+        subjectType: text('subject_type').notNull().default('user'),
+        subjectId: text('subject_id').notNull(),
+        role: text('role').notNull(),
+        expiresAt: text('expires_at'),
+        createdBy: text('created_by'),
+        createdAt: text('created_at').notNull()
+    },
+    (t) => [
+        check('role_binding_subject_check', sql`subject_type IN ('user', 'team')`),
+        check('role_binding_role_check', projectRoleCheck),
+        uniqueIndex('role_binding_key').on(t.projectId, t.subjectType, t.subjectId, t.role),
+        index('role_binding_subject').on(t.orgId, t.subjectType, t.subjectId)
     ]
 )
 

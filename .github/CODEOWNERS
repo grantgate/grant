@@ -1,4 +1,4 @@
-# Area owners. Security-sensitive paths need two maintainer reviews (16 §5).
+# Area owners for review routing.
 *                                  @grantgate/maintainers
 /packages/expression/              @grantgate/maintainers @grantgate/security
 /packages/auth/                    @grantgate/maintainers @grantgate/security

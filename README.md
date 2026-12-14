@@ -23,14 +23,17 @@ Grant is not feature-complete. On `main` you can:
 - Create projects and write, check, publish and approve their configuration from the dashboard or over HTTP;
   export a project or a template, and import an export as a new project.
 - Create a project's CI tokens and announce releases from CI with `grant release announce`, then browse each
-  project's releases.
+  project's releases, and post each release's card to the chat channels the project routes it to, kept up to
+  date as the release changes.
+- Give members of the organization project roles (`project_admin`, `builder`, `deployer`, `approver`,
+  `viewer`), for good or for up to 30 days, over HTTP; a member who creates a project becomes its project admin.
 - Keep an organization's connections (a GitHub App, Google Chat) with write-only, envelope-encrypted secrets:
   set them up from the forms their connectors declare, test them, and have each one checked again every 15
   minutes.
 
 The run engine can dispatch a GitHub workflow and record its result by callback, but nothing starts a run yet.
-Not built yet: running actions from the dashboard or chat, posting cards to chat, approvals, rules and the Action
-Builder.
+Not built yet: running actions from the dashboard or chat, buttons on cards, approvals, rules, a page for project
+roles and the Action Builder.
 
 ## Development
 

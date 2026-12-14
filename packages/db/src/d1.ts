@@ -9,6 +9,7 @@ import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
 import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
+import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
@@ -47,6 +48,7 @@ export function openD1(binding: D1Database): Store {
         ...createSqliteApiTokenStore(driver),
         ...createSqliteConnectionStore(driver),
         ...createSqliteCardMessageStore(driver),
+        ...createSqliteProjectRoleStore(driver),
         authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
     }
 }

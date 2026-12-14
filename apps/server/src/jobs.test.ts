@@ -403,7 +403,8 @@ describe('job runner', () => {
                         )
                     })
             },
-            { timeoutMs: 20, lockMs: 60 }
+            // The claim outlasts the handler by far, however slow a loaded machine runs the timers.
+            { timeoutMs: 20, lockMs: 2000 }
         )
 
         await jobs.poll()

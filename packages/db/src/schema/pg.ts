@@ -33,6 +33,7 @@ import {
     jobStatusCheck,
     lockHoldingPredicate,
     openRevisionPredicate,
+    projectRoleCheck,
     reconcilePredicate,
     releaseEventTypeCheck,
     releaseSourceCheck,
@@ -439,6 +440,29 @@ export const connection = pgTable(
         // What a usage's foreign key points at: the connection within its organization.
         uniqueIndex('connection_org_id').on(t.orgId, t.id),
         index('connection_org_kind').on(t.orgId, t.kind)
+    ]
+)
+
+// Who holds which project role (.plan/10 §5.2, 12 §12.1): org roles live with Better Auth's members, project
+// roles here, never in the config document (D-17). A binding past `expires_at` grants nothing.
+export const roleBinding = pgTable(
+    'role_binding',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        projectId: uuid('project_id').notNull(),
+        subjectType: text('subject_type').notNull().default('user'),
+        subjectId: text('subject_id').notNull(),
+        role: text('role').notNull(),
+        expiresAt: timestamp('expires_at', tz),
+        createdBy: text('created_by'),
+        createdAt: timestamp('created_at', tz).notNull()
+    },
+    (t) => [
+        check('role_binding_subject_check', sql`subject_type IN ('user', 'team')`),
+        check('role_binding_role_check', projectRoleCheck),
+        uniqueIndex('role_binding_key').on(t.projectId, t.subjectType, t.subjectId, t.role),
+        index('role_binding_subject').on(t.orgId, t.subjectType, t.subjectId)
     ]
 )
 

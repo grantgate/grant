@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { PERMISSIONS } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { permissionsOfOrgRole } from './rbac.ts'
+import { permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
 
 describe('permissionsOfOrgRole', () => {
     it('gives owners and admins every permission, and members only project.create (12 §12.3)', () => {
@@ -15,5 +15,19 @@ describe('permissionsOfOrgRole', () => {
         expect(permissionsOfOrgRole('auditor').size).toBe(0)
         expect(permissionsOfOrgRole(null).size).toBe(0)
         expect(permissionsOfOrgRole('').size).toBe(0)
+    })
+
+    it('gives each project role its permissions, together, and nothing for an unknown role', () => {
+        expect([...permissionsOfProjectRoles(['viewer'])]).toEqual([])
+        expect(permissionsOfProjectRoles(['deployer'])).toEqual(
+            new Set(['release.create', 'action.run', 'run.cancel'])
+        )
+        expect(permissionsOfProjectRoles(['deployer', 'approver'])).toEqual(
+            new Set(['release.create', 'action.run', 'run.cancel', 'run.approve', 'audit.read'])
+        )
+        expect(permissionsOfProjectRoles(['builder']).has('action.run')).toBe(false)
+        expect(permissionsOfProjectRoles(['project_admin']).has('project.access.manage')).toBe(true)
+        expect(permissionsOfProjectRoles(['project_admin']).has('org.connections.manage')).toBe(false)
+        expect([...permissionsOfProjectRoles(['owner', 'nobody'])]).toEqual([])
     })
 })

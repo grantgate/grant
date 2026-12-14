@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+// Who holds which roles in a project (.plan/12 §12.1–§12.4, 09 §13): project admins and the organization's
+// owners and admins give members project roles, for good or until a date at most 30 days away (12 §14.4), and
+// take them back. Access is live data (D-17), not part of the configuration document. Anyone in the
+// organization may ask what they themselves may do in a project, so the dashboard shows only what works.
+
+import { permissionsOfProjectRoles } from '@grantgate/auth'
+import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
+import type { Clock, IdGenerator } from '@grantgate/core'
+import type { ConfigStore, ProjectRoleStore, ProjectRow, RoleBindingRow } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { problem } from './problem.ts'
+
+export interface ProjectAccessEvent {
+    type: 'project.role.changed'
+    orgId: string
+    projectId: string
+    userId: string
+    /** Every role the user holds in the project afterwards: empty when they were all taken back. */
+    roles: readonly ProjectRole[]
+    expiresAt: string | null
+    actor: string
+}
+
+export interface ProjectAccessOptions {
+    auth: OrgAuth
+    store: Pick<ConfigStore, 'findProject'> &
+        Pick<ProjectRoleStore, 'projectRolesOf' | 'listProjectRoles' | 'setProjectRoles'>
+    clock: Clock
+    ids: IdGenerator
+    /** `project.role.changed`, until the audit log exists (12 §19). */
+    onEvent?: (event: ProjectAccessEvent) => void
+}
+
+/** A temporary binding lasts at most this long (12 §14.4, D-12.5). */
+export const MAX_BINDING_MS = 30 * 24 * 60 * 60 * 1000
+
+const grantBody = z.strictObject({
+    roles: z
+        .array(z.enum(PROJECT_ROLES))
+        .min(1)
+        .max(PROJECT_ROLES.length)
+        .refine((roles) => new Set(roles).size === roles.length, 'Name each role once.'),
+    expiresAt: z.iso.datetime({ offset: true }).nullable().optional()
+})
+
+const GRANT_HINT = `Send {"roles": [...]} with one or more of ${PROJECT_ROLES.join(', ')}, and optionally "expiresAt" (an ISO 8601 time at most 30 days away, or null for no end).`
+
+/** One entry per user: their roles were written together, so they share an end and an author. */
+function byUser(rows: readonly RoleBindingRow[]) {
+    const users = new Map<
+        string,
+        {
+            userId: string
+            roles: ProjectRole[]
+            expiresAt: string | null
+            grantedBy: string | null
+            grantedAt: string
+        }
+    >()
+
+    for (const row of rows) {
+        const entry = users.get(row.userId)
+
+        if (entry) {
+            entry.roles.push(row.role)
+            continue
+        }
+
+        users.set(row.userId, {
+            userId: row.userId,
+            roles: [row.role],
+            expiresAt: row.expiresAt?.toISOString() ?? null,
+            grantedBy: row.createdBy,
+            grantedAt: row.createdAt.toISOString()
+        })
+    }
+
+    return [...users.values()]
+}
+
+export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
+    const { auth, store, clock, ids, onEvent } = options
+    const app = new Hono()
+
+    /** The caller, the project they name, and their access in it; `manage` also requires project.access.manage. */
+    async function projectFor(
+        c: Context,
+        manage: boolean
+    ): Promise<{ ok: true; access: OrgAccess; project: ProjectRow } | { ok: false; response: Response }> {
+        const allowed = await orgAccess(c, auth)
+
+        if (!allowed.ok) {
+            return allowed
+        }
+
+        const ref = c.req.param('project') ?? ''
+        const project = await store.findProject(allowed.access.orgId, ref)
+
+        if (!project) {
+            return {
+                ok: false,
+                response: problem(c, {
+                    status: 404,
+                    code: 'not_found',
+                    title: 'Project not found',
+                    detail: `There is no project ${ref} in this organization.`
+                })
+            }
+        }
+
+        const access = await inProject(allowed.access, store, project.id, clock.now())
+
+        if (manage && !access.permissions.has('project.access.manage')) {
+            return {
+                ok: false,
+                response: forbidden(
+                    c,
+                    'project.access.manage',
+                    `Only project admins of ${project.slug} and the organization's owners and admins can see and change who holds roles in it.`
+                )
+            }
+        }
+
+        return { ok: true, access, project }
+    }
+
+    app.get('/:project/me', async (c) => {
+        const found = await projectFor(c, false)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const { access, project } = found
+        const roles = await store.projectRolesOf(
+            { orgId: access.orgId },
+            project.id,
+            access.session.user.id,
+            clock.now()
+        )
+
+        return c.json({ projectId: project.id, roles, permissions: [...access.permissions] })
+    })
+
+    app.get('/:project/access', async (c) => {
+        const found = await projectFor(c, true)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const rows = await store.listProjectRoles(
+            { orgId: found.access.orgId },
+            found.project.id,
+            clock.now()
+        )
+
+        return c.json({ items: byUser(rows) })
+    })
+
+    app.put(
+        '/:project/access/:userId',
+        bodyLimit({
+            maxSize: 4 * 1024,
+            onError: (c) =>
+                problem(c, {
+                    status: 413,
+                    code: 'request.too_large',
+                    title: 'Body too large',
+                    detail: GRANT_HINT
+                })
+        }),
+        async (c) => {
+            const found = await projectFor(c, true)
+
+            if (!found.ok) {
+                return found.response
+            }
+
+            const { access, project } = found
+            const userId = c.req.param('userId')
+            const body = await readBody(c, grantBody)
+
+            if (!body.ok) {
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid roles',
+                    detail: GRANT_HINT,
+                    errors: body.issues
+                })
+            }
+
+            const now = clock.now()
+            const expiresAt = body.value.expiresAt ? new Date(body.value.expiresAt) : null
+
+            if (expiresAt && (expiresAt <= now || expiresAt.getTime() - now.getTime() > MAX_BINDING_MS)) {
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid end',
+                    detail: 'Roles given for a while end in the future, at most 30 days from now.',
+                    hint: 'Choose an earlier end, or send "expiresAt": null to give the roles until they are taken back.',
+                    errors: [
+                        {
+                            pointer: '/expiresAt',
+                            code: 'out_of_range',
+                            message: 'Between now and 30 days from now.'
+                        }
+                    ]
+                })
+            }
+
+            if ((await auth.memberRole(userId, access.orgId)) === null) {
+                return problem(c, {
+                    status: 422,
+                    code: 'access.not_a_member',
+                    title: 'Not a member',
+                    detail: `User ${userId} is not a member of this organization, so they cannot hold roles in its projects.`,
+                    hint: 'Invite them to the organization first.'
+                })
+            }
+
+            // Sorted as the store returns them, so the answer reads the same as a later GET.
+            const roles = [...body.value.roles].sort()
+
+            await store.setProjectRoles(
+                { orgId: access.orgId },
+                {
+                    projectId: project.id,
+                    userId,
+                    roles,
+                    expiresAt,
+                    ids: roles.map(() => ids.next()),
+                    by: access.session.user.id,
+                    now
+                }
+            )
+            onEvent?.({
+                type: 'project.role.changed',
+                orgId: access.orgId,
+                projectId: project.id,
+                userId,
+                roles,
+                expiresAt: expiresAt?.toISOString() ?? null,
+                actor: `user:${access.session.user.id}`
+            })
+
+            return c.json({
+                userId,
+                roles,
+                permissions: [...permissionsOfProjectRoles(roles)],
+                expiresAt: expiresAt?.toISOString() ?? null,
+                grantedBy: access.session.user.id,
+                grantedAt: now.toISOString()
+            })
+        }
+    )
+
+    app.delete('/:project/access/:userId', async (c) => {
+        const found = await projectFor(c, true)
+
+        if (!found.ok) {
+            return found.response
+        }
+
+        const { access, project } = found
+        const userId = c.req.param('userId')
+        const now = clock.now()
+        const held = await store.projectRolesOf({ orgId: access.orgId }, project.id, userId, now)
+
+        if (held.length === 0) {
+            return problem(c, {
+                status: 404,
+                code: 'not_found',
+                title: 'No roles to take back',
+                detail: `User ${userId} holds no roles in project ${project.slug}, so nothing was changed.`
+            })
+        }
+
+        await store.setProjectRoles(
+            { orgId: access.orgId },
+            {
+                projectId: project.id,
+                userId,
+                roles: [],
+                expiresAt: null,
+                ids: [],
+                by: access.session.user.id,
+                now
+            }
+        )
+        onEvent?.({
+            type: 'project.role.changed',
+            orgId: access.orgId,
+            projectId: project.id,
+            userId,
+            roles: [],
+            expiresAt: null,
+            actor: `user:${access.session.user.id}`
+        })
+
+        return c.body(null, 204)
+    })
+
+    return app
+}

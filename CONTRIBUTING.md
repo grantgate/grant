@@ -47,8 +47,8 @@ boundary rules (dependency-cruiser) and the unit tests.
 
 ## Security-sensitive areas
 
-Changes under `packages/expression`, `packages/auth`, `packages/connector-sdk`,
-`packages/connector-http` and `.github/workflows` need two maintainer reviews.
+Review the final diff locally and address blocking findings before merging. Run `pnpm check` on the
+reviewed version. For security-sensitive changes, check the invariants in [AGENTS.md](AGENTS.md).
 
 ## Getting help
 

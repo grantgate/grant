@@ -25,13 +25,15 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
-import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
 import { atPaths, readImport } from './project-import.ts'
 
 export interface ExportRouteOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'findProject' | 'getPublished'>
+    /** The project roles of the caller, which add to what their organization role allows (12 §12.4). */
+    roles: ProjectRoles
     clock: Clock
     /** This server's version, which the export says it came from. */
     grantVersion: string
@@ -145,11 +147,13 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         }
 
         // An export shows the whole configuration, as only those who may change it see it (09 §13.3).
-        if (!allowed.access.permissions.has('project.configure')) {
+        const access = await inProject(allowed.access, options.roles, project.id, options.clock.now())
+
+        if (!access.permissions.has('project.configure')) {
             return forbidden(
                 c,
                 'project.configure',
-                'Your role in this organization cannot see or export project configuration.'
+                `Your roles in this organization and in project ${project.slug} cannot see or export its configuration. Ask a project admin for the builder role.`
             )
         }
 

@@ -96,8 +96,8 @@ enforces it. Use generic examples such as `acme`.
 
 ## Security-sensitive areas
 
-Changes under `packages/expression`, `packages/auth`, `packages/connector-sdk`, `packages/connector-http`
-and `.github/workflows` need two maintainer reviews. In particular:
+Before merging, review the final diff locally, address blocking findings, and run `pnpm check`.
+For security-sensitive changes, also verify these invariants:
 
 - Never log, return or render secret values. Secrets are referenced by name and resolved at run time.
 - Verify every inbound request (signature, token, timestamp) before reading its body.

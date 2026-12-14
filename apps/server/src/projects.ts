@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The organization's projects by slug, a page at a time, for anyone in it (.plan/09 §13): what the dashboard
 // lists and picks from. Creating one makes an empty project: its configuration is a draft to write and
-// publish (09 §13.3). Importing an export is in project-import.ts.
+// publish (09 §13.3), and a member who creates one becomes its project_admin (12 §12.3 P2). Importing an
+// export is in project-import.ts.
 
 import { label, slug } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
@@ -70,9 +71,19 @@ export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRo
             }
 
             const id = ids.next()
+            // A member who creates a project runs it (12 §12.3 P2); owners and admins already run every one.
+            const admin = permissions.has('project.access.manage')
+                ? undefined
+                : { bindingId: ids.next(), userId: session.user.id }
 
             try {
-                await projects.createProject({ id, orgId, ...body.value, now: clock.now() })
+                await projects.createProject({
+                    id,
+                    orgId,
+                    ...body.value,
+                    now: clock.now(),
+                    ...(admin && { admin })
+                })
             } catch (error) {
                 if (isSlugClash(error)) {
                     return problem(c, {

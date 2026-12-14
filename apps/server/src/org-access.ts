@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Who is asking and with what rights, for routes a signed-in person calls (.plan/12 §12.4): the session,
 // the organization it acts in (the active one, or the only one the person belongs to, 09 D-09.7) and the
-// permissions their role there gives. Project roles add to this in Phase 2.
+// permissions their role there gives. In a project, the roles they hold there add to those (12 §12.4).
 
-import { type Auth, type AuthSession, type Permission, permissionsOfOrgRole } from '@grantgate/auth'
+import {
+    type Auth,
+    type AuthSession,
+    type Permission,
+    permissionsOfOrgRole,
+    permissionsOfProjectRoles
+} from '@grantgate/auth'
+import type { ProjectRoleStore } from '@grantgate/db'
 import type { Context } from 'hono'
 import { passHeaders } from './headers.ts'
 import { problem } from './problem.ts'
@@ -114,6 +121,25 @@ export async function orgAccess(
     }
 
     return { ok: true, access: { session, orgId, permissions: permissionsOfOrgRole(role) } }
+}
+
+export type ProjectRoles = Pick<ProjectRoleStore, 'projectRolesOf'>
+
+/**
+ * The caller's access in one project of their organization: what their organization role allows, and what
+ * the project roles they hold there now allow (12 §12.4 step 3). Expired bindings grant nothing.
+ */
+export async function inProject(
+    access: OrgAccess,
+    roles: ProjectRoles,
+    projectId: string,
+    now: Date
+): Promise<OrgAccess> {
+    const held = await roles.projectRolesOf({ orgId: access.orgId }, projectId, access.session.user.id, now)
+
+    return held.length === 0
+        ? access
+        : { ...access, permissions: new Set([...access.permissions, ...permissionsOfProjectRoles(held)]) }
 }
 
 export const forbidden = (c: Context, permission: Permission, detail: string) =>

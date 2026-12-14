@@ -13,6 +13,7 @@ import { createPgApiTokenStore } from './pg-api-token-store.ts'
 import { createPgCardMessageStore } from './pg-card-message-store.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgConnectionStore } from './pg-connection-store.ts'
+import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import { createPgStore } from './pg-store.ts'
@@ -22,6 +23,7 @@ import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
 import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
+import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
@@ -73,6 +75,7 @@ export function openSqlite(path: string): Store {
             ...createSqliteApiTokenStore(driver),
             ...createSqliteConnectionStore(driver),
             ...createSqliteCardMessageStore(driver),
+            ...createSqliteProjectRoleStore(driver),
             authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
         }
     } catch (error) {
@@ -108,6 +111,7 @@ export async function openPg(
             ...createPgApiTokenStore(db),
             ...createPgConnectionStore(db),
             ...createPgCardMessageStore(db),
+            ...createPgProjectRoleStore(db),
             authDatabase: { db, provider: 'pg', schema: pgAuthSchema }
         }
     } catch (error) {

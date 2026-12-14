@@ -27,7 +27,14 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody, readJson } from './body.ts'
 import type { OrgConnections } from './connectors.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import {
+    forbidden,
+    inProject,
+    type OrgAccess,
+    type OrgAuth,
+    orgAccess,
+    type ProjectRoles
+} from './org-access.ts'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -67,6 +74,8 @@ export interface ConfigRouteOptions {
         | 'rejectApproval'
         | 'publish'
     >
+    /** The project roles of the caller, which add to what their organization role allows (12 §12.4). */
+    roles: ProjectRoles
     clock: Clock
     ids: IdGenerator
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
@@ -235,18 +244,20 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             }
         }
 
-        if (permission && !allowed.access.permissions.has(permission)) {
+        const access = await inProject(allowed.access, options.roles, project.id, options.clock.now())
+
+        if (permission && !access.permissions.has(permission)) {
             return {
                 ok: false,
                 response: forbidden(
                     c,
                     permission,
-                    `Your role in this organization cannot ${permission === 'project.publish' ? 'publish' : 'change'} project configuration.`
+                    `Your roles in this organization and in project ${project.slug} cannot ${permission === 'project.publish' ? 'publish' : 'change'} its configuration. Ask a project admin for the builder role.`
                 )
             }
         }
 
-        return { ok: true, access: allowed.access, project }
+        return { ok: true, access, project }
     }
 
     const noDraft = (c: Context, project: ProjectRow) =>
