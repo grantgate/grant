@@ -543,6 +543,42 @@ describe('dispatchRun', () => {
         })
     })
 
+    it.each([
+        [307, false],
+        [307, true],
+        [304, false]
+    ] as const)(
+        'reports an unexpected dispatch status %s when lookup fails: %s',
+        async (providerStatus, lookupFails) => {
+            const redirected = target(
+                async () => {
+                    throw failure('unknown', 'unknown', { providerStatus })
+                },
+                async () => {
+                    if (lookupFails)
+                        throw failure('permission_denied', 'yes', {
+                            hint: 'Restore Actions read permission.'
+                        })
+                    return undefined
+                }
+            )
+            expect(await dispatchRun(ports, { runId: 'r1', target: redirected, attempt: 1 })).toEqual({
+                kind: 'uncertain'
+            })
+            clock.advance(CORRELATION_WINDOW_MS)
+            expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: redirected })).toEqual({
+                kind: 'dispatch_failed'
+            })
+            expect(run()?.result?.error).toMatchObject({
+                code: 'correlation_timeout',
+                message: expect.stringContaining(`HTTP ${providerStatus}`),
+                hint: expect.stringContaining('API URL')
+            })
+            if (lookupFails) expect(run()?.result?.error?.hint).toContain('Restore Actions read permission.')
+            if (providerStatus === 304) expect(run()?.result?.error?.message).not.toContain('redirected')
+        }
+    )
+
     it('does not replace a reference the run already has', async () => {
         const raced = target(async () => {
             runs.setStatus('r1', 'cancelled')

@@ -67,6 +67,7 @@ const scopeOf = (permissions: Permissions) =>
 
 export interface RequestOptions {
     method?: string
+    redirect?: RequestRedirect
     body?: unknown
     operation: string
     token: string
@@ -85,10 +86,14 @@ export class GitHubClient {
         return ['github', this.#ctx.connection.id, ...parts].join(':')
     }
 
-    request(path: string, { method = 'GET', body, operation, token }: RequestOptions): Promise<Response> {
+    request(
+        path: string,
+        { method = 'GET', body, operation, token, redirect }: RequestOptions
+    ): Promise<Response> {
         return this.#ctx.http(`${this.config.apiUrl}${path}`, {
             method,
             operation,
+            ...(redirect !== undefined && { redirect }),
             signal: this.#ctx.signal,
             headers: {
                 accept: 'application/vnd.github+json',

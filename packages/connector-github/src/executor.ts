@@ -334,16 +334,38 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const config = requireConfig(request.config)
             const inputs = buildInputs(request, config)
             const token = await beforeDispatch(() => github().installationToken(config.repo, WRITE))
-            const send = (runDetails: boolean) =>
-                github().request(
-                    `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/dispatches`,
-                    {
-                        method: 'POST',
-                        operation: 'dispatch',
-                        token,
-                        body: { ref: config.ref, inputs, ...(runDetails && { return_run_details: true }) }
-                    }
+            const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status)
+            const redirected = (status: number) =>
+                new ConnectorError(
+                    'unknown',
+                    isRedirect(status)
+                        ? 'GitHub redirected the dispatch request. Check the configured API URL and look for the run before retrying.'
+                        : 'GitHub sent an unexpected dispatch response. Check the provider for the run before retrying.',
+                    { retryable: false, sentToProvider: 'unknown', providerStatus: status }
                 )
+            const send = async (runDetails: boolean) => {
+                try {
+                    const response = await github().request(
+                        `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/dispatches`,
+                        {
+                            method: 'POST',
+                            operation: 'dispatch',
+                            redirect: 'error',
+                            token,
+                            body: { ref: config.ref, inputs, ...(runDetails && { return_run_details: true }) }
+                        }
+                    )
+                    if (response.status >= 300 && response.status < 400) throw redirected(response.status)
+                    return response
+                } catch (error) {
+                    // SafeFetch refuses redirects before reading their response body.
+                    if (error instanceof ConnectorError && error.code === 'invalid_request') {
+                        const status = error.options.providerStatus
+                        if (status !== undefined && status >= 300 && status < 400) throw redirected(status)
+                    }
+                    throw error
+                }
+            }
             // Without run details the run is found only by the grant:<runId> marker in run-name, which comes
             // from grant_context. Refuse before anything starts rather than start a run Grant cannot follow.
             const needsMarker = !config.includeGrantContext && request.resultMode !== 'fire_and_forget'
