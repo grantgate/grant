@@ -277,8 +277,15 @@ describe('workflow_dispatch with a callback, end to end', () => {
         fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
         expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 1 })).toEqual({
             kind: 'retry',
-            afterMs: 1000
+            afterMs: 16_000,
+            until: new Date(ctx.clock.now().getTime() + 16_000)
         })
+        const until = new Date(ctx.clock.now().getTime() + 16_000)
+        expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 2 })).toEqual({
+            kind: 'waiting',
+            until
+        })
+        ctx.clock.advance(16_000)
         expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 2 })).toEqual({
             kind: 'running'
         })
