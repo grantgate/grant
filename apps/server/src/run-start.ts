@@ -9,19 +9,18 @@ import {
     type Environment,
     type ProjectRole,
     parseConfig,
-    parseDuration,
     slug
 } from '@grantgate/config-model'
 import {
     actionAvailability,
     type Clock,
-    DEFAULT_GUARDRAILS,
     evaluateActionRules,
     type IdGenerator,
     type NewJob,
     projectNamespace,
     releaseNamespace,
     ruleEffectsFor,
+    runApprovalPolicy,
     runLocks,
     validateRunInputs
 } from '@grantgate/core'
@@ -403,19 +402,13 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                     errors: inputs.issues
                 })
 
-            const approvalsRequired = Math.max(
-                protectedEnvironment ? (DEFAULT_GUARDRAILS.minApprovalsOnProtected ?? 1) : 0,
-                action.guards.approvals.required ?? 0,
-                environment?.policies.approvals.required ?? 0,
-                effects.requiresApproval ? 1 : 0
+            const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
+                action,
+                environment,
+                effects.requiresApproval,
+                now
             )
             const id = ids.next()
-            const approvalMs =
-                parseDuration(
-                    action.guards.approvals.expiresAfter ??
-                        environment?.policies.approvals.expiresAfter ??
-                        '24h'
-                ) ?? 86_400_000
             const runAt = approvalsRequired
                 ? null
                 : new Date(now.getTime() + (protectedEnvironment ? 0 : UNDO_MS))
@@ -458,7 +451,7 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                         inputs: inputs.inputs,
                         reason: request.reason || null,
                         approvalsRequired,
-                        expiresAt: approvalsRequired ? new Date(now.getTime() + approvalMs) : null,
+                        expiresAt,
                         queuedAt: runAt ? now : null,
                         dispatchAt: runAt,
                         requestHash: hash,
