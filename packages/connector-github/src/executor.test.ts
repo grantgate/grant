@@ -267,6 +267,28 @@ describe('dispatch', () => {
         expect(dispatches.map((sent) => 'return_run_details' in JSON.parse(sent.body))).toEqual([true, false])
     })
 
+    it('reports an unreadable run-details cache as unsent, without exposing the cache error', async () => {
+        const get = ctx.kv.get.bind(ctx.kv)
+        const privateDetail = 'private-cache-endpoint'
+        const wrapped = github.create({
+            ...ctx,
+            kv: {
+                ...ctx.kv,
+                async get<T>(key: string) {
+                    if (key.endsWith(':no-run-details')) throw new Error(privateDetail)
+                    return get<T>(key)
+                }
+            }
+        }).executors?.['github.workflow_dispatch'] as Executor
+        const error = await dispatchError(wrapped.dispatch(request()))
+        expect(error).toMatchObject({
+            code: 'unavailable',
+            options: { sentToProvider: 'no', retryable: true, hint: expect.stringContaining('cache') }
+        })
+        expect(error.message).not.toContain(privateDetail)
+        expect(requests().filter((entry) => entry.operation === 'dispatch')).toHaveLength(0)
+    })
+
     it('marks a non-HTTP failure before the dispatch as never sent', async () => {
         // A proxy answers the installation lookup with an HTML page and status 200.
         const html = { ...fake, fetch: async () => new Response('<html>Sign in</html>', { status: 200 }) }

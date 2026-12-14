@@ -378,7 +378,20 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             // Without run details the run is found only by the grant:<runId> marker in run-name, which comes
             // from grant_context. Refuse before anything starts rather than start a run Grant cannot follow.
             const needsMarker = !config.includeGrantContext && request.resultMode !== 'fire_and_forget'
-            const runDetails = await github().acceptsRunDetails()
+            let runDetails: boolean
+            try {
+                runDetails = await github().acceptsRunDetails()
+            } catch {
+                throw new ConnectorError(
+                    'unavailable',
+                    'Grant could not read GitHub dispatch compatibility settings.',
+                    {
+                        retryable: true,
+                        sentToProvider: 'no',
+                        hint: 'Check the connector cache and retry when it is available.'
+                    }
+                )
+            }
 
             if (!runDetails && needsMarker) {
                 throw cannotCorrelate()
