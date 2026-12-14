@@ -267,6 +267,62 @@ describe('finishRunByCallback while the run keeps changing', () => {
         expect(runs.events).toEqual([])
     })
 
+    it('does not finish another dispatch attempt when the credential changes before the write', async () => {
+        runs.beforeTransition = () => {
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            current.version++
+            current.callbackTokenHash = 'hash(tok-2)'
+        }
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject(
+            unauthenticated
+        )
+        expect(runs.runs.get('r1')).toMatchObject({ status: 'running', result: null })
+        expect(runs.events).toEqual([])
+    })
+
+    it('retries a concurrent write to the same attempt', async () => {
+        const versions: Array<number | undefined> = []
+        runs.beforeTransition = (write) => {
+            versions.push(write.expectedVersion)
+            if (versions.length > 1) return
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            current.version++
+        }
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({
+            ok: true,
+            run: { status: 'succeeded' }
+        })
+        expect(versions).toEqual([1, 2])
+        expect(runs.events).toHaveLength(1)
+    })
+
+    it('rejects a credential that expires while processing the callback', async () => {
+        const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+        if (!auth.ok) throw new Error('test credential not accepted')
+        clock.advance(3 * 3600_000)
+        expect(await finishRunByCallback(ports, auth.run, { status: 'succeeded' })).toMatchObject(
+            unauthenticated
+        )
+        expect(runs.events).toEqual([])
+    })
+
+    it('does not request another retry when the credential expires during the final collision', async () => {
+        let writes = 0
+        runs.beforeTransition = () => {
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            current.version++
+            if (++writes === 3) clock.advance(3 * 3600_000)
+        }
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject(
+            unauthenticated
+        )
+        expect(writes).toBe(3)
+        expect(runs.events).toEqual([])
+    })
+
     it('answers 401, not a crash, when the run disappears in between', async () => {
         runs.beforeTransition = () => {
             runs.runs.delete('r1')

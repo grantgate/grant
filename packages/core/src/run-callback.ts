@@ -110,9 +110,19 @@ export async function finishRunByCallback(
         ...(input.note !== undefined && { note: input.note }),
         ...(input.links !== undefined && { links: input.links })
     }
+    const authenticatedHash = authenticatedRun.callbackTokenHash
+    const credentialValid = (run: RunDetail, now: Date) =>
+        Boolean(
+            authenticatedHash &&
+                run.callbackTokenHash === authenticatedHash &&
+                run.callbackTokenExpiresAt &&
+                now < run.callbackTokenExpiresAt
+        )
     let run: RunDetail = authenticatedRun
 
     for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
+        const now = ports.clock.now()
+        if (!credentialValid(run, now)) return unauthenticated
         const allowed = finishable(run, input.status)
 
         if (!allowed) {
@@ -124,13 +134,12 @@ export async function finishRunByCallback(
             )
         }
 
-        const now = ports.clock.now()
-        // Only from the status just read, so the event names the real previous status and started_at is
-        // filled only when it is still empty.
+        // Bind the write to the version whose callback credential and state were checked.
         const won = await ports.runs.transition({
             id: run.id,
             from: [run.status],
             to: input.status,
+            expectedVersion: run.version,
             now,
             patch: {
                 finishedAt: now,
@@ -168,8 +177,8 @@ export async function finishRunByCallback(
 
         const current = await ports.runs.getRunDetail(run.id)
 
-        if (!current) {
-            // Deleted in between: the token belongs to nothing any more.
+        if (!current || !credentialValid(current, ports.clock.now())) {
+            // The run disappeared or moved on to another dispatch attempt.
             return unauthenticated
         }
 
