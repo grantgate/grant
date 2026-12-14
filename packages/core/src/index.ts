@@ -32,6 +32,7 @@ export {
     issueCiToken,
     tokenAllows
 } from './api-tokens.ts'
+export { type BusinessHoursOutcome, businessHoursAt } from './business-hours.ts'
 export {
     type ConfigCheck,
     type ConfigCheckContext,
