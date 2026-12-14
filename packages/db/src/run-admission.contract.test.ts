@@ -202,6 +202,10 @@ describe.each(harnesses)('run admission on %s', (_name, make) => {
         ])
         expect(await jobsOf(admitted.run.id)).toHaveLength(1)
         expect(await store.getRunAdmission(scope, admitted.run.id)).toEqual({
+            projectId,
+            releaseId,
+            actionId: run.actionId,
+            environmentId: null,
             configRevisionId,
             releaseRevision: 1,
             inputs: { version: 'v1' },
@@ -212,6 +216,31 @@ describe.each(harnesses)('run admission on %s', (_name, make) => {
             dispatchAt: run.now
         })
         expect(await store.getRunAdmission({ orgId: ids.next() }, admitted.run.id)).toBeUndefined()
+    })
+
+    it('preserves the selected environment in the snapshot and omits snapshots for legacy runs', async () => {
+        const withEnvironment = { ...press(), environmentId: 'staging' }
+        expect(await store.createRun(withEnvironment)).toMatchObject({ created: true })
+        expect(await store.getRunAdmission(scope, withEnvironment.id)).toMatchObject({
+            environmentId: 'staging'
+        })
+
+        const { admission: _admission, ...legacy } = press()
+        expect(await store.createRun(legacy)).toMatchObject({ created: true })
+        expect(await store.getRunAdmission(scope, legacy.id)).toBeUndefined()
+    })
+
+    it('refuses malformed stored input maps', async () => {
+        const malformed: unknown[] = [null, [], { notes: { nested: true } }, { items: ['valid', 2] }]
+        for (const inputs of malformed) {
+            // Deliberately write invalid data to model rows imported outside the supported API.
+            const run = press({
+                inputs: inputs as NonNullable<NewRun['admission']>['inputs'],
+                rerun: 'always'
+            })
+            expect(await store.createRun(run)).toMatchObject({ created: true })
+            expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+        }
     })
 
     it('requires the exact live user-role set that was used to evaluate admission', async () => {

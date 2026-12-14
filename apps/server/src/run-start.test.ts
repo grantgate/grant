@@ -15,6 +15,7 @@ import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 
 const BASE = 'https://grant.test'
 const now = new Date('2026-12-14T10:00:00Z')
@@ -212,6 +213,122 @@ beforeEach(async () => {
 afterEach(async () => {
     await store.close()
     rmSync(dir, { recursive: true, force: true })
+})
+
+describe('run dispatch snapshot', () => {
+    it('resolves the stored target, inputs, and revision after another config is published', async () => {
+        await publish({ action: { inputs: [{ key: 'notes', label: 'Notes', type: 'text' }] } })
+        const admittedRevision = rev
+        const response = await start(person('owner'), { inputs: { notes: 'Original request' } })
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        await publish({ action: { label: 'New caption' }, environment: { name: 'New staging' } })
+        expect(rev).not.toBe(admittedRevision)
+        expect(await store.getRevision(admittedRevision)).toMatchObject({ status: 'superseded' })
+        expect(await readRunDispatchSnapshot(store, scope, run.id)).toMatchObject({
+            admission: {
+                projectId,
+                releaseId,
+                configRevisionId: admittedRevision,
+                releaseRevision: 1,
+                inputs: { notes: 'Original request' },
+                dispatchAt: new Date(now.getTime() + 5000)
+            },
+            action: { id: 'ship', label: 'Ship' },
+            environment: { id: 'staging', name: 'Staging' }
+        })
+        expect(await readRunDispatchSnapshot(store, { orgId: ids.next() }, run.id)).toBeUndefined()
+    })
+
+    it('preserves a run with no environment rather than picking a configured one', async () => {
+        await publish({ action: { availability: { releaseTypes: ['web'], environments: [] } } })
+        const response = await start(person('owner'), { environmentId: null })
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        expect(await readRunDispatchSnapshot(store, scope, run.id)).toMatchObject({
+            admission: { environmentId: null },
+            environment: null
+        })
+    })
+
+    it('checks the hash before applying config defaults', async () => {
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        const revision = await store.getRevision(rev)
+        const { config } = parseConfig(revision?.document)
+        if (!revision || !config) throw new Error('test revision has no valid config')
+        const document = { ...config, actions: [action] }
+        const hash = await documentHash(document)
+        expect(hash).not.toBe(revision.documentHash)
+        expect(
+            await readRunDispatchSnapshot(
+                { ...store, getRevision: async () => ({ ...revision, document, documentHash: hash }) },
+                scope,
+                run.id
+            )
+        ).toMatchObject({ action: { id: 'ship', description: '' } })
+    })
+
+    it.each([
+        'missing_revision',
+        'wrong_revision',
+        'other_project',
+        'draft',
+        'invalid_document',
+        'non_finite_document',
+        'changed_document',
+        'missing_hash',
+        'missing_action',
+        'missing_environment'
+    ] as const)('refuses a stored target that cannot be resolved: %s', async (problem) => {
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        const revision = await store.getRevision(rev)
+        const admission = await store.getRunAdmission(scope, run.id)
+        if (!revision || !admission) throw new Error('test run has no admitted revision')
+        const { config } = parseConfig(revision.document)
+        if (!config) throw new Error('test revision has no valid config')
+        expect(
+            await readRunDispatchSnapshot(
+                {
+                    getRunAdmission: async () => ({
+                        ...admission,
+                        ...(problem === 'missing_action' && { actionId: 'absent' }),
+                        ...(problem === 'missing_environment' && { environmentId: 'absent' })
+                    }),
+                    getRevision: async () =>
+                        problem === 'missing_revision'
+                            ? undefined
+                            : {
+                                  ...revision,
+                                  ...(problem === 'wrong_revision' && { id: ids.next() }),
+                                  ...(problem === 'other_project' && { projectId: ids.next() }),
+                                  ...(problem === 'draft' && { status: 'draft' }),
+                                  ...(problem === 'invalid_document' && { document: null }),
+                                  ...(problem === 'missing_hash' && { documentHash: null }),
+                                  ...(problem === 'non_finite_document' && {
+                                      document: {
+                                          ...config,
+                                          actions: [
+                                              {
+                                                  ...action,
+                                                  executor: { ...action.executor, config: { n: Infinity } }
+                                              }
+                                          ]
+                                      }
+                                  }),
+                                  ...(problem === 'changed_document' && {
+                                      document: { ...config, project: { ...config.project, name: 'Changed' } }
+                                  })
+                              }
+                },
+                scope,
+                run.id
+            )
+        ).toBeUndefined()
+    })
 })
 
 describe('POST /api/v1/runs', () => {

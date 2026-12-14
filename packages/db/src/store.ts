@@ -73,7 +73,25 @@ export interface RunAdmission {
 export type RunAdmissionSnapshot = Omit<
     RunAdmission,
     'releaseRowVersion' | 'projectAccess' | 'clock' | 'requestHash' | 'rerun'
->
+> &
+    Pick<NewRun, 'projectId' | 'releaseId' | 'actionId' | 'environmentId'>
+
+/** Validate decoded input maps so neither dialect exposes malformed stored inputs to a worker. */
+export function isAdmissionInputMap(value: unknown): value is RunAdmissionSnapshot['inputs'] {
+    return (
+        value !== null &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        Object.values(value).every(
+            (input) =>
+                input === null ||
+                typeof input === 'string' ||
+                typeof input === 'boolean' ||
+                (typeof input === 'number' && Number.isFinite(input)) ||
+                (Array.isArray(input) && input.every((item) => typeof item === 'string'))
+        )
+    )
+}
 
 export interface RunRow {
     id: string
