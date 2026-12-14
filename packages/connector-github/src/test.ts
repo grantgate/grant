@@ -32,7 +32,10 @@ function hintFor(status: number): string {
 }
 
 async function answerError(ctx: ConnectorContext, response: Response, operation: string) {
-    const error = await ConnectorError.fromResponse(response, operation, { now: ctx.clock.now() })
+    const error = await ConnectorError.fromResponse(response, operation, {
+        now: ctx.clock.now(),
+        rateLimitOnRetryAfter: true
+    })
 
     if (response.status === 401) {
         const provider = error.options.providerMessage ?? ''

@@ -73,12 +73,26 @@ describe('ConnectorError.fromResponse', () => {
         expect(error.options.retryAfterMs).toBe(30_000)
     })
 
+    it('keeps rate-limit classification when the provider gives an unusable delay', async () => {
+        const reply = () => response(403, {}, { 'retry-after': '1.5' })
+        expect((await ConnectorError.fromResponse(reply(), 'Send')).code).toBe('permission_denied')
+        const error = await ConnectorError.fromResponse(reply(), 'Dispatch', { rateLimitOnRetryAfter: true })
+        expect(error.code).toBe('rate_limited')
+        expect(error.options).not.toHaveProperty('retryAfterMs')
+    })
+
     it('parses Retry-After as seconds or an HTTP date', () => {
         const now = new Date('2026-12-07T08:00:00Z')
 
         expect(parseRetryAfter('12', now)).toBe(12_000)
         expect(parseRetryAfter('Mon, 07 Dec 2026 08:01:00 GMT', now)).toBe(60_000)
+        expect(parseRetryAfter('mon, 07 dec 2026 08:01:00 gmt', now)).toBe(60_000)
         expect(parseRetryAfter('Mon, 07 Dec 2026 07:00:00 GMT', now)).toBe(0)
+        expect(parseRetryAfter('Monday, 07-Dec-26 08:01:00 GMT', now)).toBe(60_000)
+        expect(parseRetryAfter('Mon Dec  7 08:01:00 2026', now)).toBe(60_000)
+        for (const invalid of ['1.5', '-1', '+1', '2026-12-07', 'Mon, 07 Dec 2026 08:01:00 PST']) {
+            expect(parseRetryAfter(invalid, now), invalid).toBeUndefined()
+        }
         expect(parseRetryAfter('soon', now)).toBeUndefined()
         expect(parseRetryAfter(null, now)).toBeUndefined()
     })

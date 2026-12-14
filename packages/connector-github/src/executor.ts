@@ -217,7 +217,7 @@ async function dispatchError(
     now: Date
 ): Promise<ConnectorError> {
     const operation = `Starting ${config.workflow} in ${config.repo}`
-    const error = await ConnectorError.fromResponse(response, operation, { now })
+    const error = await ConnectorError.fromResponse(response, operation, { now, rateLimitOnRetryAfter: true })
     const said = error.options.providerMessage ?? ''
     const refine = (message: string, hint: string) =>
         new ConnectorError(error.code, message, { ...error.options, hint })
@@ -456,7 +456,8 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
             if (!response.ok) {
                 throw await ConnectorError.fromResponse(response, `Reading GitHub run ${ref.id}`, {
-                    now: ctx.clock.now()
+                    now: ctx.clock.now(),
+                    rateLimitOnRetryAfter: true
                 })
             }
 
@@ -475,7 +476,8 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
             if (!response.ok) {
                 throw await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`, {
-                    now: ctx.clock.now()
+                    now: ctx.clock.now(),
+                    rateLimitOnRetryAfter: true
                 })
             }
         },
@@ -487,50 +489,62 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const id = request.run.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
             const marker = new RegExp(`(^|[^0-9a-z-])grant:${id}(?![0-9a-z-])`, 'i')
 
-            // A busy workflow can start more runs in the window than one page holds.
-            for (let page = 1; page <= CORRELATION_PAGES; page++) {
-                const query = new URLSearchParams({
-                    event: 'workflow_dispatch',
-                    created: `>=${created}`,
-                    per_page: String(CORRELATION_PAGE_SIZE),
-                    page: String(page)
-                })
-                const response = await withToken(config.repo, READ, (token) =>
-                    github().request(
-                        `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?${query}`,
-                        { operation: 'correlate', token }
+            try {
+                // A busy workflow can start more runs in the window than one page holds.
+                for (let page = 1; page <= CORRELATION_PAGES; page++) {
+                    const query = new URLSearchParams({
+                        event: 'workflow_dispatch',
+                        created: `>=${created}`,
+                        per_page: String(CORRELATION_PAGE_SIZE),
+                        page: String(page)
+                    })
+                    const response = await withToken(config.repo, READ, (token) =>
+                        github().request(
+                            `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/runs?${query}`,
+                            { operation: 'correlate', token }
+                        )
                     )
-                )
 
-                if (!response.ok) {
-                    throw await ConnectorError.fromResponse(
-                        response,
-                        `Looking for the run of ${config.workflow}`,
-                        {
-                            now: ctx.clock.now()
+                    if (!response.ok) {
+                        const error = await ConnectorError.fromResponse(
+                            response,
+                            `Looking for the run of ${config.workflow}`,
+                            {
+                                now: ctx.clock.now(),
+                                rateLimitOnRetryAfter: true
+                            }
+                        )
+                        throw error
+                    }
+
+                    const { workflow_runs = [] } = (await response.json()) as {
+                        workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
+                    }
+                    const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
+
+                    if (run) {
+                        return {
+                            id: String(run.id),
+                            ...(run.html_url && { url: run.html_url }),
+                            data: { repo: config.repo }
                         }
-                    )
-                }
+                    }
 
-                const { workflow_runs = [] } = (await response.json()) as {
-                    workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
-                }
-                const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
-
-                if (run) {
-                    return {
-                        id: String(run.id),
-                        ...(run.html_url && { url: run.html_url }),
-                        data: { repo: config.repo }
+                    if (workflow_runs.length < CORRELATION_PAGE_SIZE) {
+                        return undefined
                     }
                 }
 
-                if (workflow_runs.length < CORRELATION_PAGE_SIZE) {
-                    return undefined
+                return undefined
+            } catch (error) {
+                if (error instanceof ConnectorError && error.code === 'rate_limited') {
+                    throw new ConnectorError(error.code, error.message, {
+                        ...error.options,
+                        hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.'
+                    })
                 }
+                throw error
             }
-
-            return undefined
         },
 
         snippet,

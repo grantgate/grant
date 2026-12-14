@@ -54,18 +54,27 @@ export class ConnectorError extends Error {
     static async fromResponse(
         response: Response,
         operation: string,
-        override: { message?: string; hint?: string; now?: Date } = {}
+        override: { message?: string; hint?: string; now?: Date; rateLimitOnRetryAfter?: boolean } = {}
     ): Promise<ConnectorError> {
         const providerMessage = await readProviderMessage(response)
         const { status } = response
         // Pass ctx.clock.now(): an HTTP-date Retry-After is measured against it.
-        const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), override.now)
-        const code = codeForStatus(status, retryAfterMs !== undefined || /rate limit/i.test(providerMessage))
+        const retryAfter = response.headers.get('retry-after')
+        const retryAfterMs = parseRetryAfter(retryAfter, override.now)
+        const rateLimited =
+            retryAfterMs !== undefined ||
+            (override.rateLimitOnRetryAfter === true && retryAfter !== null) ||
+            /rate limit/i.test(providerMessage)
+        const code = codeForStatus(status, rateLimited)
         const retryable = code === 'rate_limited' || code === 'unavailable' || code === 'unknown'
         const message =
-            override.message ??
+            (code === 'rate_limited' && override.rateLimitOnRetryAfter ? undefined : override.message) ??
             `${operation} failed: the provider answered HTTP ${status}${providerMessage ? ` (${providerMessage.slice(0, 200)})` : ''}.`
 
+        const hint =
+            code === 'rate_limited' && override.rateLimitOnRetryAfter
+                ? 'Wait for the provider rate limit before trying again.'
+                : override.hint
         return new ConnectorError(code, message, {
             retryable,
             // A 5xx may come from a proxy after the provider acted, so a dispatch cannot tell.
@@ -73,7 +82,7 @@ export class ConnectorError extends Error {
             providerStatus: status,
             ...(providerMessage && { providerMessage }),
             ...(retryAfterMs !== undefined && { retryAfterMs }),
-            ...(override.hint !== undefined && { hint: override.hint })
+            ...(hint !== undefined && { hint })
         })
     }
 }
@@ -136,17 +145,22 @@ async function readProviderMessage(response: Response): Promise<string> {
     return text.trim().slice(0, MAX_PROVIDER_MESSAGE)
 }
 
+// RFC 9110 HTTP-date: IMF-fixdate and the two obsolete formats recipients must accept.
+const HTTP_DATES = [
+    /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/i,
+    /^[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT$/i,
+    /^[A-Z][a-z]{2} [A-Z][a-z]{2} (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4}$/i
+]
+
 /** `Retry-After` in seconds or as an HTTP date, in milliseconds from `now`. */
 export function parseRetryAfter(value: string | null, now: Date = new Date()): number | undefined {
-    if (value === null || value.trim() === '') {
-        return undefined
-    }
+    const text = value?.trim()
+    if (!text) return undefined
+    if (/^\d+$/.test(text)) return Number(text) * 1000
+    if (!HTTP_DATES.some((pattern) => pattern.test(text))) return undefined
 
-    if (/^\d+$/.test(value.trim())) {
-        return Number(value.trim()) * 1000
-    }
-
-    const at = Date.parse(value)
+    // asctime has no zone suffix, but HTTP dates are UTC.
+    const at = Date.parse(/ GMT$/i.test(text) ? text : `${text} GMT`)
 
     return Number.isNaN(at) ? undefined : Math.max(0, at - now.getTime())
 }
