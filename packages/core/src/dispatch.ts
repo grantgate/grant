@@ -324,7 +324,17 @@ async function handleFailure(
             : { kind: 'skipped', status: 'changed' }
     }
 
-    return finish(ports, run, 'dispatch_failed', { finishedAt: at, result: failureResult(error) })
+    return finish(ports, run, 'dispatch_failed', {
+        finishedAt: at,
+        result: failureResult(error),
+        ...(error.options.sentToProvider === 'no' &&
+            error.options.providerStatus === undefined && {
+                callbackTokenHash: null,
+                callbackTokenExpiresAt: null,
+                timeoutAt: null,
+                nextReconcileAt: null
+            })
+    })
 }
 
 async function finish(
