@@ -111,6 +111,18 @@ describe('run inputs', () => {
         }
     })
 
+    it('does not truncate fractions past the inclusive datetime upper bound', () => {
+        const date = field('datetime', { validation: { after: '1h', before: '3h' } })
+        for (const value of ['2026-12-14T20:00:00.00000+07:00', '2026-12-14T19:59:59.9999+07:00']) {
+            expect(check(date, value)).toEqual({ ok: true, inputs: { value } })
+        }
+        expect(check(date, '2026-12-14T20:00:00.00001+07:00')).toMatchObject({
+            ok: false,
+            issues: [{ message: 'Choose a time at most 3h from now.' }]
+        })
+        expect(check(date, '2026-12-14T18:00:00.00001+07:00').ok).toBe(true)
+    })
+
     it('rejects unknown and hidden inputs and shows required fields if visibility fails', () => {
         const flag = field('boolean', { key: 'enabled' })
         const note = field('text', { key: 'note', visibleWhen: 'inputs.enabled' })
