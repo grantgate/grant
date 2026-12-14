@@ -594,6 +594,41 @@ describe('reconcileUncertainDispatch', () => {
         })
     })
 
+    it.each(['expired', 'lookup_error'] as const)(
+        'discards %s from an older dispatch without changing the new claim',
+        async (result) => {
+            clock.advance(result === 'expired' ? CORRELATION_WINDOW_MS : 15_000)
+            const previous = run()
+            if (!previous) throw new Error('test run not found')
+            const nextAt = new Date(clock.now().getTime() + 60_000)
+            const newer = {
+                version: previous.version + 2,
+                callbackTokenHash: 'another-attempt',
+                executorState: { dispatchedAt: clock.now().toISOString() },
+                nextReconcileAt: nextAt
+            }
+            const events = runs.events.length
+            const lookup = target(
+                async () => ({}),
+                async () => {
+                    Object.assign(previous, newer)
+                    if (result === 'lookup_error') throw failure('unavailable', 'no')
+                }
+            )
+            expect(await reconcileUncertainDispatch(ports, { runId: 'r1', target: lookup })).toEqual({
+                kind: 'skipped',
+                status: 'changed'
+            })
+            expect(run()).toMatchObject({
+                ...newer,
+                status: 'queued',
+                dispatchUncertain: true,
+                externalRef: null
+            })
+            expect(runs.events).toHaveLength(events)
+        }
+    )
+
     it('records the run it found even when a callback finished the run during the lookup', async () => {
         const found = target(
             async () => ({}),

@@ -402,24 +402,30 @@ export async function reconcileUncertainDispatch(
     const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
 
     if (now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS) {
-        const outcome = await finish(ports, run, 'dispatch_failed', {
-            finishedAt: now,
-            result: {
-                error: lastError
-                    ? {
-                          code: 'correlation_timeout',
-                          message: `Grant could not look for the run the provider started: ${lastError.message}`,
-                          hint:
-                              lastError.hint ??
-                              'Fix the connection, then check the provider for a run before running the action again.'
-                      }
-                    : {
-                          code: 'correlation_timeout',
-                          message: 'Grant could not find the run the provider started within 2 minutes.',
-                          hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
-                      }
-            }
-        })
+        const outcome = await finish(
+            ports,
+            run,
+            'dispatch_failed',
+            {
+                finishedAt: now,
+                result: {
+                    error: lastError
+                        ? {
+                              code: 'correlation_timeout',
+                              message: `Grant could not look for the run the provider started: ${lastError.message}`,
+                              hint:
+                                  lastError.hint ??
+                                  'Fix the connection, then check the provider for a run before running the action again.'
+                          }
+                        : {
+                              code: 'correlation_timeout',
+                              message: 'Grant could not find the run the provider started within 2 minutes.',
+                              hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                          }
+                }
+            },
+            run.version
+        )
 
         return outcome.kind === 'dispatch_failed'
             ? { kind: 'dispatch_failed' }
@@ -428,11 +434,12 @@ export async function reconcileUncertainDispatch(
 
     const nextAt = new Date(now.getTime() + CORRELATION_INTERVAL_MS)
 
-    await ports.runs.transition({
+    const won = await ports.runs.transition({
         id: run.id,
         from: ['queued'],
         to: 'queued',
         now,
+        expectedVersion: run.version,
         patch: {
             nextReconcileAt: nextAt,
             ...(lookupError && { executorState: { ...run.executorState, correlationError: lookupError } })
@@ -442,5 +449,5 @@ export async function reconcileUncertainDispatch(
             : []
     })
 
-    return { kind: 'pending', nextAt }
+    return won ? { kind: 'pending', nextAt } : { kind: 'skipped', status: 'changed' }
 }
