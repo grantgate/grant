@@ -49,6 +49,7 @@ export interface RunStartOptions {
         Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
     clock: Clock
     ids: IdGenerator
+    log?: { error(message: string): void }
 }
 
 const uuid = z.string().transform((value, ctx) => {
@@ -140,7 +141,7 @@ const hasCalendarPolicy = (env: Environment | null) =>
         env.policies.freezeDates.length > 0 ||
         env.policies.businessHours !== null)
 
-export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
+export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions) {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
     const runRate = rateLimit({ max: 30, windowMs: 60_000, clock })
     const limit = bodyLimit({
@@ -208,7 +209,13 @@ export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
                     title: 'Could not check the existing run',
                     detail: 'Try again with the same idempotency key and request body.'
                 })
-            const repeated = await store.findRunRequest(scope, requestKey)
+            let repeated: Awaited<ReturnType<RunStore['findRunRequest']>>
+            try {
+                repeated = await store.findRunRequest(scope, requestKey)
+            } catch {
+                log?.error('initial run idempotency lookup failed')
+                return replayUnavailable()
+            }
             if (repeated && repeated.requestHash !== hash)
                 return replay(c, repeated.run, repeated.requestHash, hash)
 

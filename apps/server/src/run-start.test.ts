@@ -75,7 +75,7 @@ function person(role: string, org = orgId) {
     return id
 }
 
-function build(overrides: Partial<Store> = {}) {
+function build(overrides: Partial<Store> = {}, log?: { error(message: string): void }) {
     return createApp({
         version: 'test',
         baseUrl: BASE,
@@ -98,7 +98,7 @@ function build(overrides: Partial<Store> = {}) {
                 clock,
                 ids
             },
-            runStart: { store: { ...store, ...overrides }, clock, ids }
+            runStart: { store: { ...store, ...overrides }, clock, ids, log }
         }
     })
 }
@@ -705,20 +705,78 @@ describe('POST /api/v1/runs', () => {
         expect(reads).toBe(2)
     })
 
-    it('returns a retryable problem when the concurrent replay lookup is unavailable', async () => {
-        await publish({ action: { guards: { approvals: { required: 1 } } } })
+    it.each([
+        ['initial', 1],
+        ['concurrent', 2]
+    ] as const)(
+        'returns a retryable problem when the %s replay lookup is unavailable',
+        async (_phase, failingRead) => {
+            await publish({ action: { guards: { approvals: { required: 1 } } } })
+            const owner = person('owner')
+            person('admin')
+            const headers = { 'idempotency-key': ids.next() }
+            let reads = 0
+            let candidateFailed = false
+            const errors: string[] = []
+            app = build(
+                {
+                    findRunRequest: async (...args) => {
+                        if (++reads === failingRead) throw new Error('test replay lookup failure')
+                        return store.findRunRequest(...args)
+                    },
+                    listApprovalCandidates: async (...args) => {
+                        if (failingRead === 2 && !candidateFailed && args[3] === undefined) {
+                            candidateFailed = true
+                            throw new Error('test candidate lookup failure')
+                        }
+                        return store.listApprovalCandidates(...args)
+                    }
+                },
+                { error: (message) => errors.push(message) }
+            )
+            const response = await start(owner, {}, headers)
+            expect(response.status).toBe(503)
+            expect(await json(response)).toMatchObject({
+                code: 'run.replay_unavailable',
+                detail: 'Try again with the same idempotency key and request body.'
+            })
+            expect(reads).toBe(failingRead)
+            expect(
+                await store.findRunRequest(scope, `user:${owner}:${headers['idempotency-key']}`)
+            ).toBeUndefined()
+            expect(await store.listJobs()).toEqual([])
+
+            expect(errors).toEqual(failingRead === 1 ? ['initial run idempotency lookup failed'] : [])
+            expect((await start(owner, {}, headers)).status).toBe(201)
+        }
+    )
+
+    it('returns the original run on retry after a failed lookup of a committed request', async () => {
+        await publish()
         const owner = person('owner')
-        let reads = 0
+        const headers = { 'idempotency-key': ids.next() }
+        const original = await start(owner, {}, headers)
+        expect(original.status).toBe(201)
+        const { run } = await json(original)
+        const jobs = await store.listJobs()
+        expect(jobs).toHaveLength(1)
+
+        let first = true
         app = build({
             findRunRequest: async (...args) => {
-                if (++reads > 1) throw new Error('test replay lookup failure')
+                if (first) {
+                    first = false
+                    throw new Error('test replay lookup failure')
+                }
                 return store.findRunRequest(...args)
             }
         })
-        const response = await start(owner)
-        expect(response.status).toBe(503)
-        expect(await json(response)).toMatchObject({ code: 'run.replay_unavailable' })
-        expect(await store.listJobs()).toEqual([])
+        const unavailable = await start(owner, {}, headers)
+        expect(unavailable.status).toBe(503)
+        const replayed = await start(owner, {}, headers)
+        expect(replayed.status).toBe(200)
+        expect(await json(replayed)).toMatchObject({ run: { id: run.id } })
+        expect(await store.listJobs()).toEqual(jobs)
     })
 
     it('holds rule-gated runs for approval without adding a dispatch job', async () => {

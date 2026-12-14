@@ -189,7 +189,7 @@ async function webApp() {
                 tester,
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
-            runStart: { store, clock, ids },
+            runStart: { store, clock, ids, log },
             tokens: {
                 ports: {
                     apiTokens: store,
