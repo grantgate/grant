@@ -23,8 +23,17 @@ import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
  * A server that predates run details refuses the key itself. An input the user happened to name
  * `return_run_details` also shows up in a 422 ("Unexpected inputs provided"), which is not that.
  */
-const refusesRunDetailsKey = (body: string) =>
-    /return_run_details/.test(body) && !/unexpected inputs|required input/i.test(body)
+const refusesRunDetailsKey = async (response: Response) => {
+    try {
+        const body = (await response.clone().json()) as { message?: unknown } | null
+        if (typeof body?.message !== 'string') return false
+        return /^(?:Invalid request\.\s+)?"return_run_details" is not a permitted key\.?$/i.test(
+            body.message.trim()
+        )
+    } catch {
+        return false
+    }
+}
 
 /** Up to 500 runs of the same workflow in the correlation window. */
 const CORRELATION_PAGES = 5
@@ -377,7 +386,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
             let response = await send(runDetails)
 
-            if (response.status === 422 && refusesRunDetailsKey(await response.clone().text())) {
+            if (runDetails && response.status === 422 && (await refusesRunDetailsKey(response))) {
                 // A server that predates run details refused the key, so it started nothing: send the
                 // dispatch again without it, and find the run by correlation (D-11.18).
                 await github().rememberNoRunDetails()
