@@ -399,6 +399,64 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listRunEvents(original.run.id)).toHaveLength(1)
     })
 
+    it.each([
+        ['locked', 'same', 200],
+        ['rerun', 'same', 200],
+        ['stale', 'same', 200],
+        ['locked', 'different', 422],
+        ['rerun', 'missing', 409]
+    ] as const)('handles a %s conflict with a %s stored request', async (reason, request, status) => {
+        await publish()
+        const owner = person('owner')
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        const winnerId = ids.next()
+        let attemptedId: string | undefined
+        app = build({
+            createRun: async (run, jobs) => {
+                attemptedId = run.id
+                if (request === 'missing') return { created: false, reason: 'rerun' }
+                const admission =
+                    request === 'different' && run.admission
+                        ? { ...run.admission, requestHash: '0'.repeat(64) }
+                        : run.admission
+                const winner = await store.createRun(
+                    { ...run, id: winnerId, admission },
+                    jobs?.map((job) => ({
+                        ...job,
+                        id: ids.next(),
+                        payload: { runId: winnerId },
+                        dedupeKey: `run:${winnerId}:dispatch`
+                    }))
+                )
+                if (!winner.created) throw new Error('test expected a committed concurrent winner')
+                return reason === 'locked'
+                    ? { created: false, reason, holder: winner.run }
+                    : { created: false, reason }
+            }
+        })
+        const response = await start(owner, {}, headers)
+        expect(response.status).toBe(status)
+        const body = await json(response)
+        const saved = await store.findRunRequest(scope, `user:${owner}:${key}`)
+        if (request === 'same') {
+            expect(body.run.id).toBe(winnerId)
+            expect(body.run.id).toBe(saved?.run.id)
+            expect(await store.listRunEvents(body.run.id)).toHaveLength(1)
+        } else {
+            expect(body).toMatchObject({
+                code: request === 'missing' ? 'run.rerun_not_allowed' : 'idempotency.mismatch'
+            })
+            expect(body).not.toHaveProperty('run')
+        }
+        expect(attemptedId).toBeDefined()
+        expect(attemptedId).not.toBe(winnerId)
+        expect(await store.listRunEvents(attemptedId as string)).toEqual([])
+        expect(await store.listJobs()).toMatchObject(
+            request === 'missing' ? [] : [{ payload: { runId: winnerId } }]
+        )
+    })
+
     it('replays a run admitted concurrently before the configuration changed', async () => {
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }

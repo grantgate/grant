@@ -609,7 +609,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 }
 
                 if (created.created) return c.json({ run: runView(created.run) }, 201)
-                if (created.reason === 'stale') return stale(c)
+                if (created.reason === 'stale') return refuseUnlessReplayed(() => stale(c))
                 if (created.reason === 'access_changed')
                     return refuse({
                         status: 403,
@@ -619,18 +619,18 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     })
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
                 if (created.reason === 'locked')
-                    return problem(c, {
+                    return refuse({
                         status: 409,
                         code: 'run.lock_conflict',
-                        title: 'Another run holds the lock',
-                        detail: 'Wait for the other run to finish before retrying.',
+                        title: 'The run request encountered a lock conflict',
+                        detail: 'Check the other run’s current status. Retry with the same idempotency key and request body after the lock is free.',
                         holder: runView(created.holder)
                     })
-                return problem(c, {
+                return refuse({
                     status: 409,
                     code: 'run.rerun_not_allowed',
                     title: 'Rerun not allowed',
-                    detail: 'The action’s rerun policy does not allow another run for this release revision and environment.'
+                    detail: 'The action’s rerun policy does not allow another run for this release revision and environment. Check the last run or choose an eligible release revision.'
                 })
             }
         }
