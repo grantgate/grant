@@ -179,7 +179,11 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 throw new Error(`Project ${input.projectId} does not exist`)
             }
 
-            const inserted = await db.execute<{ id: string }>(sql`
+            // Share the project lock with run admission, but wait for an exclusive publish lock.
+            // PostgreSQL rechecks the base predicate after waiting, before acquiring the draft slot.
+            const inserted = await db.transaction(
+                (tx) =>
+                    tx.execute<{ id: string }>(sql`
                 INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
                                              draft_version, author_id, editors, created_at, updated_at)
                 SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid, 'draft', ${input.schemaVersion},
@@ -189,8 +193,11 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 FROM project
                 WHERE id = ${input.projectId}::uuid
                   AND published_revision_id IS NOT DISTINCT FROM ${input.baseRevisionId}::uuid
+                FOR SHARE
                 ON CONFLICT DO NOTHING
-                RETURNING id`)
+                RETURNING id`),
+                { isolationLevel: 'read committed' }
+            )
 
             if (inserted.rows.length === 1) {
                 return { created: true, draft: (await getRevision(input.id)) as RevisionRow }

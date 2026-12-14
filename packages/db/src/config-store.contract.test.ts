@@ -10,7 +10,8 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { Pool } from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
@@ -209,6 +210,67 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         // Postgres cannot compare U+0000, and no slug holds one.
         expect(await store.findProject(org, 'web\u0000')).toBeUndefined()
     })
+
+    it.runIf(_name === 'postgres')(
+        'does not open a draft on a base changed by a pending publish',
+        async () => {
+            const first = await publishDocument(doc({ name: 'Published' }))
+            const next = draftOf(await openDraft(doc({ name: 'Next' }), first))
+            const pool = (store.authDatabase.db as { $client: Pool }).$client
+            const publishing = await pool.connect()
+            let attempted: Promise<OpenDraftResult> | undefined
+            try {
+                await publishing.query('BEGIN')
+                // Mirror the relevant publish writes, while holding the project lock and the old slot.
+                await publishing.query(
+                    'UPDATE project SET published_revision_id = $1, revision_seq = 2 WHERE id = $2',
+                    [next.id, projectId]
+                )
+                await publishing.query("UPDATE config_revision SET status = 'superseded' WHERE id = $1", [
+                    first
+                ])
+                await publishing.query(
+                    "UPDATE config_revision SET status = 'published', number = 2 WHERE id = $1",
+                    [next.id]
+                )
+                const { rows } = await publishing.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test publisher has no backend pid')
+                attempted = openDraft(doc({ name: 'Stale' }), first)
+                const observation = vi.waitFor(
+                    async () => {
+                        const waiting = await pool.query(
+                            'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                            [pid]
+                        )
+                        expect(waiting.rowCount).toBeGreaterThan(0)
+                    },
+                    { timeout: 3000 }
+                )
+                // Observe the wait without guessing scheduling; surface an early failure directly.
+                await Promise.race([
+                    observation,
+                    attempted.then(() => {
+                        throw new Error('openDraft returned before publication released the locks')
+                    })
+                ])
+                await publishing.query('COMMIT')
+                expect(await attempted).toEqual({
+                    created: false,
+                    reason: 'rebase',
+                    publishedRevisionId: next.id
+                })
+                expect(await store.getOpenRevision(projectId)).toBeUndefined()
+            } finally {
+                try {
+                    await publishing.query('ROLLBACK')
+                    await attempted?.catch(() => undefined)
+                } finally {
+                    publishing.release()
+                }
+            }
+        }
+    )
 
     it('opens one draft per project and saves it with compare-and-set', async () => {
         const opened = await openDraft({ schemaVersion: 1, half: 'written' })
