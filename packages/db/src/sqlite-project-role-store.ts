@@ -6,8 +6,13 @@ import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { sameId } from './config-store.ts'
-import type { ProjectRoleStore, ProjectRolesWrite } from './project-role-store.ts'
-import { roleBinding } from './schema/sqlite.ts'
+import {
+    groupApprovalCandidates,
+    type ProjectRoleStore,
+    type ProjectRolesWrite
+} from './project-role-store.ts'
+import { project, roleBinding } from './schema/sqlite.ts'
+import { authMember, authUser } from './schema/sqlite-auth.ts'
 import { iso, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 
 export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleStore {
@@ -20,6 +25,32 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
         )
 
     return {
+        async listApprovalCandidates(scope, projectId, now) {
+            const rows = await db
+                .select({
+                    userId: authMember.userId,
+                    orgRole: authMember.role,
+                    verifiedEmail: sql<
+                        string | null
+                    >`CASE WHEN ${authUser.emailVerified} = 1 THEN ${authUser.email} END`,
+                    projectRole: roleBinding.role
+                })
+                .from(project)
+                .innerJoin(authMember, eq(authMember.organizationId, project.orgId))
+                .innerJoin(authUser, eq(authUser.id, authMember.userId))
+                .leftJoin(
+                    roleBinding,
+                    and(
+                        inForce(scope, projectId, now),
+                        eq(roleBinding.subjectType, 'user'),
+                        eq(roleBinding.subjectId, authMember.userId)
+                    )
+                )
+                .where(and(eq(project.orgId, sameId(scope.orgId)), eq(project.id, sameId(projectId))))
+                .orderBy(asc(authMember.userId), asc(roleBinding.role))
+            return groupApprovalCandidates(rows)
+        },
+
         async projectRolesOf(scope, projectId, userId, now) {
             const rows = await db
                 .select({ role: roleBinding.role })
