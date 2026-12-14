@@ -120,6 +120,11 @@ export {
     type TypeMatch
 } from './release-type.ts'
 export { parseVersion, type ReleaseVersion, VersionFormatError, versionSortKey } from './release-version.ts'
+export {
+    decideRunApproval,
+    type RunApprovalDecision,
+    type RunApprovalOutcome
+} from './run-approval-decision.ts'
 export { runApprovalPolicy } from './run-approval-policy.ts'
 export {
     type AuthenticatedRun,
