@@ -94,6 +94,11 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
 })
 
 const actor = 'system'
+const isRedirectStatus = (status: unknown): status is number =>
+    typeof status === 'number' && [301, 302, 303, 307, 308].includes(status)
+const isUnexpectedDispatchStatus = (status: unknown): status is number =>
+    typeof status === 'number' && Number.isInteger(status) && status >= 300 && status < 400
+
 // Workers must agree within the 15 s gap between the job timeout and its lease.
 const RETRY_CLOCK_SKEW_MS = 15_000
 // Reserve room for a seven-day run timeout, callback grace and queue lease.
@@ -268,7 +273,14 @@ async function handleFailure(
 
     // Anything Grant cannot classify may have reached the provider.
     if (!isFailure(error) || error.options.sentToProvider === 'unknown') {
-        return markUncertain(ports, run, { dispatchedAt }, isFailure(error) ? error.code : 'error')
+        const status = isFailure(error) ? error.options.providerStatus : undefined
+        const unexpectedStatus = isUnexpectedDispatchStatus(status) ? status : undefined
+        return markUncertain(
+            ports,
+            run,
+            { dispatchedAt, ...(unexpectedStatus !== undefined && { unexpectedStatus }) },
+            isFailure(error) ? error.code : 'error'
+        )
     }
 
     const retryAfterMs =
@@ -481,6 +493,12 @@ export async function reconcileUncertainDispatch(
     const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
 
     if (now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS) {
+        const unexpectedStatus = run.executorState?.unexpectedStatus
+        const dispatchDiagnostic = isUnexpectedDispatchStatus(unexpectedStatus)
+            ? isRedirectStatus(unexpectedStatus)
+                ? `The provider redirected the dispatch (HTTP ${unexpectedStatus}).`
+                : `The provider sent an unexpected dispatch response (HTTP ${unexpectedStatus}); Grant could not confirm whether it started a run.`
+            : undefined
         const outcome = await finish(
             ports,
             run,
@@ -488,19 +506,34 @@ export async function reconcileUncertainDispatch(
             {
                 finishedAt: now,
                 result: {
-                    error: lastError
-                        ? {
-                              code: 'correlation_timeout',
-                              message: `Grant could not look for the run the provider started: ${lastError.message}`,
-                              hint:
-                                  lastError.hint ??
-                                  'Fix the connection, then check the provider for a run before running the action again.'
-                          }
-                        : {
-                              code: 'correlation_timeout',
-                              message: 'Grant could not find the run the provider started within 2 minutes.',
-                              hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
-                          }
+                    error:
+                        dispatchDiagnostic !== undefined
+                            ? {
+                                  code: 'correlation_timeout',
+                                  message: lastError
+                                      ? `${dispatchDiagnostic} Grant could not complete its run lookup: ${lastError.message}`
+                                      : `${dispatchDiagnostic} Grant could not find the run within 2 minutes.`,
+                                  hint: [
+                                      'Check the configured API URL and look for the run at the provider before retrying.',
+                                      lastError?.hint
+                                  ]
+                                      .filter(Boolean)
+                                      .join(' ')
+                              }
+                            : lastError
+                              ? {
+                                    code: 'correlation_timeout',
+                                    message: `Grant could not look for the run the provider started: ${lastError.message}`,
+                                    hint:
+                                        lastError.hint ??
+                                        'Fix the connection, then check the provider for a run before running the action again.'
+                                }
+                              : {
+                                    code: 'correlation_timeout',
+                                    message:
+                                        'Grant could not find the run the provider started within 2 minutes.',
+                                    hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                                }
                 }
             },
             run.version

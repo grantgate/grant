@@ -303,6 +303,19 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                         )
                     }
 
+                    if (REDIRECTS.has(status) && init.redirect === 'error' && !manual) {
+                        response.cancel()
+                        throw new ConnectorError(
+                            'invalid_request',
+                            `${checked.host} redirected, which this request does not allow.`,
+                            {
+                                retryable: false,
+                                sentToProvider: 'yes',
+                                providerStatus: status
+                            }
+                        )
+                    }
+
                     const location = response.headers.get('location')
 
                     if (REDIRECTS.has(status) && location !== null && !manual) {
@@ -313,13 +326,6 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                                 sentToProvider: 'yes',
                                 providerStatus: status
                             })
-
-                        if (init.redirect === 'error') {
-                            throw redirected(
-                                `${checked.host} redirected, which this request does not allow.`,
-                                'invalid_request'
-                            )
-                        }
 
                         if (hop >= maxRedirects) {
                             throw redirected(

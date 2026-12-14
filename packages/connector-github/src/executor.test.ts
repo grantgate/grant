@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { DispatchRequest, Executor, GrantContext } from '@grantgate/connector-sdk'
+import {
+    ConnectorError,
+    type DispatchRequest,
+    type Executor,
+    type GrantContext
+} from '@grantgate/connector-sdk'
 import {
     createTestContext,
     decodeJwtClaims,
@@ -376,6 +381,45 @@ describe('dispatch errors', () => {
         expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
             code: 'rate_limited',
             options: { retryable: true, retryAfterMs: 20_000 }
+        })
+    })
+
+    it.each([303, 307])('does not follow a dispatch redirect (%s), even after acceptance', async (status) => {
+        fake.failNext('dispatch', {
+            status,
+            headers: { location: `${fake.url}/redirected` },
+            afterAccept: true
+        })
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            code: 'unknown',
+            options: { sentToProvider: 'unknown', retryable: false, providerStatus: status }
+        })
+        expect(fake.runs).toHaveLength(1)
+        expect(requests().some((entry) => String(entry.url).endsWith('/redirected'))).toBe(false)
+        expect(requests().find((entry) => entry.operation === 'dispatch')?.redirect).toBe('error')
+    })
+
+    it('treats a redirect rejected by SafeFetch as uncertain', async () => {
+        const http = ctx.http
+        const wrapped = github.create({
+            ...ctx,
+            http: (url, init) => {
+                if (init?.operation === 'dispatch') {
+                    expect(init.redirect).toBe('error')
+                    return Promise.reject(
+                        new ConnectorError('invalid_request', 'Redirect rejected.', {
+                            retryable: false,
+                            sentToProvider: 'yes',
+                            providerStatus: 307
+                        })
+                    )
+                }
+                return http(url, init)
+            }
+        }).executors?.['github.workflow_dispatch'] as Executor
+        expect(await dispatchError(wrapped.dispatch(request()))).toMatchObject({
+            code: 'unknown',
+            options: { sentToProvider: 'unknown', providerStatus: 307 }
         })
     })
 

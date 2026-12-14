@@ -35,6 +35,7 @@ export class FakeNetworkFailure extends Error {
 
 export interface RecordedRequest {
     method: string
+    redirect?: RequestRedirect
     url: string
     headers: Record<string, string>
     body: string
@@ -116,6 +117,7 @@ function createRecorderFetch(fakes: readonly FakeServer[]): TestContext['http'] 
 
         requests.push({
             method: request.method,
+            ...(init.redirect !== undefined && { redirect: request.redirect }),
             url: request.url,
             headers: Object.fromEntries(request.headers),
             body: await request.clone().text(),

@@ -408,6 +408,24 @@ describe('SafeFetch', () => {
         ).toContain('does not allow')
     })
 
+    it('rejects a redirect without Location before reading the response body', async () => {
+        let reads = 0
+        const body = (async function* () {
+            reads++
+            yield new Uint8Array([0])
+        })()
+        const { transport, sent } = scripted({ 'POST https://api.example.com/': { status: 307, body } })
+        const fetch = createSafeFetch({ transport, policy, version: '0' })
+        expect(
+            await failure(fetch('https://api.example.com/', { method: 'POST', redirect: 'error' }))
+        ).toMatchObject({
+            code: 'invalid_request',
+            options: { providerStatus: 307, sentToProvider: 'yes' }
+        })
+        expect(reads).toBe(0)
+        expect(sent).toHaveLength(1)
+    })
+
     it('does not hold HEAD or 304 to the length of a body they never send', async () => {
         const { transport } = scripted({
             'HEAD https://releases.example.com/app.tar.gz': { headers: { 'content-length': '50000000' } },
