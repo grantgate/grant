@@ -35,6 +35,7 @@ import {
     orgAccess,
     type ProjectRoles
 } from './org-access.ts'
+import { readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -67,6 +68,7 @@ export interface ConfigRouteOptions {
         | 'getPublished'
         | 'getOpenRevision'
         | 'getRevision'
+        | 'pageRevisionHistory'
         | 'openDraft'
         | 'saveDraft'
         | 'discardDraft'
@@ -244,9 +246,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             }
         }
 
+        if (!permission) return { ok: true, access: allowed.access, project }
+
         const access = await inProject(allowed.access, options.roles, project.id, options.clock.now())
 
-        if (permission && !access.permissions.has(permission)) {
+        if (!access.permissions.has(permission)) {
             return {
                 ok: false,
                 response: forbidden(
@@ -482,6 +486,56 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             publishedAt: published.publishedAt?.toISOString() ?? null,
             document: published.document
         })
+    })
+
+    app.get('/:project/config/revisions', async (c) => {
+        c.header('cache-control', 'no-store')
+        const unavailable = () =>
+            problem(c, {
+                status: 503,
+                code: 'config.history_unavailable',
+                title: 'Could not load configuration history',
+                detail: 'Try again with the same page parameters.'
+            })
+        let found: Awaited<ReturnType<typeof projectFor>>
+        try {
+            found = await projectFor(c)
+        } catch {
+            return unavailable()
+        }
+        if (!found.ok) return found.response
+        const cursor = c.req.query('cursor')
+        const page = readPage(c, ([projectId, number, ...rest]) =>
+            rest.length === 0 &&
+            projectId === found.project.id &&
+            typeof number === 'number' &&
+            Number.isSafeInteger(number) &&
+            number >= 1 &&
+            cursor === writeCursor([found.project.id, number])
+                ? number
+                : null
+        )
+        if (!page.ok) return page.response
+        try {
+            const rows = await store.pageRevisionHistory({ orgId: found.access.orgId }, found.project.id, {
+                limit: page.limit + 1,
+                before: page.after
+            })
+            const revisions = rows.slice(0, page.limit)
+            const last = revisions.at(-1)
+            return c.json({
+                items: revisions.map(({ id, number, status, publishedAt }) => ({
+                    revisionId: id,
+                    number,
+                    status,
+                    publishedAt: publishedAt?.toISOString() ?? null
+                })),
+                nextCursor:
+                    last && rows.length > page.limit ? writeCursor([found.project.id, last.number]) : null
+            })
+        } catch {
+            return unavailable()
+        }
     })
 
     app.get('/:project/config/draft', async (c) => {

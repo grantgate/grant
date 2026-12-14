@@ -60,6 +60,14 @@ export interface RevisionRow {
     publishedAt: Date | null
 }
 
+/** Published history deliberately omits document, draft and approval details. */
+export interface RevisionHistoryRow {
+    id: string
+    number: number
+    status: 'published' | 'superseded'
+    publishedAt: Date | null
+}
+
 export interface RevisionRejection {
     reason: string
     /** The user who rejected it. */
@@ -272,6 +280,12 @@ export interface ConfigStore {
     getOpenRevision(projectId: string): Promise<RevisionRow | undefined>
     getPublished(projectId: string): Promise<RevisionRow | undefined>
     listRevisions(projectId: string): Promise<RevisionRow[]>
+    /** Published history in descending number order, scoped to the project's organization. Limit: 1–201. */
+    pageRevisionHistory(
+        scope: OrgScope,
+        projectId: string,
+        page: { limit: number; before?: number }
+    ): Promise<RevisionHistoryRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>
     /** Where the organization's published configuration uses a connection, to say what keeps it; at most `limit`. */

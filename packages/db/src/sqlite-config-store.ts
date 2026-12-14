@@ -4,12 +4,13 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
     changedRunActions,
     isMissingConnection,
     isSlugClash,
+    isUuid,
     type NewProject,
     type OpenDraft,
     type ProjectRow,
@@ -538,6 +539,38 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .where(and(eq(configRevision.projectId, projectId), isNotNull(configRevision.number)))
                 .orderBy(desc(configRevision.number))
             return rows.map(toRevision)
+        },
+
+        async pageRevisionHistory({ orgId }, projectId, { limit, before }) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return []
+            if (!Number.isInteger(limit) || limit < 1 || limit > 201) return []
+            if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) return []
+            const rows = await db
+                .select({
+                    id: configRevision.id,
+                    number: configRevision.number,
+                    status: configRevision.status,
+                    publishedAt: configRevision.publishedAt
+                })
+                .from(configRevision)
+                .innerJoin(project, eq(project.id, configRevision.projectId))
+                .where(
+                    and(
+                        eq(project.id, sameId(projectId)),
+                        eq(project.orgId, sameId(orgId)),
+                        sql`lower(${configRevision.orgId}) = ${sameId(orgId)}`,
+                        isNotNull(configRevision.number),
+                        inArray(configRevision.status, ['published', 'superseded']),
+                        before === undefined ? undefined : lt(configRevision.number, before)
+                    )
+                )
+                .orderBy(desc(configRevision.number))
+                .limit(limit)
+            return rows.flatMap(({ id, number, status, publishedAt }) =>
+                number === null || (status !== 'published' && status !== 'superseded')
+                    ? []
+                    : [{ id, number, status, publishedAt: publishedAt ? new Date(publishedAt) : null }]
+            )
         },
 
         async readProjections(projectId): Promise<StoredProjections> {

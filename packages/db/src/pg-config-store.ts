@@ -493,6 +493,38 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return rows.map(toRevision)
         },
 
+        async pageRevisionHistory({ orgId }, projectId, { limit, before }) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return []
+            if (!Number.isInteger(limit) || limit < 1 || limit > 201) return []
+            if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) return []
+            const rows = await db
+                .select({
+                    id: configRevision.id,
+                    number: configRevision.number,
+                    status: configRevision.status,
+                    publishedAt: configRevision.publishedAt
+                })
+                .from(configRevision)
+                .innerJoin(project, eq(project.id, configRevision.projectId))
+                .where(
+                    and(
+                        eq(project.id, projectId),
+                        eq(project.orgId, orgId),
+                        eq(configRevision.orgId, orgId),
+                        isNotNull(configRevision.number),
+                        inArray(configRevision.status, ['published', 'superseded']),
+                        before === undefined ? undefined : sql`${configRevision.number} < ${before}::bigint`
+                    )
+                )
+                .orderBy(desc(configRevision.number))
+                .limit(limit)
+            return rows.flatMap(({ id, number, status, publishedAt }) =>
+                number === null || (status !== 'published' && status !== 'superseded')
+                    ? []
+                    : [{ id, number, status, publishedAt: publishedAt ? new Date(publishedAt) : null }]
+            )
+        },
+
         async readProjections(projectId): Promise<StoredProjections> {
             if (!isUuid(projectId)) {
                 return {

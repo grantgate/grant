@@ -322,6 +322,38 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(projections.revisionIds).toEqual([second])
     })
 
+    it('pages only scoped published revision metadata, without draft content', async () => {
+        const first = await publishDocument(doc({ name: 'One' }))
+        const second = await publishDocument(doc({ name: 'Two' }))
+        const open = await store.openDraft({
+            id: ids.next(),
+            orgId: org,
+            projectId,
+            baseRevisionId: second,
+            document: doc({ name: 'Unpublished' }),
+            schemaVersion: SCHEMA_VERSION,
+            authorId: 'editor',
+            now: clock.now()
+        })
+        expect(open.created).toBe(true)
+        expect(await store.pageRevisionHistory({ orgId: org }, projectId, { limit: 1 })).toEqual([
+            { id: second, number: 2, status: 'published', publishedAt: clock.now() }
+        ])
+        expect(await store.pageRevisionHistory({ orgId: org }, projectId, { limit: 1, before: 2 })).toEqual([
+            { id: first, number: 1, status: 'superseded', publishedAt: clock.now() }
+        ])
+        expect(await store.pageRevisionHistory({ orgId: org }, projectId, { limit: 1, before: 1 })).toEqual(
+            []
+        )
+        expect(
+            await store.pageRevisionHistory({ orgId: org.toUpperCase() }, projectId.toUpperCase(), {
+                limit: 1
+            })
+        ).toEqual([{ id: second, number: 2, status: 'published', publishedAt: clock.now() }])
+        expect(await store.pageRevisionHistory({ orgId: ids.next() }, projectId, { limit: 1 })).toEqual([])
+        expect(await store.pageRevisionHistory({ orgId: 'invalid' }, projectId, { limit: 1 })).toEqual([])
+    })
+
     it('reverts by publishing an old document again as a new revision', async () => {
         await publishDocument(doc({ name: 'One' }))
         await publishDocument(doc({ name: 'Two' }))

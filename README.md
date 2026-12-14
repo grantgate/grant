@@ -15,6 +15,7 @@ Grant is not feature-complete. On `main` you can:
 - Set up an instance from the browser with a one-time setup link, and sign in with GitHub, Google, a generic
   OIDC provider or a passkey.
 - Create projects; write, check, publish and approve their configuration; export a project or a template.
+  The API lists published revision metadata at `GET /api/v1/projects/{project}/config/revisions`.
   If your configuration permissions come only from a project role, use the HTTP API for that project.
   Importing an export as a new project requires organization-level configuration permission.
 - Create a project's CI tokens, announce releases with `grant release announce`, and browse releases.
