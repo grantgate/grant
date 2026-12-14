@@ -154,7 +154,15 @@ describe('dispatchRun', () => {
             attempt: 1
         })
 
-        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, nextReconcileAt: null })
+        expect(tokens.issued).toHaveLength(1)
+        expect(run()).toMatchObject({
+            status: 'queued',
+            dispatchUncertain: false,
+            callbackTokenHash: null,
+            callbackTokenExpiresAt: null,
+            timeoutAt: null,
+            nextReconcileAt: null
+        })
     })
 
     it('finishes fire-and-forget and synchronous executors at once', async () => {
@@ -220,7 +228,23 @@ describe('dispatchRun', () => {
             kind: 'retry',
             afterMs: 20_000
         })
-        expect(run()?.status).toBe('queued')
+        expect(run()).toMatchObject({
+            status: 'queued',
+            callbackTokenHash: null,
+            callbackTokenExpiresAt: null,
+            timeoutAt: null
+        })
+        clock.advance(20_000)
+        const accepted = target(async () => ({ externalRef: { id: '1' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: accepted, attempt: 2 })).toEqual({
+            kind: 'running'
+        })
+        expect(tokens.issued).toHaveLength(2)
+        expect(run()).toMatchObject({
+            callbackTokenHash: `hash(${tokens.issued[1]})`,
+            timeoutAt: new Date(clock.now().getTime() + DEFAULT_RUN_TIMEOUT_MS),
+            callbackTokenExpiresAt: new Date(clock.now().getTime() + DEFAULT_RUN_TIMEOUT_MS + TOKEN_GRACE_MS)
+        })
     })
 
     it.each([
