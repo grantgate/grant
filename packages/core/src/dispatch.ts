@@ -57,7 +57,9 @@ export interface DispatchPorts {
 
 export type DispatchOutcome =
     | { kind: 'running' | 'succeeded' | 'dispatch_failed' | 'uncertain' }
-    | { kind: 'retry'; afterMs: number }
+    | { kind: 'retry'; afterMs: number; until: Date }
+    /** A redelivered job arrived before the retry already recorded on the run. */
+    | { kind: 'waiting'; until: Date }
     /** The run left `queued` (cancelled, or another worker got it), or the reconciler owns it. */
     | { kind: 'skipped'; status: string }
 
@@ -92,6 +94,17 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
 })
 
 const actor = 'system'
+// Workers must agree within the 15 s gap between the job timeout and its lease.
+const RETRY_CLOCK_SKEW_MS = 15_000
+// Reserve room for a seven-day run timeout, callback grace and queue lease.
+const LAST_RETRY_MS = Date.parse('9999-12-31T23:59:59.999Z') - 8 * 86_400_000
+
+function retryDeadline(value: unknown): Date | undefined {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) return undefined
+    const date = new Date(value)
+    // Leave room for a subsequent queue lease and run deadlines within four-digit ISO timestamps.
+    return date.getUTCFullYear() >= 1 && value <= LAST_RETRY_MS ? date : undefined
+}
 
 function skippedDispatch(run: RunDetail | undefined, expectedVersion?: number): DispatchOutcome {
     if (run?.dispatchUncertain) return { kind: 'skipped', status: 'uncertain' }
@@ -133,13 +146,14 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     ) {
         return { kind: 'skipped', status: 'invalid_attempt' }
     }
+    const now = ports.clock.now()
     if (attempt > limit) {
         return finish(
             ports,
             run,
             'dispatch_failed',
             {
-                finishedAt: ports.clock.now(),
+                finishedAt: now,
                 result: {
                     error: {
                         code: 'dispatch_attempt_limit',
@@ -152,9 +166,32 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         )
     }
 
+    const { retryNotBeforeMs, ...executorState } = run.executorState ?? {}
+    if (retryNotBeforeMs !== undefined) {
+        const until = retryDeadline(retryNotBeforeMs)
+        if (!until) {
+            return finish(
+                ports,
+                run,
+                'dispatch_failed',
+                {
+                    finishedAt: now,
+                    result: {
+                        error: {
+                            code: 'dispatch_retry_deadline_invalid',
+                            message:
+                                'The stored retry deadline is invalid. Check the run before starting another one.'
+                        }
+                    }
+                },
+                run.version
+            )
+        }
+        if (until > now) return { kind: 'waiting', until }
+    }
+
     // The token is stored before the request leaves: the workflow may report back before the dispatch
     // response arrives (12 §9).
-    const now = ports.clock.now()
     const { token, hash } = await ports.tokens.issue()
     const dispatchedAt = now.toISOString()
     // Claims the dispatch: only the caller that still sees the version it read wins, and the run is marked
@@ -169,7 +206,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         expectedVersion: run.version,
         patch: {
             dispatchUncertain: true,
-            executorState: { ...run.executorState, dispatchedAt },
+            executorState: { ...executorState, dispatchedAt },
             nextReconcileAt: new Date(now.getTime() + IN_FLIGHT_GRACE_MS),
             callbackTokenHash: hash,
             callbackTokenExpiresAt: new Date(now.getTime() + timeoutMs + TOKEN_GRACE_MS),
@@ -236,13 +273,36 @@ async function handleFailure(
 
     const retryAfterMs =
         error.code === 'rate_limited'
-            ? (error.options.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS)
+            ? error.options.retryAfterMs === undefined
+                ? DEFAULT_RATE_LIMIT_WAIT_MS
+                : error.options.retryAfterMs
             : error.options.sentToProvider === 'no' && error.options.retryable
               ? 1000 * 2 ** (attempt - 1)
               : undefined
 
     if (retryAfterMs !== undefined && attempt < limit) {
+        const until =
+            Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0
+                ? retryDeadline(at.getTime() + retryAfterMs + RETRY_CLOCK_SKEW_MS)
+                : undefined
+        if (!until) {
+            return finish(ports, run, 'dispatch_failed', {
+                finishedAt: at,
+                callbackTokenHash: null,
+                callbackTokenExpiresAt: null,
+                timeoutAt: null,
+                nextReconcileAt: null,
+                result: {
+                    error: {
+                        code: 'dispatch_retry_delay_invalid',
+                        message:
+                            'The provider requested an invalid retry delay. Check the provider before starting another run.'
+                    }
+                }
+            })
+        }
         // Certainly not dispatched: release the claim so the retried job may send it.
+        const { dispatchedAt: _sent, correlationError: _lookup, ...previousState } = run.executorState ?? {}
         const released = await ports.runs.transition({
             id: run.id,
             from: ['queued'],
@@ -250,6 +310,7 @@ async function handleFailure(
             now: at,
             patch: {
                 dispatchUncertain: false,
+                executorState: { ...previousState, retryNotBeforeMs: until.getTime() },
                 callbackTokenHash: null,
                 callbackTokenExpiresAt: null,
                 timeoutAt: null,
@@ -258,7 +319,9 @@ async function handleFailure(
             events: [{ type: 'dispatch_result', actor, payload: { retry: true, code: error.code } }]
         })
 
-        return released ? { kind: 'retry', afterMs: retryAfterMs } : { kind: 'skipped', status: 'changed' }
+        return released
+            ? { kind: 'retry', afterMs: until.getTime() - at.getTime(), until }
+            : { kind: 'skipped', status: 'changed' }
     }
 
     return finish(ports, run, 'dispatch_failed', { finishedAt: at, result: failureResult(error) })

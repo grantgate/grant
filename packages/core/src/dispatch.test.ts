@@ -190,13 +190,15 @@ describe('dispatchRun', () => {
         const outcomes = []
 
         for (let attempt = 1; attempt <= 4; attempt++) {
-            outcomes.push(await dispatchRun(ports, { runId: 'r1', target: failing, attempt }))
+            const outcome = await dispatchRun(ports, { runId: 'r1', target: failing, attempt })
+            outcomes.push(outcome)
+            if (outcome.kind === 'retry') clock.advance(outcome.until.getTime() - clock.now().getTime())
         }
 
         expect(outcomes).toEqual([
-            { kind: 'retry', afterMs: 1000 },
-            { kind: 'retry', afterMs: 2000 },
-            { kind: 'retry', afterMs: 4000 },
+            { kind: 'retry', afterMs: 16_000, until: new Date('2026-12-07T08:00:16Z') },
+            { kind: 'retry', afterMs: 17_000, until: new Date('2026-12-07T08:00:33Z') },
+            { kind: 'retry', afterMs: 19_000, until: new Date('2026-12-07T08:00:52Z') },
             { kind: 'dispatch_failed' }
         ])
         expect(run()).toMatchObject({
@@ -220,13 +222,19 @@ describe('dispatchRun', () => {
     })
 
     it('waits as long as the provider asks after a rate limit', async () => {
+        runs.add({
+            id: 'r1',
+            status: 'queued',
+            executorState: { repo: 'acme/app', correlationError: { code: 'stale' } }
+        })
         const limited = target(async () => {
             throw failure('rate_limited', 'yes', { providerStatus: 429, retryAfterMs: 20_000 })
         })
 
         expect(await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 1 })).toEqual({
             kind: 'retry',
-            afterMs: 20_000
+            afterMs: 35_000,
+            until: new Date(clock.now().getTime() + 35_000)
         })
         expect(run()).toMatchObject({
             status: 'queued',
@@ -234,8 +242,21 @@ describe('dispatchRun', () => {
             callbackTokenExpiresAt: null,
             timeoutAt: null
         })
-        clock.advance(20_000)
-        const accepted = target(async () => ({ externalRef: { id: '1' } }))
+        const until = new Date(clock.now().getTime() + 35_000)
+        expect(run()?.executorState).toEqual({ repo: 'acme/app', retryNotBeforeMs: until.getTime() })
+        clock.advance(34_999)
+        const early = target(async () => ({ externalRef: { id: 'early' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: early, attempt: 2 })).toEqual({
+            kind: 'waiting',
+            until
+        })
+        expect(early.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toHaveLength(1)
+        clock.advance(1)
+        const accepted = target(async () => {
+            expect(run()?.executorState).not.toHaveProperty('retryNotBeforeMs')
+            return { externalRef: { id: '1' } }
+        })
         expect(await dispatchRun(ports, { runId: 'r1', target: accepted, attempt: 2 })).toEqual({
             kind: 'running'
         })
@@ -245,6 +266,66 @@ describe('dispatchRun', () => {
             timeoutAt: new Date(clock.now().getTime() + DEFAULT_RUN_TIMEOUT_MS),
             callbackTokenExpiresAt: new Date(clock.now().getTime() + DEFAULT_RUN_TIMEOUT_MS + TOKEN_GRACE_MS)
         })
+    })
+
+    it.each([-1, 0.9, NaN, Infinity, Number.MAX_SAFE_INTEGER, 1000n, null])(
+        'ends a refused dispatch instead of scheduling an invalid delay: %s',
+        async (retryAfterMs) => {
+            const limited = target(async () => {
+                throw failure('rate_limited', 'yes', { providerStatus: 429, retryAfterMs })
+            })
+            expect(await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 1 })).toEqual({
+                kind: 'dispatch_failed'
+            })
+            expect(run()?.result?.error?.code).toBe('dispatch_retry_delay_invalid')
+            expect(run()).toMatchObject({
+                callbackTokenHash: null,
+                callbackTokenExpiresAt: null,
+                timeoutAt: null,
+                nextReconcileAt: null
+            })
+        }
+    )
+
+    it.each(['9999-12-23T23:59:59.999Z', '9999-12-24T00:00:00.000Z'])(
+        'keeps headroom for queue leases beyond the retry deadline: %s',
+        async (deadline) => {
+            const retryAfterMs = Date.parse(deadline) - clock.now().getTime() - 15_000
+            const limited = target(async () => {
+                throw failure('rate_limited', 'yes', { providerStatus: 429, retryAfterMs })
+            })
+            const result = await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 1 })
+            expect(result).toEqual(
+                deadline.startsWith('9999-12-24')
+                    ? { kind: 'dispatch_failed' }
+                    : { kind: 'retry', afterMs: retryAfterMs + 15_000, until: new Date(deadline) }
+            )
+        }
+    )
+
+    it('does not send or defer with an invalid restored retry deadline', async () => {
+        runs.add({ id: 'r1', status: 'queued', executorState: { retryNotBeforeMs: Number.MAX_SAFE_INTEGER } })
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: dispatch, attempt: 2 })).toEqual({
+            kind: 'dispatch_failed'
+        })
+        expect(run()?.result?.error?.code).toBe('dispatch_retry_deadline_invalid')
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toEqual([])
+    })
+
+    it('ends an exhausted job even while its retry time is in the future', async () => {
+        runs.add({
+            id: 'r1',
+            status: 'queued',
+            executorState: { retryNotBeforeMs: clock.now().getTime() + 10_000 }
+        })
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: dispatch, attempt: 2, maxAttempts: 1 })
+        ).toEqual({ kind: 'dispatch_failed' })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toEqual([])
     })
 
     it.each([
