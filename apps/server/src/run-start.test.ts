@@ -741,6 +741,36 @@ describe('POST /api/v1/runs', () => {
         expect(await json(denied)).not.toHaveProperty('run')
     })
 
+    it('returns a retryable problem when the first config read fails', async () => {
+        await publish()
+        const owner = person('owner')
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        const errors: string[] = []
+        let reads = 0
+        app = build(
+            {
+                getPublished: async (id) => {
+                    if (++reads === 1) throw new Error('test configuration data unavailable')
+                    return store.getPublished(id)
+                }
+            },
+            { error: (message) => errors.push(message) }
+        )
+        const response = await start(owner, {}, headers)
+        expect(response.status).toBe(503)
+        expect(await json(response)).toMatchObject({
+            code: 'run.snapshot_unavailable',
+            detail: 'Try again with the same idempotency key and request body.'
+        })
+        expect(errors).toEqual(['initial published configuration read for run admission failed'])
+        expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+        expect(await store.listJobs()).toEqual([])
+
+        expect((await start(owner, {}, headers)).status).toBe(201)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
     it('replays a winner when the post-quorum revision read fails', async () => {
         await publish({ action: { guards: { approvals: { required: 1 } } } })
         const owner = person('owner')
