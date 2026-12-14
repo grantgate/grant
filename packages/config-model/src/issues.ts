@@ -51,7 +51,19 @@ export function formatPath(document: unknown, pointer: readonly Segment[]): stri
     for (const segment of pointer) {
         if (typeof segment === 'number') {
             const item = Array.isArray(current) ? current[segment] : undefined
-            out += `[${identityOf(item) ?? segment}]`
+            let identity: string | undefined
+            try {
+                const types = (item as { releaseTypes?: unknown } | undefined)?.releaseTypes
+                if (
+                    !Array.isArray(types) ||
+                    (types.length <= 30 && types.every((type) => typeof type === 'string'))
+                ) {
+                    identity = identityOf(item)
+                }
+            } catch {
+                // Invalid raw data may not have a usable identity. The pointer still identifies the field.
+            }
+            out += `[${identity && identity.length <= 120 ? identity : segment}]`
             current = item
         } else {
             out += out === '' ? segment : `.${segment}`

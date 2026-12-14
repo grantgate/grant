@@ -16,6 +16,7 @@ import {
     reportRunFinish,
     toRunResultStatus
 } from '@grantgate/sdk'
+import { validateProjectFile } from './project-validate.ts'
 
 export interface CliIo {
     out(line: string): void
@@ -80,6 +81,9 @@ Commands:
                      and GRANT_PROJECT. On GitHub Actions, on the push of a tag, the tag,
                      its commit, its ref and the run URL come from the run.
                      Elsewhere, pass --commit so Grant knows which build it is.
+
+  project validate <file.json>
+                     Check a project document or export locally. No credentials required.
 
 Commands planned for Phase 1: project export, project import.
 
@@ -354,6 +358,15 @@ export async function runCli(
     if (values.help || positionals.length === 0) {
         io.out(usage(version))
         return 0
+    }
+
+    if (positionals[0] === 'project' && positionals[1] === 'validate') {
+        const path = positionals[2]
+        if (positionals.length !== 3 || !path || Object.keys(values).length) {
+            io.err('Usage: grant project validate <file.json>')
+            return 2
+        }
+        return validateProjectFile(path, io)
     }
 
     if (command !== 'run finish' && command !== 'run event' && command !== 'release announce') {
