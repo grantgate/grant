@@ -492,7 +492,8 @@ export async function reconcileUncertainDispatch(
 
     const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
 
-    if (now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS) {
+    const deadline = dispatchedAt.getTime() + CORRELATION_WINDOW_MS
+    if (now.getTime() >= deadline) {
         const unexpectedStatus = run.executorState?.unexpectedStatus
         const dispatchDiagnostic = isUnexpectedDispatchStatus(unexpectedStatus)
             ? isRedirectStatus(unexpectedStatus)
@@ -544,13 +545,14 @@ export async function reconcileUncertainDispatch(
             : { kind: 'skipped', status: 'changed' }
     }
 
-    const nextAt = new Date(now.getTime() + CORRELATION_INTERVAL_MS)
+    const completedAt = ports.clock.now()
+    const nextAt = new Date(completedAt.getTime() + CORRELATION_INTERVAL_MS)
 
     const won = await ports.runs.transition({
         id: run.id,
         from: ['queued'],
         to: 'queued',
-        now,
+        now: completedAt,
         expectedVersion: run.version,
         patch: {
             nextReconcileAt: nextAt,

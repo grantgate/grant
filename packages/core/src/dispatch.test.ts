@@ -651,6 +651,21 @@ describe('reconcileUncertainDispatch', () => {
         })
     })
 
+    it('schedules another lookup from the time the last lookup finished', async () => {
+        const missing = target(
+            async () => ({}),
+            async () => {
+                clock.advance(10_000)
+                return undefined
+            }
+        )
+        clock.advance(15_000)
+        const outcome = await reconcileUncertainDispatch(ports, { runId: 'r1', target: missing })
+        const nextAt = new Date(clock.now().getTime() + 15_000)
+        expect(outcome).toEqual({ kind: 'pending', nextAt })
+        expect(run()?.nextReconcileAt).toEqual(nextAt)
+    })
+
     it('fails the run when nothing turns up within two minutes', async () => {
         const missing = target(
             async () => ({}),
