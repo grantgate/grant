@@ -1,18 +1,12 @@
 # Grant
 
-Design your own release buttons. Approve from chat. Self-hosted and free.
+A self-hosted dashboard for managing releases and deploys on top of your existing CI.
 
-> **Status: pre-alpha.** Nothing here is ready to run in production yet. Follow the roadmap in
-> GitHub Discussions.
+> **Status: pre-alpha.** Grant is not ready for production use. Follow the roadmap in GitHub Discussions.
 
-Grant is a gate, a trigger and a ledger that sits on top of the CI you already have:
-
-- **Gate before dispatch.** Nothing reaches production until someone allowed to approves or presses
-  the button, on any GitHub or GitLab plan.
-- **Build your own actions.** Each project designs its own buttons, forms, rules and chat cards in the
-  web UI, with templates, live preview and dry-run.
-- **Approve from chat.** Google Chat first, then Slack, Teams and Discord, with the card updated in
-  place.
+Today, Grant tracks releases, posts Google Chat status cards, and checks whether action requests can be
+accepted. The goal is to let teams design actions in the dashboard, approve runs from chat, and trigger CI
+only after the configured checks pass. Those execution and approval features are still in development.
 
 ## What works today
 
@@ -20,24 +14,31 @@ Grant is not feature-complete. On `main` you can:
 
 - Set up an instance from the browser with a one-time setup link, and sign in with GitHub, Google, a generic
   OIDC provider or a passkey.
-- Create projects and write, check, publish and approve their configuration from the dashboard or over HTTP;
-  export a project or a template, and import an export as a new project.
-- Create a project's CI tokens and announce releases from CI with `grant release announce`, then browse each
-  project's releases, and post each release's card to the chat channels the project routes it to, kept up to
-  date as the release changes.
+- Create projects; write, check, publish and approve their configuration; export a project or a template.
+  If your configuration permissions come only from a project role, use the HTTP API for that project.
+  Importing an export as a new project requires organization-level configuration permission.
+- Create a project's CI tokens, announce releases with `grant release announce`, and browse releases.
+  Background jobs send cards to the Google Chat channels each project routes the event to, using the release's
+  status at processing time. Only ready and failed statuses send cards, so intermediate states can be skipped.
+  Only app channels support in-place edits; incoming webhooks reply in a thread or post a new message.
 - Give members of the organization project roles (`project_admin`, `builder`, `deployer`, `approver`,
   `viewer`), for good or for up to 30 days, over HTTP; a member who creates a project becomes its project admin.
-- Keep an organization's connections (a GitHub App, Google Chat) with write-only, envelope-encrypted secrets:
-  set them up from the forms their connectors declare, test them, and have each one checked again every 15
-  minutes.
+- Keep an organization's connections (a GitHub App, Google Chat) with write-only, envelope-encrypted secrets.
+  Test them on demand, or let background jobs check enabled, testable connections about every 15 minutes.
 
 ### Run admission
 
-Start a run request over HTTP with a signed-in session (`POST /api/v1/runs`). Grant checks permission, action
-availability, project rules and inputs, then queues the request or records it as awaiting approval. Neither
-queued nor approval-gated requests dispatch from a running server yet: the dispatch worker and approval API
-are not wired in. Starting actions from the dashboard or chat, card buttons, a page for project roles and the
-Action Builder are also not built yet.
+`POST /api/v1/runs` requires a signed-in session, an `Origin` matching the Grant instance, and a UUID
+`Idempotency-Key`. Reuse the same key and body when retrying the same request. Grant checks the current release
+and published configuration, permissions, action rules and inputs. Run allowlists support roles and verified
+email addresses, not team membership. Grant rejects requests for environments with freeze windows, freeze dates
+or business hours because it cannot yet evaluate those policies.
+
+An accepted request is queued or awaits approval. Approval requests expire; queued runs do not dispatch yet
+and can hold their configured lock indefinitely, blocking other requests for the same lock. There is no
+cancellation API. Run approvals, run event and result callbacks, run action buttons in the dashboard and chat,
+a project role management page, and the Action Builder are not available yet. Configuration approval is
+separate and already works.
 
 ## Development
 
