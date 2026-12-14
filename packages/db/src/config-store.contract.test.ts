@@ -416,6 +416,65 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.pageRevisionHistory({ orgId: 'invalid' }, projectId, { limit: 1 })).toEqual([])
     })
 
+    it('reads revisions only within the organization and project when a scope is supplied', async () => {
+        const revision = await publishDocument(doc())
+        expect(await store.getRevision(revision, { orgId: org, projectId })).toMatchObject({ id: revision })
+        expect(await store.getRevision(revision, { orgId: ids.next(), projectId })).toBeUndefined()
+        const anotherProject = ids.next()
+        await store.createProject({
+            id: anotherProject,
+            orgId: org,
+            slug: `other-${anotherProject.slice(-6)}`,
+            name: 'Other',
+            now: clock.now()
+        })
+        expect(await store.getRevision(revision, { orgId: org, projectId: anotherProject })).toBeUndefined()
+        expect(await store.getRevision(revision, { orgId: 'invalid', projectId })).toBeUndefined()
+        expect(await store.getRevision('invalid', { orgId: org, projectId })).toBeUndefined()
+        expect(await store.getRevision(revision, null as never)).toBeUndefined()
+    })
+
+    it('compares valid UUIDs without case in scoped revision reads', async () => {
+        const mixedOrg = 'aaaaaaaa-0000-7000-8000-000000000001'
+        const mixedProject = 'aaaaaaaa-0000-7000-8000-000000000002'
+        const mixedRevision = 'aaaaaaaa-0000-7000-8000-000000000003'
+        await store.createProject({
+            id: mixedProject.toUpperCase(),
+            orgId: mixedOrg.toUpperCase(),
+            slug: 'mixed-case',
+            name: 'Mixed case',
+            now: clock.now(),
+            draft: {
+                id: mixedRevision.toUpperCase(),
+                document: doc(),
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'editor'
+            }
+        })
+        expect(
+            await store.getRevision(mixedRevision, { orgId: mixedOrg, projectId: mixedProject })
+        ).toMatchObject({ status: 'draft' })
+    })
+
+    it('does not trust a revision organization that disagrees with the project owner', async () => {
+        const otherOrg = ids.next()
+        const draft = draftOf(
+            await store.openDraft({
+                id: ids.next(),
+                orgId: otherOrg,
+                projectId,
+                baseRevisionId: null,
+                document: doc(),
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'editor',
+                now: clock.now()
+            })
+        )
+        expect(await store.getRevision(draft.id)).toBeDefined()
+        expect(await store.getRevision(draft.id, { orgId: org, projectId })).toBeUndefined()
+        expect(await store.getRevision(draft.id, { orgId: otherOrg, projectId })).toBeUndefined()
+    })
+
     it('reverts by publishing an old document again as a new revision', async () => {
         await publishDocument(doc({ name: 'One' }))
         await publishDocument(doc({ name: 'Two' }))

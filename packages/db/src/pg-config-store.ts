@@ -57,12 +57,30 @@ const withEditor = (id: string) =>
     sql`CASE WHEN editors @> jsonb_build_array(${id}::text) THEN editors ELSE editors || jsonb_build_array(${id}::text) END`
 
 export function createPgConfigStore(db: PgDb): ConfigStore {
-    const getRevision = async (id: string) => {
-        if (!isUuid(id)) {
+    const getRevision = async (id: string, scope?: Parameters<ConfigStore['getRevision']>[1]) => {
+        if (
+            !isUuid(id) ||
+            (scope !== undefined && (!scope || !isUuid(scope.orgId) || !isUuid(scope.projectId)))
+        ) {
             return undefined
         }
 
-        const [row] = await db.select().from(configRevision).where(eq(configRevision.id, id)).limit(1)
+        const [row] = await db
+            .select()
+            .from(configRevision)
+            .where(
+                and(
+                    eq(configRevision.id, id),
+                    scope
+                        ? and(
+                              eq(configRevision.orgId, scope.orgId),
+                              eq(configRevision.projectId, scope.projectId),
+                              sql`exists (select 1 from ${project} where ${project.id} = ${scope.projectId} and ${project.orgId} = ${scope.orgId})`
+                          )
+                        : undefined
+                )
+            )
+            .limit(1)
         return row ? toRevision(row) : undefined
     }
 
