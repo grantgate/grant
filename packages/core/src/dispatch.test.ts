@@ -204,7 +204,11 @@ describe('dispatchRun', () => {
         expect(run()).toMatchObject({
             status: 'dispatch_failed',
             finishedAt: clock.now(),
-            result: { error: { code: 'unavailable', message: 'unavailable happened' } }
+            result: { error: { code: 'unavailable', message: 'unavailable happened' } },
+            callbackTokenHash: null,
+            callbackTokenExpiresAt: null,
+            timeoutAt: null,
+            nextReconcileAt: null
         })
     })
 
@@ -219,6 +223,16 @@ describe('dispatchRun', () => {
             kind: 'dispatch_failed'
         })
         expect(run()).toMatchObject({ status: 'dispatch_failed', dispatchUncertain: false })
+    })
+
+    it('leaves credential handling unchanged for a terminal HTTP rejection', async () => {
+        const rejected = target(async () => {
+            throw failure('auth_failed', 'no', { providerStatus: 401 })
+        })
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: rejected, attempt: 1, maxAttempts: 1 })
+        ).toEqual({ kind: 'dispatch_failed' })
+        expect(run()?.callbackTokenHash).toBe(`hash(${tokens.issued[0]})`)
     })
 
     it('waits as long as the provider asks after a rate limit', async () => {
