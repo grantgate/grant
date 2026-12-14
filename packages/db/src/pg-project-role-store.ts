@@ -7,8 +7,13 @@ import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
-import type { ProjectRoleStore, ProjectRolesWrite } from './project-role-store.ts'
-import { roleBinding } from './schema/pg.ts'
+import {
+    groupApprovalCandidates,
+    type ProjectRoleStore,
+    type ProjectRolesWrite
+} from './project-role-store.ts'
+import { project, roleBinding } from './schema/pg.ts'
+import { authMember, authUser } from './schema/pg-auth.ts'
 
 export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
     const inForce = (scope: OrgScope, projectId: string, now: Date) =>
@@ -19,6 +24,33 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
         )
 
     return {
+        async listApprovalCandidates(scope, projectId, now) {
+            if (!isUuid(scope.orgId) || !isUuid(projectId)) return []
+            const rows = await db
+                .select({
+                    userId: authMember.userId,
+                    orgRole: authMember.role,
+                    verifiedEmail: sql<
+                        string | null
+                    >`CASE WHEN ${authUser.emailVerified} THEN ${authUser.email} END`,
+                    projectRole: roleBinding.role
+                })
+                .from(project)
+                .innerJoin(authMember, eq(authMember.organizationId, project.orgId))
+                .innerJoin(authUser, eq(authUser.id, authMember.userId))
+                .leftJoin(
+                    roleBinding,
+                    and(
+                        inForce(scope, projectId, now),
+                        eq(roleBinding.subjectType, 'user'),
+                        eq(roleBinding.subjectId, sql`${authMember.userId}::text`)
+                    )
+                )
+                .where(and(eq(project.orgId, scope.orgId), eq(project.id, projectId)))
+                .orderBy(asc(authMember.userId), asc(roleBinding.role))
+            return groupApprovalCandidates(rows)
+        },
+
         async projectRolesOf(scope, projectId, userId, now) {
             if (!isUuid(scope.orgId) || !isUuid(projectId)) {
                 return []

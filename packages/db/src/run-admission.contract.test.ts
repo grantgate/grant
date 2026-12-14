@@ -8,7 +8,7 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { NewJob, NewRun, Store } from './store.ts'
@@ -18,7 +18,7 @@ const scope = { orgId }
 const version = parseVersion('v1.0.0', { scheme: 'semver' })
 if (!version) throw new Error('test tag is not valid semver')
 
-describe.each(harnesses)('run admission on %s', (_name, make) => {
+describe.each(harnesses)('run admission on %s', (dialect, make) => {
     let harness: Harness
     let store: Store
     let projectId: string
@@ -168,6 +168,134 @@ describe.each(harnesses)('run admission on %s', (_name, make) => {
     })
     const jobsOf = async (id: string) =>
         (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
+
+    it('reads current approval candidates with verified email and active roles in one project', async () => {
+        const candidateOrg = ids.next()
+        const candidateScope = { orgId: candidateOrg }
+        const candidateProject = ids.next()
+        const reviewer = ids.next()
+        const formerMember = 'former-member'
+        const reviewerMembership = ids.next()
+        const now = clock.now()
+        const expiresAt = new Date(now.getTime() + 60_000)
+        await authDb().insert(table('auth_organization')).values({
+            id: candidateOrg,
+            name: 'Candidates',
+            slug: candidateOrg,
+            createdAt: now
+        })
+        await authDb().insert(table('auth_member')).values({
+            id: ids.next(),
+            organizationId: candidateOrg,
+            userId,
+            role: 'owner',
+            createdAt: now
+        })
+        await store.createProject({
+            id: candidateProject,
+            orgId: candidateOrg,
+            slug: 'candidates',
+            name: 'Candidates',
+            now
+        })
+        await authDb().insert(table('auth_user')).values({
+            id: reviewer,
+            name: 'Reviewer',
+            email: 'reviewer@acme.test',
+            emailVerified: true,
+            createdAt: now,
+            updatedAt: now
+        })
+        await authDb().insert(table('auth_member')).values({
+            id: reviewerMembership,
+            organizationId: candidateOrg,
+            userId: reviewer,
+            role: 'member',
+            createdAt: now
+        })
+        for (const [subject, roles, expiry] of [
+            [reviewer, ['approver', 'deployer'], expiresAt],
+            [formerMember, ['project_admin'], null]
+        ] as const) {
+            await store.setProjectRoles(candidateScope, {
+                projectId: candidateProject,
+                userId: subject,
+                roles,
+                expiresAt: expiry,
+                ids: roles.map(() => ids.next()),
+                by: userId,
+                now
+            })
+        }
+        const otherOrg = ids.next()
+        const otherUser = ids.next()
+        await authDb()
+            .insert(table('auth_organization'))
+            .values({ id: otherOrg, name: 'Other', slug: otherOrg, createdAt: now })
+        await authDb().insert(table('auth_user')).values({
+            id: otherUser,
+            name: 'Other',
+            email: 'other@acme.test',
+            createdAt: now,
+            updatedAt: now
+        })
+        await authDb().insert(table('auth_member')).values({
+            id: ids.next(),
+            organizationId: otherOrg,
+            userId: otherUser,
+            role: 'owner',
+            createdAt: now
+        })
+        const otherProject = ids.next()
+        await store.setProjectRoles(candidateScope, {
+            projectId: otherProject,
+            userId: reviewer,
+            roles: ['builder'],
+            expiresAt: null,
+            ids: [ids.next()],
+            by: userId,
+            now
+        })
+        await store.setProjectRoles(
+            { orgId: otherOrg },
+            {
+                projectId: candidateProject,
+                userId: reviewer,
+                roles: ['project_admin'],
+                expiresAt: null,
+                ids: [ids.next()],
+                by: userId,
+                now
+            }
+        )
+        const binding = sql`INSERT INTO role_binding (id, org_id, project_id, subject_id, subject_type, role, created_at)
+            VALUES (${ids.next()}, ${candidateOrg}, ${candidateProject}, ${reviewer}, 'team', 'project_admin', ${now.toISOString()}),
+                   (${ids.next()}, ${candidateOrg}, ${candidateProject}, ${reviewer}, 'user', 'viewer', ${now.toISOString()})`
+        if (dialect === 'postgres') await authDb().execute(binding)
+        else await authDb().run(binding)
+        const owner = { userId, orgRole: 'owner', verifiedEmail: null, projectRoles: [] }
+        const member = { userId: reviewer, orgRole: 'member', verifiedEmail: 'reviewer@acme.test' }
+        const mine = (at: Date) => store.listApprovalCandidates(candidateScope, candidateProject, at)
+        expect(await mine(now)).toEqual([
+            owner,
+            { ...member, projectRoles: ['approver', 'deployer', 'viewer'] }
+        ])
+        expect(await mine(expiresAt)).toEqual([owner, { ...member, projectRoles: ['viewer'] }])
+        if (dialect !== 'postgres') {
+            await authDb().run(sql`UPDATE auth_user SET email_verified = 2 WHERE id = ${reviewer}`)
+            expect(await mine(expiresAt)).toEqual([
+                owner,
+                { ...member, verifiedEmail: null, projectRoles: ['viewer'] }
+            ])
+        }
+        expect(await store.listApprovalCandidates({ orgId: ids.next() }, candidateProject, now)).toEqual([])
+        expect(await store.listApprovalCandidates(candidateScope, ids.next(), now)).toEqual([])
+        expect(await store.listApprovalCandidates({ orgId: 'invalid' }, candidateProject, now)).toEqual([])
+        expect(await store.listApprovalCandidates(candidateScope, 'invalid', now)).toEqual([])
+        const memberships = store.authDatabase.schema.auth_member as { id: Parameters<typeof eq>[0] } & object
+        await authDb().delete(memberships).where(eq(memberships.id, reviewerMembership))
+        expect(await mine(now)).toEqual([owner])
+    })
 
     it('records the first event and returns the original run on duplicate admission', async () => {
         const run = press()

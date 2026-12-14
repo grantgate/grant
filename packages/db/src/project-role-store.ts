@@ -26,7 +26,32 @@ export interface ProjectRolesWrite {
     now: Date
 }
 
+export interface ApprovalCandidateRow {
+    userId: string
+    orgRole: string
+    projectRoles: ProjectRole[]
+    verifiedEmail: string | null
+}
+
+/** Each joined row represents one member and at most one live user binding. */
+export function groupApprovalCandidates(
+    rows: readonly (Omit<ApprovalCandidateRow, 'projectRoles'> & { projectRole: string | null })[]
+): ApprovalCandidateRow[] {
+    const candidates = new Map<string, ApprovalCandidateRow>()
+    for (const { userId, orgRole, verifiedEmail, projectRole } of rows) {
+        let candidate = candidates.get(userId)
+        if (!candidate) {
+            candidate = { userId, orgRole, verifiedEmail, projectRoles: [] }
+            candidates.set(userId, candidate)
+        }
+        if (projectRole !== null) candidate.projectRoles.push(projectRole as ProjectRole)
+    }
+    return [...candidates.values()]
+}
+
 export interface ProjectRoleStore {
+    /** Read current membership and live bindings together. Callers must still evaluate approval policy. */
+    listApprovalCandidates(scope: OrgScope, projectId: string, now: Date): Promise<ApprovalCandidateRow[]>
     /** The roles a user holds in a project now: bindings past their expiry grant nothing. */
     projectRolesOf(scope: OrgScope, projectId: string, userId: string, now: Date): Promise<ProjectRole[]>
     /** Every binding of a project in force now, by user then role. */
