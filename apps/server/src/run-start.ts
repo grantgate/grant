@@ -304,7 +304,18 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             }
             const refuse = (description: Parameters<typeof problem>[1]) =>
                 refuseUnlessReplayed(() => problem(c, description))
-            const published = await store.getPublished(project.id)
+            let published: Awaited<ReturnType<ConfigStore['getPublished']>>
+            try {
+                published = await store.getPublished(project.id)
+            } catch {
+                log?.error('initial published configuration read for run admission failed')
+                return problem(c, {
+                    status: 503,
+                    code: 'run.snapshot_unavailable',
+                    title: 'Could not load the published configuration',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
+            }
             if (release.revision !== request.releaseRevision || !published || published.id !== request.rev) {
                 return refuseUnlessReplayed(() => stale(c))
             }
