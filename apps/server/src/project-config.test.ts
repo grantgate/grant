@@ -593,6 +593,50 @@ describe('projects and their configuration over HTTP', () => {
             expect(events[2]).toMatchObject({ number: 1, actor: `user:${admin.id}` })
         })
 
+        it.each(['approve', 'reject'] as const)(
+            'authorizes %s before pulling a streaming body',
+            async (decision) => {
+                const owner = person('owner')
+                const admin = person('admin')
+                await create(owner)
+                const { revisionId, etag } = await submit(owner, withProduction())
+                const request = async (headers: Record<string, string>, size: number) => {
+                    let pulled = false
+                    const body = new ReadableStream(
+                        {
+                            pull(controller) {
+                                pulled = true
+                                controller.enqueue(new Uint8Array(size))
+                                controller.close()
+                            }
+                        },
+                        { highWaterMark: 0 }
+                    )
+                    const response = await app.request(
+                        `${BASE}/api/v1/projects/web/config/revisions/${revisionId}/${decision}`,
+                        {
+                            method: 'POST',
+                            headers: { ...headers, 'if-match': etag },
+                            body,
+                            duplex: 'half'
+                        } as RequestInit
+                    )
+                    return { status: response.status, pulled }
+                }
+                const oversize = 1024 * 1024
+                expect(await request({}, oversize)).toEqual({ status: 401, pulled: false })
+                expect(await request(person('member').headers, oversize)).toEqual({
+                    status: 403,
+                    pulled: false
+                })
+                if (decision === 'approve') {
+                    expect(await request(owner.headers, oversize)).toEqual({ status: 403, pulled: false })
+                }
+                expect(await request(admin.headers, oversize)).toEqual({ status: 413, pulled: true })
+                expect(await tagOf(owner)).toBe(etag)
+            }
+        )
+
         it('approves only the version the approver reviewed, not one resubmitted since', async () => {
             const owner = person('owner')
             const admin = person('admin')
