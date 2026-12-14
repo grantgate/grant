@@ -220,8 +220,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             if (repeated && repeated.requestHash !== hash)
                 return replay(c, repeated.run, repeated.requestHash, hash)
 
-            const release = await store.getRelease(scope, request.releaseId)
-            const project = release && (await store.getProject(release.projectId))
+            let release: Awaited<ReturnType<ReleaseStore['getRelease']>>
+            let project: Awaited<ReturnType<ConfigStore['getProject']>>
+            try {
+                release = await store.getRelease(scope, request.releaseId)
+                project = release ? await store.getProject(release.projectId) : undefined
+            } catch {
+                log?.error('initial release or project read for run admission failed')
+                return problem(c, {
+                    status: 503,
+                    code: 'run.snapshot_unavailable',
+                    title: 'Could not load the release and project',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
+            }
             if (!release || !project || project.orgId !== scope.orgId)
                 return problem(c, {
                     status: 404,
@@ -230,7 +242,18 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     detail: 'Choose a release in your current organization.'
                 })
             const evaluatedAt = clock.now()
-            const held = await store.projectRolesOf(scope, project.id, user.id, evaluatedAt)
+            let held: Awaited<ReturnType<ProjectRoleStore['projectRolesOf']>>
+            try {
+                held = await store.projectRolesOf(scope, project.id, user.id, evaluatedAt)
+            } catch {
+                log?.error('initial project access read for run admission failed')
+                return problem(c, {
+                    status: 503,
+                    code: 'run.access_unavailable',
+                    title: 'Could not check project access',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
+            }
             const orgCanRun = access.permissions.has('action.run')
             if (!orgCanRun && !permissionsOfProjectRoles(held).has('action.run'))
                 return forbidden(
