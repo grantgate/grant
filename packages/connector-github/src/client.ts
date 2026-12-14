@@ -227,7 +227,19 @@ export class GitHubClient {
     }
 
     async rememberNoRunDetails(): Promise<void> {
-        await this.#ctx.kv.set(this.#key('no-run-details'), true, 24 * 3600)
+        try {
+            await this.#ctx.kv.set(this.#key('no-run-details'), true, 24 * 3600)
+        } catch {
+            try {
+                void Promise.resolve(
+                    this.#ctx.log.warn(
+                        'Could not cache GitHub workflow dispatch compatibility; check the connector cache.'
+                    )
+                ).catch(() => undefined)
+            } catch {
+                // A faulty logger must not override the provider's dispatch outcome either.
+            }
+        }
     }
 
     /** After a 401 on an installation token: it was revoked, so the next call asks for a new one. */

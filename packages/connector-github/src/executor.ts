@@ -409,6 +409,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 }
 
                 response = await send(false)
+                runDetails = false
             }
             const state = { repo: config.repo, workflow: config.workflow }
 

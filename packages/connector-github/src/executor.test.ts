@@ -197,6 +197,62 @@ describe('dispatch', () => {
         expect(fake.runs).toHaveLength(2)
     })
 
+    it.each(['accepted', 'unsupported'] as const)(
+        'keeps the dispatch result when the %s compatibility write fails',
+        async (kind) => {
+            await setup(kind === 'accepted' ? { returnRunDetails: false } : { rejectsRunDetailsKey: true })
+            const set = ctx.kv.set.bind(ctx.kv)
+            const privateDetail = 'private-cache-endpoint'
+            const wrapped = github.create({
+                ...ctx,
+                kv: {
+                    ...ctx.kv,
+                    async set(key, value, ttlSeconds) {
+                        if (key.endsWith(':no-run-details')) throw new Error(privateDetail)
+                        await set(key, value, ttlSeconds)
+                    }
+                }
+            }).executors?.['github.workflow_dispatch'] as Executor
+            expect(await wrapped.dispatch(request())).toMatchObject({ needsCorrelation: true })
+            expect(fake.runs).toHaveLength(1)
+            expect(requests().filter((entry) => entry.operation === 'dispatch')).toHaveLength(
+                kind === 'accepted' ? 1 : 2
+            )
+            expect(
+                ctx.logs.filter((line) => line.level === 'warn' && line.message.includes('compatibility'))
+            ).toHaveLength(1)
+            expect(JSON.stringify(ctx.logs)).not.toContain(privateDetail)
+        }
+    )
+
+    it.each(['throw', 'reject'] as const)(
+        'preserves accepted dispatch when the cache fails and the logger can %s',
+        async (mode) => {
+            await setup({ returnRunDetails: false })
+            const set = ctx.kv.set.bind(ctx.kv)
+            const wrapped = github.create({
+                ...ctx,
+                log: {
+                    ...ctx.log,
+                    warn() {
+                        const error = new Error('test logger is unavailable')
+                        if (mode === 'reject') return Promise.reject(error)
+                        throw error
+                    }
+                },
+                kv: {
+                    ...ctx.kv,
+                    async set(key, value, ttlSeconds) {
+                        if (key.endsWith(':no-run-details')) throw new Error('test cache is unavailable')
+                        await set(key, value, ttlSeconds)
+                    }
+                }
+            }).executors?.['github.workflow_dispatch'] as Executor
+            expect(await wrapped.dispatch(request())).toMatchObject({ needsCorrelation: true })
+            expect(fake.runs).toHaveLength(1)
+        }
+    )
+
     it('accepts a legacy key rejection without trailing punctuation', async () => {
         fake.failNext('dispatch', {
             status: 422,
