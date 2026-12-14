@@ -16,7 +16,8 @@ import {
     type PublishRevision,
     type RevisionRow,
     type SaveDraft,
-    type StoredProjections
+    type StoredProjections,
+    sameId
 } from './config-store.ts'
 import { expireApprovals, type PgDb } from './pg-store.ts'
 import {
@@ -204,12 +205,13 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                     tx.execute<{ id: string }>(sql`
                 INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
                                              draft_version, author_id, editors, created_at, updated_at)
-                SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid, 'draft', ${input.schemaVersion},
+                SELECT ${input.id}::uuid, org_id, id, 'draft', ${input.schemaVersion},
                        ${JSON.stringify(input.document)}::jsonb, published_revision_id, 1, ${input.authorId},
                        ${JSON.stringify([input.authorId])}::jsonb,
                        ${input.now}::timestamptz, ${input.now}::timestamptz
                 FROM project
                 WHERE id = ${input.projectId}::uuid
+                  AND org_id = ${input.orgId}::uuid
                   AND published_revision_id IS NOT DISTINCT FROM ${input.baseRevisionId}::uuid
                 FOR SHARE
                 ON CONFLICT DO NOTHING
@@ -221,17 +223,18 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 return { created: true, draft: (await getRevision(input.id)) as RevisionRow }
             }
 
-            const existing = await getOpenRevision(input.projectId)
-
-            if (existing) {
-                return { created: false, reason: 'open', existing }
-            }
-
             const current = await getProject(input.projectId)
-
-            if (!current) {
-                throw new Error(`Project ${input.projectId} does not exist`)
+            if (!current || sameId(current.orgId) !== sameId(input.orgId)) {
+                throw new Error('Project does not exist in this organization')
             }
+            if (
+                current.publishedRevisionId !==
+                (input.baseRevisionId === null ? null : sameId(input.baseRevisionId))
+            ) {
+                return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
+            }
+            const existing = await getOpenRevision(input.projectId)
+            if (existing) return { created: false, reason: 'open', existing }
 
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },

@@ -291,9 +291,10 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                     db.run(sql`
                         INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
                                                      draft_version, author_id, editors, created_at, updated_at)
-                        SELECT ${input.id}, ${input.orgId}, ${input.projectId}, 'draft', ${input.schemaVersion}, ${json(input.document)},
+                        SELECT ${input.id}, org_id, id, 'draft', ${input.schemaVersion}, ${json(input.document)},
                                published_revision_id, 1, ${input.authorId}, ${json([input.authorId])}, ${at}, ${at}
-                        FROM project WHERE id = ${input.projectId} AND published_revision_id IS ${input.baseRevisionId}
+                        FROM project WHERE id = ${input.projectId} AND lower(org_id) = ${sameId(input.orgId)}
+                          AND published_revision_id IS ${input.baseRevisionId}
                         ON CONFLICT DO NOTHING`)
             ])
 
@@ -301,17 +302,15 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 return { created: true, draft: (await getRevision(input.id)) as RevisionRow }
             }
 
-            const existing = await getOpenRevision(input.projectId)
-
-            if (existing) {
-                return { created: false, reason: 'open', existing }
-            }
-
             const current = await getProject(input.projectId)
-
-            if (!current) {
-                throw new Error(`Project ${input.projectId} does not exist`)
+            if (!current || sameId(current.orgId) !== sameId(input.orgId)) {
+                throw new Error('Project does not exist in this organization')
             }
+            if (current.publishedRevisionId !== input.baseRevisionId) {
+                return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
+            }
+            const existing = await getOpenRevision(input.projectId)
+            if (existing) return { created: false, reason: 'open', existing }
 
             return { created: false, reason: 'rebase', publishedRevisionId: current.publishedRevisionId }
         },
