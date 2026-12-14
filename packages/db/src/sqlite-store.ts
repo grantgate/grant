@@ -10,6 +10,7 @@ import { lockHoldingList } from './schema/shared.ts'
 import { run, runEvent } from './schema/sqlite.ts'
 import {
     type CreateRunResult,
+    isAdmissionInputMap,
     type JobClaim,
     type JobFailure,
     type JobRow,
@@ -315,6 +316,10 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
         async getRunAdmission({ orgId }, id) {
             const [row] = await db
                 .select({
+                    projectId: run.projectId,
+                    releaseId: run.releaseId,
+                    actionId: run.actionId,
+                    environmentId: run.environmentId,
                     configRevisionId: run.configRevisionId,
                     releaseRevision: run.releaseRevision,
                     inputs: run.inputs,
@@ -329,11 +334,19 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                 .limit(1)
             if (!row?.configRevisionId || row.releaseRevision === null || row.inputs === null)
                 return undefined
+            let inputs: unknown
+            try {
+                inputs = JSON.parse(row.inputs)
+            } catch {
+                // A malformed row is not a usable dispatch snapshot.
+                return undefined
+            }
+            if (!isAdmissionInputMap(inputs)) return undefined
             return {
                 ...row,
                 configRevisionId: row.configRevisionId,
                 releaseRevision: row.releaseRevision,
-                inputs: JSON.parse(row.inputs),
+                inputs,
                 expiresAt: date(row.expiresAt),
                 queuedAt: date(row.queuedAt),
                 dispatchAt: date(row.dispatchAt)

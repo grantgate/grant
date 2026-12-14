@@ -11,6 +11,7 @@ import { roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
+    isAdmissionInputMap,
     type JobClaim,
     type JobFailure,
     type JobRow,
@@ -263,6 +264,10 @@ export function createPgStore(db: PgDb): RunStore {
             if (!isUuid(orgId) || !isUuid(id)) return undefined
             const [row] = await db
                 .select({
+                    projectId: run.projectId,
+                    releaseId: run.releaseId,
+                    actionId: run.actionId,
+                    environmentId: run.environmentId,
                     configRevisionId: run.configRevisionId,
                     releaseRevision: run.releaseRevision,
                     inputs: run.inputs,
@@ -275,16 +280,13 @@ export function createPgStore(db: PgDb): RunStore {
                 .from(run)
                 .where(and(eq(run.orgId, orgId), eq(run.id, id)))
                 .limit(1)
-            if (!row?.configRevisionId || row.releaseRevision === null || row.inputs === null)
+            if (!row?.configRevisionId || row.releaseRevision === null || !isAdmissionInputMap(row.inputs))
                 return undefined
             return {
                 ...row,
                 configRevisionId: row.configRevisionId,
                 releaseRevision: row.releaseRevision,
-                inputs: row.inputs as NonNullable<NewRun['admission']>['inputs'],
-                expiresAt: row.expiresAt,
-                queuedAt: row.queuedAt,
-                dispatchAt: row.dispatchAt
+                inputs: row.inputs
             }
         },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
