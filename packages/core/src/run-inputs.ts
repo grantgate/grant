@@ -98,16 +98,21 @@ function checkValue(input: Input, value: unknown, now: Date): string | undefined
                 : 'Choose only configured options, once each.'
         }
         case 'datetime': {
-            const at =
-                typeof value === 'string' && rfc3339.safeParse(value).success
-                    ? parseTimestamp(value)
-                    : undefined
+            if (typeof value !== 'string' || !rfc3339.safeParse(value).success) {
+                return 'Send an RFC 3339 timestamp with a time zone.'
+            }
+            const at = parseTimestamp(value)
             if (!at) return 'Send an RFC 3339 timestamp with a time zone.'
             const offset = at.getTime() - now.getTime()
             if (v.after && offset < (parseDuration(v.after) ?? Infinity))
                 return `Choose a time at least ${v.after} from now.`
-            if (v.before && offset > (parseDuration(v.before) ?? -Infinity))
-                return `Choose a time at most ${v.before} from now.`
+            if (v.before) {
+                const maxOffset = parseDuration(v.before) ?? -Infinity
+                // Date truncates fractions to milliseconds but the stored RFC 3339 value retains them.
+                const extra = /\.\d{3}(\d+)/.exec(value)?.[1] ?? ''
+                if (offset > maxOffset || (offset === maxOffset && /[1-9]/.test(extra)))
+                    return `Choose a time at most ${v.before} from now.`
+            }
             return undefined
         }
         default:
