@@ -197,6 +197,44 @@ describe('dispatch', () => {
         expect(fake.runs).toHaveLength(2)
     })
 
+    it('accepts a legacy key rejection without trailing punctuation', async () => {
+        fake.failNext('dispatch', {
+            status: 422,
+            body: { message: 'Invalid request.\n\n"return_run_details" is not a permitted key' }
+        })
+        expect(await executor.dispatch(request())).toMatchObject({ needsCorrelation: true })
+        expect(
+            requests()
+                .filter((entry) => entry.operation === 'dispatch')
+                .map((entry) => Object.hasOwn(JSON.parse(entry.body), 'return_run_details'))
+        ).toEqual([true, false])
+    })
+
+    it('does not resubmit a dispatch that already omitted run details', async () => {
+        await setup({ rejectsRunDetailsKey: true })
+        await executor.dispatch(request())
+        const before = requests().filter((entry) => entry.operation === 'dispatch').length
+        fake.failNext('dispatch', {
+            status: 422,
+            body: { message: 'Invalid request.\n\n"return_run_details" is not a permitted key.' }
+        })
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({ code: 'invalid_request' })
+        expect(requests().filter((entry) => entry.operation === 'dispatch')).toHaveLength(before + 1)
+        expect(JSON.parse(requests().at(-1)?.body ?? '{}')).not.toHaveProperty('return_run_details')
+    })
+
+    it.each([
+        { message: 'return_run_details must be a boolean.' },
+        { message: 'Validation failed.', detail: '"return_run_details" is not a permitted key.' },
+        { message: 'Ref return_run_details could not be found.' }
+    ])('does not retry or cache a 422 that does not reject the key itself: %j', async (body) => {
+        fake.failNext('dispatch', { status: 422, body })
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({ code: 'invalid_request' })
+        expect(requests().filter((entry) => entry.operation === 'dispatch')).toHaveLength(1)
+        await executor.dispatch(request())
+        expect(JSON.parse(requests().at(-1)?.body ?? '{}')).toHaveProperty('return_run_details', true)
+    })
+
     it('refuses, before anything starts, a run it could not find without run details or a marker', async () => {
         await setup({ rejectsRunDetailsKey: true })
         const noMarker = request({ workflow: 'bare.yml', includeGrantContext: false })
