@@ -52,6 +52,7 @@ export {
     type ReleaseEventRow,
     type ReleaseListQuery,
     type ReleaseStore,
+    type RunAdmissionSnapshot,
     type RunDetail,
     type RunEventRow,
     type RunRow,

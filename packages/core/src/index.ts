@@ -2,6 +2,16 @@
 // Domain services: run engine, locks, rules, guards and release ingest (.plan/09, .plan/10).
 
 export {
+    type ActionAvailability,
+    type ActionRuleContext,
+    type ActionRuleEffects,
+    type ActionRules,
+    type AppliedActionRule,
+    actionAvailability,
+    evaluateActionRules,
+    ruleEffectsFor
+} from './action-rules.ts'
+export {
     type AnnounceError,
     type AnnounceInput,
     type AnnounceOutcome,
@@ -124,6 +134,7 @@ export {
     type FinishInput,
     finishRunByCallback
 } from './run-callback.ts'
+export { type RunInputIssue, type RunInputValue, validateRunInputs } from './run-inputs.ts'
 export {
     type CompleteSetupInput,
     checkSetupToken,

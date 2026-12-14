@@ -1,0 +1,1 @@
+CREATE INDEX `run_approval_deadline` ON `run` (`expires_at`,`id`) WHERE status = 'awaiting_approval' AND expires_at IS NOT NULL;

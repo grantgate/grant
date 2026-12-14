@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
+import { eq } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { NewJob, NewRun, Store } from './store.ts'
+
+const orgId = ids.next()
+const scope = { orgId }
+const version = parseVersion('v1.0.0', { scheme: 'semver' })
+if (!version) throw new Error('test tag is not valid semver')
+
+describe.each(harnesses)('run admission on %s', (_name, make) => {
+    let harness: Harness
+    let store: Store
+    let projectId: string
+    let releaseId: string
+    let configRevisionId: string
+    let userId: string
+    let memberId: string
+    // biome-ignore lint/suspicious/noExplicitAny: the auth tables are typed per dialect.
+    const authDb = () => store.authDatabase.db as any
+    const table = (name: string) => store.authDatabase.schema[name] as never
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+        await authDb()
+            .insert(table('auth_organization'))
+            .values({ id: orgId, name: 'Acme', slug: 'acme', createdAt: clock.now() })
+    })
+    afterAll(async () => {
+        await store.close()
+        await harness.dispose()
+    })
+    beforeEach(async () => {
+        projectId = ids.next()
+        releaseId = ids.next()
+        configRevisionId = ids.next()
+        const now = clock.now()
+        userId = ids.next()
+        memberId = ids.next()
+        await authDb()
+            .insert(table('auth_user'))
+            .values({
+                id: userId,
+                name: 'Alice',
+                email: `${userId}@acme.test`,
+                createdAt: now,
+                updatedAt: now
+            })
+        await authDb()
+            .insert(table('auth_member'))
+            .values({ id: memberId, organizationId: orgId, userId, role: 'owner', createdAt: now })
+        const slug = `web-${projectId.slice(0, 8)}`
+        const { config, issues } = parseConfig({
+            schemaVersion: SCHEMA_VERSION,
+            project: { slug, name: 'Web' },
+            environments: [{ id: 'staging', name: 'Staging' }],
+            releaseTypes: [
+                {
+                    id: 'web',
+                    name: 'Web',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'v*' } }
+                }
+            ]
+        })
+        if (!config) throw new Error(JSON.stringify(issues))
+        await store.createProject({
+            id: projectId,
+            orgId,
+            slug,
+            name: 'Web',
+            now,
+            draft: {
+                id: configRevisionId,
+                document: config,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'publisher'
+            }
+        })
+        expect(
+            await store.publish({
+                id: configRevisionId,
+                expectedVersion: 1,
+                document: config,
+                documentHash: await documentHash(config),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+                projections: projectConfig(config),
+                project: config.project,
+                publishedBy: 'reviewer',
+                now
+            })
+        ).toMatchObject({ published: true })
+        await store.createRelease(
+            {
+                id: releaseId,
+                orgId,
+                projectId,
+                configRevisionId,
+                releaseTypeId: 'web',
+                tag: 'v1.0.0',
+                version,
+                versionSort: versionSortKey(version, now),
+                commitSha: null,
+                ref: null,
+                url: null,
+                status: 'ready',
+                source: 'api',
+                fields: {},
+                revision: 1,
+                announcedBy: 'token:ci',
+                readyAt: now,
+                createdAt: now
+            },
+            { events: [], jobs: [] }
+        )
+    })
+
+    function press(admission: Partial<NonNullable<NewRun['admission']>> = {}): NewRun {
+        const now = clock.now()
+        const target = { projectId, releaseId, actionId: 'ship', environmentId: null }
+        return {
+            id: ids.next(),
+            orgId,
+            ...target,
+            ...runLocks({ scope: 'none' }, target),
+            status: 'queued',
+            actorId: 'user:alice',
+            source: 'web',
+            idempotencyKey: ids.next(),
+            now,
+            admission: {
+                configRevisionId,
+                releaseRevision: 1,
+                releaseRowVersion: 1,
+                clock,
+                projectAccess: { userId, orgRole: 'owner', roles: [] },
+                inputs: { version: 'v1' },
+                reason: 'Release window',
+                approvalsRequired: 0,
+                expiresAt: null,
+                queuedAt: now,
+                dispatchAt: now,
+                requestHash: 'fingerprint',
+                rerun: 'after_failure',
+                ...admission
+            }
+        }
+    }
+
+    const jobFor = (run: NewRun): NewJob => ({
+        id: ids.next(),
+        orgId,
+        type: 'run.dispatch',
+        payload: { runId: run.id },
+        runAt: run.now
+    })
+    const jobsOf = async (id: string) =>
+        (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
+
+    it('records the first event and returns the original run on duplicate admission', async () => {
+        const run = press()
+        const repeated = { ...run, id: ids.next() }
+        const results = await Promise.all([
+            store.createRun(run, [jobFor(run)]),
+            store.createRun(repeated, [jobFor(repeated)])
+        ])
+        const admitted = results.find((result) => result.created)
+        if (!admitted?.created) throw new Error('no admitted run')
+        expect(results).toContainEqual({
+            created: false,
+            reason: 'duplicate',
+            existing: admitted.run,
+            requestHash: 'fingerprint'
+        })
+        expect(await store.createRun({ ...run, id: admitted.run.id })).toEqual({
+            created: false,
+            reason: 'duplicate',
+            existing: admitted.run,
+            requestHash: 'fingerprint'
+        })
+        expect(await store.findRunRequest(scope, run.idempotencyKey as string)).toEqual({
+            run: admitted.run,
+            requestHash: 'fingerprint'
+        })
+        expect(
+            await store.findRunRequest({ orgId: ids.next() }, run.idempotencyKey as string)
+        ).toBeUndefined()
+        expect(await store.listRunEvents(admitted.run.id)).toMatchObject([
+            { type: 'status_changed', toStatus: 'queued', actor: 'user:alice' }
+        ])
+        expect(await jobsOf(admitted.run.id)).toHaveLength(1)
+        expect(await store.getRunAdmission(scope, admitted.run.id)).toEqual({
+            configRevisionId,
+            releaseRevision: 1,
+            inputs: { version: 'v1' },
+            reason: 'Release window',
+            approvalsRequired: 0,
+            expiresAt: null,
+            queuedAt: run.now,
+            dispatchAt: run.now
+        })
+        expect(await store.getRunAdmission({ orgId: ids.next() }, admitted.run.id)).toBeUndefined()
+    })
+
+    it('requires the exact live user-role set that was used to evaluate admission', async () => {
+        const binding = { projectId, userId, expiresAt: null, by: 'admin', now: clock.now() }
+        const grantDeployer = () =>
+            store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+        const check = () => press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+        await grantDeployer()
+        const revoked = check()
+        await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+        expect(await store.createRun(revoked, [jobFor(revoked)])).toEqual({
+            created: false,
+            reason: 'access_changed'
+        })
+        expect(await store.listRunEvents(revoked.id)).toEqual([])
+        expect(await jobsOf(revoked.id)).toEqual([])
+
+        await store.setProjectRoles(scope, { ...binding, roles: ['viewer'], ids: [ids.next()] })
+        expect(await store.createRun(check())).toEqual({ created: false, reason: 'access_changed' })
+        const added = press()
+        expect(await store.createRun(added)).toEqual({ created: false, reason: 'access_changed' })
+        await grantDeployer()
+        const admitted = check()
+        expect((await store.createRun(admitted)).created).toBe(true)
+
+        await store.setProjectRoles(scope, {
+            ...binding,
+            roles: ['deployer'],
+            ids: [ids.next()],
+            expiresAt: binding.now
+        })
+        const expired = check()
+        expect(await store.createRun(expired, [jobFor(expired)])).toEqual({
+            created: false,
+            reason: 'access_changed'
+        })
+        expect(await store.getRun(expired.id)).toBeUndefined()
+        expect(await jobsOf(expired.id)).toEqual([])
+    })
+
+    it('does not use a demoted or removed organization membership, even with live project roles', async () => {
+        const membership = store.authDatabase.schema.auth_member as { id: Parameters<typeof eq>[0] } & object
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId,
+            roles: ['deployer'],
+            ids: [ids.next()],
+            expiresAt: null,
+            by: 'admin',
+            now: clock.now()
+        })
+        const run = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+        await authDb().update(membership).set({ role: 'member' }).where(eq(membership.id, memberId))
+        expect(await store.createRun(run, [jobFor(run)])).toEqual({
+            created: false,
+            reason: 'access_changed'
+        })
+        const removed = press({ projectAccess: { userId, orgRole: 'member', roles: ['deployer'] } })
+        await authDb().delete(membership).where(eq(membership.id, memberId))
+        expect(await store.createRun(removed, [jobFor(removed)])).toEqual({
+            created: false,
+            reason: 'access_changed'
+        })
+        expect(await jobsOf(run.id)).toEqual([])
+        expect(await jobsOf(removed.id)).toEqual([])
+    })
+
+    it('refuses stale config and release rows without leaving any side effect', async () => {
+        for (const overrides of [
+            { configRevisionId: ids.next() },
+            { releaseRowVersion: 2 },
+            { releaseRevision: 2 }
+        ]) {
+            const run = press(overrides)
+            expect(await store.createRun(run, [jobFor(run)])).toEqual({ created: false, reason: 'stale' })
+            expect(await store.getRun(run.id)).toBeUndefined()
+            expect(await jobsOf(run.id)).toEqual([])
+            expect(await store.listRunEvents(run.id)).toEqual([])
+        }
+    })
+
+    it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {
+        const first = press()
+        expect((await store.createRun(first)).created).toBe(true)
+        expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+        expect(
+            await store.transition({ id: first.id, from: ['queued'], to: 'failed', now: clock.now() })
+        ).toBe(true)
+        const retry = press()
+        expect((await store.createRun(retry)).created).toBe(true)
+        expect(
+            await store.transition({ id: retry.id, from: ['queued'], to: 'succeeded', now: clock.now() })
+        ).toBe(true)
+        expect(await store.createRun(press({ rerun: 'never_after_success' }))).toEqual({
+            created: false,
+            reason: 'rerun'
+        })
+        expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+        expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
+    })
+
+    it('expires due approval requests in bounded batches once, without touching live or queued runs', async () => {
+        const now = clock.now()
+        const due = new Date(now.getTime() + 60_000)
+        const later = new Date(due.getTime() + 1)
+        const waiting = (deadline: Date | null): NewRun => ({
+            ...press({
+                approvalsRequired: 1,
+                expiresAt: deadline,
+                queuedAt: null,
+                dispatchAt: null,
+                rerun: 'always'
+            }),
+            status: 'awaiting_approval'
+        })
+        const first = waiting(due)
+        const second = waiting(due)
+        const live = waiting(later)
+        const noDeadline = waiting(null)
+        const queued = press({ expiresAt: due, rerun: 'always' })
+        for (const candidate of [first, second, live, noDeadline, queued]) {
+            expect((await store.createRun(candidate)).created).toBe(true)
+        }
+        expect(await store.expireDueApprovals(now, 2)).toBe(0)
+        expect(await store.expireDueApprovals(due, 1)).toBe(1)
+        expect((await store.getRun(first.id))?.status).toBe('expired')
+        expect((await store.getRun(second.id))?.status).toBe('awaiting_approval')
+        const counts = await Promise.all([store.expireDueApprovals(due, 5), store.expireDueApprovals(due, 5)])
+        expect(counts.reduce((sum, n) => sum + n, 0)).toBe(1)
+        for (const candidate of [first, second]) {
+            expect(await store.getRunDetail(candidate.id)).toMatchObject({
+                status: 'expired',
+                version: 2,
+                finishedAt: due
+            })
+            expect(await store.listRunEvents(candidate.id)).toMatchObject([
+                { toStatus: 'awaiting_approval' },
+                {
+                    fromStatus: 'awaiting_approval',
+                    toStatus: 'expired',
+                    payload: { reason: 'approval_expired' },
+                    actor: 'system',
+                    createdAt: due
+                }
+            ])
+            expect(await jobsOf(candidate.id)).toEqual([])
+        }
+        expect((await store.getRun(live.id))?.status).toBe('awaiting_approval')
+        expect((await store.getRun(noDeadline.id))?.status).toBe('awaiting_approval')
+        expect((await store.getRun(queued.id))?.status).toBe('queued')
+    })
+
+    it('expires a lock holder inside admission and rolls back that expiry if a side effect fails', async () => {
+        const now = clock.now()
+        const due = new Date(now.getTime() + 60_000)
+        const first: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            lockKey: `run:${releaseId}`,
+            status: 'awaiting_approval'
+        }
+        expect((await store.createRun(first)).created).toBe(true)
+        const next = { ...press({ clock: { now: () => due } }), now: due, lockKey: first.lockKey }
+        const job = jobFor(next)
+        await expect(store.createRun(next, [job, job])).rejects.toThrow()
+        expect((await store.getRun(first.id))?.status).toBe('awaiting_approval')
+        expect(await store.listRunEvents(first.id)).toHaveLength(1)
+        expect(await store.getRun(next.id)).toBeUndefined()
+        expect((await store.createRun(next, [job])).created).toBe(true)
+        expect((await store.getRun(first.id))?.status).toBe('expired')
+        expect(await jobsOf(next.id)).toHaveLength(1)
+    })
+
+    it('expires due rerun history without a lock, but leaves unrelated approvals to the sweep', async () => {
+        const due = new Date(clock.now().getTime() + 60_000)
+        const past = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            status: 'awaiting_approval' as const
+        }
+        const unrelated = { ...past, actionId: 'other', id: ids.next(), idempotencyKey: ids.next() }
+        expect((await store.createRun(past)).created).toBe(true)
+        expect((await store.createRun(unrelated)).created).toBe(true)
+        const next = press({ clock: { now: () => due } })
+        expect((await store.createRun(next)).created).toBe(true)
+        expect((await store.getRun(past.id))?.status).toBe('expired')
+        expect((await store.getRun(unrelated.id))?.status).toBe('awaiting_approval')
+        expect(await store.expireDueApprovals(due, 1)).toBe(1)
+    })
+
+    it('can admit against one release while a newer release supersedes it and expires its own requests', async () => {
+        const due = new Date(clock.now().getTime() + 60_000)
+        const previous = await store.getRelease(scope, releaseId)
+        const nextId = ids.next()
+        const nextVersion = parseVersion('v2.0.0', { scheme: 'semver' })
+        if (!previous || !nextVersion) throw new Error('test release missing')
+        await store.createRelease(
+            {
+                ...previous,
+                id: nextId,
+                version: nextVersion,
+                tag: 'v2.0.0',
+                status: 'building',
+                readyAt: null,
+                versionSort: versionSortKey(nextVersion, clock.now())
+            },
+            { events: [], jobs: [] }
+        )
+        const lockKey = `shared:${projectId}`
+        const hold = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            releaseId: nextId,
+            lockKey,
+            status: 'awaiting_approval' as const
+        }
+        expect((await store.createRun(hold)).created).toBe(true)
+        const candidate = { ...press({ clock: { now: () => due } }), lockKey }
+        const [admitted, updated] = await Promise.all([
+            store.createRun(candidate),
+            store.updateRelease(
+                scope,
+                {
+                    id: nextId,
+                    expected: { rowVersion: 1 },
+                    set: { revision: 2, status: 'ready', readyAt: due },
+                    expireOpenRuns: 'release_changed',
+                    now: due
+                },
+                { events: [], jobs: [], supersede: true, cardSeed: ids.next() }
+            )
+        ])
+        expect(admitted.created || admitted.reason === 'stale').toBe(true)
+        expect(updated?.status).toBe('ready')
+        expect((await store.getRelease(scope, releaseId))?.status).toBe('superseded')
+        expect((await store.getRun(hold.id))?.status).toBe('expired')
+        expect(await store.listRunEvents(hold.id)).toHaveLength(2)
+    })
+
+    it('rolls back the run and its first event when a dispatch job cannot be inserted', async () => {
+        const run = press()
+        const job = jobFor(run)
+        await expect(store.createRun(run, [job, job])).rejects.toThrow()
+        expect(await store.getRun(run.id)).toBeUndefined()
+        expect(await jobsOf(run.id)).toEqual([])
+        expect(await store.listRunEvents(run.id)).toEqual([])
+    })
+})

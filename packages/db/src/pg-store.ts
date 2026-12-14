@@ -3,11 +3,11 @@
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
 import type { RunPatch } from '@grantgate/core'
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { run, runEvent } from './schema/pg.ts'
+import { roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
@@ -129,6 +129,60 @@ async function insertEvent(tx: Tx, runId: string, event: NewRunEvent, now: Date)
     return result.rowCount ?? 0
 }
 
+/** Release writers take this first too: admission must not hold a release row while waiting for an
+ * approval row that a concurrent release write holds while updating related releases. */
+export const lockProjectRuns = (tx: Tx, projectId: string) =>
+    tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`run:${projectId}`}, 0))`)
+
+const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
+    sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+        AND release_id = ${input.releaseId}::uuid AND release_revision = ${admission.releaseRevision}
+        AND action_id = ${input.actionId} AND environment_id IS NOT DISTINCT FROM ${input.environmentId}::text`
+
+const conflictingRunLock = (input: NewRun) => sql`
+    (${input.lockKey}::text IS NOT NULL AND lock_key = ${input.lockKey})
+    OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
+
+const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
+    const sameTarget = sameRunTarget(input, admission)
+
+    if (admission.rerun === 'never_after_success') {
+        return sql`NOT EXISTS (SELECT 1 FROM run WHERE ${sameTarget} AND status = 'succeeded')`
+    }
+
+    return admission.rerun === 'after_failure'
+        ? sql`COALESCE((SELECT status != 'succeeded' AND status NOT IN (${lockHoldingList})
+                        FROM run WHERE ${sameTarget} ORDER BY number DESC LIMIT 1), true)`
+        : sql`true`
+}
+
+/** Request-side expiry waits for locks; the global sweep lets another replica finish the rows it locked. */
+export async function expireApprovals(
+    tx: Tx,
+    now: Date,
+    selection: SQL,
+    reason: 'approval_expired' | 'config_changed' = 'approval_expired',
+    limit?: number
+): Promise<number> {
+    const pick = limit === undefined ? sql`FOR UPDATE` : sql`LIMIT ${limit} FOR UPDATE SKIP LOCKED`
+    const due = reason === 'approval_expired' ? sql`AND expires_at <= ${now}::timestamptz` : sql``
+    const result = await tx.execute<{ run_id: string }>(sql`
+        WITH due AS (
+            SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
+                AND (${selection}) ORDER BY expires_at, id ${pick}
+        ), expired AS (
+            UPDATE run SET status = 'expired', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+                           version = run.version + 1
+            FROM due WHERE run.id = due.id AND run.status = 'awaiting_approval'
+            RETURNING run.org_id, run.id
+        )
+        INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+        SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
+               ${JSON.stringify({ reason })}::jsonb, 'system', ${now}::timestamptz FROM expired
+        RETURNING run_id`)
+    return result.rows.length
+}
+
 export function createPgStore(db: PgDb): RunStore {
     // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
     const getRun = async (id: string) =>
@@ -139,65 +193,180 @@ export function createPgStore(db: PgDb): RunStore {
             : undefined
 
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
-    async function explain(input: NewRun): Promise<CreateRunResult | undefined> {
+    async function explain(
+        input: NewRun,
+        conflict: false | 'stale' | 'access_changed'
+    ): Promise<CreateRunResult | undefined> {
+        if (conflict === 'access_changed') return { created: false, reason: conflict }
+        // A replay still holds its own lock, and must get its run back before any conflict is reported.
         const sameId = await getRun(input.id)
-
-        if (sameId) {
+        const existing =
+            input.idempotencyKey && (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
+        if (sameId && (!existing || existing.run.id !== sameId.id)) {
             return { created: false, reason: 'duplicate', existing: sameId }
         }
 
-        // Before the lock: a retried request still holds its own lock, and must get its run back.
-        if (input.idempotencyKey) {
-            const [existing] = await db
-                .select(runColumns)
-                .from(run)
-                .where(and(eq(run.orgId, input.orgId), eq(run.idempotencyKey, input.idempotencyKey)))
-                .limit(1)
-
-            if (existing) {
-                return { created: false, reason: 'duplicate', existing: existing as RunRow }
+        if (existing) {
+            return {
+                created: false,
+                reason: 'duplicate',
+                existing: existing.run,
+                requestHash: existing.requestHash
             }
         }
+
+        if (conflict) return { created: false, reason: conflict }
 
         const holders = await db.execute<RunRow>(sql`
             SELECT id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version FROM run
             WHERE status IN (${lockHoldingList})
-              AND ((${input.lockKey}::text IS NOT NULL AND lock_key = ${input.lockKey})
-                OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey}
-                    AND (env_exclusive OR ${input.envExclusive})))
+              AND (${conflictingRunLock(input)})
             LIMIT 1`)
 
-        return holders.rows[0] ? { created: false, reason: 'locked', holder: holders.rows[0] } : undefined
+        if (holders.rows[0]) return { created: false, reason: 'locked', holder: holders.rows[0] }
+        if (input.admission) {
+            const state = await db.execute<{ allowed: boolean }>(
+                sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
+            )
+            if (!state.rows[0]?.allowed) return { created: false, reason: 'rerun' }
+        }
+        return undefined
+    }
+
+    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key) => {
+        if (!isUuid(orgId)) return undefined
+        const [row] = await db
+            .select({ ...runColumns, requestHash: run.requestHash })
+            .from(run)
+            .where(and(eq(run.orgId, orgId), eq(run.idempotencyKey, key)))
+            .limit(1)
+        if (!row) return undefined
+        const { requestHash, ...existing } = row
+        return { requestHash, run: existing as RunRow }
     }
 
     return {
+        async expireDueApprovals(now, limit) {
+            if (!Number.isSafeInteger(limit) || limit < 1) return 0
+            return db.transaction((tx) => expireApprovals(tx, now, sql`true`, 'approval_expired', limit))
+        },
+        async expireRunApproval({ orgId }, id, now) {
+            if (!isUuid(orgId) || !isUuid(id)) return false
+            return (
+                (await db.transaction((tx) =>
+                    expireApprovals(tx, now, sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`)
+                )) === 1
+            )
+        },
+        findRunRequest,
+        async getRunAdmission({ orgId }, id) {
+            if (!isUuid(orgId) || !isUuid(id)) return undefined
+            const [row] = await db
+                .select({
+                    configRevisionId: run.configRevisionId,
+                    releaseRevision: run.releaseRevision,
+                    inputs: run.inputs,
+                    reason: run.reason,
+                    approvalsRequired: run.approvalsRequired,
+                    expiresAt: run.expiresAt,
+                    queuedAt: run.queuedAt,
+                    dispatchAt: run.dispatchAt
+                })
+                .from(run)
+                .where(and(eq(run.orgId, orgId), eq(run.id, id)))
+                .limit(1)
+            if (!row?.configRevisionId || row.releaseRevision === null || row.inputs === null)
+                return undefined
+            return {
+                ...row,
+                configRevisionId: row.configRevisionId,
+                releaseRevision: row.releaseRevision,
+                inputs: row.inputs as NonNullable<NewRun['admission']>['inputs'],
+                expiresAt: row.expiresAt,
+                queuedAt: row.queuedAt,
+                dispatchAt: row.dispatchAt
+            }
+        },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
+            const a = input.admission
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const created = await db.transaction(async (tx) => {
                     // Serialize run creation per project: run numbers never collide and the environment check
                     // below cannot be raced. Projects create a few runs a minute, so this costs nothing.
-                    await tx.execute(
-                        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`run:${input.projectId}`}, 0))`
-                    )
+                    await lockProjectRuns(tx, input.projectId)
+
+                    if (a) {
+                        // Hold both rows until the run commits. A publish or release write either goes first
+                        // and makes this stale, or sees this run after admission has committed.
+                        const project = await tx.execute<{ current: boolean }>(sql`
+                            SELECT published_revision_id IS NOT DISTINCT FROM ${a.configRevisionId}::uuid
+                                AND archived_at IS NULL AS current FROM project
+                            WHERE id = ${input.projectId}::uuid AND org_id = ${input.orgId}::uuid FOR SHARE`)
+
+                        // setProjectRoles takes an exclusive lock on the same project row. Read the
+                        // bindings after acquiring the shared lock, in a fresh READ COMMITTED statement.
+                        const { userId, orgRole, roles } = a.projectAccess
+                        // Better Auth updates or deletes this row directly, without the project writer lock.
+                        if (!isUuid(userId)) return 'access_changed' as const
+                        const membership = await tx.execute<{ role: string }>(sql`
+                            SELECT role FROM auth_member WHERE organization_id = ${input.orgId}::uuid
+                            AND user_id = ${userId}::uuid FOR SHARE`)
+                        if (membership.rows[0]?.role !== orgRole) return 'access_changed' as const
+                        const release = await tx.execute<{ id: string }>(sql`
+                            SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
+                            AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}
+                            AND row_version = ${a.releaseRowVersion} FOR SHARE`)
+                        const checkedAt = a.clock.now()
+                        const held = await tx
+                            .select({ role: roleBinding.role })
+                            .from(roleBinding)
+                            .where(sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                                AND subject_type = 'user' AND subject_id = ${userId}
+                                AND (expires_at IS NULL OR expires_at > ${checkedAt}::timestamptz)`)
+                        const expected = new Set<string>(roles)
+                        if (held.length !== expected.size || held.some(({ role }) => !expected.has(role))) {
+                            return 'access_changed' as const
+                        }
+                        if (!project.rows[0]?.current || !release.rows.length) return 'stale' as const
+                        await expireApprovals(
+                            tx,
+                            checkedAt,
+                            sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                                AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))`
+                        )
+                    }
 
                     const inserted = await tx.execute<{ id: string }>(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, actor_id, source, idempotency_key,
-                                         created_at, updated_at)
+                                         request_hash, config_revision_id, release_revision, inputs, reason,
+                                         approvals_required, expires_at, queued_at, dispatch_at, created_at, updated_at)
                         SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid,
                                (SELECT COALESCE(MAX(number), 0) + 1 FROM run WHERE project_id = ${input.projectId}::uuid),
                                ${input.actionId}, ${input.releaseId}::uuid, ${input.environmentId}, ${input.status},
                                ${input.lockKey}, ${input.envKey}, ${input.envExclusive}, ${input.actorId}, ${input.source},
-                               ${input.idempotencyKey ?? null}, ${input.now}::timestamptz, ${input.now}::timestamptz
-                        WHERE ${input.envKey}::text IS NULL OR NOT EXISTS (
+                               ${input.idempotencyKey ?? null}, ${a?.requestHash ?? null}, ${a?.configRevisionId ?? null}::uuid, ${a?.releaseRevision ?? null},
+                               ${a ? JSON.stringify(a.inputs) : null}::jsonb, ${a?.reason ?? null}, ${a?.approvalsRequired ?? 0},
+                               ${a?.expiresAt ?? null}::timestamptz, ${a?.queuedAt ?? null}::timestamptz,
+                               ${a?.dispatchAt ?? null}::timestamptz, ${input.now}::timestamptz, ${input.now}::timestamptz
+                        WHERE ${a ? rerunAllowed(input, a) : sql`true`}
+                          AND (${input.envKey}::text IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
-                              AND (env_exclusive OR ${input.envExclusive}))
+                              AND (env_exclusive OR ${input.envExclusive})))
                         ON CONFLICT DO NOTHING
                         RETURNING id`)
 
                     if (inserted.rows.length === 0) {
                         return false
                     }
+
+                    if (a)
+                        await insertEvent(
+                            tx,
+                            input.id,
+                            { type: 'status_changed', toStatus: input.status, actor: input.actorId },
+                            input.now
+                        )
 
                     for (const item of jobs) {
                         await insertJob(tx, item)
@@ -206,11 +375,11 @@ export function createPgStore(db: PgDb): RunStore {
                     return true
                 })
 
-                if (created) {
+                if (created === true) {
                     return { created: true, run: (await getRun(input.id)) as RunRow }
                 }
 
-                const conflict = await explain(input)
+                const conflict = await explain(input, created)
 
                 if (conflict) {
                     return conflict

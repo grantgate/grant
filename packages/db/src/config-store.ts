@@ -2,7 +2,13 @@
 // Config revisions and their read model (.plan/10 §7, 03 §19). The store keeps documents and enforces the
 // lifecycle; validation, diff and projections come from @grantgate/config-model and are passed in.
 
-import type { ChangeSummary, Projections } from '@grantgate/config-model'
+import {
+    type Action,
+    type ChangeSummary,
+    canonicalJson,
+    type Projections,
+    parseConfig
+} from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import type { RevisionStatus } from './schema/shared.ts'
 
@@ -151,6 +157,30 @@ export interface SaveDraft {
     /** Who saves it: added to the revision's editors. */
     editorId: string
     now: Date
+}
+
+/** Publishing invalidates waiting approvals only for actions whose run settings changed (.plan/12 §14.3). */
+export function changedRunActions(previous: unknown, document: unknown): string[] {
+    if (!previous) return []
+    const before = parseConfig(previous).config
+    const after = parseConfig(document).config
+    const settings = ({
+        availability,
+        executor,
+        guards,
+        inputs,
+        lock,
+        mapping,
+        rerun,
+        result,
+        style
+    }: Action) =>
+        canonicalJson({ availability, executor, guards, inputs, lock, mapping, rerun, result, style })
+    const current = new Map(after?.actions.map((action) => [action.id, settings(action)]))
+    return (
+        before?.actions.filter((action) => current.get(action.id) !== settings(action)).map(({ id }) => id) ??
+        []
+    )
 }
 
 export interface PublishRevision {

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure action availability and ordered project rules (.plan/03 §8.1 and §9, 07 §8, 12 §13.2).
+
+import type { Action, ReleaseStatus, Rule } from '@grantgate/config-model'
+import { ExpressionError, evaluateCondition, render } from '@grantgate/expression'
+
+/** The caller supplies the current release and policy facts, and a single time for the whole evaluation. */
+export interface ActionRuleContext {
+    project: { timezone?: string | null } & Record<string, unknown>
+    release: { type: string; status: ReleaseStatus } & Record<string, unknown>
+    environment: ({ id: string } & Record<string, unknown>) | null
+    now: Date
+    /** Facts not yet resolved, as opposed to facts known to be absent. */
+    unavailableReleaseFacts?: ReadonlySet<string>
+}
+
+export type ActionAvailability =
+    | { visible: true }
+    | { visible: false; reason: 'AVAILABILITY' | 'VISIBLE_WHEN'; expressionError?: string }
+
+const activationOf = ({ project, release, environment, now }: ActionRuleContext) => ({
+    project,
+    release,
+    environment,
+    now
+})
+
+/** Treat both lookups and presence checks of unavailable facts as evaluation errors. */
+function actionConditionActivation<T extends { release: Record<string, unknown> }>(
+    activation: T,
+    unavailable: ReadonlySet<string> | undefined
+): T {
+    if (!unavailable?.size) return activation
+
+    const refuse = (path: string) => {
+        if (unavailable.has(path)) throw new ExpressionError('EXP-200', 'Release fact not available')
+    }
+    const wrap = (record: Record<string, unknown>, prefix: string): Record<string, unknown> =>
+        new Proxy(record, {
+            get(target, key, receiver) {
+                const value = Reflect.get(target, key, receiver)
+                if (typeof key !== 'string') return value
+                const path = `${prefix}${key}`
+                refuse(path)
+                return value &&
+                    typeof value === 'object' &&
+                    [...unavailable].some((fact) => fact.startsWith(`${path}.`))
+                    ? wrap(value, `${path}.`)
+                    : value
+            },
+            getOwnPropertyDescriptor(target, key) {
+                if (typeof key === 'string') refuse(`${prefix}${key}`)
+                return Reflect.getOwnPropertyDescriptor(target, key)
+            }
+        })
+    return { ...activation, release: wrap(activation.release, '') }
+}
+
+/** An empty environment list means an action without an environment, not every environment. */
+export function actionAvailability(action: Action, context: ActionRuleContext): ActionAvailability {
+    const { release, environment } = context
+    const availability = action.availability
+
+    if (
+        !availability.releaseTypes.includes(release.type) ||
+        !availability.releaseStatuses.includes(release.status) ||
+        (environment
+            ? !availability.environments.includes(environment.id)
+            : availability.environments.length !== 0)
+    ) {
+        return { visible: false, reason: 'AVAILABILITY' }
+    }
+
+    if (availability.visibleWhen !== null) {
+        const activation = {
+            ...activationOf(context),
+            action: {
+                id: action.id,
+                label: action.label,
+                style: action.style,
+                executorKind: action.executor.kind
+            }
+        }
+
+        try {
+            if (
+                !evaluateCondition(
+                    availability.visibleWhen,
+                    actionConditionActivation(activation, context.unavailableReleaseFacts),
+                    'action.visibleWhen'
+                )
+            ) {
+                return { visible: false, reason: 'VISIBLE_WHEN' }
+            }
+        } catch (error) {
+            if (!(error instanceof ExpressionError)) throw error
+
+            return { visible: false, reason: 'VISIBLE_WHEN', expressionError: error.code }
+        }
+    }
+
+    return { visible: true }
+}
+
+export interface AppliedActionRule {
+    ruleId: string
+    reason: string
+    /** EXP-* code when a condition failed; never includes activation values. */
+    expressionError?: string
+    outcomes: Readonly<Rule['then']>
+}
+
+export interface ActionRules {
+    recommendedActionId: string | null
+    /** Matching rules and rules that could not be evaluated, in document order. */
+    applied: readonly AppliedActionRule[]
+}
+
+const MAX_REASON_LENGTH = 300
+
+/** Rules are shared by all viewers: neither the actor nor their submitted inputs are in this context. */
+export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleContext): ActionRules {
+    const activation = activationOf(context)
+    const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
+    let recommendedActionId: string | null = null
+    const applied: AppliedActionRule[] = []
+
+    for (const rule of rules) {
+        const { releaseTypes, environments } = rule.appliesTo
+
+        if (
+            (releaseTypes.length > 0 && !releaseTypes.includes(context.release.type)) ||
+            (environments.length > 0 &&
+                (!context.environment || !environments.includes(context.environment.id)))
+        ) {
+            continue
+        }
+
+        try {
+            if (!evaluateCondition(rule.when, condition, 'rule.when')) continue
+        } catch (error) {
+            if (!(error instanceof ExpressionError)) throw error
+
+            // D-07.4: keep restrictions, but leave an explanation visible where `hide` would conceal it.
+            applied.push({
+                ruleId: rule.id,
+                reason: `Rule could not be evaluated: ${rule.name}`,
+                expressionError: error.code,
+                outcomes: {
+                    disable: [...rule.then.disable, ...rule.then.hide],
+                    hide: [],
+                    warn: rule.then.warn,
+                    requireApproval: rule.then.requireApproval
+                }
+            })
+            continue
+        }
+
+        recommendedActionId ??= rule.then.recommend ?? null
+        const rendered = render(rule.reason, activation, {
+            context: 'rule.reason',
+            target: 'text',
+            timezone: context.project.timezone ?? 'UTC'
+        })
+        const text = typeof rendered.value === 'string' ? rendered.value.trim() : ''
+        applied.push({
+            ruleId: rule.id,
+            reason:
+                text.length > 0 && text.length <= MAX_REASON_LENGTH ? text : `Rule "${rule.name}" matched`,
+            outcomes: rule.then
+        })
+    }
+
+    return { recommendedActionId, applied }
+}
+
+export interface ActionRuleEffects {
+    visibility: 'available' | 'warned' | 'disabled' | 'hidden'
+    recommended: boolean
+    requiresApproval: boolean
+    /** Every rule affecting this action, even if a stronger outcome already applies. */
+    reasons: readonly AppliedActionRule[]
+}
+
+/** Approval is independent of visibility. A rule cannot override a stronger restriction from another rule. */
+export function ruleEffectsFor(rules: ActionRules, actionId: string): ActionRuleEffects {
+    const reasons = rules.applied.filter(
+        ({ outcomes }) =>
+            [outcomes.hide, outcomes.disable, outcomes.warn, outcomes.requireApproval].some((ids) =>
+                ids.includes(actionId)
+            ) || outcomes.recommend === actionId
+    )
+    const has = (outcome: 'hide' | 'disable' | 'warn' | 'requireApproval') =>
+        reasons.some(({ outcomes }) => outcomes[outcome].includes(actionId))
+
+    return {
+        visibility: has('hide')
+            ? 'hidden'
+            : has('disable')
+              ? 'disabled'
+              : has('warn')
+                ? 'warned'
+                : 'available',
+        recommended: rules.recommendedActionId === actionId,
+        requiresApproval: has('requireApproval'),
+        reasons
+    }
+}

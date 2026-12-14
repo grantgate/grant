@@ -27,6 +27,7 @@ import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
+import { type RunStartOptions, runStartRoutes } from './run-start.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
 import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
@@ -72,6 +73,7 @@ export interface AppOptions {
             tester?: ConnectionRouteOptions['tester']
             onEvent?: ConnectionRouteOptions['onEvent']
         }
+        runStart?: Omit<RunStartOptions, 'auth'>
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
@@ -230,6 +232,10 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
                 '/api/v1/connections',
                 connectionRoutes({ auth: identity.auth, ...identity.connections })
             )
+        }
+
+        if (identity.runStart) {
+            app.route('/api/v1/runs', runStartRoutes({ auth: identity.auth, ...identity.runStart }))
         }
 
         if (identity.tokens) {

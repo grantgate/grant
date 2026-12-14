@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+// Server-side validation of form values before admission. Only supported, visible input fields may be stored.
+
+import { type Action, parseDuration, rfc3339 } from '@grantgate/config-model'
+import { ExpressionError, evaluateCondition, parseTimestamp, re2FullMatch } from '@grantgate/expression'
+
+type Input = Action['inputs'][number]
+export type RunInputValue = string | number | boolean | string[] | null
+export interface RunInputIssue {
+    pointer: string
+    code: string
+    message: string
+}
+
+type InputResult =
+    | { ok: true; inputs: Record<string, RunInputValue> }
+    | { ok: false; issues: RunInputIssue[] }
+
+const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
+const storable = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)
+const integerInput = (input: Input) => Number.isInteger(input.validation.step ?? 1)
+
+/** Express the JSON number as a decimal coefficient and a power of ten, including scientific notation. */
+function decimal(value: number): [bigint, number] {
+    const [significand = '', exponent = '0'] = value.toString().split('e')
+    const [whole, fraction = ''] = significand.split('.')
+    return [BigInt(`${whole}${fraction}`), Number(exponent) - fraction.length]
+}
+
+function onStep(value: number, base: number, step: number): boolean {
+    const [v, ve] = decimal(value)
+    const [b, be] = decimal(base)
+    const [s, se] = decimal(step)
+    const exponent = Math.min(ve, be, se)
+    const scaled = (coefficient: bigint, power: number) => coefficient * 10n ** BigInt(power - exponent)
+    return (scaled(v, ve) - scaled(b, be)) % scaled(s, se) === 0n
+}
+
+function checkValue(input: Input, value: unknown, now: Date): string | undefined {
+    const v = input.validation
+    switch (input.type) {
+        case 'text':
+        case 'textarea': {
+            if (typeof value !== 'string' || !storable(value)) return 'Enter valid text.'
+            const length = [...value].length
+            const max = v.maxLength ?? (input.type === 'text' ? 1000 : 10_000)
+            if (length < (v.minLength ?? 0) || length > max) {
+                return `Enter between ${v.minLength ?? 0} and ${max} characters.`
+            }
+            if (v.pattern) {
+                try {
+                    if (!re2FullMatch(value, v.pattern))
+                        return 'Enter a value that matches the configured pattern.'
+                } catch (error) {
+                    if (!(error instanceof ExpressionError)) throw error
+                    return 'The configured pattern is invalid. Ask a project builder to fix it.'
+                }
+            }
+            return undefined
+        }
+        case 'number': {
+            if (typeof value !== 'number' || !Number.isFinite(value)) return 'Enter a finite number.'
+            if (v.min !== undefined && value < v.min) return `Enter a number no smaller than ${v.min}.`
+            if (v.max !== undefined && value > v.max) return `Enter a number no larger than ${v.max}.`
+            if (integerInput(input) && !Number.isSafeInteger(value)) return 'Enter a safe whole number.'
+            const step = v.step ?? 1
+            if (!onStep(value, v.min ?? 0, step)) {
+                return `Enter a number in increments of ${step} from ${v.min ?? 0}.`
+            }
+            return undefined
+        }
+        case 'boolean':
+            return typeof value === 'boolean' ? undefined : 'Send true or false.'
+        case 'select':
+        case 'multiselect': {
+            const options = input.options?.static
+            if (!options?.length || input.options?.remote)
+                return 'Ask a project builder to configure static options.'
+            const allowed = new Set(options.map((option) => option.value))
+            if (input.type === 'select') {
+                return typeof value === 'string' && storable(value) && allowed.has(value)
+                    ? undefined
+                    : 'Choose one of the configured options.'
+            }
+            if (
+                !Array.isArray(value) ||
+                value.length > (v.maxItems ?? options.length) ||
+                value.length < (v.minItems ?? 0)
+            ) {
+                return `Choose between ${v.minItems ?? 0} and ${v.maxItems ?? options.length} options.`
+            }
+            return new Set(value).size === value.length &&
+                value.every((item) => typeof item === 'string' && storable(item) && allowed.has(item))
+                ? undefined
+                : 'Choose only configured options, once each.'
+        }
+        case 'datetime': {
+            const at =
+                typeof value === 'string' && rfc3339.safeParse(value).success
+                    ? parseTimestamp(value)
+                    : undefined
+            if (!at) return 'Send an RFC 3339 timestamp with a time zone.'
+            const offset = at.getTime() - now.getTime()
+            if (v.after && offset < (parseDuration(v.after) ?? Infinity))
+                return `Choose a time at least ${v.after} from now.`
+            if (v.before && offset > (parseDuration(v.before) ?? -Infinity))
+                return `Choose a time at most ${v.before} from now.`
+            return undefined
+        }
+        default:
+            return 'This input type cannot be submitted yet. Ask a project builder to change the action.'
+    }
+}
+
+/** Validate every supplied value first. Only validated values can influence conditional visibility. */
+export function validateRunInputs(
+    fields: readonly Input[],
+    submitted: Record<string, unknown>,
+    context: Record<string, unknown> & { now: Date }
+): InputResult {
+    const issues: RunInputIssue[] = []
+    const add = (key: string, message: string) =>
+        issues.push({
+            pointer: `/inputs/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`,
+            code: 'invalid_input',
+            message
+        })
+    const known = new Map(fields.map((input) => [input.key, input]))
+    for (const [key, value] of Object.entries(submitted)) {
+        const field = known.get(key)
+        if (!field) add(key, 'Remove this input; the action does not declare it.')
+        else if (value !== null) {
+            const problem = checkValue(field, value, context.now)
+            if (problem) add(key, problem)
+        }
+    }
+    if (issues.length) return { ok: false, issues }
+
+    const values: Record<string, RunInputValue> = Object.fromEntries(
+        fields.map(({ key }) => [
+            key,
+            Object.hasOwn(submitted, key) ? (submitted[key] as RunInputValue) : null
+        ])
+    )
+    const activation = {
+        ...context,
+        inputs: Object.fromEntries(
+            fields.map((input) => {
+                const value = values[input.key]
+                if (input.type === 'datetime' && typeof value === 'string') {
+                    return [input.key, parseTimestamp(value)]
+                }
+                if (input.type === 'number' && typeof value === 'number' && integerInput(input)) {
+                    return [input.key, BigInt(value)]
+                }
+                return [input.key, value]
+            })
+        )
+    }
+    for (const input of fields) {
+        const value = values[input.key]
+        let visible = true
+        if (input.visibleWhen !== null) {
+            try {
+                visible = evaluateCondition(input.visibleWhen, activation, 'input.visibleWhen')
+            } catch (error) {
+                if (!(error instanceof ExpressionError)) throw error
+                // A failed expression must not hide a required field (07 §8.1).
+            }
+        }
+        if (!visible) {
+            if (value !== null) add(input.key, 'Remove this input; it is not shown for these values.')
+            continue
+        }
+        if (!supported.has(input.type) || input.options?.remote) {
+            add(input.key, 'This input is not supported yet. Ask a project builder to change the action.')
+        } else if (
+            input.required &&
+            (value === null ||
+                (typeof value === 'string' && value.trim() === '') ||
+                (Array.isArray(value) && !value.length))
+        ) {
+            add(input.key, 'Enter a value for this required input.')
+        }
+    }
+    return issues.length ? { ok: false, issues } : { ok: true, inputs: values }
+}

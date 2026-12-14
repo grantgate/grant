@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+import type { Action } from '@grantgate/config-model'
+import { describe, expect, it } from 'vitest'
+import { validateRunInputs } from './run-inputs.ts'
+
+type Input = Action['inputs'][number]
+const context = { now: new Date('2026-12-14T10:00:00Z') }
+const options = {
+    static: [
+        { label: 'One', value: 'one' },
+        { label: 'Two', value: 'two' }
+    ]
+}
+const field = (type: Input['type'], extra: Partial<Input> = {}): Input => ({
+    key: 'value',
+    label: 'Value',
+    type,
+    required: true,
+    help: '',
+    default: null,
+    visibleWhen: null,
+    section: null,
+    validation: {},
+    filter: {},
+    ...extra
+})
+const check = (input: Input, value: unknown) => validateRunInputs([input], { [input.key]: value }, context)
+
+describe('run inputs', () => {
+    it('checks text, required values, lengths and RE2 without reflecting submitted text', () => {
+        const ticket = field('text', { validation: { minLength: 3, maxLength: 8, pattern: 'OPS-[0-9]+' } })
+        expect(check(ticket, 'OPS-42')).toEqual({ ok: true, inputs: { value: 'OPS-42' } })
+        for (const value of ['x', 'prefix OPS-1', 'OPS-12345', 'OPS-1\0', '\ud800', null]) {
+            expect(check(ticket, value)).toMatchObject({ ok: false, issues: [{ pointer: '/inputs/value' }] })
+        }
+        expect(check(field('text'), '  ').ok).toBe(false)
+        expect(check(field('text'), '🙂').ok).toBe(true)
+        expect(check(field('text', { validation: { pattern: '[' } }), 'secret-like value')).toMatchObject({
+            ok: false,
+            issues: [{ message: 'The configured pattern is invalid. Ask a project builder to fix it.' }]
+        })
+    })
+
+    it('requires numbers on the configured step and exact boolean types', () => {
+        const quantity = field('number', { validation: { min: 0.1, max: 1, step: 0.2 } })
+        expect(check(quantity, 0.3).ok).toBe(true)
+        for (const value of ['0.3', 0, 0.2, 1.1, Infinity]) expect(check(quantity, value).ok).toBe(false)
+        expect(check(field('number'), 0.5).ok).toBe(false)
+        expect(check(field('number'), 1e-10).ok).toBe(false)
+        expect(check(quantity, 0.30000000001).ok).toBe(false)
+        const tiny = field('number', { validation: { min: 1e-10, step: 2e-10 } })
+        expect(check(tiny, 3e-10).ok).toBe(true)
+        expect(check(tiny, 4e-10).ok).toBe(false)
+        expect(check(field('boolean'), false).ok).toBe(true)
+        expect(check(field('boolean'), 'false').ok).toBe(false)
+    })
+
+    it('allows only configured static choices and rejects duplicate selections', () => {
+        const single = field('select', { options })
+        const multiple = field('multiselect', { options, validation: { minItems: 1, maxItems: 2 } })
+        expect(check(single, 'one').ok).toBe(true)
+        expect(check(single, 'three').ok).toBe(false)
+        expect(check(multiple, ['two', 'one']).ok).toBe(true)
+        for (const value of [[], ['one', 'one'], ['one', 'three'], ['one', 'two', 'one']]) {
+            expect(check(multiple, value).ok).toBe(false)
+        }
+    })
+
+    it('uses the declared numeric type for visibility without changing the saved value', () => {
+        const amount = field('number', { key: 'amount' })
+        const note = field('text', { key: 'note', visibleWhen: 'inputs.amount % 2 == 0' })
+        expect(validateRunInputs([amount, note], { amount: 3 }, context)).toEqual({
+            ok: true,
+            inputs: { amount: 3, note: null }
+        })
+        expect(validateRunInputs([amount, note], { amount: 4 }, context).ok).toBe(false)
+    })
+
+    it('validates zoned timestamps against the caller’s clock', () => {
+        expect(check(field('datetime'), '2028-02-29T12:00:00Z').ok).toBe(true)
+        expect(check(field('datetime'), '2027-02-29T12:00:00Z').ok).toBe(false)
+        const date = field('datetime', { validation: { after: '1h', before: '3h' } })
+        expect(check(date, '2026-12-14T18:00:00+07:00').ok).toBe(true)
+        for (const value of [
+            '2026-12-14',
+            '2026-12-14T11:00:00',
+            '2026-12-14T10:59:59Z',
+            '2026-12-14T13:00:01Z'
+        ]) {
+            expect(check(date, value).ok).toBe(false)
+        }
+    })
+
+    it('rejects unknown and hidden inputs and shows required fields if visibility fails', () => {
+        const flag = field('boolean', { key: 'enabled' })
+        const note = field('text', { key: 'note', visibleWhen: 'inputs.enabled' })
+        expect(validateRunInputs([flag, note], { enabled: false }, context)).toEqual({
+            ok: true,
+            inputs: { enabled: false, note: null }
+        })
+        expect(validateRunInputs([flag, note], { enabled: false, note: 'hidden' }, context)).toMatchObject({
+            ok: false,
+            issues: [{ pointer: '/inputs/note' }]
+        })
+        expect(validateRunInputs([flag, note], { enabled: true }, context).ok).toBe(false)
+        expect(validateRunInputs([{ ...note, visibleWhen: 'inputs.missing' }], {}, context).ok).toBe(false)
+        expect(validateRunInputs([], { 'other/~key': 'not permitted' }, context)).toMatchObject({
+            ok: false,
+            issues: [{ pointer: '/inputs/other~1~0key' }]
+        })
+    })
+
+    it('does not silently accept secrets, references, or unavailable remote options', () => {
+        for (const type of ['secret', 'user', 'environment', 'release'] as const) {
+            expect(check(field(type, { required: false }), null).ok).toBe(false)
+            expect(check(field(type), 'never-reflect-this').ok).toBe(false)
+        }
+        expect(
+            check(
+                field('select', {
+                    options: {
+                        remote: {
+                            url: 'https://acme.test',
+                            itemsPath: '',
+                            valueField: 'id',
+                            labelField: 'name',
+                            dependsOn: [],
+                            cacheFor: '5m'
+                        }
+                    }
+                }),
+                null
+            ).ok
+        ).toBe(false)
+    })
+})

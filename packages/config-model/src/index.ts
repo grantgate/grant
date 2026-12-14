@@ -64,6 +64,7 @@ export {
     PLACEHOLDER,
     parseDuration,
     RESERVED_SLUGS,
+    rfc3339,
     slug,
     VAR_NAME
 } from './primitives.ts'

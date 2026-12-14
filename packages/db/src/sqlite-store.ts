@@ -161,6 +161,83 @@ const typeFilter = (types?: readonly string[]) =>
 const heldBy = (claim: JobClaim) =>
     sql`id = ${claim.id} AND status = 'running' AND locked_by = ${claim.worker} AND attempts = ${claim.attempts}`
 
+/** Bound to the exact release row and published revision evaluated by the caller. */
+const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission']>) => sql`
+    EXISTS (SELECT 1 FROM project WHERE id = ${input.projectId} AND org_id = ${input.orgId}
+            AND published_revision_id = ${admission.configRevisionId} AND archived_at IS NULL)
+    AND EXISTS (SELECT 1 FROM release WHERE id = ${input.releaseId} AND org_id = ${input.orgId}
+                AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
+                AND row_version = ${admission.releaseRowVersion})`
+
+/** SQLite and D1 serialize writers, so this check and the insert see the same binding set. */
+const currentProjectAccess = (
+    input: NewRun,
+    { projectAccess }: NonNullable<NewRun['admission']>,
+    checkedAt: Date
+) => {
+    const expected = [...new Set(projectAccess.roles)]
+    const liveBindings = sql`FROM role_binding WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
+        AND subject_type = 'user' AND subject_id = ${projectAccess.userId}
+        AND (expires_at IS NULL OR expires_at > ${iso(checkedAt)})`
+    const member = sql`EXISTS (SELECT 1 FROM auth_member WHERE organization_id = ${input.orgId}
+        AND user_id = ${projectAccess.userId} AND role = ${projectAccess.orgRole})`
+    if (!expected.length) return sql`${member} AND NOT EXISTS (SELECT 1 ${liveBindings})`
+    return sql`${member} AND (SELECT count(*) ${liveBindings}) = ${expected.length}
+        AND NOT EXISTS (SELECT 1 ${liveBindings} AND role NOT IN (${sql.join(
+            expected.map((role) => sql`${role}`),
+            sql`, `
+        )}))`
+}
+
+const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
+    sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
+        AND release_id = ${input.releaseId} AND release_revision = ${admission.releaseRevision}
+        AND action_id = ${input.actionId} AND environment_id IS ${input.environmentId}`
+
+const conflictingRunLock = (input: NewRun) => sql`
+    (${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
+    OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))`
+
+const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
+    const sameTarget = sameRunTarget(input, admission)
+
+    if (admission.rerun === 'never_after_success') {
+        return sql`NOT EXISTS (SELECT 1 FROM run WHERE ${sameTarget} AND status = 'succeeded')`
+    }
+
+    return admission.rerun === 'after_failure'
+        ? sql`COALESCE((SELECT status != 'succeeded' AND status NOT IN (${lockHoldingList})
+                        FROM run WHERE ${sameTarget} ORDER BY number DESC LIMIT 1), 1)`
+        : sql`1 = 1`
+}
+
+/** SQLite and D1 use a write token to keep the events in the same atomic batch as their transitions. */
+export function expireApprovals(
+    now: Date,
+    selection: SQL,
+    reason: 'approval_expired' | 'config_changed' = 'approval_expired',
+    limit?: number
+): [Statement, Statement] {
+    const token = crypto.randomUUID()
+    const at = iso(now)
+    const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
+    const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
+    return [
+        (db) =>
+            db.run(sql`
+            UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at},
+                           version = version + 1, op_token = ${token}
+            WHERE id IN (SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
+                         AND (${selection}) ORDER BY expires_at, id ${top})`),
+        (db) =>
+            db.run(sql`
+            INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+            SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
+                   ${JSON.stringify({ reason })}, 'system', ${at}
+            FROM run WHERE op_token = ${token} AND status = 'expired'`)
+    ]
+}
+
 export function createSqliteStore(driver: SqliteDriver): RunStore {
     const { db } = driver
 
@@ -169,63 +246,154 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
 
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(input: NewRun): Promise<CreateRunResult | undefined> {
+        if (input.admission) {
+            const [state] = await db.all<{ current: number }>(sql`
+                SELECT (${currentProjectAccess(input, input.admission, input.admission.clock.now())}) AS current`)
+            if (!state?.current) return { created: false, reason: 'access_changed' }
+        }
+        // A replay still holds its own lock, and must get its run back before any conflict is reported.
         const sameId = await getRun(input.id)
-
-        if (sameId) {
+        const existing =
+            input.idempotencyKey && (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
+        if (sameId && (!existing || existing.run.id !== sameId.id)) {
             return { created: false, reason: 'duplicate', existing: sameId }
         }
 
-        // Before the lock: a retried request still holds its own lock, and must get its run back.
-        if (input.idempotencyKey) {
-            const [existing] = await db
-                .select(runColumns)
-                .from(run)
-                .where(and(eq(run.orgId, input.orgId), eq(run.idempotencyKey, input.idempotencyKey)))
-                .limit(1)
-
-            if (existing) {
-                return { created: false, reason: 'duplicate', existing: existing as RunRow }
+        if (existing) {
+            return {
+                created: false,
+                reason: 'duplicate',
+                existing: existing.run,
+                requestHash: existing.requestHash
             }
+        }
+
+        if (input.admission) {
+            const [state] = await db.all<{ current: number }>(sql`
+                SELECT (${currentSnapshot(input, input.admission)}) AS current`)
+            if (!state?.current) return { created: false, reason: 'stale' }
         }
 
         const holders = await db.all<RunRow>(sql`
             SELECT id, number, status, lock_key AS lockKey, actor_id AS actorId, version FROM run
             WHERE status IN (${lockHoldingList})
-              AND ((${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
-                OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey}
-                    AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
+              AND (${conflictingRunLock(input)})
             LIMIT 1`)
 
-        return holders[0] ? { created: false, reason: 'locked', holder: holders[0] } : undefined
+        if (holders[0]) return { created: false, reason: 'locked', holder: holders[0] }
+        if (input.admission) {
+            const [state] = await db.all<{ allowed: number }>(
+                sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
+            )
+            if (!state?.allowed) return { created: false, reason: 'rerun' }
+        }
+        return undefined
+    }
+
+    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key) => {
+        const [row] = await db
+            .select({ ...runColumns, requestHash: run.requestHash })
+            .from(run)
+            .where(and(eq(run.orgId, orgId), eq(run.idempotencyKey, key)))
+            .limit(1)
+        if (!row) return undefined
+        const { requestHash, ...existing } = row
+        return { requestHash, run: existing as RunRow }
     }
 
     return {
+        async expireDueApprovals(now, limit) {
+            if (!Number.isSafeInteger(limit) || limit < 1) return 0
+            const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))
+            return expired ?? 0
+        },
+        async expireRunApproval({ orgId }, id, now) {
+            const [expired] = await driver.atomic(expireApprovals(now, sql`org_id = ${orgId} AND id = ${id}`))
+            return expired === 1
+        },
+        findRunRequest,
+        async getRunAdmission({ orgId }, id) {
+            const [row] = await db
+                .select({
+                    configRevisionId: run.configRevisionId,
+                    releaseRevision: run.releaseRevision,
+                    inputs: run.inputs,
+                    reason: run.reason,
+                    approvalsRequired: run.approvalsRequired,
+                    expiresAt: run.expiresAt,
+                    queuedAt: run.queuedAt,
+                    dispatchAt: run.dispatchAt
+                })
+                .from(run)
+                .where(and(eq(run.orgId, orgId), eq(run.id, id)))
+                .limit(1)
+            if (!row?.configRevisionId || row.releaseRevision === null || row.inputs === null)
+                return undefined
+            return {
+                ...row,
+                configRevisionId: row.configRevisionId,
+                releaseRevision: row.releaseRevision,
+                inputs: JSON.parse(row.inputs),
+                expiresAt: date(row.expiresAt),
+                queuedAt: date(row.queuedAt),
+                dispatchAt: date(row.dispatchAt)
+            }
+        },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const now = iso(input.now)
+            const a = input.admission
 
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const token = crypto.randomUUID()
+                const checkedAt = a?.clock.now() ?? input.now
                 const insertRun: Statement = (db) =>
                     db.run(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, op_token, actor_id, source, idempotency_key,
-                                         created_at, updated_at)
+                                         request_hash, config_revision_id, release_revision, inputs, reason,
+                                         approvals_required, expires_at, queued_at, dispatch_at, created_at, updated_at)
                         SELECT ${input.id}, ${input.orgId}, ${input.projectId},
                                (SELECT COALESCE(MAX(number), 0) + 1 FROM run WHERE project_id = ${input.projectId}),
                                ${input.actionId}, ${input.releaseId}, ${input.environmentId}, ${input.status},
                                ${input.lockKey}, ${input.envKey}, ${bool(input.envExclusive)}, ${token}, ${input.actorId},
-                               ${input.source}, ${input.idempotencyKey ?? null}, ${now}, ${now}
-                        WHERE ${input.envKey} IS NULL OR NOT EXISTS (
+                               ${input.source}, ${input.idempotencyKey ?? null},
+                               ${a?.requestHash ?? null}, ${a?.configRevisionId ?? null}, ${a?.releaseRevision ?? null},
+                               ${a ? JSON.stringify(a.inputs) : null}, ${a?.reason ?? null}, ${a?.approvalsRequired ?? 0},
+                               ${isoOrNull(a?.expiresAt ?? null)}, ${isoOrNull(a?.queuedAt ?? null)},
+                               ${isoOrNull(a?.dispatchAt ?? null)}, ${now}, ${now}
+                        WHERE ${a ? currentSnapshot(input, a) : sql`1 = 1`}
+                          AND ${a ? currentProjectAccess(input, a, checkedAt) : sql`1 = 1`}
+                          AND ${a ? rerunAllowed(input, a) : sql`1 = 1`}
+                          AND (${input.envKey} IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
-                              AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))
+                              AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
                         ON CONFLICT DO NOTHING`)
 
+                const expiry = a
+                    ? expireApprovals(
+                          checkedAt,
+                          sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
+                        AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
+                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a, checkedAt)})`
+                      )
+                    : []
                 const changes = await driver.atomic([
+                    ...expiry,
                     insertRun,
+                    ...(a
+                        ? [
+                              eventIf(
+                                  input.id,
+                                  { type: 'status_changed', toStatus: input.status, actor: input.actorId },
+                                  input.now,
+                                  sql`op_token = ${token}`
+                              )
+                          ]
+                        : []),
                     ...jobs.map((item) => jobIf(item, ownedBy(input.id, token)))
                 ])
 
-                if (changes[0] === 1) {
+                if (changes[expiry.length] === 1) {
                     return { created: true, run: (await getRun(input.id)) as RunRow }
                 }
 

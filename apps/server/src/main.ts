@@ -12,6 +12,7 @@ import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
+import { approvalExpiry } from './approval-expiry.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
@@ -188,6 +189,7 @@ async function webApp() {
                 tester,
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
+            runStart: { store, clock, ids },
             tokens: {
                 ports: {
                     apiTokens: store,
@@ -288,7 +290,8 @@ function startBackground() {
                 ids,
                 kinds: [...MODULES].filter(([, module]) => module.test).map(([kind]) => kind)
             }),
-            jobRetention(store)
+            jobRetention(store),
+            approvalExpiry(store)
         ],
         clock,
         log: jobLog

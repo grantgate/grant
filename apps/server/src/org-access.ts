@@ -20,6 +20,7 @@ export type OrgAuth = Pick<Auth, 'getSession' | 'organizations' | 'memberRole'>
 export interface OrgAccess {
     session: AuthSession
     orgId: string
+    orgRole: string
     permissions: ReadonlySet<Permission>
 }
 
@@ -120,7 +121,7 @@ export async function orgAccess(
         }
     }
 
-    return { ok: true, access: { session, orgId, permissions: permissionsOfOrgRole(role) } }
+    return { ok: true, access: { session, orgId, orgRole: role, permissions: permissionsOfOrgRole(role) } }
 }
 
 export type ProjectRoles = Pick<ProjectRoleStore, 'projectRolesOf'>
