@@ -748,6 +748,55 @@ describe('POST /api/v1/runs', () => {
         expect(await json(denied)).not.toHaveProperty('run')
     })
 
+    it.each([
+        ['getRelease', 'run.snapshot_unavailable'],
+        ['getProject', 'run.snapshot_unavailable'],
+        ['projectRolesOf', 'run.access_unavailable']
+    ] as const)('does not disclose a stored run when %s fails', async (method, code) => {
+        await publish()
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const newKey = ids.next()
+        const newHeaders = { 'idempotency-key': newKey }
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const original = await json(accepted)
+        const jobs = await store.listJobs()
+        const events = await store.listRunEvents(original.run.id)
+        const errors: string[] = []
+        app = build(
+            {
+                [method]: async () => {
+                    throw new Error('test repository unavailable')
+                }
+            },
+            { error: (message) => errors.push(message) }
+        )
+
+        for (const attempt of [headers, newHeaders]) {
+            const unavailable = await start(owner, {}, attempt)
+            expect(unavailable.status).toBe(503)
+            const body = await json(unavailable)
+            expect(body).toMatchObject({
+                code,
+                detail: 'Try again with the same idempotency key and request body.'
+            })
+            expect(body).not.toHaveProperty('run')
+        }
+        const message =
+            method === 'projectRolesOf'
+                ? 'initial project access read for run admission failed'
+                : 'initial release or project read for run admission failed'
+        expect(errors).toEqual([message, message])
+        expect(await store.findRunRequest(scope, `user:${owner}:${newKey}`)).toBeUndefined()
+        app = build()
+        const replay = await start(owner, {}, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toEqual(original)
+        expect(await store.listJobs()).toEqual(jobs)
+        expect(await store.listRunEvents(original.run.id)).toEqual(events)
+    })
+
     it('returns a retryable problem when the first config read fails', async () => {
         await publish()
         const owner = person('owner')
