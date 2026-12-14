@@ -779,6 +779,39 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual(jobs)
     })
 
+    it.each([false, true])('recovers after a write error (committed: %s)', async (committed) => {
+        await publish()
+        const owner = person('owner')
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        let writes = 0
+        app = build({
+            createRun: async (...args) => {
+                if (++writes === 1) {
+                    if (committed) expect(await store.createRun(...args)).toMatchObject({ created: true })
+                    throw new Error('test admission write outcome unavailable')
+                }
+                return store.createRun(...args)
+            }
+        })
+        const unconfirmed = await start(owner, {}, headers)
+        expect(unconfirmed.status).toBe(503)
+        expect(await json(unconfirmed)).toMatchObject({
+            code: 'run.write_unconfirmed',
+            detail: 'The run may already exist. Try again with the same idempotency key and request body.'
+        })
+        const original = await store.findRunRequest(scope, `user:${owner}:${key}`)
+        expect(Boolean(original)).toBe(committed)
+        expect(await store.listJobs()).toHaveLength(committed ? 1 : 0)
+
+        const retry = await start(owner, {}, headers)
+        expect(retry.status).toBe(committed ? 200 : 201)
+        const { run } = await json(retry)
+        if (original) expect(run.id).toBe(original.run.id)
+        expect(writes).toBe(committed ? 1 : 2)
+        expect(await store.listJobs()).toMatchObject([{ type: 'run.dispatch', payload: { runId: run.id } }])
+    })
+
     it('holds rule-gated runs for approval without adding a dispatch job', async () => {
         person('admin')
         await publish({ rules: [operation({ requireApproval: ['ship'] })] })

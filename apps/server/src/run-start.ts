@@ -569,35 +569,44 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     actionId: action.id,
                     environmentId: environment?.id ?? null
                 }
-                const created = await store.createRun(
-                    {
-                        ...scope,
-                        ...target,
-                        ...runLocks(action.lock, target),
-                        id,
-                        actorId,
-                        source: 'web',
-                        now,
-                        status: approvalsRequired ? 'awaiting_approval' : 'queued',
-                        idempotencyKey: requestKey,
-                        admission: {
-                            configRevisionId: published.id,
-                            releaseRevision: release.revision,
-                            releaseRowVersion: release.rowVersion,
-                            projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
-                            clock,
-                            inputs: inputs.inputs,
-                            reason: request.reason || null,
-                            approvalsRequired,
-                            expiresAt,
-                            queuedAt: runAt ? now : null,
-                            dispatchAt: runAt,
-                            requestHash: hash,
-                            rerun: action.rerun
-                        }
-                    },
-                    jobs
-                )
+                const newRun: Parameters<RunStore['createRun']>[0] = {
+                    ...scope,
+                    ...target,
+                    ...runLocks(action.lock, target),
+                    id,
+                    actorId,
+                    source: 'web',
+                    now,
+                    status: approvalsRequired ? 'awaiting_approval' : 'queued',
+                    idempotencyKey: requestKey,
+                    admission: {
+                        configRevisionId: published.id,
+                        releaseRevision: release.revision,
+                        releaseRowVersion: release.rowVersion,
+                        projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
+                        clock,
+                        inputs: inputs.inputs,
+                        reason: request.reason || null,
+                        approvalsRequired,
+                        expiresAt,
+                        queuedAt: runAt ? now : null,
+                        dispatchAt: runAt,
+                        requestHash: hash,
+                        rerun: action.rerun
+                    }
+                }
+                let created: Awaited<ReturnType<RunStore['createRun']>>
+                try {
+                    created = await store.createRun(newRun, jobs)
+                } catch {
+                    log?.error('could not confirm run admission write outcome')
+                    return problem(c, {
+                        status: 503,
+                        code: 'run.write_unconfirmed',
+                        title: 'Could not confirm the run request',
+                        detail: 'The run may already exist. Try again with the same idempotency key and request body.'
+                    })
+                }
 
                 if (created.created) return c.json({ run: runView(created.run) }, 201)
                 if (created.reason === 'stale') return stale(c)
