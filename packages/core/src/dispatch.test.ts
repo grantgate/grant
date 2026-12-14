@@ -198,9 +198,22 @@ describe('dispatchRun', () => {
         })
     })
 
+    it('ends a definitely refused dispatch on the job’s last attempt', async () => {
+        const limited = target(async () => {
+            throw failure('rate_limited', 'yes', { providerStatus: 429, retryAfterMs: 20_000 })
+        })
+
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 2, maxAttempts: 2 })
+        ).toEqual({
+            kind: 'dispatch_failed'
+        })
+        expect(run()).toMatchObject({ status: 'dispatch_failed', dispatchUncertain: false })
+    })
+
     it('waits as long as the provider asks after a rate limit', async () => {
         const limited = target(async () => {
-            throw failure('rate_limited', 'yes', { retryAfterMs: 20_000 })
+            throw failure('rate_limited', 'yes', { providerStatus: 429, retryAfterMs: 20_000 })
         })
 
         expect(await dispatchRun(ports, { runId: 'r1', target: limited, attempt: 1 })).toEqual({
@@ -208,6 +221,116 @@ describe('dispatchRun', () => {
             afterMs: 20_000
         })
         expect(run()?.status).toBe('queued')
+    })
+
+    it.each([
+        { attempt: 0 },
+        { attempt: 1.5 },
+        { attempt: 1, maxAttempts: 0 },
+        { attempt: 1, maxAttempts: 1.5 }
+    ])('does not issue a token or send outside the attempt budget: %j', async (budget) => {
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: dispatch, ...budget })).toEqual({
+            kind: 'skipped',
+            status: 'invalid_attempt'
+        })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toEqual([])
+        expect(runs.events).toEqual([])
+    })
+
+    it.each([
+        { attempt: 3, maxAttempts: 2 },
+        { attempt: 5, maxAttempts: 10 }
+    ])('closes an exhausted queued run without a token or provider request: %j', async (budget) => {
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: dispatch, ...budget })).toEqual({
+            kind: 'dispatch_failed'
+        })
+        expect(run()).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { code: 'dispatch_attempt_limit' } }
+        })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toEqual([])
+    })
+
+    it('does not close a run claimed by another dispatch while recording exhaustion', async () => {
+        runs.beforeTransition = () => {
+            Object.assign(run() ?? {}, { version: 2, dispatchUncertain: true })
+        }
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(await dispatchRun(ports, { runId: 'r1', target: dispatch, attempt: 5 })).toMatchObject({
+            kind: 'skipped',
+            status: 'uncertain'
+        })
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('dispatches once with a current preflight and the last eligible attempt', async () => {
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(
+            await dispatchRun(ports, {
+                runId: 'r1',
+                target: dispatch,
+                attempt: 2,
+                maxAttempts: 2,
+                expectedVersion: 1
+            })
+        ).toEqual({ kind: 'running' })
+        expect(dispatch.dispatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the validated attempt budget while awaiting the provider', async () => {
+        const dispatch = target(async () => {
+            input.maxAttempts = 4
+            input.attempt = 1
+            throw failure('unavailable', 'no')
+        })
+        const input = { runId: 'r1', target: dispatch, attempt: 2, maxAttempts: 2 }
+        expect(await dispatchRun(ports, input)).toEqual({ kind: 'dispatch_failed' })
+    })
+
+    it('keeps the approved dispatch target and result mode across the claim', async () => {
+        const approved = target(async () => ({ externalRef: { id: '1' } }))
+        const other = target(async () => ({ externalRef: { id: '2' } }))
+        const input = { runId: 'r1', target: approved, attempt: 1, expectedVersion: 1, fireAndForget: false }
+        runs.beforeTransition = () => {
+            input.target = other
+            input.fireAndForget = true
+        }
+        expect(await dispatchRun(ports, input)).toEqual({ kind: 'running' })
+        expect(approved.dispatch).toHaveBeenCalledTimes(1)
+        expect(other.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('reports a stale preflight when a queued run changes during its claim', async () => {
+        runs.beforeTransition = () => {
+            Object.assign(run() ?? {}, { version: 2 })
+        }
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: dispatch, attempt: 1, expectedVersion: 1 })
+        ).toEqual({
+            kind: 'skipped',
+            status: 'changed'
+        })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(runs.events).toEqual([])
+    })
+
+    it('does not use a preflight based on an older run version', async () => {
+        const dispatch = target(async () => ({ externalRef: { id: '1' } }))
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: dispatch, attempt: 1, expectedVersion: 0 })
+        ).toEqual({
+            kind: 'skipped',
+            status: 'changed'
+        })
+        expect(dispatch.dispatch).not.toHaveBeenCalled()
+        expect(tokens.issued).toEqual([])
+        expect(runs.events).toEqual([])
     })
 
     it('fails at once when the provider refused, and keeps its explanation', async () => {

@@ -66,6 +66,10 @@ export interface DispatchInput {
     target: DispatchTarget
     /** 1 for the first attempt. */
     attempt: number
+    /** The job's attempt limit, if lower than the dispatch engine's own limit. */
+    maxAttempts?: number
+    /** Do not send if the caller's preflight used an older version of the run. */
+    expectedVersion?: number
     timeoutMs?: number
     fireAndForget?: boolean
 }
@@ -89,8 +93,26 @@ const failureResult = (failure: DispatchFailure): RunResult => ({
 
 const actor = 'system'
 
+function skippedDispatch(run: RunDetail | undefined, expectedVersion?: number): DispatchOutcome {
+    if (run?.dispatchUncertain) return { kind: 'skipped', status: 'uncertain' }
+    if (run?.status === 'queued' && expectedVersion !== undefined && run.version !== expectedVersion) {
+        return { kind: 'skipped', status: 'changed' }
+    }
+    return { kind: 'skipped', status: run?.status ?? 'missing' }
+}
+
 export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): Promise<DispatchOutcome> {
-    const run = await ports.runs.getRunDetail(input.runId)
+    const {
+        runId,
+        target,
+        attempt,
+        maxAttempts = MAX_DISPATCH_RETRIES + 1,
+        expectedVersion,
+        timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+        fireAndForget
+    } = input
+    const limit = Math.min(maxAttempts, MAX_DISPATCH_RETRIES + 1)
+    const run = await ports.runs.getRunDetail(runId)
 
     if (run?.status !== 'queued' || run.dispatchUncertain) {
         return {
@@ -99,10 +121,40 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         }
     }
 
+    if (expectedVersion !== undefined && run.version !== expectedVersion) {
+        return { kind: 'skipped', status: 'changed' }
+    }
+
+    if (
+        !Number.isSafeInteger(attempt) ||
+        attempt < 1 ||
+        !Number.isSafeInteger(maxAttempts) ||
+        maxAttempts < 1
+    ) {
+        return { kind: 'skipped', status: 'invalid_attempt' }
+    }
+    if (attempt > limit) {
+        return finish(
+            ports,
+            run,
+            'dispatch_failed',
+            {
+                finishedAt: ports.clock.now(),
+                result: {
+                    error: {
+                        code: 'dispatch_attempt_limit',
+                        message:
+                            'Dispatch ran out of attempts. Check the job failures before starting another run.'
+                    }
+                }
+            },
+            run.version
+        )
+    }
+
     // The token is stored before the request leaves: the workflow may report back before the dispatch
     // response arrives (12 §9).
     const now = ports.clock.now()
-    const timeoutMs = input.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS
     const { token, hash } = await ports.tokens.issue()
     const dispatchedAt = now.toISOString()
     // Claims the dispatch: only the caller that still sees the version it read wins, and the run is marked
@@ -123,38 +175,35 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
             callbackTokenExpiresAt: new Date(now.getTime() + timeoutMs + TOKEN_GRACE_MS),
             timeoutAt: new Date(now.getTime() + timeoutMs)
         },
-        events: [{ type: 'dispatch_attempt', actor, payload: { attempt: input.attempt } }]
+        events: [{ type: 'dispatch_attempt', actor, payload: { attempt } }]
     })
 
     if (!prepared) {
         const current = await ports.runs.getRunDetail(run.id)
 
-        return {
-            kind: 'skipped',
-            status: current?.dispatchUncertain ? 'uncertain' : (current?.status ?? 'missing')
-        }
+        return skippedDispatch(current, expectedVersion)
     }
 
     let accepted: DispatchAccepted
 
     try {
-        accepted = await input.target.dispatch(token)
+        accepted = await target.dispatch(token)
     } catch (error) {
-        return handleFailure(ports, run, input, error, dispatchedAt)
+        return handleFailure(ports, run, { attempt, limit }, error, dispatchedAt)
     }
 
     const at = ports.clock.now()
     const state = accepted.state ?? null
 
     if (accepted.needsCorrelation || !accepted.externalRef) {
-        if (accepted.completed === 'succeeded' || input.fireAndForget) {
+        if (accepted.completed === 'succeeded' || fireAndForget) {
             return finish(ports, run, 'succeeded', { executorState: state, startedAt: at, finishedAt: at })
         }
 
         return markUncertain(ports, run, { ...accepted.state, dispatchedAt }, 'accepted')
     }
 
-    if (accepted.completed === 'succeeded' || input.fireAndForget) {
+    if (accepted.completed === 'succeeded' || fireAndForget) {
         return finish(ports, run, 'succeeded', {
             externalRef: accepted.externalRef,
             executorState: state,
@@ -174,7 +223,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
 async function handleFailure(
     ports: DispatchPorts,
     run: RunDetail,
-    input: DispatchInput,
+    { attempt, limit }: { attempt: number; limit: number },
     error: unknown,
     dispatchedAt: string
 ): Promise<DispatchOutcome> {
@@ -189,10 +238,10 @@ async function handleFailure(
         error.code === 'rate_limited'
             ? (error.options.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS)
             : error.options.sentToProvider === 'no' && error.options.retryable
-              ? 1000 * 2 ** (input.attempt - 1)
+              ? 1000 * 2 ** (attempt - 1)
               : undefined
 
-    if (retryAfterMs !== undefined && input.attempt <= MAX_DISPATCH_RETRIES) {
+    if (retryAfterMs !== undefined && attempt < limit) {
         // Certainly not dispatched: release the claim so the retried job may send it.
         const released = await ports.runs.transition({
             id: run.id,
@@ -213,13 +262,15 @@ async function finish(
     ports: DispatchPorts,
     run: RunDetail,
     to: 'running' | 'succeeded' | 'dispatch_failed',
-    patch: Parameters<RunRepository['transition']>[0]['patch']
+    patch: Parameters<RunRepository['transition']>[0]['patch'],
+    expectedVersion?: number
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
         from: ['queued'],
         to,
         now: ports.clock.now(),
+        expectedVersion,
         patch: { ...patch, dispatchUncertain: false },
         events: [
             {
@@ -241,7 +292,9 @@ async function finish(
             await attachExternalRef(ports, current, patch.externalRef, patch.executorState ?? undefined)
         }
 
-        return { kind: 'skipped', status: current?.status ?? 'missing' }
+        return expectedVersion === undefined
+            ? { kind: 'skipped', status: current?.status ?? 'missing' }
+            : skippedDispatch(current, expectedVersion)
     }
 
     return { kind: to }
