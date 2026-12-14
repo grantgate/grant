@@ -2,7 +2,7 @@
 // Better Auth replaced, for route tests: the session is whatever user the `__Host-grant_session` cookie
 // names, and each person's role per organization is set by the test.
 
-import type { Auth } from '@grantgate/auth'
+import { type Auth, SESSION } from '@grantgate/auth'
 
 export interface Person {
     id: string
@@ -10,7 +10,12 @@ export interface Person {
     roles: Record<string, string>
 }
 
-export function fakeAuth(people: Map<string, Person>, now: () => Date = () => new Date()): Auth {
+export function fakeAuth(
+    people: Map<string, Person>,
+    now: () => Date = () => new Date(),
+    expiresAt: (createdAt: Date) => Date = (createdAt) =>
+        new Date(createdAt.getTime() + SESSION.idleSeconds * 1000)
+): Auth {
     const personOf = (headers: Headers) => {
         const id = /(?:^|; )__Host-grant_session=([^;]+)/.exec(headers.get('cookie') ?? '')?.[1]
 
@@ -21,26 +26,26 @@ export function fakeAuth(people: Map<string, Person>, now: () => Date = () => ne
         handler: async () => new Response(null, { status: 404 }),
         async getSession(headers) {
             const person = personOf(headers)
-
+            const responseHeaders = new Headers()
+            if (!person) return { session: null, headers: responseHeaders }
+            const createdAt = now()
             return {
-                session: person
-                    ? {
-                          user: {
-                              id: person.id,
-                              email: 'a@acme.test',
-                              name: 'A',
-                              emailVerified: true,
-                              isInstanceAdmin: false
-                          },
-                          session: {
-                              id: 's',
-                              createdAt: now(),
-                              expiresAt: now(),
-                              activeOrganizationId: person.active
-                          }
-                      }
-                    : null,
-                headers: new Headers()
+                session: {
+                    user: {
+                        id: person.id,
+                        email: 'a@acme.test',
+                        name: 'A',
+                        emailVerified: true,
+                        isInstanceAdmin: false
+                    },
+                    session: {
+                        id: 's',
+                        createdAt,
+                        expiresAt: expiresAt(createdAt),
+                        activeOrganizationId: person.active
+                    }
+                },
+                headers: responseHeaders
             }
         },
         async organizations(headers) {

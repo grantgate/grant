@@ -191,8 +191,23 @@ export interface Auth {
  * Step-up (12 §6): an operation on a protected scope needs a session started within the fresh-auth window.
  * Signing in again with a passkey or the identity provider creates a new session, which is fresh.
  */
-export const isFresh = (session: AuthSession, now: Date, windowSeconds: number = SESSION.freshSeconds) =>
-    now.getTime() - session.session.createdAt.getTime() <= windowSeconds * 1000
+export function isFresh(
+    session: AuthSession,
+    now: Date,
+    windowSeconds: number = SESSION.freshSeconds
+): boolean {
+    const at = now.getTime()
+    const created = session.session.createdAt.getTime()
+    const expires = session.session.expiresAt.getTime()
+    // This check does not change how the freshness window handles replica clock skew.
+    return (
+        Number.isFinite(windowSeconds) &&
+        windowSeconds >= 0 &&
+        Number.isFinite(expires) &&
+        at < expires &&
+        at - created <= windowSeconds * 1000
+    )
+}
 
 interface FoundSession {
     user: Omit<AuthSession['user'], 'isInstanceAdmin'> & { isInstanceAdmin?: boolean | null }

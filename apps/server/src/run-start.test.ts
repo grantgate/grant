@@ -49,6 +49,7 @@ let projectId: string
 let releaseId: string
 let rev: string
 let sessionAt: Date
+let sessionExpiry: Date
 
 function authTable(name: string) {
     return store.authDatabase.schema[name] as never
@@ -79,7 +80,11 @@ function build(overrides: Partial<Store> = {}) {
         version: 'test',
         baseUrl: BASE,
         identity: {
-            auth: fakeAuth(people, () => sessionAt),
+            auth: fakeAuth(
+                people,
+                () => sessionAt,
+                () => sessionExpiry
+            ),
             providers: [],
             passkey: false,
             setup: {
@@ -176,6 +181,7 @@ beforeEach(async () => {
     store = openSqlite(join(dir, 'grant.db'))
     requestTime = now
     sessionAt = now
+    sessionExpiry = new Date(now.getTime() + 86_400_000)
     people = new Map()
     app = build()
     projectId = ids.next()
@@ -918,6 +924,14 @@ describe('POST /api/v1/runs', () => {
             code: 'auth.step_up_required'
         })
         sessionAt = now
+        sessionExpiry = now
+        const expiredKey = ids.next()
+        const expired = await start(owner, {}, { 'X-Grant-Confirm': 'yes', 'idempotency-key': expiredKey })
+        expect(expired.status).toBe(403)
+        expect(await json(expired)).toMatchObject({ code: 'auth.step_up_required' })
+        expect(await store.findRunRequest({ orgId }, `user:${owner}:${expiredKey}`)).toBeUndefined()
+        expect(await store.listJobs()).toEqual([])
+        sessionExpiry = new Date(now.getTime() + 60_000)
         const admitted = await start(owner, {}, { 'X-Grant-Confirm': 'yes' })
         expect(admitted.status).toBe(201)
         expect(await json(admitted)).toMatchObject({ run: { status: 'awaiting_approval' } })
