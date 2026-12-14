@@ -491,6 +491,50 @@ describe('dispatch errors', () => {
         })
     })
 
+    it.each(['1.5', ''])('treats a 403 with an unusable Retry-After as a rate limit: %j', async (value) => {
+        fake.failNext('dispatch', {
+            status: 403,
+            body: { message: 'Forbidden' },
+            headers: { 'retry-after': value }
+        })
+        const error = await dispatchError(executor.dispatch(request()))
+        expect(error.code).toBe('rate_limited')
+        expect(error.options).not.toHaveProperty('retryAfterMs')
+    })
+
+    it('does not send a workflow POST when token preparation receives a rate limit with an invalid wait', async () => {
+        fake.failNext('token', {
+            status: 403,
+            body: { message: 'Forbidden' },
+            headers: { 'retry-after': '1.5' }
+        })
+        const error = await dispatchError(executor.dispatch(request()))
+        expect(error).toMatchObject({
+            code: 'rate_limited',
+            options: { sentToProvider: 'no', retryable: true, hint: expect.stringContaining('Wait') }
+        })
+        expect(error.options).not.toHaveProperty('retryAfterMs')
+        expect(requests().filter((entry) => entry.operation === 'dispatch')).toHaveLength(0)
+    })
+
+    it.each(['runs', 'token'] as const)(
+        'advises checking the existing run after a correlation rate limit in %s',
+        async (route) => {
+            fake.failNext(route, {
+                status: 403,
+                body: { message: 'Forbidden' },
+                headers: { 'retry-after': '1.5' }
+            })
+            if (!executor.correlate) throw new Error('test executor cannot correlate')
+            const error = await dispatchError(executor.correlate(request(), ctx.clock.now()))
+            expect(error).toMatchObject({
+                code: 'rate_limited',
+                options: { hint: expect.stringContaining('existing run') }
+            })
+            expect(error.options).not.toHaveProperty('retryAfterMs')
+        }
+    )
+
     it('reports rate limits with their wait', async () => {
         fake.failNext('dispatch', { status: 429, headers: { 'retry-after': '20' } })
 
