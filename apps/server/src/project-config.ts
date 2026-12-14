@@ -883,7 +883,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return { ...found, revision }
     }
 
-    app.post('/:project/config/revisions/:revisionId/approve', limit, async (c) => {
+    app.post('/:project/config/revisions/:revisionId/approve', async (c) => {
         const found = await pendingFor(c)
 
         if (!found.ok) {
@@ -900,6 +900,18 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
+        // No option turns this off (12 §17.3).
+        if (revision.editors.includes(userId)) {
+            return problem(c, {
+                status: 403,
+                code: 'approval.self_approval',
+                title: 'Cannot approve your own change',
+                detail: 'You wrote or submitted this revision. Someone else who can publish must approve it.'
+            })
+        }
+
+        const tooLarge = await limit(c, async () => {})
+        if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)
 
         if (!body.ok) {
@@ -912,15 +924,18 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
-        // No option turns this off (12 §17.3).
-        if (revision.editors.includes(userId)) {
-            return problem(c, {
-                status: 403,
-                code: 'approval.self_approval',
-                title: 'Cannot approve your own change',
-                detail: 'You wrote or submitted this revision. Someone else who can publish must approve it.'
-            })
-        }
+        const current = await projectFor(c, 'project.publish')
+        if (!current.ok) return current.response
+        if (
+            current.access.session.user.id !== userId ||
+            current.access.orgId !== access.orgId ||
+            current.project.id !== project.id
+        )
+            return forbidden(
+                c,
+                'project.publish',
+                'Reload the project and sign in again before approving the revision.'
+            )
 
         // Checked again: the organization may have changed since it was submitted.
         const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
@@ -954,7 +969,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     // Someone who can publish sends it back with a reason; someone who wrote it may withdraw it instead.
-    app.post('/:project/config/revisions/:revisionId/reject', rejectLimit, async (c) => {
+    app.post('/:project/config/revisions/:revisionId/reject', async (c) => {
         const found = await pendingFor(c, 'project.configure')
 
         if (!found.ok) {
@@ -977,6 +992,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
+        const tooLarge = await rejectLimit(c, async () => {})
+        if (tooLarge) return tooLarge
         const body = await readOptional(c, rejectBody)
 
         if (!body.ok || (!withdrawn && body.value.reason === undefined)) {
@@ -993,6 +1010,15 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const { project, access, revision } = found
         const { reason } = body.value
+
+        const current = await projectFor(c, withdrawn ? 'project.configure' : 'project.publish')
+        if (!current.ok) return current.response
+        if (
+            current.access.session.user.id !== access.session.user.id ||
+            current.access.orgId !== access.orgId ||
+            current.project.id !== project.id
+        )
+            return forbidden(c, 'project.configure', 'Sign in again before deciding the revision.')
 
         // A withdrawal is not a review: the draft carries no rejection, and the event says what happened.
         const rejected = await store.rejectApproval(
