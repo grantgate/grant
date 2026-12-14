@@ -1,12 +1,33 @@
 ---
 
 title: Grant
-description: Design your own release buttons. Approve from chat. Self-hosted and free.
+description: A self-hosted dashboard for managing releases and deploys on top of your existing CI.
 ---
 
-Grant is pre-alpha. You can already set up an instance, create projects and publish their configuration,
-announce releases from CI, and keep and test an organization's connections (a GitHub App, Google Chat). Running
-actions, chat cards and approvals are still being built.
+Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on top of your existing CI.
 
-The quickstart, concepts and connector guides arrive with milestone M1. Until then, the
-[README](https://github.com/grantgate/grant#readme) explains how to run Grant from source.
+## What works today
+
+- Set up an instance, sign in, and create projects. Edit, validate, publish, and approve project configuration.
+  If your configuration permissions come only from a project role, use the HTTP API rather than the dashboard.
+- Connect a GitHub App or Google Chat and test the connection. Background jobs check enabled, testable
+  connections about every 15 minutes.
+- Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send
+  cards to the Google Chat channels each project routes the event to, using the release's status at processing
+  time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
+  support in-place edits; incoming webhooks reply in a thread or post a new message.
+- Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
+- Submit an action request using `POST /api/v1/runs` with a signed-in session, an `Origin` matching the Grant
+  instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
+  action rules, and inputs. Run allowlists support roles and verified email addresses, not team membership.
+  Requests for environments with freeze windows, freeze dates or business hours are rejected because those
+  policies cannot yet be evaluated.
+
+## What isn't wired in yet
+
+Accepted requests are queued or await approval. Approval requests expire; queued runs do not dispatch to CI and
+can hold their configured lock indefinitely. There is no cancellation API. Run approvals, run event and result
+callbacks, run action buttons in the dashboard and chat, and a project role management page are not available.
+Project configuration approval is already available; it is separate from approving a run.
+
+See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.
