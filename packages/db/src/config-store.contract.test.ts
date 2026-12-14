@@ -10,6 +10,7 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
+import { sql } from 'drizzle-orm'
 import type { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OpenDraftResult, PublishRevision, RevisionRow } from './config-store.ts'
@@ -272,6 +273,64 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         }
     )
 
+    it('does not open a draft or disclose an existing draft to the wrong organization', async () => {
+        const otherOrg = ids.next()
+        const wrongScope = () =>
+            store.openDraft({
+                id: ids.next(),
+                orgId: otherOrg,
+                projectId,
+                baseRevisionId: null,
+                document: doc(),
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'other',
+                now: clock.now()
+            })
+        await expect(wrongScope()).rejects.toThrow('Project does not exist in this organization')
+        expect(await store.getOpenRevision(projectId)).toBeUndefined()
+        const original = draftOf(await openDraft())
+        await expect(wrongScope()).rejects.toThrow('Project does not exist in this organization')
+        expect(await store.getOpenRevision(projectId)).toEqual(original)
+    })
+
+    it('accepts a matching organization with different UUID casing', async () => {
+        const mixedOrg = 'aaaaaaaa-0000-7000-8000-000000000004'
+        const mixedProject = ids.next()
+        await store.createProject({
+            id: mixedProject,
+            orgId: mixedOrg.toUpperCase(),
+            slug: 'mixed-draft',
+            name: 'Mixed',
+            now: clock.now()
+        })
+        expect(
+            await store.openDraft({
+                id: ids.next(),
+                orgId: mixedOrg,
+                projectId: mixedProject,
+                baseRevisionId: null,
+                document: doc(),
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'editor',
+                now: clock.now()
+            })
+        ).toMatchObject({ created: true, draft: { projectId: mixedProject } })
+    })
+
+    it('reports a stale base before returning a draft based on a later publication', async () => {
+        const first = await publishDocument(doc({ name: 'First' }))
+        const current = await publishDocument(doc({ name: 'Current' }))
+        expect(await openDraft(doc(), current)).toMatchObject({
+            created: true,
+            draft: { baseRevisionId: current }
+        })
+        expect(await openDraft(doc(), first)).toEqual({
+            created: false,
+            reason: 'rebase',
+            publishedRevisionId: current
+        })
+    })
+
     it('opens one draft per project and saves it with compare-and-set', async () => {
         const opened = await openDraft({ schemaVersion: 1, half: 'written' })
         expect(opened).toMatchObject({
@@ -458,18 +517,16 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
 
     it('does not trust a revision organization that disagrees with the project owner', async () => {
         const otherOrg = ids.next()
-        const draft = draftOf(
-            await store.openDraft({
-                id: ids.next(),
-                orgId: otherOrg,
-                projectId,
-                baseRevisionId: null,
-                document: doc(),
-                schemaVersion: SCHEMA_VERSION,
-                authorId: 'editor',
-                now: clock.now()
-            })
-        )
+        const draft = draftOf(await openDraft())
+        // Seed an inconsistent legacy row directly; current draft creation must not make one.
+        const statement = sql`UPDATE config_revision SET org_id = ${otherOrg} WHERE id = ${draft.id}`
+        if (_name === 'postgres') {
+            await (store.authDatabase.db as { execute(query: typeof statement): Promise<unknown> }).execute(
+                statement
+            )
+        } else {
+            await (store.authDatabase.db as { run(query: typeof statement): unknown }).run(statement)
+        }
         expect(await store.getRevision(draft.id)).toBeDefined()
         expect(await store.getRevision(draft.id, { orgId: org, projectId })).toBeUndefined()
         expect(await store.getRevision(draft.id, { orgId: otherOrg, projectId })).toBeUndefined()
