@@ -128,12 +128,30 @@ const PROJECTIONS = [
 export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
     const { db } = driver
 
-    const getRevision = async (id: string) => {
+    const getRevision = async (id: string, scope?: Parameters<ConfigStore['getRevision']>[1]) => {
+        if (
+            scope !== undefined &&
+            (!scope || !isUuid(id) || !isUuid(scope.orgId) || !isUuid(scope.projectId))
+        )
+            return undefined
         // Ids compare without case, as on Postgres (`sameId`).
         const [row] = await db
             .select()
             .from(configRevision)
-            .where(eq(configRevision.id, sameId(id)))
+            .where(
+                and(
+                    scope
+                        ? sql`lower(${configRevision.id}) = ${sameId(id)}`
+                        : eq(configRevision.id, sameId(id)),
+                    scope
+                        ? and(
+                              sql`lower(${configRevision.orgId}) = ${sameId(scope.orgId)}`,
+                              sql`lower(${configRevision.projectId}) = ${sameId(scope.projectId)}`,
+                              sql`exists (select 1 from ${project} where lower(${project.id}) = ${sameId(scope.projectId)} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
+                          )
+                        : undefined
+                )
+            )
             .limit(1)
         return row ? toRevision(row) : undefined
     }
