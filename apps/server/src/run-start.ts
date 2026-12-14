@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: Apache-2.0
+// Admit a session's run against the current published configuration and release (09 §7.2, 12 §13).
+
+import { createHash } from 'node:crypto'
+import { isFresh, ORG_ROLES, permissionsOfProjectRoles } from '@grantgate/auth'
+import {
+    type Action,
+    canonicalJson,
+    type Environment,
+    type ProjectRole,
+    parseConfig,
+    parseDuration,
+    slug
+} from '@grantgate/config-model'
+import {
+    actionAvailability,
+    type Clock,
+    DEFAULT_GUARDRAILS,
+    evaluateActionRules,
+    type IdGenerator,
+    type NewJob,
+    projectNamespace,
+    releaseNamespace,
+    ruleEffectsFor,
+    runLocks,
+    validateRunInputs
+} from '@grantgate/core'
+import type { ConfigStore, ProjectRoleStore, ReleaseStore, RunRow, RunStore } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { cursorUuid } from './paging.ts'
+import { problem } from './problem.ts'
+import { rateLimit } from './rate-limit.ts'
+import { UNSTORABLE } from './unstorable.ts'
+
+export interface RunStartOptions {
+    auth: OrgAuth
+    store: Pick<ConfigStore, 'getProject' | 'getPublished'> &
+        Pick<ProjectRoleStore, 'projectRolesOf'> &
+        Pick<ReleaseStore, 'getRelease'> &
+        Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
+    clock: Clock
+    ids: IdGenerator
+}
+
+const uuid = z.string().transform((value, ctx) => {
+    const id = cursorUuid(value)
+    if (id) return id
+    ctx.addIssue({ code: 'custom', message: 'Send a UUID.' })
+    return z.NEVER
+})
+
+const inputValue = z.union([z.string(), z.number(), z.boolean(), z.array(z.string()).max(100), z.null()])
+
+const bodySchema = z.strictObject({
+    releaseId: uuid,
+    releaseRevision: z.int().min(1),
+    actionId: slug,
+    environmentId: slug.nullable().default(null),
+    rev: uuid,
+    inputs: z.record(z.string().max(200), inputValue).default({}),
+    reason: z
+        .string()
+        .trim()
+        .max(1000)
+        .refine((value) => !UNSTORABLE.test(value), 'Send valid text.')
+        .optional()
+})
+
+const UNDO_MS = 5000
+const MIN_REASON = 10
+const unavailableReleaseFacts = new Set([
+    'deployments',
+    'succeededEnvironments',
+    'changes',
+    'changesTruncated',
+    'changedPaths',
+    'authors',
+    'pullRequests',
+    'buildUrl',
+    'commit.message'
+])
+
+function runView(run: RunRow) {
+    return { id: run.id, number: run.number, status: run.status, version: run.version }
+}
+
+function replay(c: Context, existing: RunRow, expected: string | null | undefined, hash: string) {
+    return expected === hash
+        ? c.json({ run: runView(existing) })
+        : problem(c, {
+              status: 422,
+              code: 'idempotency.mismatch',
+              title: 'Idempotency key already used',
+              detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
+          })
+}
+
+const stale = (c: Context) =>
+    problem(c, {
+        status: 409,
+        code: 'run.stale_revision',
+        title: 'Release or configuration changed',
+        detail: 'Reload the release and its published configuration before starting a run.'
+    })
+
+function projectRoles(held: readonly ProjectRole[], orgAdmin: boolean): ProjectRole[] {
+    const roles = new Set(held)
+    if (orgAdmin) roles.add('project_admin')
+    if (roles.has('project_admin')) {
+        roles.add('builder').add('deployer').add('approver')
+    }
+    if (roles.size) roles.add('viewer')
+    return [...roles]
+}
+
+function isAllowed(action: Action, roles: readonly ProjectRole[], email: string | null) {
+    const allow = action.guards.run
+    if (!allow.roles.length && !allow.users.length && !allow.groups.length) {
+        return roles.includes('deployer') || roles.includes('project_admin')
+    }
+    return (
+        allow.roles.some((role) => roles.includes(role)) ||
+        (email !== null && allow.users.some((user) => user.toLowerCase() === email.toLowerCase()))
+    )
+}
+
+// Until the calendar evaluator exists, never admit an action that could bypass one of these policies.
+const hasCalendarPolicy = (env: Environment | null) =>
+    env !== null &&
+    (env.policies.freeze.length > 0 ||
+        env.policies.freezeDates.length > 0 ||
+        env.policies.businessHours !== null)
+
+export function runStartRoutes({ auth, store, clock, ids }: RunStartOptions) {
+    const app = new Hono<{ Variables: { access: OrgAccess } }>()
+    const runRate = rateLimit({ max: 30, windowMs: 60_000, clock })
+    const limit = bodyLimit({
+        maxSize: 64 * 1024,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Run request too large',
+                detail: 'Send no more than 64 KB of run inputs and metadata.'
+            })
+    })
+
+    app.post(
+        '/',
+        async (c, next) => {
+            const allowed = await orgAccess(c, auth)
+            if (!allowed.ok) return allowed.response
+            if (!runRate.take(allowed.access.session.user.id)) {
+                return problem(
+                    c,
+                    {
+                        status: 429,
+                        code: 'rate_limited',
+                        title: 'Too many run requests',
+                        detail: 'You can send up to 30 run requests per minute. Wait a minute, then retry with the same idempotency key.'
+                    },
+                    { 'retry-after': '60' }
+                )
+            }
+            c.set('access', allowed.access)
+            await next()
+        },
+        limit,
+        async (c) => {
+            const access = c.get('access')
+            const body = await readBody(c, bodySchema)
+            if (!body.ok)
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid run request',
+                    detail: 'Send releaseId, releaseRevision (from the release), actionId and rev (the published configuration ID), plus the environmentId and inputs the action requires.',
+                    errors: body.issues
+                })
+            const key = cursorUuid(c.req.header('Idempotency-Key'))
+            if (!key)
+                return problem(c, {
+                    status: 400,
+                    code: 'run.idempotency_key_required',
+                    title: 'A UUID idempotency key is required',
+                    detail: 'Set Idempotency-Key to a new UUID for this action press. Keep it unchanged when retrying the same request.'
+                })
+
+            const request = body.value
+            const scope = { orgId: access.orgId }
+            const user = access.session.user
+            const actorId = `user:${user.id}`
+            const requestKey = `${actorId}:${key}`
+            const hash = createHash('sha256').update(canonicalJson(request)).digest('hex')
+            const replyToExisting = async (run: RunRow, requestHash: string | null | undefined) => {
+                // Return the current status even before the next background sweep. Only a matching,
+                // authorized replay gets here, and an expired key never creates a replacement run.
+                if (requestHash === hash && run.status === 'awaiting_approval') {
+                    await store.expireRunApproval(scope, run.id, clock.now())
+                    run = (await store.findRunRequest(scope, requestKey))?.run ?? run
+                }
+                return replay(c, run, requestHash, hash)
+            }
+            const repeated = await store.findRunRequest(scope, requestKey)
+            if (repeated && repeated.requestHash !== hash)
+                return replay(c, repeated.run, repeated.requestHash, hash)
+
+            const release = await store.getRelease(scope, request.releaseId)
+            const project = release && (await store.getProject(release.projectId))
+            if (!release || !project || project.orgId !== scope.orgId)
+                return problem(c, {
+                    status: 404,
+                    code: 'not_found',
+                    title: 'Release not found',
+                    detail: 'Choose a release in your current organization.'
+                })
+            const now = clock.now()
+            const held = await store.projectRolesOf(scope, project.id, user.id, now)
+            const orgCanRun = access.permissions.has('action.run')
+            if (!orgCanRun && !permissionsOfProjectRoles(held).has('action.run'))
+                return forbidden(
+                    c,
+                    'action.run',
+                    'Ask a project admin for a role that can run actions in this project.'
+                )
+            const roles = projectRoles(held, access.permissions.has('org.manage'))
+            if (repeated) return replyToExisting(repeated.run, repeated.requestHash)
+
+            // The first lookup can miss a concurrent winner. It may have seen different time-dependent
+            // rules or inputs even if the release and config revisions are still the same.
+            const refuseUnlessReplayed = async (refuse: () => Response) => {
+                const accepted = await store.findRunRequest(scope, requestKey)
+                return accepted ? replyToExisting(accepted.run, accepted.requestHash) : refuse()
+            }
+            const refuse = (description: Parameters<typeof problem>[1]) =>
+                refuseUnlessReplayed(() => problem(c, description))
+            const published = await store.getPublished(project.id)
+            if (release.revision !== request.releaseRevision || !published || published.id !== request.rev) {
+                return refuseUnlessReplayed(() => stale(c))
+            }
+            const { config } = parseConfig(published.document)
+            if (!config)
+                return refuse({
+                    status: 409,
+                    code: 'run.invalid_config',
+                    title: 'Published configuration is invalid',
+                    detail: 'Ask a project builder to fix and publish the configuration before running an action.'
+                })
+            const action = config.actions.find((item) => item.id === request.actionId)
+            const environment = config.environments.find((env) => env.id === request.environmentId) ?? null
+            if (!action || (request.environmentId !== null && !environment))
+                return refuse({
+                    status: 404,
+                    code: 'not_found',
+                    title: 'Action or environment not found',
+                    detail: 'Choose an action and environment from the current published configuration.'
+                })
+            if (!isAllowed(action, roles, user.emailVerified ? user.email : null))
+                return refuse({
+                    status: 403,
+                    code: 'run.not_in_run_list',
+                    title: 'Not on the action’s run list',
+                    detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.'
+                })
+            if (hasCalendarPolicy(environment))
+                return refuse({
+                    status: 409,
+                    code: 'run.policy_unavailable',
+                    title: 'Environment calendar policy cannot be checked',
+                    detail: 'This server does not yet evaluate freeze windows or business hours. Do not remove the policy to retry; use your approved release process.'
+                })
+
+            const { commit, version, ...releaseFields } = releaseNamespace(release, config)
+            const asInt = (value: number | null) => (value === null ? null : BigInt(value))
+            // Do not interpret unavailable history as an empty history, including in CEL presence checks.
+            const context = {
+                unavailableReleaseFacts,
+                release: {
+                    ...Object.fromEntries(
+                        Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
+                    ),
+                    type: release.releaseTypeId,
+                    status: release.status,
+                    revision: BigInt(release.revision),
+                    version: {
+                        ...version,
+                        major: asInt(version.major),
+                        minor: asInt(version.minor),
+                        patch: asInt(version.patch)
+                    },
+                    commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
+                },
+                project: projectNamespace({ ...project, slug: config.project.slug }, config),
+                environment: environment && {
+                    id: environment.id,
+                    name: environment.name,
+                    order: BigInt(environment.order ?? config.environments.indexOf(environment)),
+                    protected: environment.protected,
+                    frozen: false,
+                    freezeReason: null,
+                    locked: false,
+                    lockReason: null,
+                    withinBusinessHours: true
+                },
+                now
+            }
+            const available = actionAvailability(action, context)
+            if (!available.visible)
+                return refuse({
+                    status: 409,
+                    code: 'run.unavailable',
+                    title: 'Action unavailable',
+                    detail: 'Refresh the release, or choose an action available for its current status and environment.',
+                    reason: available.reason
+                })
+            const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
+            if (effects.visibility === 'hidden' || effects.visibility === 'disabled')
+                return refuse({
+                    status: 409,
+                    code: 'run.rule_blocked',
+                    title: 'A project rule blocks this action',
+                    detail: 'Choose another action, or ask a project builder to review the matching rules.',
+                    reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
+                })
+            const protectedEnvironment = environment?.protected === true
+            const typed =
+                effects.visibility === 'warned' ||
+                action.guards.confirm === 'typed' ||
+                (protectedEnvironment && action.style === 'danger')
+            const confirm = c.req.header('X-Grant-Confirm')?.trim()
+            // JSON string encoding also permits a non-ASCII environment name in an HTTP header.
+            const expected = (environment?.name ?? release.tag).trim()
+            if (
+                typed
+                    ? confirm !== expected && confirm !== asciiJsonString(expected)
+                    : (protectedEnvironment || action.guards.confirm === 'dialog') && confirm !== 'yes'
+            ) {
+                return refuse({
+                    status: 428,
+                    code: 'run.confirm_required',
+                    title: 'Confirmation required',
+                    detail: typed
+                        ? 'Confirm by typing the value shown and sending it in X-Grant-Confirm.'
+                        : 'Confirm the action and send X-Grant-Confirm: yes.',
+                    ...(typed && { expected, headerValue: asciiJsonString(expected) }),
+                    ...(effects.visibility === 'warned' && {
+                        warnings: effects.reasons
+                            .filter(({ outcomes }) => outcomes.warn.includes(action.id))
+                            .map(({ ruleId, reason }) => ({ ruleId, reason }))
+                    })
+                })
+            }
+            if (
+                (protectedEnvironment || action.guards.stepUp || environment?.policies.stepUp) &&
+                !isFresh(access.session, now)
+            ) {
+                return refuse({
+                    status: 403,
+                    code: 'auth.step_up_required',
+                    title: 'Sign in again',
+                    detail: 'Sign in again to confirm your identity, then retry with the same idempotency key.'
+                })
+            }
+            if ((typed || action.guards.reasonRequired) && [...(request.reason ?? '')].length < MIN_REASON) {
+                return refuse({
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'A reason is required',
+                    detail: `Enter a reason of at least ${MIN_REASON} characters before running this action.`
+                })
+            }
+            const inputs = validateRunInputs(action.inputs, request.inputs, {
+                ...context,
+                action: {
+                    id: action.id,
+                    label: action.label,
+                    style: action.style,
+                    executorKind: action.executor.kind
+                },
+                actor: {
+                    id: user.id,
+                    email: user.emailVerified ? user.email : null,
+                    name: user.name,
+                    orgRole:
+                        ORG_ROLES.find((role) =>
+                            access.orgRole.split(',').some((held) => held.trim() === role)
+                        ) ?? null,
+                    roles,
+                    groups: [],
+                    source: 'web'
+                }
+            })
+            if (!inputs.ok)
+                return refuse({
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid run inputs',
+                    detail: 'Correct the listed inputs and retry.',
+                    errors: inputs.issues
+                })
+
+            const approvalsRequired = Math.max(
+                protectedEnvironment ? (DEFAULT_GUARDRAILS.minApprovalsOnProtected ?? 1) : 0,
+                action.guards.approvals.required ?? 0,
+                environment?.policies.approvals.required ?? 0,
+                effects.requiresApproval ? 1 : 0
+            )
+            const id = ids.next()
+            const approvalMs =
+                parseDuration(
+                    action.guards.approvals.expiresAfter ??
+                        environment?.policies.approvals.expiresAfter ??
+                        '24h'
+                ) ?? 86_400_000
+            const runAt = approvalsRequired
+                ? null
+                : new Date(now.getTime() + (protectedEnvironment ? 0 : UNDO_MS))
+            const jobs: NewJob[] = runAt
+                ? [
+                      {
+                          id: ids.next(),
+                          orgId: scope.orgId,
+                          type: 'run.dispatch',
+                          payload: { runId: id },
+                          runAt,
+                          priority: 10,
+                          dedupeKey: `run:${id}:dispatch`
+                      }
+                  ]
+                : []
+            const target = {
+                projectId: project.id,
+                releaseId: release.id,
+                actionId: action.id,
+                environmentId: environment?.id ?? null
+            }
+            const created = await store.createRun(
+                {
+                    ...scope,
+                    ...target,
+                    ...runLocks(action.lock, target),
+                    id,
+                    actorId,
+                    source: 'web',
+                    now,
+                    status: approvalsRequired ? 'awaiting_approval' : 'queued',
+                    idempotencyKey: requestKey,
+                    admission: {
+                        configRevisionId: published.id,
+                        releaseRevision: release.revision,
+                        releaseRowVersion: release.rowVersion,
+                        projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
+                        clock,
+                        inputs: inputs.inputs,
+                        reason: request.reason || null,
+                        approvalsRequired,
+                        expiresAt: approvalsRequired ? new Date(now.getTime() + approvalMs) : null,
+                        queuedAt: runAt ? now : null,
+                        dispatchAt: runAt,
+                        requestHash: hash,
+                        rerun: action.rerun
+                    }
+                },
+                jobs
+            )
+
+            if (created.created) return c.json({ run: runView(created.run) }, 201)
+            if (created.reason === 'stale') return stale(c)
+            if (created.reason === 'access_changed')
+                return problem(c, {
+                    status: 403,
+                    code: 'run.access_changed',
+                    title: 'Project access changed',
+                    detail: 'Reload the release and check your current project roles before trying again.'
+                })
+            if (created.reason === 'duplicate') return replyToExisting(created.existing, created.requestHash)
+            if (created.reason === 'locked')
+                return problem(c, {
+                    status: 409,
+                    code: 'run.lock_conflict',
+                    title: 'Another run holds the lock',
+                    detail: 'Wait for the other run to finish before retrying.',
+                    holder: runView(created.holder)
+                })
+            return problem(c, {
+                status: 409,
+                code: 'run.rerun_not_allowed',
+                title: 'Rerun not allowed',
+                detail: 'The action’s rerun policy does not allow another run for this release revision and environment.'
+            })
+        }
+    )
+
+    return app
+}
+
+const asciiJsonString = (value: string) =>
+    JSON.stringify(value).replace(
+        /[\u007f-￿]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
+    )

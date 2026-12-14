@@ -4,7 +4,7 @@
 
 import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import { and, asc, eq, gt, isNull, or } from 'drizzle-orm'
+import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import type { ProjectRoleStore, ProjectRolesWrite } from './project-role-store.ts'
@@ -65,6 +65,11 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
             }
 
             await db.transaction(async (tx) => {
+                // Admission shares this row lock while it compares the bindings it evaluated. Lock even
+                // when the user has no binding rows yet, so inserting their first role is serialized too.
+                await tx.execute(sql`
+                    SELECT id FROM project WHERE org_id = ${scope.orgId}::uuid AND id = ${write.projectId}::uuid
+                    FOR UPDATE`)
                 await tx
                     .delete(roleBinding)
                     .where(

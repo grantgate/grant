@@ -70,6 +70,15 @@ export const run = pgTable(
         actorId: text('actor_id').notNull(),
         source: text('source').notNull(),
         idempotencyKey: text('idempotency_key'),
+        requestHash: text('request_hash'),
+        configRevisionId: uuid('config_revision_id'),
+        releaseRevision: integer('release_revision'),
+        inputs: jsonb('inputs'),
+        reason: text('reason'),
+        approvalsRequired: integer('approvals_required').notNull().default(0),
+        expiresAt: timestamp('expires_at', tz),
+        queuedAt: timestamp('queued_at', tz),
+        dispatchAt: timestamp('dispatch_at', tz),
         // Dispatch and result (.plan/10 §9.1). The token hash is lowercase hex SHA-256, as on SQLite.
         externalRef: jsonb('external_ref'),
         executorState: jsonb('executor_state'),
@@ -92,6 +101,16 @@ export const run = pgTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
+        index('run_approval_deadline')
+            .on(t.expiresAt, t.id)
+            .where(sql`status = 'awaiting_approval' AND expires_at IS NOT NULL`),
+        index('run_release_action_number').on(
+            t.releaseId,
+            t.actionId,
+            t.environmentId,
+            t.releaseRevision,
+            t.number.desc()
+        ),
         index('run_release').on(t.releaseId, t.createdAt.desc()),
         index('run_project_recent').on(t.projectId, t.createdAt.desc()),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)

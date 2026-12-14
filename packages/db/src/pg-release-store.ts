@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ReleaseStore on Postgres (.plan/10 §8, §14). Each write is a transaction that first takes an advisory lock
-// on the release's project and type, so two ready releases of one type cannot both miss each other when
+// on the project (shared with run admission), so two ready releases of one type cannot both miss each other when
 // deciding what they supersede; the row write's RETURNING decides whether any side effect runs.
 
 import {
@@ -17,7 +17,7 @@ import {
 } from '@grantgate/core'
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
-import { insertJob, type PgDb, type Tx } from './pg-store.ts'
+import { insertJob, lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import {
@@ -45,12 +45,6 @@ const toRecord = (row: Row): ReleaseRecord => {
 /** The release columns a change sets; undefined fields are left alone. */
 const changeColumns = (set: ReleaseChanges): Partial<typeof release.$inferInsert> =>
     Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined))
-
-/** Serializes writes to one project and type for the rest of the transaction. */
-const lockType = (tx: Tx, projectId: string, releaseTypeId: string) =>
-    tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`release:${projectId}:${releaseTypeId}`}, 0))`
-    )
 
 /**
  * A card job for each event in `from` (id, release_id, org_id): one per release a write superseded or
@@ -203,7 +197,7 @@ const expireRuns = (
         WITH before AS (
             SELECT id, status FROM run
             WHERE release_id = ${releaseId}::uuid AND status IN (${unstartedRunList})
-            FOR UPDATE
+            ORDER BY expires_at, id FOR UPDATE
         ), expired AS (
             UPDATE run SET status = 'expired', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
                            version = run.version + 1
@@ -265,7 +259,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             cardSeedOf(write)
 
             const created = await db.transaction(async (tx) => {
-                await lockType(tx, input.projectId, input.releaseTypeId)
+                await lockProjectRuns(tx, input.projectId)
 
                 const inserted = await tx
                     .insert(release)
@@ -309,7 +303,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
 
             const updated = await db.transaction(async (tx) => {
                 const [current] = await tx
-                    .select({ projectId: release.projectId, releaseTypeId: release.releaseTypeId })
+                    .select({ projectId: release.projectId })
                     .from(release)
                     .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
 
@@ -317,7 +311,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                     return false
                 }
 
-                await lockType(tx, current.projectId, current.releaseTypeId)
+                await lockProjectRuns(tx, current.projectId)
 
                 const rows = await tx
                     .update(release)

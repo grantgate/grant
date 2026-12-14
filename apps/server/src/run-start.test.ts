@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: Apache-2.0
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+
+const BASE = 'https://grant.test'
+const now = new Date('2026-12-14T10:00:00Z')
+let requestTime = now
+const clock = { now: () => requestTime }
+const ids = uuidv7Generator(clock)
+const orgId = ids.next()
+const scope = { orgId }
+
+const action = {
+    id: 'ship',
+    label: 'Ship',
+    availability: { releaseTypes: ['web'], environments: ['staging'] },
+    executor: { kind: 'manual.checklist' }
+}
+const env = { id: 'staging', name: 'Staging' }
+const operation = (outcomes: Record<string, unknown>, when = 'true') => ({
+    id: 'gate',
+    name: 'Gate',
+    when,
+    // biome-ignore lint/suspicious/noThenProperty: Canonical config field; a rule is not a promise.
+    then: outcomes,
+    reason: 'Release rule'
+})
+
+let dir: string
+let store: Store
+let app: ReturnType<typeof createApp>
+let people: Map<string, Person>
+let projectId: string
+let releaseId: string
+let rev: string
+let sessionAt: Date
+
+function authTable(name: string) {
+    return store.authDatabase.schema[name] as never
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+const authDb = () => store.authDatabase.db as any
+
+function person(role: string, org = orgId) {
+    const id = ids.next()
+    const db = authDb()
+    db.insert(authTable('auth_organization'))
+        .values({ id: org, name: 'Acme', slug: org, createdAt: now })
+        .onConflictDoNothing()
+        .run()
+    db.insert(authTable('auth_user'))
+        .values({ id, name: 'A', email: `${id}@acme.test`, createdAt: now, updatedAt: now })
+        .run()
+    db.insert(authTable('auth_member'))
+        .values({ id: ids.next(), organizationId: org, userId: id, role, createdAt: now })
+        .run()
+    people.set(id, { id, active: org, roles: { [org]: role } })
+    return id
+}
+
+function build(overrides: Partial<Store> = {}) {
+    return createApp({
+        version: 'test',
+        baseUrl: BASE,
+        identity: {
+            auth: fakeAuth(people, () => sessionAt),
+            providers: [],
+            passkey: false,
+            setup: {
+                setup: store,
+                tokens: {
+                    issue: async () => ({ token: '', hash: '' }),
+                    isWellFormed: () => false,
+                    hash: async () => '',
+                    verify: async () => false
+                },
+                clock,
+                ids
+            },
+            runStart: { store: { ...store, ...overrides }, clock, ids }
+        }
+    })
+}
+
+async function publish(
+    options: { slug?: string; action?: object; environment?: object; rules?: unknown[] } = {}
+) {
+    const result = parseConfig({
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: options.slug ?? 'web', name: 'Web' },
+        environments: [{ ...env, ...options.environment }],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } }
+            }
+        ],
+        actions: [{ ...action, ...options.action }],
+        rules: options.rules ?? []
+    })
+    const config = result.config
+    if (!config) throw new Error(JSON.stringify(result.issues))
+    const id = ids.next()
+    const draft = await store.openDraft({
+        id,
+        orgId,
+        projectId,
+        baseRevisionId: rev || null,
+        document: config,
+        schemaVersion: SCHEMA_VERSION,
+        authorId: 'publisher',
+        now
+    })
+    expect(draft.created).toBe(true)
+    expect(
+        await store.publish({
+            id,
+            expectedVersion: 1,
+            document: config,
+            documentHash: await documentHash(config),
+            schemaVersion: SCHEMA_VERSION,
+            changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+            projections: projectConfig(config),
+            project: config.project,
+            publishedBy: 'reviewer',
+            now
+        })
+    ).toMatchObject({ published: true })
+    rev = id
+}
+
+function start(user?: string, patch: object = {}, headers: Record<string, string> = {}) {
+    return app.request(`${BASE}/api/v1/runs`, {
+        method: 'POST',
+        headers: {
+            origin: BASE,
+            'content-type': 'application/json',
+            'idempotency-key': ids.next(),
+            ...(user && { cookie: `__Host-grant_session=${user}` }),
+            ...headers
+        },
+        body: JSON.stringify({
+            releaseId,
+            releaseRevision: 1,
+            rev,
+            actionId: 'ship',
+            environmentId: 'staging',
+            ...patch
+        })
+    })
+}
+
+const json = (response: Response) =>
+    response.json() as Promise<{ code?: string; run: { id: string; status: string } }>
+
+beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'grant-start-'))
+    store = openSqlite(join(dir, 'grant.db'))
+    requestTime = now
+    sessionAt = now
+    people = new Map()
+    app = build()
+    projectId = ids.next()
+    rev = ''
+    await store.createProject({ id: projectId, orgId, slug: 'web', name: 'Web', now })
+    await publish()
+    releaseId = ids.next()
+    const version = parseVersion('v1.2.3', { scheme: 'semver' })
+    if (!version) throw new Error('test tag is not valid semver')
+    await store.createRelease(
+        {
+            id: releaseId,
+            orgId,
+            projectId,
+            releaseTypeId: 'web',
+            tag: 'v1.2.3',
+            version,
+            versionSort: versionSortKey(version, now),
+            commitSha: null,
+            ref: null,
+            url: null,
+            status: 'ready',
+            source: 'api',
+            fields: {},
+            revision: 1,
+            configRevisionId: rev,
+            announcedBy: 'token:ci',
+            readyAt: now,
+            createdAt: now
+        },
+        { events: [], jobs: [] }
+    )
+})
+
+afterEach(async () => {
+    await store.close()
+    rmSync(dir, { recursive: true, force: true })
+})
+
+describe('POST /api/v1/runs', () => {
+    it('authenticates before parsing, scopes the release to the organization, and requires action.run', async () => {
+        expect((await app.request(`${BASE}/api/v1/runs`, { method: 'POST', body: 'bad JSON' })).status).toBe(
+            401
+        )
+        expect((await start(person('owner', ids.next()))).status).toBe(404)
+        // A verified email on the action allowlist does not give the member action.run.
+        await publish({ action: { guards: { run: { users: ['a@acme.test'] } } } })
+        const denied = await start(person('member'))
+        expect(denied.status).toBe(403)
+        expect(await json(denied)).toMatchObject({ permission: 'action.run' })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('queues a project deployer’s run with an event and one delayed job; concurrent presses share a lock', async () => {
+        const user = person('member')
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId: user,
+            roles: ['deployer'],
+            expiresAt: null,
+            ids: [ids.next()],
+            by: 'admin',
+            now
+        })
+        const results = await Promise.all([start(user), start(user)])
+        const success = results.find((result) => result.status === 201)
+        const conflict = results.find((result) => result.status === 409)
+        if (!success || !conflict) throw new Error(results.map((result) => result.status).join(','))
+        const { run } = await json(success)
+        expect(run.status).toBe('queued')
+        expect(await json(conflict)).toMatchObject({ code: 'run.lock_conflict', holder: { id: run.id } })
+        expect(await store.listJobs()).toMatchObject([
+            { type: 'run.dispatch', payload: { runId: run.id }, runAt: new Date(now.getTime() + 5000) }
+        ])
+        expect(await store.listRunEvents(run.id)).toMatchObject([
+            { type: 'status_changed', fromStatus: null, toStatus: 'queued', actor: `user:${user}` }
+        ])
+    })
+
+    it('replays the same request without extra events or jobs and rejects reuse for different data', async () => {
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const one = await start(owner, {}, headers)
+        expect(one.status).toBe(201)
+        const original = await json(one)
+        const two = await start(owner, {}, headers)
+        expect(two.status).toBe(200)
+        expect(await json(two)).toEqual(original)
+        expect(await json(await start(owner, { reason: 'Different request' }, headers))).toMatchObject({
+            code: 'idempotency.mismatch'
+        })
+        expect(await json(await start(owner, { releaseId: ids.next() }, headers))).toMatchObject({
+            code: 'idempotency.mismatch'
+        })
+        expect(await json(await start(person('owner'), {}, headers))).toMatchObject({
+            code: 'run.lock_conflict'
+        })
+        expect(await store.listJobs()).toHaveLength(1)
+        expect(await store.listRunEvents(original.run.id)).toHaveLength(1)
+    })
+
+    it('replays a run admitted concurrently before the configuration changed', async () => {
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const previous = rev
+        let original: Awaited<ReturnType<typeof json>> | undefined
+        app = build({
+            getPublished: async (id) => {
+                // A concurrent request won after the first replay lookup, then the project published.
+                app = build()
+                const accepted = await start(owner, { rev: previous }, headers)
+                expect(accepted.status).toBe(201)
+                original = await json(accepted)
+                await publish()
+                return store.getPublished(id)
+            }
+        })
+        const replay = await start(owner, { rev: previous }, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toEqual(original)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('replays a concurrent winner even when the time-dependent rule now blocks a fresh press', async () => {
+        await publish({
+            rules: [operation({ disable: ['ship'] }, 'now >= timestamp("2026-12-14T10:01:00Z")')]
+        })
+        const owner = person('owner')
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        let original: Awaited<ReturnType<typeof json>> | undefined
+        app = build({
+            findRunRequest: async (scope, key) => {
+                const before = await store.findRunRequest(scope, key)
+                if (!original) {
+                    app = build()
+                    const winner = await start(owner, {}, headers)
+                    expect(winner.status).toBe(201)
+                    original = await json(winner)
+                    requestTime = new Date(now.getTime() + 60_000)
+                }
+                return before
+            }
+        })
+        const replay = await start(owner, {}, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toEqual(original)
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.rule_blocked' })
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('holds rule-gated runs for approval without adding a dispatch job', async () => {
+        await publish({ rules: [operation({ requireApproval: ['ship'] })] })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        expect(run.status).toBe('awaiting_approval')
+        expect(await store.getRunAdmission(scope, run.id)).toMatchObject({
+            configRevisionId: rev,
+            releaseRevision: 1,
+            approvalsRequired: 1,
+            queuedAt: null,
+            dispatchAt: null,
+            expiresAt: new Date(now.getTime() + 86_400_000)
+        })
+        expect(await store.listRunEvents(run.id)).toMatchObject([{ toStatus: 'awaiting_approval' }])
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('refuses unavailable actions and fails closed on restrictive rules with missing release facts', async () => {
+        const owner = person('owner')
+        expect(await json(await start(owner, { environmentId: null }))).toMatchObject({
+            code: 'run.unavailable'
+        })
+        await publish({
+            rules: [operation({ hide: ['ship'] }, "release.deployments.staging.status == 'succeeded'")]
+        })
+        expect(await json(await start(owner))).toMatchObject({
+            code: 'run.rule_blocked',
+            reasons: [{ reason: 'Rule could not be evaluated: Gate' }]
+        })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('preserves restrictive rules that test for the presence of unavailable facts', async () => {
+        await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.deployments)')] })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        expect(await json(response)).toMatchObject({ run: { status: 'awaiting_approval' } })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('does not interpret an unavailable commit message as an absent message', async () => {
+        await publish({ rules: [operation({ requireApproval: ['ship'] }, 'has(release.commit.message)')] })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        expect(await json(response)).toMatchObject({ run: { status: 'awaiting_approval' } })
+    })
+
+    it('supplies CEL integers and the current organization role to input visibility', async () => {
+        await publish({
+            action: {
+                availability: {
+                    ...action.availability,
+                    visibleWhen: 'release.revision % 2 == 1 && environment.order + release.version.major == 1'
+                },
+                inputs: [
+                    {
+                        key: 'ticket',
+                        label: 'Ticket',
+                        type: 'text',
+                        required: true,
+                        visibleWhen: 'actor.orgRole == "owner"'
+                    }
+                ]
+            }
+        })
+        const owner = person('owner')
+        expect((await start(owner)).status).toBe(422)
+        const member = person('member')
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId: member,
+            roles: ['deployer'],
+            ids: [ids.next()],
+            expiresAt: null,
+            by: 'admin',
+            now
+        })
+        expect((await start(member)).status).toBe(201)
+    })
+
+    it('evaluates the project slug from the same revision as the rules', async () => {
+        const original = await store.getProject(projectId)
+        await publish({
+            slug: 'renamed',
+            rules: [operation({ disable: ['ship'] }, "project.slug == 'renamed'")]
+        })
+        app = build({ getProject: async () => original })
+        expect(await json(await start(person('owner')))).toMatchObject({ code: 'run.rule_blocked' })
+    })
+
+    it('expires the overdue holder and admits a new approval request at the deadline', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run: first } = await json(accepted)
+        requestTime = new Date(now.getTime() + 59_999)
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.lock_conflict' })
+        expect((await store.getRun(first.id))?.status).toBe('awaiting_approval')
+        requestTime = new Date(now.getTime() + 60_000)
+        const next = await start(owner)
+        expect(next.status).toBe(201)
+        expect(await json(next)).toMatchObject({ run: { status: 'awaiting_approval' } })
+        const replay = await start(owner, {}, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toMatchObject({ run: { id: first.id, status: 'expired' } })
+        expect(await store.listRunEvents(first.id)).toMatchObject([
+            { toStatus: 'awaiting_approval' },
+            { toStatus: 'expired', payload: { reason: 'approval_expired' } }
+        ])
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('returns an expired approval on a replay even before a sweep or another press', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const { run } = await json(await start(owner, {}, headers))
+        requestTime = new Date(now.getTime() + 60_000)
+        const wrongBody = await start(owner, { reason: 'Different request' }, headers)
+        expect(wrongBody.status).toBe(422)
+        expect(await json(wrongBody)).toMatchObject({ code: 'idempotency.mismatch' })
+        expect((await store.getRun(run.id))?.status).toBe('awaiting_approval')
+        const replays = await Promise.all([start(owner, {}, headers), start(owner, {}, headers)])
+        for (const replay of replays) {
+            expect(replay.status).toBe(200)
+            expect(await json(replay)).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })
+        }
+        expect(await store.listRunEvents(run.id)).toHaveLength(2)
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('throttles by signed-in user and preserves the key for retry', async () => {
+        const owner = person('owner')
+        for (let i = 0; i < 30; i++) expect((await start(owner, { releaseRevision: 0 })).status).toBe(422)
+        const headers = { 'idempotency-key': ids.next() }
+        const refused = await start(owner, {}, headers)
+        expect(refused.status).toBe(429)
+        expect(refused.headers.get('retry-after')).toBe('60')
+        expect(await store.listJobs()).toEqual([])
+        expect((await start(person('owner'), { releaseRevision: 0 })).status).toBe(422)
+        requestTime = new Date(now.getTime() + 60_000)
+        expect((await start(owner, {}, headers)).status).toBe(201)
+    })
+
+    it('releases the approval lock when its action changes but not for unrelated publishes', async () => {
+        const initial = { guards: { approvals: { required: 1 } } }
+        await publish({ action: initial })
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const old = rev
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run } = await json(accepted)
+        await publish({ slug: 'renamed', action: { ...initial, label: 'New caption' } })
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.lock_conflict' })
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        expect(await json(await start(owner, { rev: old }, headers))).toMatchObject({
+            run: { id: run.id, status: 'expired', version: 2 }
+        })
+        expect(await store.listRunEvents(run.id)).toMatchObject([
+            { toStatus: 'awaiting_approval' },
+            { fromStatus: 'awaiting_approval', toStatus: 'expired', payload: { reason: 'config_changed' } }
+        ])
+        expect((await start(owner)).status).toBe(201)
+    })
+
+    it('requires typed confirmation and a reason when a rule warns', async () => {
+        await publish({ rules: [operation({ warn: ['ship'] })] })
+        const owner = person('owner')
+        const unconfirmed = await start(owner, {}, { 'X-Grant-Confirm': 'yes' })
+        expect(unconfirmed.status).toBe(428)
+        expect(await json(unconfirmed)).toMatchObject({
+            warnings: [{ ruleId: 'gate', reason: 'Release rule' }]
+        })
+        expect((await start(owner, {}, { 'X-Grant-Confirm': 'Staging' })).status).toBe(422)
+        expect(
+            (await start(owner, { reason: 'This is intentional.' }, { 'X-Grant-Confirm': 'Staging' })).status
+        ).toBe(201)
+    })
+
+    it('enforces protected confirmation, fresh sign-in and the approval floor', async () => {
+        await publish({
+            environment: { protected: true, policies: { approvals: { required: 0 }, stepUp: false } },
+            action: { guards: { confirm: 'none', stepUp: false } }
+        })
+        const owner = person('owner')
+        expect((await start(owner)).status).toBe(428)
+        sessionAt = new Date(now.getTime() - 301_000)
+        expect(await json(await start(owner, {}, { 'X-Grant-Confirm': 'yes' }))).toMatchObject({
+            code: 'auth.step_up_required'
+        })
+        sessionAt = now
+        const admitted = await start(owner, {}, { 'X-Grant-Confirm': 'yes' })
+        expect(admitted.status).toBe(201)
+        expect(await json(admitted)).toMatchObject({ run: { status: 'awaiting_approval' } })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('intersects the allowlist with role permission, and does not bypass unsupported environment policy', async () => {
+        const owner = person('owner')
+        await publish({ action: { guards: { run: { groups: ['release-team'] } } } })
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.not_in_run_list' })
+        await publish({
+            environment: {
+                policies: {
+                    freezeDates: [
+                        {
+                            id: 'freeze',
+                            start: '2026-12-14T09:00:00Z',
+                            end: '2026-12-14T11:00:00Z',
+                            reason: 'Maintenance'
+                        }
+                    ]
+                }
+            }
+        })
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.policy_unavailable' })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('rejects invalid form values and an obsolete published revision', async () => {
+        const owner = person('owner')
+        const old = rev
+        await publish({
+            action: {
+                inputs: [
+                    {
+                        key: 'ticket',
+                        label: 'Ticket',
+                        type: 'text',
+                        required: true,
+                        validation: { pattern: 'OPS-[0-9]+' }
+                    }
+                ]
+            }
+        })
+        expect(await json(await start(owner, { rev: old }))).toMatchObject({ code: 'run.stale_revision' })
+        expect((await start(owner)).status).toBe(422)
+        expect((await start(owner, { inputs: { ticket: 'bad' } })).status).toBe(422)
+        expect((await start(owner, { inputs: { ticket: 'OPS-1', unknown: 'x' } })).status).toBe(422)
+        expect((await start(owner, { inputs: { ticket: 'OPS-1' } })).status).toBe(201)
+    })
+
+    it('rejects a press from before a rebuild unless the exact request was already admitted', async () => {
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        expect((await start(owner, { releaseRevision: undefined })).status).toBe(422)
+        const admitted = await start(owner, {}, headers)
+        expect(admitted.status).toBe(201)
+        const original = await json(admitted)
+        const release = await store.getRelease(scope, releaseId)
+        if (!release) throw new Error('test release missing')
+        expect(
+            await store.updateRelease(
+                scope,
+                {
+                    id: releaseId,
+                    expected: { rowVersion: release.rowVersion },
+                    set: { revision: 2 },
+                    now
+                },
+                { events: [], jobs: [] }
+            )
+        ).toMatchObject({ revision: 2 })
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.stale_revision' })
+        const replay = await start(owner, {}, headers)
+        expect(replay.status).toBe(200)
+        expect(await json(replay)).toEqual(original)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('leaves no run, event or job if a project role is revoked after evaluation', async () => {
+        const userId = person('member')
+        const binding = { projectId, userId, expiresAt: null, by: 'admin', now }
+        await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+        let attempted = ''
+        app = build({
+            createRun: async (run, jobs) => {
+                attempted = run.id
+                await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+                return store.createRun(run, jobs)
+            }
+        })
+        const response = await start(userId)
+        expect(response.status).toBe(403)
+        expect(await json(response)).toMatchObject({ code: 'run.access_changed' })
+        expect(attempted).not.toBe('')
+        expect(await store.getRun(attempted)).toBeUndefined()
+        expect(await store.listRunEvents(attempted)).toEqual([])
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('refuses a project role that expires between evaluation and admission', async () => {
+        const userId = person('member')
+        const deadline = new Date(now.getTime() + 1000)
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId,
+            roles: ['deployer'],
+            ids: [ids.next()],
+            expiresAt: deadline,
+            by: 'admin',
+            now
+        })
+        app = build({
+            createRun: (run, jobs) => {
+                requestTime = deadline
+                return store.createRun(run, jobs)
+            }
+        })
+        expect(await json(await start(userId))).toMatchObject({ code: 'run.access_changed' })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('leaves no run, event or job if the release changes after evaluation', async () => {
+        let attempted = ''
+        app = build({
+            createRun: async (run, jobs) => {
+                attempted = run.id
+                const release = await store.getRelease(scope, releaseId)
+                if (!release) throw new Error('test release missing')
+                expect(
+                    await store.updateRelease(
+                        scope,
+                        {
+                            id: releaseId,
+                            expected: { rowVersion: release.rowVersion },
+                            set: { status: 'building' },
+                            now
+                        },
+                        { events: [], jobs: [] }
+                    )
+                ).toBeDefined()
+                return store.createRun(run, jobs)
+            }
+        })
+        expect(await json(await start(person('owner')))).toMatchObject({ code: 'run.stale_revision' })
+        expect(await store.getRun(attempted)).toBeUndefined()
+        expect(await store.listRunEvents(attempted)).toEqual([])
+        expect(await store.listJobs()).toEqual([])
+    })
+})

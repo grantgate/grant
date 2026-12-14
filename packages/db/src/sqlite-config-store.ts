@@ -7,6 +7,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
+    changedRunActions,
     isMissingConnection,
     isSlugClash,
     type NewProject,
@@ -28,7 +29,7 @@ import {
     projectEnvironment,
     projectReleaseType
 } from './schema/sqlite.ts'
-import type { SqliteDriver, Statement } from './sqlite-store.ts'
+import { expireApprovals, type SqliteDriver, type Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
 
@@ -458,6 +459,21 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             color = ${input.project.color}, description = ${input.project.description}, updated_at = ${at}
                         WHERE id = ${projectId} AND ${owned}`)
             ]
+
+            // A winning publish must still have this immutable revision as its base (checked above).
+            const previous = revision.baseRevisionId ? await getRevision(revision.baseRevisionId) : undefined
+            const changed = changedRunActions(previous?.document, input.document)
+            if (changed.length) {
+                statements.push(
+                    ...expireApprovals(
+                        input.now,
+                        sql`org_id = ${current?.orgId ?? ''}
+                    AND project_id = ${projectId} AND config_revision_id IS NOT NULL AND ${owned}
+                    AND action_id IN (SELECT value FROM json_each(${json(changed)}))`,
+                        'config_changed'
+                    )
+                )
+            }
 
             for (const { table, rows, columns } of PROJECTIONS) {
                 const names = Object.keys(columns)

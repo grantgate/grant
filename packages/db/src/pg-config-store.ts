@@ -5,6 +5,7 @@
 import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
+    changedRunActions,
     isMissingConnection,
     isSlugClash,
     isUuid,
@@ -17,7 +18,7 @@ import {
     type SaveDraft,
     type StoredProjections
 } from './config-store.ts'
-import type { PgDb } from './pg-store.ts'
+import { expireApprovals, type PgDb } from './pg-store.ts'
 import {
     configRevision,
     project,
@@ -411,6 +412,24 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             updatedAt: input.now
                         })
                         .where(eq(project.id, projectId))
+
+                    if (current.published_revision_id) {
+                        const [previous] = await tx
+                            .select({ document: configRevision.document })
+                            .from(configRevision)
+                            .where(eq(configRevision.id, current.published_revision_id))
+                        const changed = changedRunActions(previous?.document, input.document)
+                        if (changed.length) {
+                            await expireApprovals(
+                                tx,
+                                input.now,
+                                sql`org_id = ${current.org_id}::uuid
+                                AND project_id = ${projectId}::uuid AND config_revision_id IS NOT NULL
+                                AND action_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(changed)}::jsonb))`,
+                                'config_changed'
+                            )
+                        }
+                    }
 
                     const base = { projectId, orgId: current.org_id, revisionId: input.id }
                     const tables = [

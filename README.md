@@ -31,9 +31,13 @@ Grant is not feature-complete. On `main` you can:
   set them up from the forms their connectors declare, test them, and have each one checked again every 15
   minutes.
 
-The run engine can dispatch a GitHub workflow and record its result by callback, but nothing starts a run yet.
-Not built yet: running actions from the dashboard or chat, buttons on cards, approvals, rules, a page for project
-roles and the Action Builder.
+### Run admission
+
+Start a run request over HTTP with a signed-in session (`POST /api/v1/runs`). Grant checks permission, action
+availability, project rules and inputs, then queues the request or records it as awaiting approval. Neither
+queued nor approval-gated requests dispatch from a running server yet: the dispatch worker and approval API
+are not wired in. Starting actions from the dashboard or chat, card buttons, a page for project roles and the
+Action Builder are also not built yet.
 
 ## Development
 

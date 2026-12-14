@@ -59,6 +59,15 @@ export const run = sqliteTable(
         actorId: text('actor_id').notNull(),
         source: text('source').notNull(),
         idempotencyKey: text('idempotency_key'),
+        requestHash: text('request_hash'),
+        configRevisionId: text('config_revision_id'),
+        releaseRevision: integer('release_revision'),
+        inputs: text('inputs'),
+        reason: text('reason'),
+        approvalsRequired: integer('approvals_required').notNull().default(0),
+        expiresAt: text('expires_at'),
+        queuedAt: text('queued_at'),
+        dispatchAt: text('dispatch_at'),
         // Dispatch and result (.plan/10 §9.1). The token hash is lowercase hex SHA-256.
         externalRef: text('external_ref'),
         executorState: text('executor_state'),
@@ -86,6 +95,16 @@ export const run = sqliteTable(
         uniqueIndex('run_org_idempotency').on(t.orgId, t.idempotencyKey),
         uniqueIndex('run_one_active_per_lock').on(t.lockKey).where(lockHoldingPredicate),
         index('run_env_active').on(t.envKey).where(envHoldingPredicate),
+        index('run_approval_deadline')
+            .on(t.expiresAt, t.id)
+            .where(sql`status = 'awaiting_approval' AND expires_at IS NOT NULL`),
+        index('run_release_action_number').on(
+            t.releaseId,
+            t.actionId,
+            t.environmentId,
+            t.releaseRevision,
+            t.number
+        ),
         index('run_release').on(t.releaseId, t.createdAt),
         index('run_project_recent').on(t.projectId, t.createdAt),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)

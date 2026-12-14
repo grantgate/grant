@@ -2,9 +2,17 @@
 // Run, release and job repositories (.plan/10 §8, §9, §11, §12.2). One contract, one implementation per dialect; the
 // contract tests run the same scenarios against SQLite, D1 and Postgres.
 
-import type { ReleaseEventType, ReleaseStatus, RunEventType, RunStatus } from '@grantgate/config-model'
+import type {
+    ProjectRole,
+    ReleaseEventType,
+    ReleaseStatus,
+    RerunPolicy,
+    RunEventType,
+    RunStatus
+} from '@grantgate/config-model'
 import type {
     ApiTokenRepository,
+    Clock,
     NewJob,
     NewRelease,
     NewRunEvent,
@@ -35,12 +43,37 @@ export interface NewRun {
     lockKey: string | null
     envKey: string | null
     envExclusive: boolean
-    status: 'created' | 'queued'
+    status: 'created' | 'queued' | 'awaiting_approval'
     actorId: string
     source: RunSource
     idempotencyKey?: string | null
+    admission?: RunAdmission
     now: Date
 }
+
+/** Immutable admission data. The write also checks the versions it was evaluated against. */
+export interface RunAdmission {
+    configRevisionId: string
+    releaseRevision: number
+    releaseRowVersion: number
+    /** Project bindings read by the caller to evaluate permissions and the action's guards. */
+    projectAccess: { userId: string; orgRole: string; roles: readonly ProjectRole[] }
+    /** Read again at the write so a binding that expires after evaluation grants nothing. */
+    clock: Clock
+    inputs: Record<string, string | number | boolean | string[] | null>
+    reason: string | null
+    approvalsRequired: number
+    expiresAt: Date | null
+    queuedAt: Date | null
+    dispatchAt: Date | null
+    requestHash: string
+    rerun: RerunPolicy
+}
+
+export type RunAdmissionSnapshot = Omit<
+    RunAdmission,
+    'releaseRowVersion' | 'projectAccess' | 'clock' | 'requestHash' | 'rerun'
+>
 
 export interface RunRow {
     id: string
@@ -88,7 +121,8 @@ export type CreateRunResult =
     /** Someone holds the lock or the environment: the caller answers "Started by <holder.actorId>". */
     | { created: false; reason: 'locked'; holder: RunRow }
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
-    | { created: false; reason: 'duplicate'; existing: RunRow }
+    | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
+    | { created: false; reason: 'stale' | 'access_changed' | 'rerun' }
 
 /** A conditional status change, with the columns and run events that go with it (core's RunTransition). */
 export type Transition = RunTransition
@@ -112,6 +146,17 @@ export interface RunStore extends RunRepository {
      * inserted by this call (lock held, duplicate id or idempotency key), no job is written.
      */
     createRun(run: NewRun, jobs?: readonly NewJob[]): Promise<CreateRunResult>
+    /** Expires up to `limit` overdue approval requests and records their events in the same write. */
+    expireDueApprovals(now: Date, limit: number): Promise<number>
+    /** Expire one overdue approval before replying to a replay. */
+    expireRunApproval(scope: OrgScope, id: string, now: Date): Promise<boolean>
+    /** The immutable admission data of a run in this organization; older runs have no snapshot. */
+    getRunAdmission(scope: OrgScope, id: string): Promise<RunAdmissionSnapshot | undefined>
+    /** A validated request may be replayed by the same actor without creating another run. */
+    findRunRequest(
+        scope: OrgScope,
+        key: string
+    ): Promise<{ run: RunRow; requestHash: string | null } | undefined>
     /**
      * Conditional status change. True only for the caller whose update changed the row; only that
      * caller's patch, run events and jobs are written.
