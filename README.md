@@ -42,6 +42,19 @@ email addresses, not team membership. Grant rejects new run requests for environ
 or business hours because those policies are not yet enforced at the write. When the API can identify a blocking
 freeze without evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
 
+For new runs, Grant reads the published revision within the run's organization and project and computes its
+hash to verify the stored document before admission. At the write, it compares the stored hash to the value
+already verified. This write-time comparison cannot detect changes made after verification if the stored hash
+stays the same.
+For protected environments and actions or environments configured to require step-up, Grant checks session
+freshness before, not during, the write. If Grant finds an authorized replay before checking a new request,
+it returns the existing run without repeating these checks.
+
+For `409 run.stale_revision`, reload both the release and published configuration. Use the current release
+revision in `releaseRevision` and the current published revision ID in `rev`, with a new idempotency key
+if the request body changed. If the values are unchanged and the error persists, ask an administrator to
+check the revision. For `409 run.invalid_config`, follow the response detail to repair or inspect the revision. For `503 run.snapshot_unavailable`, retry with the same idempotency key and request body.
+
 For number inputs, the minimum is the step base (zero if omitted). CEL treats the input as a `double`
 if either the base or the step is fractional. Use double literals in arithmetic with these inputs,
 for example `inputs.amount / 2.0`.
