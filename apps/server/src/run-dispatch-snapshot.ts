@@ -32,7 +32,11 @@ export async function readRunDispatchSnapshot(
     const admission = await store.getRunAdmission(scope, runId)
     if (!admission) return undefined
 
-    const revision = await store.getRevision(admission.configRevisionId)
+    const revision = await store.getRevision(admission.configRevisionId, {
+        orgId: scope.orgId,
+        projectId: admission.projectId,
+        exactId: true
+    })
     if (
         !revision ||
         revision.id !== admission.configRevisionId ||
