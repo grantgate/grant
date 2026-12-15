@@ -12,6 +12,7 @@ import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
     type CreateRunResult,
     isAdmissionInputMap,
+    isTimeWindow,
     type JobClaim,
     type JobFailure,
     type JobRow,
@@ -24,6 +25,7 @@ import {
     type RunEventRow,
     type RunRow,
     type RunStore,
+    TIME_WINDOW_ERROR,
     type Transition
 } from './store.ts'
 
@@ -180,6 +182,11 @@ const conflictingRunLock = (input: NewRun) => sql`
     (${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))`
 
+/** The database's own clock, in epoch milliseconds: the admission is written only while it is in the window. */
+const databaseClock = sql`CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)`
+const withinTimeWindow = (window: { from: number; until: number }) => sql`
+    (${databaseClock}) >= ${window.from} AND (${databaseClock}) < ${window.until}`
+
 const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
     const sameTarget = sameRunTarget(input, admission)
 
@@ -269,6 +276,13 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
             )
             if (!state?.allowed) return { created: false, reason: 'rerun' }
         }
+        // Diagnose against the current clock after checking replay and other conflicts.
+        const window = input.admission?.timeWindow
+        if (window) {
+            const [state] = await db.all<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            if (typeof state?.now !== 'number' || state.now < window.from || state.now >= window.until)
+                return { created: false, reason: 'outside_window' }
+        }
         return undefined
     }
 
@@ -336,6 +350,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const now = iso(input.now)
             const a = input.admission
+            if (!isTimeWindow(a?.timeWindow)) throw new Error(TIME_WINDOW_ERROR)
 
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const token = crypto.randomUUID()
@@ -358,19 +373,21 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                         WHERE ${a ? currentSnapshot(input, a) : sql`1 = 1`}
                           AND ${a ? currentProjectAccess(input, a.projectAccess, checkedAt) : sql`1 = 1`}
                           AND ${a ? rerunAllowed(input, a) : sql`1 = 1`}
+                          AND ${a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}
                           AND (${input.envKey} IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
                               AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
                         ON CONFLICT DO NOTHING`)
 
-                const expiry = a
-                    ? expireApprovals(
-                          checkedAt,
-                          sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
+                const expiry =
+                    a && !a.timeWindow
+                        ? expireApprovals(
+                              checkedAt,
+                              sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
                         AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a.projectAccess, checkedAt)})`
-                      )
-                    : []
+                          )
+                        : []
                 const changes = await driver.atomic([
                     ...expiry,
                     insertRun,
