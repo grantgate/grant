@@ -28,6 +28,28 @@ describe('scheduler', () => {
         expect(runs).toEqual(['scan@0', 'prune@0', 'scan@60000'])
     })
 
+    it('runs after a backward clock correction and counts the next interval from that run', async () => {
+        const initial = new Date('2026-12-11T10:00:00Z')
+        let wallTime = initial
+        const observed: Date[] = []
+        const scheduler = createScheduler({
+            tasks: [{ name: 'scan', everyMs: 1000, run: async (at) => void observed.push(at) }],
+            clock: { now: () => wallTime },
+            log: { error: () => {} }
+        })
+        await scheduler.tick()
+        const corrected = new Date(initial.getTime() - 300_000)
+        wallTime = corrected
+        await scheduler.tick()
+        wallTime = new Date(corrected.getTime() + 999)
+        await scheduler.tick()
+        expect(observed).toEqual([initial, corrected])
+
+        wallTime = new Date(corrected.getTime() + 1000)
+        await scheduler.tick()
+        expect(observed).toEqual([initial, corrected, wallTime])
+    })
+
     it('logs a failed task, runs the others, and tries it again at its next time', async () => {
         now = new Date('2026-12-11T10:00:00Z')
         const errors: Array<{ fields: object; message: string }> = []
