@@ -209,6 +209,33 @@ describe('recurringFreezeAt', () => {
         )
     })
 
+    it('keeps an active freeze when a rollback revisits the previous local date', () => {
+        const freeze = inZone.bind(null, 'Antarctica/Casey', '0 0 * * FRI', '4h')
+        expect(freeze(at('2010-03-04T15:00:00Z'))).toEqual({
+            kind: 'active',
+            endsAt: at('2010-03-04T17:00:00Z')
+        })
+        expect(freeze(at('2010-03-04T16:00:00Z'))).toEqual({
+            kind: 'active',
+            endsAt: at('2010-03-04T20:00:00Z')
+        })
+    })
+
+    it('compares starts from both dates by instant, not date order', () => {
+        // Friday 00:45 has occurred once; Thursday 23:45 has since occurred a second time.
+        expect(inZone('Antarctica/Casey', '45 0,23 * * *', '4h', at('2010-03-04T15:50:00Z'))).toEqual({
+            kind: 'active',
+            endsAt: at('2010-03-04T19:45:00Z')
+        })
+    })
+
+    it.each([
+        ['Etc/GMT-7', '0001-01-01T18:00:00Z', '0001-01-01T19:00:00Z'],
+        ['Etc/GMT+5', '0001-01-02T05:00:00Z', '0001-01-02T07:00:00Z']
+    ])('keeps a known start near the calendar boundary in %s', (zone, now, end) => {
+        expect(inZone(zone, '0 0 * * *', '2h', at(now))).toEqual({ kind: 'active', endsAt: at(end) })
+    })
+
     it('agrees with a minute-by-minute reading of each zone', { timeout: 60_000 }, () => {
         // An independent check: project every minute back from now in the zone itself, and take the
         // latest minute whose wall time the cron matches, or that the clock skipped over.
