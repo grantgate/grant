@@ -283,7 +283,17 @@ export function createPgStore(db: PgDb): RunStore {
             if (!isUuid(orgId) || !isUuid(id)) return false
             return (
                 (await db.transaction(
-                    (tx) => expireApprovals(tx, now, sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`),
+                    async (tx) => {
+                        const scope = sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`
+                        if (now === null) {
+                            // Lock first: a request that waits must compare against the clock after the wait.
+                            const pending = await tx.execute<{ id: string }>(sql`
+                                SELECT id FROM run WHERE ${scope} AND status = 'awaiting_approval'
+                                  AND expires_at IS NOT NULL FOR UPDATE`)
+                            if (!pending.rows.length) return 0
+                        }
+                        return expireApprovals(tx, now, scope)
+                    },
                     { isolationLevel: 'read committed' }
                 )) === 1
             )
