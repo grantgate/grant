@@ -946,6 +946,31 @@ describe('projects and their configuration over HTTP', () => {
             }
         )
 
+        it('checks a stored preview only when its requested ETag still matches', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const preview = (tag: string) =>
+                call(admin, 'POST', '/web/config/validate', {}, { 'if-match': tag })
+            expect(await (await preview(etag)).json()).toMatchObject({ valid: true })
+            expect(
+                (
+                    await call(
+                        admin,
+                        'POST',
+                        '/web/config/validate',
+                        { document: documentOf() },
+                        { 'if-match': etag }
+                    )
+                ).status
+            ).toBe(422)
+            expect((await decide(admin, revisionId, 'reject', etag, { reason: 'Edit it' })).status).toBe(200)
+            const stale = await preview(etag)
+            expect(stale.status).toBe(412)
+            expect(stale.headers.get('etag')).toBe(await tagOf(owner))
+        })
+
         it('approves against the stored base and records the protected changes', async () => {
             const owner = person('owner')
             const admin = person('admin')
