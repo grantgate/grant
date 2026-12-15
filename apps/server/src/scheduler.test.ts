@@ -152,6 +152,60 @@ describe('scheduler', () => {
         expect(order).toEqual(['first completed', 'second started'])
     })
 
+    it('drains only the current task and starts no more work until restarted', async () => {
+        let release!: () => void
+        const waiting = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const order: string[] = []
+        const scheduler = createScheduler({
+            tasks: [
+                {
+                    name: 'first',
+                    everyMs: 0,
+                    async run() {
+                        order.push('first')
+                        await waiting
+                    }
+                },
+                {
+                    name: 'second',
+                    everyMs: 0,
+                    async run() {
+                        order.push('second')
+                    }
+                }
+            ],
+            clock,
+            log: { error: () => {} }
+        })
+        const active = scheduler.tick()
+        let stopped = false
+        const stopping = scheduler.stop().then(() => {
+            stopped = true
+        })
+        let alsoStopped = false
+        const alsoStopping = scheduler.stop().then(() => {
+            alsoStopped = true
+        })
+        expect(scheduler.tick()).toBe(active)
+        await Promise.resolve()
+        expect(stopped).toBe(false)
+        expect(alsoStopped).toBe(false)
+        expect(() => scheduler.start(60_000)).toThrow('Wait for scheduler shutdown')
+        release()
+        await Promise.all([active, stopping, alsoStopping])
+        await scheduler.tick()
+        expect(order).toEqual(['first'])
+        try {
+            scheduler.start(60_000)
+            await scheduler.tick()
+            expect(order).toEqual(['first', 'first', 'second'])
+        } finally {
+            await scheduler.stop()
+        }
+    })
+
     it('ticks on its own once started, until stopped', async () => {
         let calls = 0
         const scheduler = createScheduler({

@@ -15,9 +15,9 @@ export interface ScheduledTask {
 export interface Scheduler {
     /** Runs due tasks in order. A nested call from a task is a no-op, not a wait on itself. */
     tick(): Promise<void>
-    /** Ticks every `tickMs` until stopped. */
+    /** Ticks every `tickMs` until stopped. Wait for stop to finish before restarting. */
     start(tickMs: number): void
-    /** Stops ticking, and waits for a tick under way. */
+    /** Stops starting tasks and waits for the current one. Call start to resume. */
     stop(): Promise<void>
 }
 
@@ -29,10 +29,13 @@ export function createScheduler(options: {
     const lastRun = new Map<string, number>()
     const tickContext = new AsyncLocalStorage<Promise<void>>()
     let ticking: Promise<void> | undefined
+    let stopped = false
+    let draining = false
     let timer: ReturnType<typeof setInterval> | undefined
 
     async function runDue() {
         for (const task of options.tasks) {
+            if (stopped) break
             const now = options.clock.now()
             const startedAt = now.getTime()
             const last = lastRun.get(task.name)
@@ -61,6 +64,7 @@ export function createScheduler(options: {
             // A task must not wait for the tick that is waiting for it.
             return tickContext.getStore() === ticking ? Promise.resolve() : ticking
         }
+        if (stopped) return Promise.resolve()
         let complete!: () => void
         let fail!: (reason: unknown) => void
         const promise = new Promise<void>((resolve, reject) => {
@@ -84,20 +88,32 @@ export function createScheduler(options: {
     return {
         tick,
         start(tickMs) {
+            if (draining) throw new Error('Wait for scheduler shutdown before restarting')
             if (timer) {
                 return
             }
 
-            void tick()
+            stopped = false
             timer = setInterval(() => void tick(), tickMs)
             timer.unref()
+            void tick()
         },
         async stop() {
             if (ticking && tickContext.getStore() === ticking)
                 throw new Error('Cannot stop the scheduler from inside its active tick')
+            stopped = true
             clearInterval(timer)
             timer = undefined
-            await ticking
+            if (draining) {
+                await ticking
+                return
+            }
+            draining = true
+            try {
+                await ticking
+            } finally {
+                draining = false
+            }
         }
     }
 }
