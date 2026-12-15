@@ -9,8 +9,11 @@ import {
 } from '@grantgate/config-model'
 import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import { eq, sql } from 'drizzle-orm'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { PoolClient } from 'pg'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { createPgStore, type PgDb } from './pg-store.ts'
 import type { NewJob, NewRun, Store } from './store.ts'
 
 const orgId = ids.next()
@@ -421,6 +424,72 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.getRun(expired.id)).toBeUndefined()
         expect(await jobsOf(expired.id)).toEqual([])
     })
+
+    it.runIf(dialect === 'postgres')(
+        'reads project roles after the writer commits even with a repeatable-read default',
+        async () => {
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles: ['deployer'],
+                ids: [ids.next()],
+                expiresAt: null,
+                by: 'admin',
+                now: clock.now()
+            })
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let reader: PoolClient | undefined
+            let admission: ReturnType<Store['createRun']> | undefined
+            try {
+                // A dedicated client configures only this caller's default, not the shared pool.
+                const client = await pool.connect()
+                reader = client
+                await client.query("SET default_transaction_isolation = 'repeatable read'")
+                await client.query('SET statement_timeout = 5000')
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [projectId])
+                await writer.query(
+                    'DELETE FROM role_binding WHERE org_id = $1 AND project_id = $2 AND subject_id = $3',
+                    [orgId, projectId, userId]
+                )
+                const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test writer has no backend pid')
+                const request = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+                admission = createPgStore(drizzle({ client }) as unknown as PgDb).createRun(request, [
+                    jobFor(request)
+                ])
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const waiting = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [pid]
+                            )
+                            expect(waiting.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 3000 }
+                    ),
+                    admission.then(() => {
+                        throw new Error('admission returned before the project lock was released')
+                    })
+                ])
+                await writer.query('COMMIT')
+                expect(await admission).toEqual({ created: false, reason: 'access_changed' })
+                expect(await store.getRun(request.id)).toBeUndefined()
+                expect(await jobsOf(request.id)).toEqual([])
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await admission?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                    reader?.release(true)
+                }
+            }
+        }
+    )
 
     it('does not use a demoted or removed organization membership, even with live project roles', async () => {
         const membership = store.authDatabase.schema.auth_member as { id: Parameters<typeof eq>[0] } & object
