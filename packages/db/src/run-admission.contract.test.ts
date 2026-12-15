@@ -825,6 +825,41 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
     })
 
+    it.runIf(dialect === 'postgres')(
+        'expires approvals with read committed even under a repeatable-read default',
+        async () => {
+            const client = await (store.authDatabase.db as PgDb).$client.connect()
+            const now = clock.now()
+            const waiting: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: now }),
+                status: 'awaiting_approval'
+            }
+            try {
+                expect((await store.createRun(waiting)).created).toBe(true)
+                await client.query("SET default_transaction_isolation = 'repeatable read'")
+                const sweepDb = drizzle({ client }) as unknown as PgDb
+                const transaction = sweepDb.transaction.bind(sweepDb)
+                const levels: string[] = []
+                vi.spyOn(sweepDb, 'transaction').mockImplementation((work, options) =>
+                    transaction(async (tx) => {
+                        const setting = await tx.execute<{ transaction_isolation: string }>(
+                            sql`SHOW transaction_isolation`
+                        )
+                        levels.push(setting.rows[0]?.transaction_isolation ?? '')
+                        return work(tx)
+                    }, options)
+                )
+                const expirer = createPgStore(sweepDb)
+                expect(await expirer.expireDueApprovals(now, 10)).toBe(1)
+                expect(await expirer.expireRunApproval(scope, waiting.id, now)).toBe(false)
+                expect(levels).toEqual(['read committed', 'read committed'])
+                expect(await store.listRunEvents(waiting.id)).toHaveLength(2)
+            } finally {
+                client.release(true)
+            }
+        }
+    )
+
     it('uses the database clock for both the sweep cutoff and recorded timestamps', async () => {
         const databaseNow = async (): Promise<number> => {
             const row =

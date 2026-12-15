@@ -273,13 +273,18 @@ export function createPgStore(db: PgDb): RunStore {
     return {
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
-            return db.transaction((tx) => expireApprovals(tx, now, sql`true`, 'approval_expired', limit))
+            // A concurrent sweep can commit after this statement takes its snapshot but before it
+            // locks a candidate. Read committed skips the now-expired row instead of aborting the batch.
+            return db.transaction((tx) => expireApprovals(tx, now, sql`true`, 'approval_expired', limit), {
+                isolationLevel: 'read committed'
+            })
         },
         async expireRunApproval({ orgId }, id, now) {
             if (!isUuid(orgId) || !isUuid(id)) return false
             return (
-                (await db.transaction((tx) =>
-                    expireApprovals(tx, now, sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`)
+                (await db.transaction(
+                    (tx) => expireApprovals(tx, now, sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`),
+                    { isolationLevel: 'read committed' }
                 )) === 1
             )
         },
