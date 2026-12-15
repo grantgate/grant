@@ -264,6 +264,42 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return { ok: true, access, project }
     }
 
+    async function refreshConfigAccess(
+        c: Context,
+        initial: Extract<Awaited<ReturnType<typeof projectFor>>, { ok: true }>
+    ): ReturnType<typeof projectFor> {
+        let current: Awaited<ReturnType<typeof projectFor>>
+        try {
+            current = await projectFor(c, 'project.configure')
+        } catch {
+            return {
+                ok: false,
+                response: problem(c, {
+                    status: 503,
+                    code: 'config.access_unavailable',
+                    title: 'Could not recheck configuration access',
+                    detail: 'Try again after the configuration service is available.'
+                })
+            }
+        }
+        if (!current.ok) return current
+        if (
+            current.access.session.user.id !== initial.access.session.user.id ||
+            current.access.orgId !== initial.access.orgId ||
+            current.project.id !== initial.project.id
+        ) {
+            return {
+                ok: false,
+                response: forbidden(
+                    c,
+                    'project.configure',
+                    'Reload the project and sign in again before continuing.'
+                )
+            }
+        }
+        return current
+    }
+
     const noDraft = (c: Context, project: ProjectRow) =>
         problem(c, {
             status: 404,
@@ -556,7 +592,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return draft ? c.json(draftView(draft), 200, { etag: etagOf(draft) }) : noDraft(c, found.project)
     })
 
-    app.put('/:project/config/draft', limit, async (c) => {
+    app.put('/:project/config/draft', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
         if (!found.ok) {
@@ -569,6 +605,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return badIfMatch(c)
         }
 
+        const tooLarge = await limit(c, async () => {})
+        if (tooLarge) return tooLarge
         const body = await readBody(c, draftBody)
 
         if (!body.ok) {
@@ -581,7 +619,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
-        const { project, access } = found
+        const refreshed = await refreshConfigAccess(c, found)
+        if (!refreshed.ok) return refreshed.response
+        const { project, access } = refreshed
         const { document } = body.value
 
         const cannot = unstorable(document)
@@ -719,7 +759,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return c.body(null, 204)
     })
 
-    app.post('/:project/config/validate', limit, async (c) => {
+    app.post('/:project/config/validate', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
         if (!found.ok) {
@@ -727,6 +767,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // No body checks the draft; a body brings its own document.
+        const tooLarge = await limit(c, async () => {})
+        if (tooLarge) return tooLarge
         const body = await readOptional(c, validateBody)
 
         if (!body.ok) {
@@ -739,25 +781,27 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
-        const draft = body.value.document ? undefined : await store.getOpenRevision(found.project.id)
+        const refreshed = await refreshConfigAccess(c, found)
+        if (!refreshed.ok) return refreshed.response
+        const draft = body.value.document ? undefined : await store.getOpenRevision(refreshed.project.id)
         const document = body.value.document ?? draft?.document
 
         if (document === undefined) {
-            return noDraft(c, found.project)
+            return noDraft(c, refreshed.project)
         }
 
         const base = await readPublishBase(
             c,
-            found.project,
-            found.access.orgId,
-            draft ? draft.baseRevisionId : found.project.publishedRevisionId,
+            refreshed.project,
+            refreshed.access.orgId,
+            draft ? draft.baseRevisionId : refreshed.project.publishedRevisionId,
             draft?.status === 'pending_approval'
         )
         if (!base.ok) return base.response
         const prepared = preparePublish(
             document,
             base.document,
-            await checkContext(options.connections, found.access.orgId)
+            await checkContext(options.connections, refreshed.access.orgId)
         )
 
         return c.json(

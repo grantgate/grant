@@ -479,6 +479,90 @@ describe('projects and their configuration over HTTP', () => {
             ).toMatchObject({ valid: true, requiresApproval: true, summary: { touchesProtected: true } })
         })
 
+        it.each([
+            ['PUT', 'draft'],
+            ['POST', 'validate']
+        ] as const)(
+            'authorizes %s %s before pulling a streaming body and rechecks access after upload',
+            async (method, endpoint) => {
+                const owner = person('owner')
+                await create(owner)
+                const member = people.get(owner.id)
+                if (!member) throw new Error('test owner is missing')
+                const attempt = async (headers: Record<string, string>, mode: 'oversized' | 'revoked') => {
+                    let pulled = false
+                    const body = new ReadableStream(
+                        {
+                            pull(controller) {
+                                pulled = true
+                                if (mode === 'revoked') member.roles[org] = 'member'
+                                controller.enqueue(
+                                    mode === 'oversized'
+                                        ? new Uint8Array(512 * 1024 + 1)
+                                        : new TextEncoder().encode(
+                                              JSON.stringify({
+                                                  document: documentOf(),
+                                                  ...(endpoint === 'draft' && { baseRevisionId: null })
+                                              })
+                                          )
+                                )
+                                controller.close()
+                            }
+                        },
+                        { highWaterMark: 0 }
+                    )
+                    const response = await app.request(`${BASE}/api/v1/projects/web/config/${endpoint}`, {
+                        method,
+                        headers,
+                        body,
+                        duplex: 'half'
+                    } as RequestInit)
+                    return { status: response.status, pulled }
+                }
+                expect(await attempt({}, 'oversized')).toEqual({ status: 401, pulled: false })
+                expect(await attempt(person('member').headers, 'oversized')).toEqual({
+                    status: 403,
+                    pulled: false
+                })
+                expect(await attempt(owner.headers, 'oversized')).toEqual({ status: 413, pulled: true })
+                expect(await attempt(owner.headers, 'revoked')).toEqual({ status: 403, pulled: true })
+                expect((await call(person('owner'), 'GET', '/web/config/draft')).status).toBe(404)
+                expect(events).toEqual([])
+            }
+        )
+
+        it.each([
+            ['PUT', 'draft'],
+            ['POST', 'validate']
+        ] as const)(
+            'refuses %s %s if the post-upload project recheck fails or resolves another project',
+            async (method, endpoint) => {
+                const owner = person('owner')
+                await create(owner)
+                await create(owner, 'another')
+                const target = `/web/config/${endpoint}`
+                const body = { document: documentOf(), ...(endpoint === 'draft' && { baseRevisionId: null }) }
+                for (const issue of ['unavailable', 'changed'] as const) {
+                    let reads = 0
+                    app = build({
+                        findProject: async (orgId, ref) => {
+                            if (++reads === 1) return store.findProject(orgId, ref)
+                            if (issue === 'unavailable') throw new Error('test project access failure')
+                            return store.findProject(orgId, 'another')
+                        }
+                    })
+                    const response = await call(owner, method, target, body)
+                    expect(response.status).toBe(issue === 'unavailable' ? 503 : 403)
+                    if (issue === 'unavailable') {
+                        expect(await response.json()).toMatchObject({ code: 'config.access_unavailable' })
+                    }
+                }
+                app = build()
+                expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
+                expect((await call(owner, 'GET', '/another/config/draft')).status).toBe(404)
+            }
+        )
+
         it('authorizes before pulling a publication body', async () => {
             const owner = person('owner')
             await create(owner)
