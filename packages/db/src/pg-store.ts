@@ -7,7 +7,8 @@ import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { roleBinding, run, runEvent } from './schema/pg.ts'
+import { lockMatchingProjectMember, matchesProjectRoles } from './pg-project-access.ts'
+import { run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
@@ -305,30 +306,17 @@ export function createPgStore(db: PgDb): RunStore {
                                 AND archived_at IS NULL AS current FROM project
                             WHERE id = ${input.projectId}::uuid AND org_id = ${input.orgId}::uuid FOR SHARE`)
 
-                        // setProjectRoles takes an exclusive lock on the same project row. Read the
-                        // bindings after acquiring the shared lock, in a fresh READ COMMITTED statement.
                         const { userId, orgRole, roles } = a.projectAccess
-                        // Better Auth updates or deletes this row directly, without the project writer lock.
-                        if (!isUuid(userId)) return 'access_changed' as const
-                        const membership = await tx.execute<{ role: string }>(sql`
-                            SELECT role FROM auth_member WHERE organization_id = ${input.orgId}::uuid
-                            AND user_id = ${userId}::uuid FOR SHARE`)
-                        if (membership.rows[0]?.role !== orgRole) return 'access_changed' as const
+                        const access = { userId, orgRole, roles: [...roles] }
+                        if (!(await lockMatchingProjectMember(tx, input.orgId, access)))
+                            return 'access_changed' as const
                         const release = await tx.execute<{ id: string }>(sql`
                             SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
                             AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}
                             AND row_version = ${a.releaseRowVersion} FOR SHARE`)
                         const checkedAt = a.clock.now()
-                        const held = await tx
-                            .select({ role: roleBinding.role })
-                            .from(roleBinding)
-                            .where(sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
-                                AND subject_type = 'user' AND subject_id = ${userId}
-                                AND (expires_at IS NULL OR expires_at > ${checkedAt}::timestamptz)`)
-                        const expected = new Set<string>(roles)
-                        if (held.length !== expected.size || held.some(({ role }) => !expected.has(role))) {
+                        if (!(await matchesProjectRoles(tx, input, access, checkedAt)))
                             return 'access_changed' as const
-                        }
                         if (!project.rows[0]?.current || !release.rows.length) return 'stale' as const
                         await expireApprovals(
                             tx,

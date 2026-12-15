@@ -8,6 +8,7 @@ import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { lockHoldingList } from './schema/shared.ts'
 import { run, runEvent } from './schema/sqlite.ts'
+import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
     type CreateRunResult,
     isAdmissionInputMap,
@@ -170,26 +171,6 @@ const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission
                 AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
                 AND row_version = ${admission.releaseRowVersion})`
 
-/** SQLite and D1 serialize writers, so this check and the insert see the same binding set. */
-const currentProjectAccess = (
-    input: NewRun,
-    { projectAccess }: NonNullable<NewRun['admission']>,
-    checkedAt: Date
-) => {
-    const expected = [...new Set(projectAccess.roles)]
-    const liveBindings = sql`FROM role_binding WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
-        AND subject_type = 'user' AND subject_id = ${projectAccess.userId}
-        AND (expires_at IS NULL OR expires_at > ${iso(checkedAt)})`
-    const member = sql`EXISTS (SELECT 1 FROM auth_member WHERE organization_id = ${input.orgId}
-        AND user_id = ${projectAccess.userId} AND role = ${projectAccess.orgRole})`
-    if (!expected.length) return sql`${member} AND NOT EXISTS (SELECT 1 ${liveBindings})`
-    return sql`${member} AND (SELECT count(*) ${liveBindings}) = ${expected.length}
-        AND NOT EXISTS (SELECT 1 ${liveBindings} AND role NOT IN (${sql.join(
-            expected.map((role) => sql`${role}`),
-            sql`, `
-        )}))`
-}
-
 const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
     sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
         AND release_id = ${input.releaseId} AND release_revision = ${admission.releaseRevision}
@@ -249,7 +230,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
     async function explain(input: NewRun): Promise<CreateRunResult | undefined> {
         if (input.admission) {
             const [state] = await db.all<{ current: number }>(sql`
-                SELECT (${currentProjectAccess(input, input.admission, input.admission.clock.now())}) AS current`)
+                SELECT (${currentProjectAccess(input, input.admission.projectAccess, input.admission.clock.now())}) AS current`)
             if (!state?.current) return { created: false, reason: 'access_changed' }
         }
         // A replay still holds its own lock, and must get its run back before any conflict is reported.
@@ -375,7 +356,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                                ${isoOrNull(a?.expiresAt ?? null)}, ${isoOrNull(a?.queuedAt ?? null)},
                                ${isoOrNull(a?.dispatchAt ?? null)}, ${now}, ${now}
                         WHERE ${a ? currentSnapshot(input, a) : sql`1 = 1`}
-                          AND ${a ? currentProjectAccess(input, a, checkedAt) : sql`1 = 1`}
+                          AND ${a ? currentProjectAccess(input, a.projectAccess, checkedAt) : sql`1 = 1`}
                           AND ${a ? rerunAllowed(input, a) : sql`1 = 1`}
                           AND (${input.envKey} IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
@@ -387,7 +368,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                           checkedAt,
                           sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
-                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a, checkedAt)})`
+                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a.projectAccess, checkedAt)})`
                       )
                     : []
                 const changes = await driver.atomic([
