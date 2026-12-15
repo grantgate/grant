@@ -19,6 +19,7 @@ import {
 } from '@grantgate/config-model'
 import {
     actionAvailability,
+    actionRuleVersion,
     type Clock,
     calendarAt,
     evaluateActionRules,
@@ -414,7 +415,6 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             for (;;) {
                 const now = clock.now()
                 const { commit, version, ...releaseFields } = releaseNamespace(release, config)
-                const asInt = (value: number | null) => (value === null ? null : BigInt(value))
                 // Do not interpret unavailable history as an empty history, including in CEL presence checks.
                 const context = {
                     unavailableReleaseFacts,
@@ -425,12 +425,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         type: release.releaseTypeId,
                         status: release.status,
                         revision: BigInt(release.revision),
-                        version: {
-                            ...version,
-                            major: asInt(version.major),
-                            minor: asInt(version.minor),
-                            patch: asInt(version.patch)
-                        },
+                        version: actionRuleVersion(version),
                         commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
                     },
                     project: projectNamespace({ ...project, slug: config.project.slug }, config),

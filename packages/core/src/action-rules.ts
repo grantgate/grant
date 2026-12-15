@@ -3,6 +3,7 @@
 
 import type { Action, ReleaseStatus, Rule } from '@grantgate/config-model'
 import { ExpressionError, evaluateCondition, render } from '@grantgate/expression'
+import type { releaseNamespace } from './release-card.ts'
 
 /** The caller supplies the current release and policy facts, and a single time for the whole evaluation. */
 export interface ActionRuleContext {
@@ -12,6 +13,20 @@ export interface ActionRuleContext {
     now: Date
     /** Facts not yet resolved, as opposed to facts known to be absent. */
     unavailableReleaseFacts?: ReadonlySet<string>
+}
+
+/** Convert normalized release versions to CEL integers for action conditions. */
+export function actionRuleVersion(version: ReturnType<typeof releaseNamespace>['version']) {
+    const int = (value: number | null) => (value === null ? null : BigInt(value))
+    return {
+        raw: version.raw,
+        scheme: version.scheme,
+        major: int(version.major),
+        minor: int(version.minor),
+        patch: int(version.patch),
+        prerelease: version.prerelease,
+        build: version.build
+    }
 }
 
 export type ActionAvailability =

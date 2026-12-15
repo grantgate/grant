@@ -1,12 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
-import { type Action, parseConfig, type Rule, SCHEMA_VERSION } from '@grantgate/config-model'
+import {
+    type Action,
+    bindExport,
+    EXPORT_VERSION,
+    parseConfig,
+    type Rule,
+    readExport,
+    SCHEMA_VERSION
+} from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import {
     type ActionRuleContext,
     actionAvailability,
+    actionRuleVersion,
     evaluateActionRules,
     ruleEffectsFor
 } from './action-rules.ts'
+import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
+import type { IdGenerator } from './ports.ts'
+import { releaseNamespace } from './release-card.ts'
+import { matchReleaseType } from './release-type.ts'
+import { versionSortKey } from './release-version.ts'
+import { memoryReleases } from './releases.fixtures.ts'
 
 const context: ActionRuleContext = {
     project: { slug: 'web', vars: { ON_CALL: 'yes' } },
@@ -255,4 +270,141 @@ describe('project action rules', () => {
             })
         }
     )
+})
+
+describe('recommendations from an imported project', () => {
+    it('preserves missing components as null and exposes known components as CEL integers', () => {
+        const version = {
+            raw: '2.3',
+            scheme: 'calver',
+            major: 2,
+            minor: 3,
+            patch: null,
+            prerelease: null,
+            build: null
+        } as const
+        expect(actionRuleVersion(version)).toEqual({ ...version, major: 2n, minor: 3n })
+    })
+
+    it('recommends native at patch zero and the update action at later patches', async () => {
+        const envelope = JSON.parse(
+            JSON.stringify({
+                kind: 'grant.project',
+                exportVersion: EXPORT_VERSION,
+                grantVersion: '0.1.0',
+                document: {
+                    schemaVersion: SCHEMA_VERSION,
+                    project: { slug: 'mobile', name: 'Mobile' },
+                    environments: [{ id: 'staging', name: 'Staging' }],
+                    releaseTypes: [
+                        {
+                            id: 'mobile',
+                            name: 'Mobile',
+                            detection: { sources: [{ kind: 'api' }] },
+                            matching: { tagPattern: { value: 'v*' } }
+                        }
+                    ],
+                    actions: ['native', 'update'].map((id) => ({
+                        id,
+                        label: id,
+                        availability: { releaseTypes: ['mobile'], environments: ['staging'] },
+                        executor: { kind: 'manual.checklist' }
+                    })),
+                    rules: [
+                        rule(
+                            'native-at-zero',
+                            { recommend: 'native' },
+                            {
+                                when: 'release.version.patch == 0',
+                                appliesTo: { releaseTypes: ['mobile'], environments: ['staging'] }
+                            }
+                        ),
+                        rule(
+                            'update-after-zero',
+                            { recommend: 'update' },
+                            {
+                                when: 'release.version.patch != 0',
+                                appliesTo: { releaseTypes: ['mobile'], environments: ['staging'] }
+                            }
+                        )
+                    ]
+                }
+            })
+        )
+        const bound = bindExport(readExport(envelope), {})
+        expect(bound.issues).toEqual([])
+        const { config, issues } = parseConfig(bound.document)
+        expect(issues).toEqual([])
+        if (!config) throw new Error('Imported configuration is missing')
+        expect(
+            checkConfig(bound.document, { connections: new Map(), guardrails: DEFAULT_GUARDRAILS }).errors
+        ).toEqual([])
+
+        const releases = memoryReleases()
+        let nextId = 0
+        const ids: IdGenerator = {
+            next: () => `00000000-0000-7000-8000-${String(++nextId).padStart(12, '0')}`
+        }
+
+        for (const [tag, expected] of [
+            ['v2.3.0', 'native'],
+            ['v2.3.1', 'update']
+        ] as const) {
+            const matched = matchReleaseType(config.releaseTypes, { tag, source: { kind: 'api' } })
+            if (!matched.ok) throw new Error(`Imported release type did not match ${tag}: ${matched.reason}`)
+            const created = await releases.createRelease(
+                {
+                    id: ids.next(),
+                    orgId: 'org',
+                    projectId: config.project.slug,
+                    releaseTypeId: matched.type.id,
+                    tag,
+                    version: matched.version,
+                    versionSort: versionSortKey(matched.version, context.now),
+                    commitSha: null,
+                    ref: null,
+                    url: null,
+                    status: 'ready',
+                    source: 'api',
+                    fields: {},
+                    revision: 1,
+                    configRevisionId: 'published',
+                    announcedBy: 'token:test',
+                    readyAt: context.now,
+                    createdAt: context.now
+                },
+                { events: [], jobs: [] }
+            )
+            if (!created.created) throw new Error(`Could not create fixture release for ${tag}`)
+            const release = releaseNamespace(created.release, config)
+            const facts: ActionRuleContext = {
+                ...context,
+                project: config.project,
+                release: { ...release, version: actionRuleVersion(release.version) }
+            }
+            const result = evaluateActionRules(config.rules, facts)
+            expect(result.recommendedActionId).toBe(expected)
+            expect(
+                result.applied.map(({ ruleId, expressionError }) => ({ ruleId, expressionError }))
+            ).toEqual(
+                [expected === 'native' ? 'native-at-zero' : 'update-after-zero'].map((ruleId) => ({
+                    ruleId,
+                    expressionError: undefined
+                }))
+            )
+            expect(
+                config.actions
+                    .filter(
+                        (action) =>
+                            actionAvailability(action, facts).visible &&
+                            ruleEffectsFor(result, action.id).recommended
+                    )
+                    .map(({ id }) => id)
+            ).toEqual([expected])
+            expect(
+                evaluateActionRules(config.rules, { ...facts, environment: { id: 'other' } })
+                    .recommendedActionId
+            ).toBeNull()
+        }
+    })
 })

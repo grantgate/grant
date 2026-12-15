@@ -198,7 +198,7 @@ beforeEach(async () => {
     await store.createProject({ id: projectId, orgId, slug: 'web', name: 'Web', now })
     await publish()
     releaseId = ids.next()
-    const version = parseVersion('v1.2.3', { scheme: 'semver' })
+    const version = parseVersion('v1.2.0', { scheme: 'semver' })
     if (!version) throw new Error('test tag is not valid semver')
     await store.createRelease(
         {
@@ -206,7 +206,7 @@ beforeEach(async () => {
             orgId,
             projectId,
             releaseTypeId: 'web',
-            tag: 'v1.2.3',
+            tag: 'v1.2.0',
             version,
             versionSort: versionSortKey(version, now),
             commitSha: null,
@@ -1014,7 +1014,8 @@ describe('POST /api/v1/runs', () => {
             action: {
                 availability: {
                     ...action.availability,
-                    visibleWhen: 'release.revision % 2 == 1 && environment.order + release.version.major == 1'
+                    visibleWhen:
+                        'release.revision % 2 == 1 && environment.order + release.version.major == 1 && release.version.patch == 0'
                 },
                 inputs: [
                     {
