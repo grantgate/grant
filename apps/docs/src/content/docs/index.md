@@ -23,6 +23,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
   support roles and verified email addresses, not team membership.
+  For new runs, Grant verifies the published revision document against its stored hash before admission.
+  At the write it compares the stored hash to the verified value without hashing the document again.
+  When step-up is required, freshness is checked before, not during, the write.
+  If Grant finds an authorized replay before checking a new request, it returns the existing run without
+  repeating these checks.
   New run requests for environments with freeze windows, freeze dates or business hours are rejected because
   those policies are not yet enforced at the write. When the API can identify a blocking freeze without
   evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
