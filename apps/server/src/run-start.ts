@@ -407,7 +407,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Published configuration is invalid',
                     detail: 'Ask a project builder to fix and publish the configuration before running an action.'
                 })
-            if (!matchesRevisionHash(scopedRevision))
+            const configDocumentHash = scopedRevision.documentHash
+            if (!configDocumentHash || !matchesRevisionHash(scopedRevision))
                 return refuse({
                     status: 409,
                     code: 'run.invalid_config',
@@ -712,6 +713,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     idempotencyKey: requestKey,
                     admission: {
                         configRevisionId: revisionId,
+                        configDocumentHash,
                         releaseRevision: release.revision,
                         releaseRowVersion: release.rowVersion,
                         projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
@@ -741,6 +743,13 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
 
                 if (created.created) return c.json({ run: runView(created.run) }, 201)
                 if (created.reason === 'stale') return refuseUnlessReplayed(() => stale(c))
+                if (created.reason === 'revision_busy')
+                    return refuse({
+                        status: 503,
+                        code: 'run.snapshot_unavailable',
+                        title: 'The published configuration is busy',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
                 if (created.reason === 'access_changed')
                     return refuse({
                         status: 403,

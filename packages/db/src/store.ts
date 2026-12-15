@@ -61,6 +61,8 @@ export interface ProjectAccessSnapshot {
 /** Immutable admission data. The write also checks the versions it was evaluated against. */
 export interface RunAdmission {
     configRevisionId: string
+    /** Verified stored hash to compare at the write boundary, when provided by the caller. */
+    configDocumentHash?: string
     releaseRevision: number
     releaseRowVersion: number
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
@@ -84,7 +86,13 @@ export interface RunAdmission {
 
 export type RunAdmissionSnapshot = Omit<
     RunAdmission,
-    'releaseRowVersion' | 'projectAccess' | 'clock' | 'timeWindow' | 'requestHash' | 'rerun'
+    | 'configDocumentHash'
+    | 'releaseRowVersion'
+    | 'projectAccess'
+    | 'clock'
+    | 'timeWindow'
+    | 'requestHash'
+    | 'rerun'
 > &
     Pick<NewRun, 'projectId' | 'releaseId' | 'actionId' | 'environmentId'>
 
@@ -168,7 +176,7 @@ export type CreateRunResult =
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
     /** Stale, or the caller lost access, or the database clock left the admission's time window. */
-    | { created: false; reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' }
+    | { created: false; reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' | 'revision_busy' }
 
 /** A conditional status change, with the columns and run events that go with it (core's RunTransition). */
 export type Transition = RunTransition
