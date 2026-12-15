@@ -166,32 +166,47 @@ function expandCronField(field: string, index: number): Set<number> | undefined 
     return values
 }
 
-/** Compile a cron expression to match projected local minutes, not absolute instants.
- * Invalid or ambiguous legacy expressions return undefined; this does not change config validation.
- * If both day fields are restricted, either can match, as in Vixie cron. A field beginning with `*`
- * (including a stepped wildcard) is considered unrestricted for choosing the day-field operator.
- */
-export function compileCron(value: string): ((minute: CronMinute) => boolean) | undefined {
+// February can have 29 days. Across Gregorian years every valid month/day can fall on any weekday.
+const maxMonthDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+type CronMatcher = (minute: CronMinute) => boolean
+
+// Keep diagnostics and evaluation on the same grammar and Gregorian day rules.
+export function analyzeCron(value: string): CronMatcher | 'syntax' | 'no_date' {
     const [min, hour, day, month, weekday, ...extra] = value.trim().split(/\s+/)
-    if (!min || !hour || !day || !month || !weekday || extra.length) return undefined
+    if (!min || !hour || !day || !month || !weekday || extra.length) return 'syntax'
     // A wildcard mixed with explicit day values makes the day-field operator ambiguous.
-    if ([day, weekday].some((field) => field.includes('*') && field.includes(','))) return undefined
+    if ([day, weekday].some((field) => field.includes('*') && field.includes(','))) return 'syntax'
     const minutes = expandCronField(min, 0)
     const hours = expandCronField(hour, 1)
     const days = expandCronField(day, 2)
     const months = expandCronField(month, 3)
     const weekdays = expandCronField(weekday, 4)
-    if (!minutes || !hours || !days || !months || !weekdays) return undefined
+    if (!minutes || !hours || !days || !months || !weekdays) return 'syntax'
 
     const restrictedDays = !day.startsWith('*') && !weekday.startsWith('*')
+    // With OR, the weekday can match even when none of the selected days of the month exist.
+    if (!restrictedDays && Math.min(...days) > Math.max(...[...months].map((n) => maxMonthDays[n - 1] ?? 0)))
+        return 'no_date'
     return (at) => {
         if (!minutes.has(at.minute) || !hours.has(at.hour) || !months.has(at.month)) return false
-        if (!Number.isInteger(at.day) || at.day < 1 || at.day > 31) return false
+        if (!Number.isInteger(at.day) || at.day < 1 || at.day > (maxMonthDays[at.month - 1] ?? 0))
+            return false
         if (!Number.isInteger(at.weekday) || at.weekday < 0 || at.weekday > 6) return false
         const inMonth = days.has(at.day)
         const inWeek = weekdays.has(at.weekday)
         return restrictedDays ? inMonth || inWeek : inMonth && inWeek
     }
+}
+
+/** Compile a cron expression to match projected local minutes, not absolute instants.
+ * Invalid, ambiguous or impossible expressions return undefined; structural validation is unchanged.
+ * If both day fields are restricted, either can match, as in Vixie cron. A field beginning with `*`
+ * (including a stepped wildcard) is considered unrestricted for choosing the day-field operator.
+ */
+export function compileCron(value: string): CronMatcher | undefined {
+    const result = analyzeCron(value)
+    return typeof result === 'function' ? result : undefined
 }
 
 export const cron = z

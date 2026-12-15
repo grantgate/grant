@@ -5,7 +5,7 @@
 
 import type { ExecutorKind, ResultMode } from './enums.ts'
 import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
-import { compileCron, PLACEHOLDER } from './primitives.ts'
+import { analyzeCron, PLACEHOLDER } from './primitives.ts'
 import { LIMITS, type ProjectConfig } from './schema.ts'
 
 /** What each executor kind supports (03 §8.4). The first mode is the default. */
@@ -159,13 +159,16 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
     config.environments.forEach((env, index) => {
         // Legacy revisions remain readable. Require an evaluable schedule before publishing again.
         env.policies.freeze.forEach((window, windowIndex) => {
-            if (!compileCron(window.cron)) {
+            const cron = analyzeCron(window.cron)
+            if (typeof cron === 'string') {
                 issues.push(
                     configIssue(
                         config,
                         'CFG-109',
                         ['environments', index, 'policies', 'freeze', windowIndex, 'cron'],
-                        'Use five cron fields such as `0 18 * * FRI`. Use `-` and `/` at most once per item, apply steps only to `*` or a range, and keep wildcards out of day lists.',
+                        cron === 'no_date'
+                            ? 'No selected month contains a selected day. Choose a day that exists in at least one selected month. When either day field begins with `*`, both day fields must match.'
+                            : 'Use five cron fields such as `0 18 * * FRI`. Use `-` and `/` at most once per item, apply steps only to `*` or a range, and keep wildcards out of day lists.',
                         undefined,
                         context.allowLegacyFreezeCron ? 'warning' : 'error'
                     )
