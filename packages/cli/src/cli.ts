@@ -396,6 +396,12 @@ export async function runCli(
         }
     }
 
+    const status = command === 'run finish' ? toRunResultStatus(values.status ?? '') : undefined
+    if (command === 'run finish' && !status) {
+        io.err('--status must be success, failure or cancelled (or succeeded, failed, cancelled).')
+        return 2
+    }
+
     try {
         const context = parseGrantContext(env.GRANT_CONTEXT)
         const links = parseLinks(values.link)
@@ -404,14 +410,7 @@ export async function runCli(
             ...(links && { links })
         }
 
-        if (command === 'run finish') {
-            const status = toRunResultStatus(values.status ?? '')
-
-            if (!status) {
-                io.err('--status must be success, failure or cancelled (or succeeded, failed, cancelled).')
-                return 2
-            }
-
+        if (status !== undefined) {
             let run: Awaited<ReturnType<typeof reportRunFinish>> | undefined
 
             // Nothing is recorded on a busy answer, so sending the same result again is safe.
