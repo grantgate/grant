@@ -187,6 +187,17 @@ export interface Auth {
     memberRole(userId: string, organizationId: string): Promise<string | null>
 }
 
+/** Exclusive epoch-millisecond deadline for Grant's default step-up window and session lifetime.
+ * This bounds the observed session in time; it does not revalidate revocation or membership.
+ */
+export function freshUntil(session: AuthSession): number | undefined {
+    const created = session.session.createdAt.getTime()
+    const expires = session.session.expiresAt.getTime()
+    if (!Number.isFinite(created) || !Number.isFinite(expires)) return undefined
+    // Both age checks include their last millisecond; the stored expiration does not.
+    return Math.min(expires, created + Math.min(SESSION.freshSeconds, SESSION.absoluteSeconds) * 1000 + 1)
+}
+
 /**
  * Step-up (12 §6): an operation on a protected scope needs a session started within the fresh-auth window.
  * Signing in again with a passkey or the identity provider creates a new session, which is fresh.

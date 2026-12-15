@@ -19,6 +19,7 @@ export {
     type AuthSession,
     CLIENT_IP_HEADER,
     createAuth,
+    freshUntil,
     isFresh,
     type OidcProvider,
     ORGANIZATION_LIMITS,
