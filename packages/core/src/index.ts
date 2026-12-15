@@ -8,6 +8,7 @@ export {
     type ActionRules,
     type AppliedActionRule,
     actionAvailability,
+    actionRuleVersion,
     evaluateActionRules,
     matchesActionTarget,
     ruleEffectsFor
