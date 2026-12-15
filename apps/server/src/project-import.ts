@@ -316,7 +316,12 @@ export function importRoutes(options: ImportRouteOptions) {
             // A connection bound where it cannot serve (a GitHub one for a Google Chat channel, say), checked
             // at each place it is used as publishing will check it, whatever the placeholder declared.
             ...checkConfig(document, { ...CHECK_CONTEXT, connections, requireBound: false })
-                .errors.filter((issue) => issue.code === 'CFG-200' || issue.code === 'CFG-201')
+                .errors.filter(
+                    (issue) =>
+                        issue.code === 'CFG-200' ||
+                        issue.code === 'CFG-201' ||
+                        (issue.code === 'CFG-407' && issue.params?.normalized === true)
+                )
                 .map((issue) =>
                     configIssue(
                         rooted,

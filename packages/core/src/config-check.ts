@@ -10,6 +10,8 @@ import {
     configIssue,
     diffConfig,
     type Guardrails,
+    jsonByteLength,
+    LIMITS,
     type OrgConnection,
     type ProjectConfig,
     parseConfig,
@@ -260,6 +262,18 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
                 configIssue(config, found.code, ['cards', c, ...cardPointer(found.path)], found.message)
             )
         }
+    }
+
+    if (jsonByteLength(config) > LIMITS.documentBytes) {
+        issues.push(
+            configIssue(
+                null,
+                'CFG-407',
+                [],
+                `The configuration with defaults exceeds ${LIMITS.documentBytes / 1024} KiB. Shorten it before publishing.`,
+                { normalized: true }
+            )
+        )
     }
 
     return { config, ...split(issues) }

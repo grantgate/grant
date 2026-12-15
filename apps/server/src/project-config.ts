@@ -833,7 +833,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     : 'This object contains a key with U+0000 or an unpaired surrogate. Rename the key and try again.'
             )
             const errors = prepared.ok ? [] : prepared.errors
-            if (!errors.some(({ code }) => code === 'CFG-407')) {
+            if (!errors.some(({ code, params }) => code === 'CFG-407' && params?.normalized !== true)) {
                 // A schema diagnostic can contain the malformed key or a malformed identity in its path.
                 const safe = (item: ReturnType<typeof configIssue>) =>
                     !UNSTORABLE.test(item.path) &&

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { jsonByteLength, LIMITS, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS, preparePublish } from './config-check.ts'
 
@@ -206,6 +206,31 @@ describe('checkConfig', () => {
 
 describe('preparePublish', () => {
     const approval = { ...context, requireApprovalForProtectedScope: true }
+
+    it('refuses a document that only exceeds the byte limit after defaults are added', () => {
+        const document = documentOf((doc) => {
+            doc.variables = Array.from({ length: 64 }, (_, index) => ({
+                key: `VAR_${index}`,
+                value: 'é'.repeat(2048)
+            }))
+        })
+        const bytes = jsonByteLength
+        const excess = bytes(document) - (LIMITS.documentBytes - 16)
+        document.variables[0].value = 'é'.repeat(2048 - Math.ceil(excess / 2))
+        expect(bytes(document)).toBeLessThanOrEqual(LIMITS.documentBytes)
+        const normalized = parseConfig(document).config
+        expect(normalized).toBeDefined()
+        expect(bytes(normalized)).toBeGreaterThan(LIMITS.documentBytes)
+        expect(preparePublish(document, undefined, approval)).toMatchObject({
+            ok: false,
+            errors: [{ code: 'CFG-407', message: expect.stringContaining('with defaults') }]
+        })
+        expect(checkConfig(document, context).errors).toContainEqual(
+            expect.objectContaining({ code: 'CFG-407' })
+        )
+        document.variables.pop()
+        expect(preparePublish(document, undefined, approval)).toMatchObject({ ok: true })
+    })
 
     it('publishes a change outside protected environments without approval', () => {
         const relabeled = documentOf((document) => {

@@ -11,6 +11,9 @@ const { TextEncoder: Encoder } = globalThis as unknown as {
 
 export const utf8 = (text: string): Uint8Array => new Encoder().encode(text)
 
+/** UTF-8 byte length of compact JSON as stored by the config repositories. */
+export const jsonByteLength = (value: unknown): number => utf8(JSON.stringify(value)).byteLength
+
 /** What a visitor of `walkJson` answers: `skip` leaves a value's children out, `stop` ends the walk. */
 export type WalkStep = 'skip' | 'stop' | undefined
 
