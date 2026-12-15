@@ -142,6 +142,15 @@ describe('run inputs', () => {
         })
     })
 
+    it('omits a hidden secret input even when the request explicitly sends null', () => {
+        const credential = field('secret', { key: 'credential', visibleWhen: 'false' })
+        const note = field('text', { key: 'note', required: false })
+        expect(validateRunInputs([credential, note], { credential: null }, context)).toEqual({
+            ok: true,
+            inputs: { note: null }
+        })
+    })
+
     it('does not silently accept secrets, references, or unavailable remote options', () => {
         for (const type of ['secret', 'user', 'environment', 'release'] as const) {
             expect(check(field(type, { required: false }), null).ok).toBe(false)
