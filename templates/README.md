@@ -1,4 +1,4 @@
 # Built-in project templates
 
-YAML templates (`kind: grant.template`, D-14.1) land here in Phase 2. Format and the six built-in
-templates are specified in the docs.
+This directory does not yet ship built-in templates. Grant can export and import JSON template
+envelopes (`kind: grant.template`) from the dashboard. The built-in catalog is planned.

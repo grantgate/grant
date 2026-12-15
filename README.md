@@ -15,8 +15,11 @@ Grant is not feature-complete. On `main` you can:
 - Set up an instance from the browser with a one-time setup link, and sign in with GitHub, Google, a generic
   OIDC provider or a passkey.
 - Create projects; write, check, publish and approve their configuration; export a project or a template.
-  The API lists published revision metadata at `GET /api/v1/projects/{project}/config/revisions`.
-  If your configuration permissions come only from a project role, use the HTTP API for that project.
+  The Configuration page lists published and superseded revisions. Opening a revision document requires
+  configuration permission in that project and does not change the draft. Use `GET /api/v1/projects/{project}/config/revisions` for the list and
+  `GET /api/v1/projects/{project}/config/revisions/{revisionId}` for one document.
+  If your configuration permissions come only from a project role, use the HTTP API to edit or manage drafts
+  and to export.
   Importing an export as a new project requires organization-level configuration permission.
 - Create a project's CI tokens, announce releases with `grant release announce`, and browse releases.
   Background jobs send cards to the Google Chat channels each project routes the event to, using the release's
@@ -35,8 +38,8 @@ Grant is not feature-complete. On `main` you can:
 `POST /api/v1/runs` requires a signed-in session, an `Origin` matching the Grant instance, and a UUID
 `Idempotency-Key`. Reuse the same key and body when retrying the same request. Grant checks the current release
 and published configuration, permissions, action rules and inputs. Run allowlists support roles and verified
-email addresses, not team membership. Grant rejects requests for environments with freeze windows, freeze dates
-or business hours because it cannot yet evaluate those policies.
+email addresses, not team membership. Grant rejects new run requests for environments with freeze windows, freeze dates
+or business hours because calendar evaluation is not yet wired into run admission.
 
 For number inputs, the minimum is the step base (zero if omitted). CEL treats the input as a `double`
 if either the base or the step is fractional. Use double literals in arithmetic with these inputs,
@@ -77,8 +80,8 @@ apps/        server (Hono, Node), web (React + Vite), worker (Workers edition), 
 packages/    config-model, expression, card-model, core, db, auth, ui, connector-*, sdk, cli
 actions/     grant-action for GitHub Actions
 deploy/      docker (image + compose), helm
-templates/   built-in project templates
-examples/    anonymized example projects
+templates/   reserved for built-in project templates
+examples/    reserved for anonymized example projects
 ```
 
 ## Contributing, security and license
