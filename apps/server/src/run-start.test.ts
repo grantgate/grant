@@ -1776,6 +1776,31 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    it.each([
+        ['stale', 409, 'run.stale_revision'],
+        ['revision_busy', 503, 'run.snapshot_unavailable']
+    ] as const)(
+        'supplies the verified hash and handles %s at the write boundary',
+        async (reason, status, code) => {
+            const revision = await store.getRevision(rev)
+            if (!revision?.documentHash) throw new Error('test configuration must have a stored hash')
+            let attempted: Parameters<Store['createRun']>[0] | undefined
+            app = build({
+                createRun: async (run) => {
+                    attempted = run
+                    return { created: false, reason }
+                }
+            })
+            const response = await start(person('owner'))
+            expect(response.status).toBe(status)
+            expect(await json(response)).toMatchObject({ code })
+            expect(attempted).toMatchObject({
+                admission: { configRevisionId: rev, configDocumentHash: revision.documentHash }
+            })
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
     it('leaves no run, event or job if the release changes after evaluation', async () => {
         let attempted = ''
         app = build({

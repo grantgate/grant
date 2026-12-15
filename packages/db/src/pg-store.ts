@@ -213,7 +213,7 @@ export function createPgStore(db: PgDb): RunStore {
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(
         input: NewRun,
-        conflict: false | 'stale' | 'access_changed' | 'outside_window'
+        conflict: false | 'stale' | 'access_changed' | 'outside_window' | 'revision_busy'
     ): Promise<CreateRunResult | undefined> {
         if (conflict === 'access_changed') return { created: false, reason: conflict }
         // A replay still holds its own lock, and must get its run back before any conflict is reported.
@@ -356,10 +356,48 @@ export function createPgStore(db: PgDb): RunStore {
                             SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
                             AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}
                             AND row_version = ${a.releaseRowVersion} FOR SHARE`)
+                                let revisionMatches = true
+                                let revisionBusy = false
+                                if (
+                                    project.rows[0]?.current &&
+                                    release.rows.length &&
+                                    a.configDocumentHash !== undefined
+                                ) {
+                                    // Do not add a wait on the revision to this already-evaluated request.
+                                    try {
+                                        revisionMatches = await tx.transaction(async (lock) => {
+                                            const previous = await lock.execute<{ timeout: string }>(sql`
+                                                SELECT current_setting('lock_timeout') AS timeout`)
+                                            const timeout = previous.rows[0]?.timeout ?? '0'
+                                            await lock.execute(sql`SET LOCAL lock_timeout = '1ms'`)
+                                            await lock.execute(
+                                                sql`LOCK TABLE config_revision IN ROW SHARE MODE NOWAIT`
+                                            )
+                                            const revision = await lock.execute<{ id: string }>(sql`
+                                                SELECT id FROM config_revision WHERE id = ${a.configRevisionId}::uuid
+                                                    AND org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                                                    AND status = 'published' AND document_hash = ${a.configDocumentHash} FOR SHARE NOWAIT`)
+                                            await lock.execute(
+                                                sql`SELECT set_config('lock_timeout', ${timeout}, true)`
+                                            )
+                                            return revision.rows.length > 0
+                                        })
+                                    } catch (error) {
+                                        if (
+                                            error instanceof Error &&
+                                            (error.cause as { code?: string } | undefined)?.code === '55P03'
+                                        )
+                                            revisionBusy = true
+                                        else throw error
+                                    }
+                                }
+                                // Sample freshness after all snapshot row locks, including the revision.
                                 const checkedAt = a.clock.now()
                                 if (!(await matchesProjectRoles(tx, input, access, checkedAt)))
                                     return 'access_changed' as const
-                                if (!project.rows[0]?.current || !release.rows.length) return 'stale' as const
+                                if (revisionBusy) return 'revision_busy' as const
+                                if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
+                                    return 'stale' as const
                                 if (!a.timeWindow)
                                     await expireApprovals(
                                         tx,

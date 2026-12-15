@@ -169,6 +169,14 @@ const heldBy = (claim: JobClaim) =>
 const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission']>) => sql`
     EXISTS (SELECT 1 FROM project WHERE id = ${input.projectId} AND org_id = ${input.orgId}
             AND published_revision_id = ${admission.configRevisionId} AND archived_at IS NULL)
+    AND ${
+        admission.configDocumentHash === undefined
+            ? sql`1 = 1`
+            : sql`
+        EXISTS (SELECT 1 FROM config_revision WHERE id = ${admission.configRevisionId}
+            AND lower(org_id) = lower(${input.orgId}) AND project_id = ${input.projectId}
+            AND status = 'published' AND document_hash = ${admission.configDocumentHash})`
+    }
     AND EXISTS (SELECT 1 FROM release WHERE id = ${input.releaseId} AND org_id = ${input.orgId}
                 AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
                 AND row_version = ${admission.releaseRowVersion})`

@@ -868,6 +868,119 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     })
 
+    it('checks the expected published revision hash before writing a run, event or job', async () => {
+        const revision = await store.getRevision(configRevisionId)
+        if (!revision?.documentHash) throw new Error('test configuration must have a stored hash')
+        const due = new Date(clock.now().getTime() + 60_000)
+        const holder: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            lockKey: `run:${releaseId}`,
+            status: 'awaiting_approval'
+        }
+        expect((await store.createRun(holder)).created).toBe(true)
+        const stale = {
+            ...press({ configDocumentHash: '0'.repeat(64), clock: { now: () => due } }),
+            lockKey: holder.lockKey,
+            now: due
+        }
+        expect(await store.createRun(stale, [jobFor(stale)])).toEqual({ created: false, reason: 'stale' })
+        expect(await store.getRun(stale.id)).toBeUndefined()
+        expect(await jobsOf(stale.id)).toEqual([])
+        expect(await store.listRunEvents(stale.id)).toEqual([])
+
+        expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+        expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+
+        expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
+        const current = press({ configDocumentHash: revision.documentHash })
+        expect((await store.createRun(current, [jobFor(current)])).created).toBe(true)
+        expect(await jobsOf(current.id)).toHaveLength(1)
+    })
+
+    it.runIf(dialect === 'postgres').each(['row', 'table'])(
+        'does not wait for a %s lock on the revision and preserves replay',
+        async (lock) => {
+            const revision = await store.getRevision(configRevisionId)
+            if (!revision?.documentHash) throw new Error('test configuration must have a stored hash')
+            const accepted = press({ configDocumentHash: revision.documentHash })
+            expect((await store.createRun(accepted, [jobFor(accepted)])).created).toBe(true)
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let reader: PoolClient | undefined
+            const request = press({ configDocumentHash: revision.documentHash })
+            try {
+                reader = await pool.connect()
+                await reader.query('SET statement_timeout = 3000')
+                await writer.query('BEGIN')
+                if (lock === 'row')
+                    await writer.query('SELECT id FROM config_revision WHERE id = $1 FOR UPDATE', [
+                        configRevisionId
+                    ])
+                else await writer.query('LOCK TABLE config_revision IN EXCLUSIVE MODE')
+                const caller = createPgStore(drizzle({ client: reader }) as unknown as PgDb)
+                expect(await caller.createRun(request, [jobFor(request)])).toEqual({
+                    created: false,
+                    reason: 'revision_busy'
+                })
+                expect(
+                    await caller.createRun({ ...request, idempotencyKey: accepted.idempotencyKey })
+                ).toMatchObject({
+                    created: false,
+                    reason: 'duplicate',
+                    existing: { id: accepted.id }
+                })
+                expect(await store.getRun(request.id)).toBeUndefined()
+                expect(await jobsOf(request.id)).toEqual([])
+                expect(await store.listRunEvents(request.id)).toEqual([])
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                } finally {
+                    writer.release()
+                    reader?.release(true)
+                }
+            }
+        }
+    )
+
+    it.each(['status', 'org', 'project', 'access'])(
+        'refuses a guarded write when %s changes',
+        async (change) => {
+            const revision = await store.getRevision(configRevisionId)
+            if (!revision?.documentHash) throw new Error('test configuration must have a stored hash')
+            const run = press({ configDocumentHash: revision.documentHash })
+            const other = ids.next()
+            const statement =
+                change === 'org'
+                    ? sql`UPDATE config_revision SET org_id = ${other} WHERE id = ${configRevisionId}`
+                    : change === 'project'
+                      ? sql`UPDATE config_revision SET project_id = ${other} WHERE id = ${configRevisionId}`
+                      : sql`UPDATE config_revision SET status = 'superseded' WHERE id = ${configRevisionId}`
+            if (change === 'project')
+                await store.createProject({
+                    id: other,
+                    orgId,
+                    slug: `other-${other}`,
+                    name: 'Other',
+                    now: clock.now()
+                })
+            if (dialect === 'postgres') await authDb().execute(statement)
+            else await authDb().run(statement)
+            if (change === 'access') {
+                const remove = sql`DELETE FROM auth_member WHERE id = ${memberId}`
+                if (dialect === 'postgres') await authDb().execute(remove)
+                else await authDb().run(remove)
+            }
+            expect(await store.createRun(run, [jobFor(run)])).toEqual({
+                created: false,
+                reason: change === 'access' ? 'access_changed' : 'stale'
+            })
+            expect(await store.getRun(run.id)).toBeUndefined()
+            expect(await jobsOf(run.id)).toEqual([])
+            expect(await store.listRunEvents(run.id)).toEqual([])
+        }
+    )
+
     it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {
         const first = press()
         expect((await store.createRun(first)).created).toBe(true)
