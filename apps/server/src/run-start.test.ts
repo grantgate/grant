@@ -312,6 +312,72 @@ describe('run dispatch snapshot', () => {
         })
     })
 
+    it.each([
+        ['missing', 409, 'run.invalid_config'],
+        ['other_project', 409, 'run.invalid_config'],
+        ['superseded', 409, 'run.stale_revision'],
+        ['invalid_pointer', 409, 'run.invalid_config'],
+        ['unavailable', 503, 'run.snapshot_unavailable']
+    ])('does not queue a run if its scoped revision is %s', async (failure, status, code) => {
+        const owner = person('owner')
+        const key = ids.next()
+        const revision = await store.getRevision(rev)
+        if (!revision) throw new Error('test project has no published revision')
+        const reads: Parameters<Store['getRevision']>[] = []
+        app = build({
+            ...(failure === 'invalid_pointer' && {
+                getPublished: async () => ({ ...revision, status: 'superseded' as const })
+            }),
+            getRevision: async (...args) => {
+                reads.push(args)
+                if (failure === 'unavailable') throw new Error('test revision read failure')
+                if (failure === 'superseded') return { ...revision, status: 'superseded' }
+                if (failure === 'other_project') return { ...revision, projectId: ids.next() }
+                return undefined
+            }
+        })
+        const response = await start(owner, {}, { 'idempotency-key': key })
+        expect(response.status).toBe(status)
+        expect(await json(response)).toMatchObject({ code })
+        expect(reads).toEqual(
+            failure === 'invalid_pointer' ? [] : [[rev, { orgId, projectId, exactId: true }]]
+        )
+        expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('evaluates the scoped revision document, not the initial published lookup document', async () => {
+        const owner = person('owner')
+        const revision = await store.getRevision(rev)
+        if (!revision) throw new Error('test project has no published revision')
+        app = build({ getPublished: async () => ({ ...revision, document: null }) })
+        expect((await start(owner)).status).toBe(201)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('looks up the exact admitted revision within the run organization and project', async () => {
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        const admission = await store.getRunAdmission(scope, run.id)
+        if (!admission) throw new Error('test run has no admitted revision')
+        const exactId = admission.configRevisionId.toUpperCase()
+        const snapshot = await readRunDispatchSnapshot(
+            {
+                getRunAdmission: async () => ({ ...admission, configRevisionId: exactId }),
+                getRevision: async (id, lookupScope) => {
+                    expect(id).toBe(exactId)
+                    expect(lookupScope).toEqual({ orgId, projectId, exactId: true })
+                    // A revision not owned by that organization is not visible to a scoped lookup.
+                    return undefined
+                }
+            },
+            scope,
+            run.id
+        )
+        expect(snapshot).toBeUndefined()
+    })
+
     it('checks the hash before applying config defaults', async () => {
         const response = await start(person('owner'))
         expect(response.status).toBe(201)

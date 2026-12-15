@@ -46,7 +46,7 @@ import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'getProject' | 'getPublished'> &
+    store: Pick<ConfigStore, 'getProject' | 'getPublished' | 'getRevision'> &
         Pick<ProjectRoleStore, 'projectRolesOf' | 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
@@ -345,7 +345,42 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             if (release.revision !== request.releaseRevision || !published || published.id !== request.rev) {
                 return refuseUnlessReplayed(() => stale(c))
             }
-            const { config } = parseConfig(published.document)
+            if (published.status !== 'published')
+                return refuse({
+                    status: 409,
+                    code: 'run.invalid_config',
+                    title: 'The current revision is not published',
+                    detail: 'Ask a Grant administrator to check the project’s published revision before retrying.'
+                })
+            let scopedRevision: Awaited<ReturnType<ConfigStore['getRevision']>>
+            try {
+                scopedRevision = await store.getRevision(published.id, {
+                    orgId: scope.orgId,
+                    projectId: project.id,
+                    exactId: true
+                })
+            } catch {
+                log?.error('scoped published configuration read for run admission failed')
+                return refuse({
+                    status: 503,
+                    code: 'run.snapshot_unavailable',
+                    title: 'Could not verify the published configuration',
+                    detail: 'Try again with the same idempotency key and request body.'
+                })
+            }
+            if (
+                !scopedRevision ||
+                scopedRevision.id !== published.id ||
+                scopedRevision.projectId !== project.id
+            )
+                return refuse({
+                    status: 409,
+                    code: 'run.invalid_config',
+                    title: 'Published revision does not match this project',
+                    detail: 'Ask a Grant administrator to check the published revision and its project ownership.'
+                })
+            if (scopedRevision.status !== 'published') return refuseUnlessReplayed(() => stale(c))
+            const { config } = parseConfig(scopedRevision.document)
             if (!config)
                 return refuse({
                     status: 409,
