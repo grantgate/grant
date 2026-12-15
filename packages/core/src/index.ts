@@ -158,3 +158,4 @@ export {
     type StartSetupResult,
     startSetup
 } from './setup.ts'
+export { type UtcRecurringFreezeOutcome, utcRecurringFreezeAt } from './utc-recurring-freeze.ts'
