@@ -1229,6 +1229,168 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await jobsOf(next.id)).toHaveLength(1)
     })
 
+    it.runIf(dialect === 'postgres')(
+        'rolls back admission if a project role expires during the write',
+        async () => {
+            const now = clock.now()
+            const due = new Date(now.getTime() + 1000)
+            const deadline = new Date(due.getTime() + 1000)
+            const holder: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                lockKey: `run:${releaseId}`,
+                status: 'awaiting_approval'
+            }
+            expect((await store.createRun(holder)).created).toBe(true)
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles: ['deployer'],
+                ids: [ids.next()],
+                expiresAt: deadline,
+                by: 'admin',
+                now
+            })
+            let at = due
+            const attempt: NewRun = {
+                ...press({
+                    projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                    clock: { now: () => at }
+                }),
+                now: due,
+                lockKey: holder.lockKey
+            }
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let pending: ReturnType<Store['createRun']> | undefined
+            try {
+                await writer.query('BEGIN')
+                await writer.query('LOCK TABLE job IN ACCESS EXCLUSIVE MODE')
+                const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test writer has no backend pid')
+                pending = store.createRun(attempt, [jobFor(attempt)])
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const blocked = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [pid]
+                            )
+                            expect(blocked.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 3000 }
+                    ),
+                    pending.then(() => {
+                        throw new Error('admission returned before the job lock was released')
+                    })
+                ])
+                at = deadline
+                await writer.query('ROLLBACK')
+                expect(await pending).toEqual({ created: false, reason: 'access_changed' })
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await pending?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                }
+            }
+            expect(await store.getRun(attempt.id)).toBeUndefined()
+            expect(await store.listRunEvents(attempt.id)).toEqual([])
+            expect(await jobsOf(attempt.id)).toEqual([])
+            expect(await store.getRun(holder.id)).toMatchObject({ status: 'awaiting_approval' })
+            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+            expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'does not commit approval expiry if admission loses access on conflict',
+        async () => {
+            const now = clock.now()
+            const due = new Date(now.getTime() + 1000)
+            const deadline = new Date(due.getTime() + 1000)
+            const holder: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                lockKey: `run:${releaseId}`,
+                status: 'awaiting_approval'
+            }
+            expect((await store.createRun(holder)).created).toBe(true)
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles: ['deployer'],
+                ids: [ids.next()],
+                expiresAt: deadline,
+                by: 'admin',
+                now
+            })
+            const attempt: NewRun = {
+                ...press({
+                    projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                    clock: { now: vi.fn(() => deadline).mockReturnValueOnce(due) }
+                }),
+                idempotencyKey: holder.idempotencyKey,
+                lockKey: holder.lockKey
+            }
+            expect(await store.createRun(attempt, [jobFor(attempt)])).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+            expect(await store.getRun(attempt.id)).toBeUndefined()
+            expect(await jobsOf(attempt.id)).toEqual([])
+            expect(await store.getRun(holder.id)).toMatchObject({ status: 'awaiting_approval' })
+            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+            expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'rejects admission if the final role clock sample is invalid',
+        async () => {
+            const attempt = press({
+                clock: { now: vi.fn(() => new Date(Number.NaN)).mockReturnValueOnce(clock.now()) }
+            })
+            expect(await store.createRun(attempt, [jobFor(attempt)])).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+            expect(await store.getRun(attempt.id)).toBeUndefined()
+            expect(await store.listRunEvents(attempt.id)).toEqual([])
+            expect(await jobsOf(attempt.id)).toEqual([])
+        }
+    )
+
+    it.runIf(dialect === 'postgres')('compares fractional role expiry to integer clock samples', async () => {
+        const now = new Date('2038-01-19T03:14:08.004Z')
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId,
+            roles: ['deployer'],
+            ids: [ids.next()],
+            expiresAt: now,
+            by: 'admin',
+            now: clock.now()
+        })
+        const pool = (store.authDatabase.db as PgDb).$client
+        const attemptAt = (at: Date) =>
+            press({
+                projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                clock: { now: () => at },
+                rerun: 'always'
+            })
+        expect(await store.createRun(attemptAt(now))).toEqual({ created: false, reason: 'access_changed' })
+        await pool.query(
+            "UPDATE role_binding SET expires_at = expires_at + interval '1 microsecond' WHERE project_id = $1 AND subject_id = $2",
+            [projectId, userId]
+        )
+        expect(await store.createRun(attemptAt(now))).toMatchObject({ created: true })
+        expect(await store.createRun(attemptAt(new Date(now.getTime() + 1)))).toEqual({
+            created: false,
+            reason: 'access_changed'
+        })
+    })
+
     it('expires due rerun history without a lock, but leaves unrelated approvals to the sweep', async () => {
         const due = new Date(clock.now().getTime() + 60_000)
         const past = {
