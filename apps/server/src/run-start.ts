@@ -42,6 +42,7 @@ import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access
 import { cursorUuid } from './paging.ts'
 import { problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
+import { matchesRevisionHash } from './revision-hash.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
@@ -387,6 +388,13 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     code: 'run.invalid_config',
                     title: 'Published configuration is invalid',
                     detail: 'Ask a project builder to fix and publish the configuration before running an action.'
+                })
+            if (!matchesRevisionHash(scopedRevision))
+                return refuse({
+                    status: 409,
+                    code: 'run.invalid_config',
+                    title: 'Published configuration integrity could not be verified',
+                    detail: 'Ask a Grant administrator to check the stored revision before running this action.'
                 })
             const action = config.actions.find((item) => item.id === request.actionId)
             const environment = config.environments.find((env) => env.id === request.environmentId) ?? null

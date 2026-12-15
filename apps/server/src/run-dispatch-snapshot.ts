@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { createHash } from 'node:crypto'
-import {
-    type Action,
-    canonicalJson,
-    type Environment,
-    type ProjectConfig,
-    parseConfig
-} from '@grantgate/config-model'
+import { type Action, type Environment, type ProjectConfig, parseConfig } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import type { ConfigStore, RunAdmissionSnapshot, RunStore } from '@grantgate/db'
+import { matchesRevisionHash } from './revision-hash.ts'
 
 type SnapshotStore = Pick<RunStore, 'getRunAdmission'> & Pick<ConfigStore, 'getRevision'>
 
@@ -50,15 +44,7 @@ export async function readRunDispatchSnapshot(
     const { config } = parseConfig(revision.document)
     if (!config) return undefined
 
-    // Hash the stored document, not the normalized or migrated result of parsing it.
-    let canonical: string
-    try {
-        canonical = canonicalJson(revision.document)
-    } catch (error) {
-        if (error instanceof TypeError) return undefined
-        throw error
-    }
-    if (createHash('sha256').update(canonical).digest('hex') !== revision.documentHash) return undefined
+    if (!matchesRevisionHash(revision)) return undefined
 
     const action = config.actions.find(({ id }) => id === admission.actionId)
     if (!action) return undefined
