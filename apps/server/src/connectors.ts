@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The connectors this server offers (.plan/11 §2), read from their manifests: which kinds of connection an
 // organization may create, and what each kind can be used as when a project's configuration is checked.
-// A connector joins here once it can do something with a connection; HTTP and the manual checklist do
-// not declare an executor in their manifests yet, so they are not offered.
+// A connector joins here once it has a module that does something with a connection. HTTP declares no
+// executor yet, and the manual checklist needs no connection, so neither is offered.
 
 import type { OrgConnection } from '@grantgate/config-model'
 import { github } from '@grantgate/connector-github'
