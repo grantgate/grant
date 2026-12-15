@@ -170,26 +170,32 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
 /** Request-side expiry waits for locks; the global sweep lets another replica finish the rows it locked. */
 export async function expireApprovals(
     tx: Tx,
-    now: Date,
+    now: Date | null,
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
     limit?: number
 ): Promise<number> {
     const pick = limit === undefined ? sql`FOR UPDATE` : sql`LIMIT ${limit} FOR UPDATE SKIP LOCKED`
-    const due = reason === 'approval_expired' ? sql`AND expires_at <= ${now}::timestamptz` : sql``
+    // Read a single wall-clock sample during execution, not before waiting for a table lock.
+    const sampled =
+        now === null
+            ? sql`sampled AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS at),`
+            : sql``
+    const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now}::timestamptz`
+    const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     const result = await tx.execute<{ run_id: string }>(sql`
-        WITH due AS (
+        WITH ${sampled} due AS (
             SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                 AND (${selection}) ORDER BY expires_at, id ${pick}
         ), expired AS (
-            UPDATE run SET status = 'expired', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+            UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at},
                            version = run.version + 1
             FROM due WHERE run.id = due.id AND run.status = 'awaiting_approval'
             RETURNING run.org_id, run.id
         )
         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
         SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
-               ${JSON.stringify({ reason })}::jsonb, 'system', ${now}::timestamptz FROM expired
+               ${JSON.stringify({ reason })}::jsonb, 'system', ${at} FROM expired
         RETURNING run_id`)
     return result.rows.length
 }

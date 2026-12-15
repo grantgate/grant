@@ -202,13 +202,13 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
 
 /** SQLite and D1 use a write token to keep the events in the same atomic batch as their transitions. */
 export function expireApprovals(
-    now: Date,
+    now: Date | null,
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
     limit?: number
 ): [Statement, Statement] {
     const token = crypto.randomUUID()
-    const at = iso(now)
+    const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     return [
@@ -222,7 +222,7 @@ export function expireApprovals(
             db.run(sql`
             INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
             SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
-                   ${JSON.stringify({ reason })}, 'system', ${at}
+                   ${JSON.stringify({ reason })}, 'system', finished_at
             FROM run WHERE op_token = ${token} AND status = 'expired'`)
     ]
 }

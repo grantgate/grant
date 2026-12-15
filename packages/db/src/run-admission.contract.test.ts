@@ -825,6 +825,53 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
     })
 
+    it('uses the database clock for both the sweep cutoff and recorded timestamps', async () => {
+        const databaseNow = async (): Promise<number> => {
+            const row =
+                dialect === 'postgres'
+                    ? (
+                          await authDb().execute(
+                              sql`SELECT extract(epoch FROM clock_timestamp())::double precision * 1000 AS ms`
+                          )
+                      ).rows[0]
+                    : await authDb().get(
+                          sql`SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) AS ms`
+                      )
+            if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
+            return Math.floor(row.ms)
+        }
+        const before = await databaseNow()
+        const past = new Date(before - 60_000)
+        const future = new Date(before + 60_000)
+        const waiting = (expiresAt: Date): NewRun => ({
+            ...press({ expiresAt, approvalsRequired: 1, rerun: 'always' }),
+            status: 'awaiting_approval'
+        })
+        const overdue = waiting(past)
+        const live = waiting(future)
+        expect((await store.createRun(overdue)).created).toBe(true)
+        expect((await store.createRun(live)).created).toBe(true)
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date(before - 120_000))
+        try {
+            expect(await store.expireDueApprovals(null, 10)).toBe(1)
+        } finally {
+            vi.useRealTimers()
+        }
+        const expired = await store.getRunDetail(overdue.id)
+        expect(expired?.status).toBe('expired')
+        const finishedAt = expired?.finishedAt
+        expect(expired?.updatedAt).toEqual(finishedAt)
+        expect(finishedAt?.getTime()).toBeGreaterThanOrEqual(before)
+        expect(finishedAt?.getTime()).toBeLessThanOrEqual(await databaseNow())
+        expect(await store.listRunEvents(overdue.id)).toMatchObject([
+            { toStatus: 'awaiting_approval' },
+            { toStatus: 'expired', createdAt: finishedAt }
+        ])
+        expect((await store.getRun(live.id))?.status).toBe('awaiting_approval')
+        expect(await store.expireRunApproval(scope, live.id, future)).toBe(true)
+    })
+
     it('expires due approval requests in bounded batches once, without touching live or queued runs', async () => {
         const now = clock.now()
         const due = new Date(now.getTime() + 60_000)
@@ -874,6 +921,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect((await store.getRun(live.id))?.status).toBe('awaiting_approval')
         expect((await store.getRun(noDeadline.id))?.status).toBe('awaiting_approval')
         expect((await store.getRun(queued.id))?.status).toBe('queued')
+        expect(await store.expireRunApproval(scope, live.id, later)).toBe(true)
     })
 
     it('expires a lock holder inside admission and rolls back that expiry if a side effect fails', async () => {
