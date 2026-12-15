@@ -51,13 +51,20 @@ export interface NewRun {
     now: Date
 }
 
+/** The organization membership and live user bindings used by the caller to authorize a write. */
+export interface ProjectAccessSnapshot {
+    userId: string
+    orgRole: string
+    roles: readonly ProjectRole[]
+}
+
 /** Immutable admission data. The write also checks the versions it was evaluated against. */
 export interface RunAdmission {
     configRevisionId: string
     releaseRevision: number
     releaseRowVersion: number
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
-    projectAccess: { userId: string; orgRole: string; roles: readonly ProjectRole[] }
+    projectAccess: ProjectAccessSnapshot
     /** Read again at the write so a binding that expires after evaluation grants nothing. */
     clock: Clock
     inputs: Record<string, string | number | boolean | string[] | null>
