@@ -89,6 +89,13 @@ describe('grant run finish', () => {
         })
     })
 
+    it('rejects unknown status names before making a callback request', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const result = await cli(['run', 'finish', '--status', ' Constructor '], answering(200, {}, seen))
+        expect(result).toMatchObject({ code: 2, err: expect.stringContaining('--status must be') })
+        expect(seen).toEqual([])
+    })
+
     it('fails the step when GRANT_CONTEXT is missing or Grant refuses the token', async () => {
         expect(await cli(['run', 'finish', '--status', 'success'], undefined, {})).toMatchObject({
             code: 1,
