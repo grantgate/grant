@@ -497,15 +497,18 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
             // A winning publish must still have this immutable revision as its base (checked above).
             const previous = revision.baseRevisionId ? await getRevision(revision.baseRevisionId) : undefined
-            const changed = changedRunTargets(previous?.document, input.document)
-            if (changed.actions.length || changed.environments.length) {
+            const changed = changedRunTargets(
+                revision.baseRevisionId ? (previous?.document ?? null) : undefined,
+                input.document
+            )
+            if (changed.all || changed.actions.length || changed.environments.length) {
                 statements.push(
                     ...expireApprovals(
                         null,
                         sql`org_id = ${current?.orgId ?? ''}
-                    AND project_id = ${projectId} AND config_revision_id IS NOT NULL AND ${owned}
-                    AND (action_id IN (SELECT value FROM json_each(${json(changed.actions)}))
-                      OR environment_id IN (SELECT value FROM json_each(${json(changed.environments)})))`,
+                    AND project_id = ${projectId} AND ${owned}
+                    AND (${changed.all ? 1 : 0} OR (config_revision_id IS NOT NULL AND (action_id IN (SELECT value FROM json_each(${json(changed.actions)}))
+                      OR environment_id IN (SELECT value FROM json_each(${json(changed.environments)})))))`,
                         'config_changed'
                     )
                 )
