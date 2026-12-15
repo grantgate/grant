@@ -459,6 +459,25 @@ describe('a project configuration, kept honest', () => {
         expect(container.textContent).not.toContain('protected')
     })
 
+    it.each(['Check', 'Save'])('does not send an overflowing number on %s', async (operation) => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), '{"actions":[{"executor":{"config":{"value":1e400}}}]}')
+        await press(operation)
+        expect(alert()).toContain('outside the supported JSON range')
+        expect(sent('POST', '/config/validate')).toEqual([])
+        expect(sent('PUT', '/config/draft')).toEqual([])
+    })
+
+    it('does not send deeply nested configuration JSON', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        await type(editor(), `{"value":${'['.repeat(100)}0${']'.repeat(100)}}`)
+        await press('Check')
+        expect(alert()).toContain('nested too deeply')
+        expect(sent('POST', '/config/validate')).toEqual([])
+    })
+
     it('says what to do when the text is no document, or the ETag never arrives', async () => {
         server.draft = draftAt(1)
         await render('/projects/web')

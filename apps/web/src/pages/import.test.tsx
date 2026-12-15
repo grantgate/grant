@@ -321,6 +321,14 @@ describe('importing a project', () => {
         expect(container.textContent).toContain("Grant cannot store a project's secret values yet.")
     })
 
+    it('does not check an export containing a number that would be sent as null', async () => {
+        await render('/import')
+        await type(source(), '{"document":{"actions":[{"executor":{"config":{"value":-1e400}}}]}}')
+        await press('Check')
+        expect(alert()).toContain('outside the supported JSON range')
+        expect(sent('POST', '/import/check')).toEqual([])
+    })
+
     it('says what is wrong with text that is not JSON, without sending it', async () => {
         await render('/import')
 
