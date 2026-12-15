@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest'
-import { approvalExpiry } from './approval-expiry.ts'
+import { approvalExpiry, startMaintenance } from './approval-expiry.ts'
 import { createScheduler, SCHEDULER_POLL_MS } from './scheduler.ts'
 
 describe('approval expiry scheduler', () => {
@@ -30,6 +30,65 @@ describe('approval expiry scheduler', () => {
             vi.useRealTimers()
         }
     })
+
+    it.each(['maintenance', 'approvals'] as const)(
+        'sweeps independently and waits for %s on shutdown',
+        async (last) => {
+            vi.useFakeTimers()
+            const start = Date.UTC(2026, 11, 14, 10)
+            vi.setSystemTime(start)
+            let releaseMaintenance = () => {}
+            let releaseExpiry = () => {}
+            const maintenance = new Promise<void>((resolve) => {
+                releaseMaintenance = resolve
+            })
+            const expiry = new Promise<number>((resolve) => {
+                releaseExpiry = () => resolve(0)
+            })
+            const expireDueApprovals = vi
+                .fn(async () => 0)
+                .mockResolvedValueOnce(0)
+                .mockImplementationOnce(() => expiry)
+            const workerTask = vi.fn(() => maintenance)
+            const schedules = startMaintenance(
+                { expireDueApprovals },
+                {
+                    tasks: [{ name: 'worker-maintenance', everyMs: 60_000, run: workerTask }],
+                    clock: { now: () => new Date() },
+                    elapsedMs: () => Date.now() - start,
+                    log: { error: vi.fn() }
+                }
+            )
+            try {
+                expect(workerTask).toHaveBeenCalledTimes(1)
+                expect(expireDueApprovals.mock.calls).toEqual([[new Date(start), 200]])
+                await vi.advanceTimersByTimeAsync(15_000)
+                expect(expireDueApprovals.mock.calls).toEqual([
+                    [new Date(start), 200],
+                    [new Date(start + 15_000), 200]
+                ])
+                const drained = vi.fn()
+                const stopped = Promise.all([schedules.maintenance.stop(), schedules.approvals.stop()]).then(
+                    drained
+                )
+                if (last === 'approvals') releaseMaintenance()
+                else releaseExpiry()
+                await vi.advanceTimersByTimeAsync(60_000)
+                expect(drained).not.toHaveBeenCalled()
+                expect(expireDueApprovals).toHaveBeenCalledTimes(2)
+                expect(workerTask).toHaveBeenCalledTimes(1)
+                if (last === 'approvals') releaseExpiry()
+                else releaseMaintenance()
+                await stopped
+                expect(drained).toHaveBeenCalledOnce()
+            } finally {
+                releaseMaintenance()
+                releaseExpiry()
+                await Promise.all([schedules.maintenance.stop(), schedules.approvals.stop()])
+                vi.useRealTimers()
+            }
+        }
+    )
 
     it('sweeps bounded batches on startup and once per scheduler interval', async () => {
         const start = new Date('2026-12-14T10:00:00Z')

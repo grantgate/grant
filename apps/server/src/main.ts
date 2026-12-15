@@ -12,7 +12,7 @@ import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
-import { approvalExpiry } from './approval-expiry.ts'
+import { startMaintenance } from './approval-expiry.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, loadConfig } from './config.ts'
@@ -31,7 +31,6 @@ import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { releaseCardHandler } from './release-cards.ts'
-import { createScheduler, SCHEDULER_POLL_MS } from './scheduler.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
 
@@ -282,24 +281,22 @@ function startBackground() {
         clock,
         log: jobLog
     })
-    const scheduler = createScheduler({
+    runner.start()
+    const schedules = startMaintenance(store, {
         tasks: [
             healthChecks({
                 store,
                 ids,
                 kinds: [...MODULES].filter(([, module]) => module.test).map(([kind]) => kind)
             }),
-            jobRetention(store),
-            approvalExpiry(store)
+            jobRetention(store)
         ],
         clock,
         elapsedMs: () => performance.now(),
         log: jobLog
     })
 
-    runner.start()
-    scheduler.start(SCHEDULER_POLL_MS)
-    return { runner, scheduler }
+    return { runner, ...schedules }
 }
 
 let stopping = false
@@ -328,7 +325,8 @@ async function shutdown(signal: string) {
         // No new requests, ticks or jobs; those under way share one grace period, then the database closes.
         await Promise.all([
             closeServer(SHUTDOWN_GRACE_MS),
-            within(background?.scheduler.stop(), SHUTDOWN_GRACE_MS),
+            within(background?.maintenance.stop(), SHUTDOWN_GRACE_MS),
+            within(background?.approvals.stop(), SHUTDOWN_GRACE_MS),
             background?.runner.stop(SHUTDOWN_GRACE_MS)
         ])
         await within(store.close(), 5000)
