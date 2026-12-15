@@ -182,20 +182,21 @@ export async function expireApprovals(
             ? sql`sampled AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS at),`
             : sql``
     const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now}::timestamptz`
+    const finished = reason === 'config_changed' ? sql`GREATEST(${at}, run.created_at)` : at
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     const result = await tx.execute<{ run_id: string }>(sql`
         WITH ${sampled} due AS (
             SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                 AND (${selection}) ORDER BY expires_at, id ${pick}
         ), expired AS (
-            UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at},
+            UPDATE run SET status = 'expired', finished_at = ${finished}, updated_at = ${finished},
                            version = run.version + 1
             FROM due WHERE run.id = due.id AND run.status = 'awaiting_approval'
-            RETURNING run.org_id, run.id
+            RETURNING run.org_id, run.id, run.finished_at
         )
         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
         SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
-               ${JSON.stringify({ reason })}::jsonb, 'system', ${at} FROM expired
+               ${JSON.stringify({ reason })}::jsonb, 'system', finished_at FROM expired
         RETURNING run_id`)
     return result.rows.length
 }

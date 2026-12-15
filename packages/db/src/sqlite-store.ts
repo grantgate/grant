@@ -210,11 +210,12 @@ export function expireApprovals(
     const token = crypto.randomUUID()
     const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
+    const finished = reason === 'config_changed' ? sql`MAX(${at}, created_at)` : at
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     return [
         (db) =>
             db.run(sql`
-            UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at},
+            UPDATE run SET status = 'expired', finished_at = ${finished}, updated_at = ${finished},
                            version = version + 1, op_token = ${token}
             WHERE id IN (SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                          AND (${selection}) ORDER BY expires_at, id ${top})`),

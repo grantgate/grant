@@ -476,7 +476,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             if (changed.actions.length || changed.environments.length) {
                                 await expireApprovals(
                                     tx,
-                                    input.now,
+                                    null,
                                     sql`org_id = ${current.org_id}::uuid
                                 AND project_id = ${projectId}::uuid AND config_revision_id IS NOT NULL
                                 AND (action_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(changed.actions)}::jsonb))

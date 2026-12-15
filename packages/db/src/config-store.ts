@@ -7,7 +7,8 @@ import {
     type ChangeSummary,
     canonicalJson,
     type Projections,
-    parseConfig
+    parseConfig,
+    parseDuration
 } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import type { RevisionStatus } from './schema/shared.ts'
@@ -196,7 +197,7 @@ export interface SaveDraft {
     now: Date
 }
 
-/** Publish invalidates waiting approvals for changed actions or changed environment protection. */
+/** Publish invalidates waiting approvals for changed actions or changed environment approval settings. */
 export function changedRunTargets(previous: unknown, document: unknown) {
     const before = previous ? parseConfig(previous).config : undefined
     const after = parseConfig(document).config
@@ -212,10 +213,31 @@ export function changedRunTargets(previous: unknown, document: unknown) {
         style
     }: Action) =>
         canonicalJson({ availability, executor, guards, inputs, lock, mapping, rerun, result, style })
-    const protection = (config: typeof before) =>
-        new Map(config?.environments.map((environment) => [environment.id, environment.protected]))
-    const oldEnvironments = protection(before)
-    const newEnvironments = protection(after)
+    const set = (values: readonly string[]) => [...new Set(values)].sort()
+    // Any semantic change to the environment approval policy invalidates its waiting approvals,
+    // even when an action overrides a default. A fresh request checks the entire current policy.
+    const approvalSettings = (config: typeof before) =>
+        new Map(
+            config?.environments.map(({ id, protected: protectedTarget, policies }) => {
+                const { approvers, expiresAfter, required, preventSelfApproval } = policies.approvals
+                return [
+                    id,
+                    canonicalJson({
+                        protected: protectedTarget,
+                        required: required ?? 0,
+                        preventSelfApproval,
+                        durationMs: parseDuration(expiresAfter),
+                        approvers: {
+                            roles: set(approvers?.roles ?? []),
+                            users: set(approvers?.users.map((email) => email.toLowerCase()) ?? []),
+                            groups: set(approvers?.groups ?? [])
+                        }
+                    })
+                ]
+            })
+        )
+    const oldEnvironments = approvalSettings(before)
+    const newEnvironments = approvalSettings(after)
     const current = new Map(after?.actions.map((action) => [action.id, settings(action)]))
     return {
         actions:
