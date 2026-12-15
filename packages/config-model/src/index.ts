@@ -57,6 +57,8 @@ export { cloneJson, jsonByteLength, type WalkStep, walkJson } from './json.ts'
 export { createMigrator, MIGRATIONS, type Migrated, type MigrationStep, migrate } from './migrate.ts'
 export { type ParseResult, parseConfig } from './parse.ts'
 export {
+    type CronMinute,
+    compileCron,
     FORBIDDEN_KEYS,
     isCron,
     isTimeZone,
