@@ -32,14 +32,16 @@ export function createScheduler(options: {
     async function runDue() {
         for (const task of options.tasks) {
             const now = options.clock.now()
+            const startedAt = now.getTime()
             const last = lastRun.get(task.name)
 
-            if (last !== undefined && now.getTime() - last < task.everyMs) {
+            // After a backward clock correction, run on this tick and start a new interval.
+            if (last !== undefined && startedAt >= last && startedAt - last < task.everyMs) {
                 continue
             }
 
             // Counted from the start of the run: a slow run does not push the next one later and later.
-            lastRun.set(task.name, now.getTime())
+            lastRun.set(task.name, startedAt)
 
             try {
                 await task.run(now)
