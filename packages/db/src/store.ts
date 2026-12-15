@@ -194,8 +194,8 @@ export interface RunStore extends RunRepository {
     createRun(run: NewRun, jobs?: readonly NewJob[]): Promise<CreateRunResult>
     /** Expires up to `limit` overdue requests and records their events atomically. Null uses the database clock. */
     expireDueApprovals(now: Date | null, limit: number): Promise<number>
-    /** Expire one overdue approval before replying to a replay. */
-    expireRunApproval(scope: OrgScope, id: string, now: Date): Promise<boolean>
+    /** Expire one overdue approval before replying to a replay. Null uses the database clock. */
+    expireRunApproval(scope: OrgScope, id: string, now: Date | null): Promise<boolean>
     /** The immutable admission data of a run in this organization; older runs have no snapshot. */
     getRunAdmission(scope: OrgScope, id: string): Promise<RunAdmissionSnapshot | undefined>
     /** A validated request may be replayed by the same actor without creating another run. */

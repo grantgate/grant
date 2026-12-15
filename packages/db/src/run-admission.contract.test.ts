@@ -860,52 +860,126 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     )
 
-    it('uses the database clock for both the sweep cutoff and recorded timestamps', async () => {
-        const databaseNow = async (): Promise<number> => {
-            const row =
-                dialect === 'postgres'
-                    ? (
-                          await authDb().execute(
-                              sql`SELECT extract(epoch FROM clock_timestamp())::double precision * 1000 AS ms`
+    it.each(['sweep', 'scoped'] as const)(
+        'uses the database clock for %s expiry and its timestamps',
+        async (mode) => {
+            const databaseNow = async (): Promise<number> => {
+                const row =
+                    dialect === 'postgres'
+                        ? (
+                              await authDb().execute(
+                                  sql`SELECT extract(epoch FROM clock_timestamp())::double precision * 1000 AS ms`
+                              )
+                          ).rows[0]
+                        : await authDb().get(
+                              sql`SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) AS ms`
                           )
-                      ).rows[0]
-                    : await authDb().get(
-                          sql`SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) AS ms`
-                      )
-            if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
-            return Math.floor(row.ms)
+                if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
+                return Math.floor(row.ms)
+            }
+            const before = await databaseNow()
+            const past = new Date(before - 60_000)
+            const future = new Date(before + 60_000)
+            const waiting = (expiresAt: Date): NewRun => ({
+                ...press({ expiresAt, approvalsRequired: 1, rerun: 'always' }),
+                status: 'awaiting_approval'
+            })
+            const overdue = waiting(past)
+            const live = waiting(future)
+            expect((await store.createRun(overdue)).created).toBe(true)
+            expect((await store.createRun(live)).created).toBe(true)
+            const unrelated = mode === 'scoped' ? waiting(past) : null
+            if (unrelated) expect((await store.createRun(unrelated)).created).toBe(true)
+            vi.useFakeTimers({ toFake: ['Date'] })
+            vi.setSystemTime(new Date(before - 120_000))
+            try {
+                if (mode === 'sweep') {
+                    expect(await store.expireDueApprovals(null, 10)).toBe(1)
+                } else {
+                    expect(await store.expireRunApproval({ orgId: ids.next() }, overdue.id, null)).toBe(false)
+                    expect(await store.expireRunApproval(scope, live.id, null)).toBe(false)
+                    expect(await store.expireRunApproval(scope, overdue.id, null)).toBe(true)
+                    expect(await store.expireRunApproval(scope, overdue.id, null)).toBe(false)
+                }
+            } finally {
+                vi.useRealTimers()
+            }
+            const expired = await store.getRunDetail(overdue.id)
+            expect(expired?.status).toBe('expired')
+            const finishedAt = expired?.finishedAt
+            expect(expired?.updatedAt).toEqual(finishedAt)
+            expect(finishedAt?.getTime()).toBeGreaterThanOrEqual(before)
+            expect(finishedAt?.getTime()).toBeLessThanOrEqual(await databaseNow())
+            expect(await store.listRunEvents(overdue.id)).toMatchObject([
+                { toStatus: 'awaiting_approval' },
+                { toStatus: 'expired', createdAt: finishedAt }
+            ])
+            expect((await store.getRun(live.id))?.status).toBe('awaiting_approval')
+            if (unrelated) {
+                expect((await store.getRun(unrelated.id))?.status).toBe('awaiting_approval')
+                expect(await store.listRunEvents(unrelated.id)).toHaveLength(1)
+                expect(await store.expireRunApproval(scope, unrelated.id, past)).toBe(true)
+            }
+            expect(await store.expireRunApproval(scope, live.id, future)).toBe(true)
         }
-        const before = await databaseNow()
-        const past = new Date(before - 60_000)
-        const future = new Date(before + 60_000)
-        const waiting = (expiresAt: Date): NewRun => ({
-            ...press({ expiresAt, approvalsRequired: 1, rerun: 'always' }),
-            status: 'awaiting_approval'
-        })
-        const overdue = waiting(past)
-        const live = waiting(future)
-        expect((await store.createRun(overdue)).created).toBe(true)
-        expect((await store.createRun(live)).created).toBe(true)
-        vi.useFakeTimers({ toFake: ['Date'] })
-        vi.setSystemTime(new Date(before - 120_000))
-        try {
-            expect(await store.expireDueApprovals(null, 10)).toBe(1)
-        } finally {
-            vi.useRealTimers()
-        }
-        const expired = await store.getRunDetail(overdue.id)
-        expect(expired?.status).toBe('expired')
-        const finishedAt = expired?.finishedAt
-        expect(expired?.updatedAt).toEqual(finishedAt)
-        expect(finishedAt?.getTime()).toBeGreaterThanOrEqual(before)
-        expect(finishedAt?.getTime()).toBeLessThanOrEqual(await databaseNow())
-        expect(await store.listRunEvents(overdue.id)).toMatchObject([
-            { toStatus: 'awaiting_approval' },
-            { toStatus: 'expired', createdAt: finishedAt }
-        ])
-        expect((await store.getRun(live.id))?.status).toBe('awaiting_approval')
-        expect(await store.expireRunApproval(scope, live.id, future)).toBe(true)
-    })
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'checks the deadline after waiting for the run lock',
+        async () => {
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let expiry: Promise<boolean> | undefined
+            const waiting: NewRun = { ...press({ approvalsRequired: 1 }), status: 'awaiting_approval' }
+            try {
+                expect((await store.createRun(waiting)).created).toBe(true)
+                const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test writer has no backend pid')
+                const deadline = await writer.query<{ expires_at: Date }>(
+                    "UPDATE run SET expires_at = clock_timestamp() + interval '4 seconds' WHERE id = $1 RETURNING expires_at",
+                    [waiting.id]
+                )
+                const due = deadline.rows[0]?.expires_at
+                if (!due) throw new Error('test run has no approval deadline')
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM run WHERE id = $1 FOR UPDATE', [waiting.id])
+                expiry = store.expireRunApproval(scope, waiting.id, null)
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const blocked = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [pid]
+                            )
+                            expect(blocked.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 2000 }
+                    ),
+                    expiry.then(() => {
+                        throw new Error('expiry did not wait for the run lock')
+                    })
+                ])
+                await writer.query(
+                    'SELECT pg_sleep(GREATEST(0, extract(epoch FROM ($1::timestamptz - clock_timestamp())) + 0.02))',
+                    [due]
+                )
+                await writer.query('COMMIT')
+                expect(await expiry).toBe(true)
+                expect((await store.getRunDetail(waiting.id))?.finishedAt?.getTime()).toBeGreaterThanOrEqual(
+                    due.getTime()
+                )
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await expiry?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                }
+            }
+        },
+        10_000
+    )
 
     it('expires due approval requests in bounded batches once, without touching live or queued runs', async () => {
         const now = clock.now()
