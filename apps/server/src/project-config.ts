@@ -767,13 +767,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         )
     })
 
-    app.post('/:project/config/publish', limit, async (c) => {
+    app.post('/:project/config/publish', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
         if (!found.ok) {
             return found.response
         }
 
+        const { project, access } = found
+        const tooLarge = await limit(c, async () => {})
+        if (tooLarge) return tooLarge
         const body = await readOptional(c, publishBody)
 
         if (!body.ok) {
@@ -786,7 +789,19 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
-        const { project, access } = found
+        const current = await projectFor(c, 'project.configure')
+        if (!current.ok) return current.response
+        if (
+            current.access.session.user.id !== access.session.user.id ||
+            current.access.orgId !== access.orgId ||
+            current.project.id !== project.id
+        )
+            return forbidden(
+                c,
+                'project.configure',
+                'Reload the project and sign in again before publishing the revision.'
+            )
+
         const draft = await store.getOpenRevision(project.id)
 
         if (!draft) {
@@ -809,7 +824,21 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
-        const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
+        if (draft.baseRevisionId !== current.project.publishedRevisionId) return rebaseRequired(c)
+        const published = draft.baseRevisionId
+            ? await store.getRevision(draft.baseRevisionId, { orgId: access.orgId, projectId: project.id })
+            : undefined
+        if (
+            draft.baseRevisionId &&
+            (!published || (published.status !== 'published' && published.status !== 'superseded'))
+        ) {
+            return problem(c, {
+                status: 409,
+                code: 'config.base_unavailable',
+                title: 'The draft base cannot be read',
+                detail: 'Load the published configuration again. Ask a project admin to investigate if it is still unavailable.'
+            })
+        }
         const prepared = preparePublish(
             draft.document,
             published?.document,
@@ -827,7 +856,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const userId = access.session.user.id
 
         // 12 §17.2: a protected change, or one by someone who cannot publish, waits for someone who can.
-        if (prepared.requiresApproval || !access.permissions.has('project.publish')) {
+        if (prepared.requiresApproval || !current.access.permissions.has('project.publish')) {
             const submitted = await store.requestApproval(
                 draft.id,
                 draft.draftVersion,
