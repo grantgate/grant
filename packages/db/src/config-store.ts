@@ -196,10 +196,9 @@ export interface SaveDraft {
     now: Date
 }
 
-/** Publishing invalidates waiting approvals only for actions whose run settings changed (.plan/12 §14.3). */
-export function changedRunActions(previous: unknown, document: unknown): string[] {
-    if (!previous) return []
-    const before = parseConfig(previous).config
+/** Publish invalidates waiting approvals for changed actions or changed environment protection. */
+export function changedRunTargets(previous: unknown, document: unknown) {
+    const before = previous ? parseConfig(previous).config : undefined
     const after = parseConfig(document).config
     const settings = ({
         availability,
@@ -213,11 +212,20 @@ export function changedRunActions(previous: unknown, document: unknown): string[
         style
     }: Action) =>
         canonicalJson({ availability, executor, guards, inputs, lock, mapping, rerun, result, style })
+    const protection = (config: typeof before) =>
+        new Map(config?.environments.map((environment) => [environment.id, environment.protected]))
+    const oldEnvironments = protection(before)
+    const newEnvironments = protection(after)
     const current = new Map(after?.actions.map((action) => [action.id, settings(action)]))
-    return (
-        before?.actions.filter((action) => current.get(action.id) !== settings(action)).map(({ id }) => id) ??
-        []
-    )
+    return {
+        actions:
+            before?.actions
+                .filter((action) => current.get(action.id) !== settings(action))
+                .map(({ id }) => id) ?? [],
+        environments: [...oldEnvironments]
+            .filter(([id, value]) => newEnvironments.get(id) !== value)
+            .map(([id]) => id)
+    }
 }
 
 export interface PublishRevision {

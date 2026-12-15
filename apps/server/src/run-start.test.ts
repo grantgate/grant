@@ -110,12 +110,13 @@ async function publish(
         environment?: object
         rules?: unknown[]
         extraReleaseTypes?: object[]
+        extraEnvironments?: object[]
     } = {}
 ) {
     const result = parseConfig({
         schemaVersion: SCHEMA_VERSION,
         project: { slug: options.slug ?? 'web', name: 'Web' },
-        environments: [{ ...env, ...options.environment }],
+        environments: [{ ...env, ...options.environment }, ...(options.extraEnvironments ?? [])],
         releaseTypes: [
             {
                 id: 'web',
@@ -1131,6 +1132,47 @@ describe('POST /api/v1/runs', () => {
             { fromStatus: 'awaiting_approval', toStatus: 'expired', payload: { reason: 'config_changed' } }
         ])
         expect((await start(owner)).status).toBe(201)
+    })
+
+    it('expires waiting approvals when the selected environment becomes protected', async () => {
+        const initial = { policies: { approvals: { required: 1 } } }
+        const targets = {
+            action: {
+                availability: { ...action.availability, environments: ['staging', 'qa'] },
+                lock: { scope: 'environment' }
+            },
+            extraEnvironments: [{ id: 'qa', name: 'QA', ...initial }]
+        }
+        person('admin')
+        person('admin')
+        await publish({ ...targets, environment: initial })
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const revision = rev
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run } = await json(accepted)
+        expect(run.status).toBe('awaiting_approval')
+        const qa = await start(owner, { environmentId: 'qa' })
+        expect(qa.status).toBe(201)
+        const { run: qaRun } = await json(qa)
+
+        await publish({
+            ...targets,
+            environment: { ...initial, color: 'amber' }
+        })
+        expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval' })
+        await publish({ ...targets, environment: { ...initial, protected: true } })
+        expect(await json(await start(owner, { rev: revision }, headers))).toMatchObject({
+            run: { id: run.id, status: 'expired', version: 2 }
+        })
+        expect(await store.listRunEvents(run.id)).toMatchObject([
+            { toStatus: 'awaiting_approval' },
+            { toStatus: 'expired', payload: { reason: 'config_changed' } }
+        ])
+        expect(await store.getRun(qaRun.id)).toMatchObject({ status: 'awaiting_approval' })
+        expect(await store.listJobs()).toEqual([])
+        expect((await start(owner, {}, { 'X-Grant-Confirm': 'yes' })).status).toBe(201)
     })
 
     it('requires typed confirmation and a reason when a rule warns', async () => {
