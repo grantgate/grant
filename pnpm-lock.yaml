@@ -266,6 +266,9 @@ importers:
       '@grantgate/cli':
         specifier: workspace:*
         version: link:../../packages/cli
+      '@grantgate/connector-manual':
+        specifier: workspace:*
+        version: link:../../packages/connector-manual
 
   apps/web:
     dependencies:
