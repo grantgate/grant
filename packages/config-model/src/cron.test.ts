@@ -43,6 +43,21 @@ describe('compileCron', () => {
         (cron) => expect(compileCron(cron)).toBeUndefined()
     )
 
+    it.each(['0 18 31 FEB *', '0 18 30 FEB */2', '0 18 31 APR,JUN *'])(
+        'refuses a legacy schedule with no possible Gregorian day: %s',
+        (cron) => {
+            expect(isCron(cron)).toBe(true)
+            expect(compileCron(cron)).toBeUndefined()
+        }
+    )
+
+    it('preserves leap day, month lists and independent weekday matches', () => {
+        expect(matches('18 18 29 FEB *', { day: 29, month: 2 })).toBe(true)
+        expect(matches('18 18 31 APR,MAY *', { day: 31, month: 5 })).toBe(true)
+        expect(matches('18 18 31 FEB FRI', { day: 13, month: 2 })).toBe(true)
+        expect(matches('18 18 31 FEB FRI', { day: 31, month: 2 })).toBe(false)
+    })
+
     it('does not let a valid day match hide an invalid day input', () => {
         expect(matches('* * 15 * fri', { day: 0 })).toBe(false)
         expect(matches('* * 15 * fri', { day: 15, weekday: 7 })).toBe(false)
