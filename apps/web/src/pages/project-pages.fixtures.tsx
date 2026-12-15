@@ -504,6 +504,9 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url === `${config}/validate`) {
+        if (ifMatch && !draft) return noDraft()
+        if (ifMatch && draft && ifMatch !== etagOf(draft))
+            return json(412, { code: 'config.draft_conflict', detail: 'The draft changed.' })
         return json(200, server.check)
     }
 

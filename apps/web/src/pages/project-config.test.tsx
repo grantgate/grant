@@ -259,7 +259,7 @@ describe('a project configuration', () => {
         await render('/projects/web')
 
         // The approver reads what the checks find in this very version before approving it.
-        expect(sent('POST', '/config/validate')[0]?.body).toEqual({ document: { v: 1 } })
+        expect(sent('POST', '/config/validate')[0]).toMatchObject({ body: {}, ifMatch: '"r-1.4"' })
         expect(container.textContent).toContain('No channel gets cards')
         expect(button('Approve and publish')?.disabled).toBe(true)
         await act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
@@ -269,6 +269,21 @@ describe('a project configuration', () => {
             body: { acknowledgeWarnings: true }
         })
         expect(container.textContent).toContain('Published as revision 1.')
+    })
+
+    it('blocks approval from cached findings when the reviewed draft changed', async () => {
+        server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+        expect(button('Approve and publish')?.disabled).toBe(false)
+        server.draft = { ...draftAt(5), status: 'pending_approval', editors: ['u-author'] }
+        await act(async () => {
+            await queries.invalidateQueries({ queryKey: ['check'] })
+        })
+        await settle()
+        expect(button('Approve and publish')?.disabled).toBe(true)
+        await press('Load latest draft for review')
+        expect(button('Approve and publish')?.disabled).toBe(false)
+        expect(sent('POST', '/config/validate').at(-1)?.ifMatch).toBe('"r-1.5"')
     })
 
     it('asks before discarding everyone’s edits', async () => {

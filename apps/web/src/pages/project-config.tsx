@@ -707,6 +707,7 @@ function ConfigEditor({
                     onAcknowledged={setAcknowledged}
                     reason={reason}
                     onReason={setReason}
+                    onReload={() => run(loadLatest)}
                     onApprove={() =>
                         run(async () => {
                             const outcome = await client.approveRevision(
@@ -894,6 +895,7 @@ function Pending(props: {
     onAcknowledged: (value: boolean) => void
     reason: string
     onReason: (reason: string) => void
+    onReload: () => void
     onApprove: () => void
     onReject: (withdraw: boolean) => void
 }) {
@@ -903,7 +905,7 @@ function Pending(props: {
     // What the approver is asked to read: the findings for this very version.
     const check = useQuery({
         queryKey: ['check', props.project, loaded.etag],
-        queryFn: () => props.client.checkConfig(props.project, draft.document),
+        queryFn: () => props.client.checkStoredDraft(props.project, loaded.etag),
         enabled: !wrote && props.canPublish
     })
     const summary = draft.changeSummary
@@ -933,6 +935,16 @@ function Pending(props: {
                 <>
                     {check.isPending && <p className="text-sm">Checking it…</p>}
                     <ErrorNote error={check.error} />
+                    {check.isError &&
+                        (check.error instanceof ApiError && STALE.includes(check.error.code) ? (
+                            <Button onClick={props.onReload} disabled={busy}>
+                                Load latest draft for review
+                            </Button>
+                        ) : (
+                            <Button onClick={() => void check.refetch()} disabled={busy || check.isFetching}>
+                                Retry check
+                            </Button>
+                        ))}
                     <Issues title="Errors" issues={errors} />
                     <Issues title="Warnings" issues={warnings} />
                     {warnings.length > 0 && (
@@ -949,6 +961,8 @@ function Pending(props: {
                         onClick={props.onApprove}
                         disabled={
                             busy ||
+                            check.isFetching ||
+                            check.isError ||
                             !findings ||
                             errors.length > 0 ||
                             (warnings.length > 0 && !props.acknowledged)

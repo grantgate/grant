@@ -594,6 +594,8 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** Checks a document the way publishing would. */
         checkConfig: (project: string, document: unknown) =>
             post<ConfigCheck>(configPath(project, '/validate'), { document }),
+        checkStoredDraft: (project: string, etag: string) =>
+            post<ConfigCheck>(configPath(project, '/validate'), {}, { 'if-match': etag }),
         publishConfig: (project: string, etag: string, acknowledgeWarnings: boolean) =>
             post<PublishOutcome>(
                 configPath(project, '/publish'),

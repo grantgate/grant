@@ -784,7 +784,19 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const refreshed = await refreshConfigAccess(c, found)
         if (!refreshed.ok) return refreshed.response
+        if (body.value.document && c.req.header('if-match') !== undefined) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Choose which configuration to check',
+                detail: 'Send a document without If-Match, or send an empty body with the stored draft ETag.'
+            })
+        }
         const draft = body.value.document ? undefined : await store.getOpenRevision(refreshed.project.id)
+        if (draft && c.req.header('if-match') !== undefined) {
+            const refused = precondition(c, draft)
+            if (refused) return refused
+        }
         const document = body.value.document ?? draft?.document
 
         if (document === undefined) {
