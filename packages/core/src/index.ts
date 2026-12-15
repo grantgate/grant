@@ -34,6 +34,7 @@ export {
     tokenAllows
 } from './api-tokens.ts'
 export { type BusinessHoursOutcome, businessHoursAt } from './business-hours.ts'
+export { type CalendarOutcome, type CalendarState, calendarAt } from './calendar.ts'
 export {
     type ConfigCheck,
     type ConfigCheckContext,
