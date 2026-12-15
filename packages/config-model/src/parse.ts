@@ -7,7 +7,15 @@ import type { z } from 'zod'
 import { type ConfigIssue, configIssue, identityOf, type Segment, valueAt } from './issues.ts'
 import { utf8, walkJson } from './json.ts'
 import { migrate } from './migrate.ts'
-import { DURATION, FORBIDDEN_KEYS, INPUT_KEY, SLUG, VAR_NAME } from './primitives.ts'
+import {
+    BUSINESS_HOURS_END,
+    BUSINESS_HOURS_START,
+    DURATION,
+    FORBIDDEN_KEYS,
+    INPUT_KEY,
+    SLUG,
+    VAR_NAME
+} from './primitives.ts'
 import { LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
 
 const ARRAY_LIMIT_CODES: Record<string, string> = {
@@ -59,6 +67,10 @@ export function toIssues(raw: unknown, zodIssue: ZodIssue): ConfigIssue[] {
             return [at('CFG-106', zodIssue.message)]
         case 'invalid_format': {
             const source = 'pattern' in zodIssue ? String(zodIssue.pattern) : ''
+            if (source === String(BUSINESS_HOURS_START))
+                return [at('CFG-103', 'Use a start time from 00:00 through 23:59; 24:00 is only an end time')]
+            if (source === String(BUSINESS_HOURS_END))
+                return [at('CFG-103', 'Use an end time in HH:mm format, or 24:00 to end at midnight')]
             const match = PATTERN_CODES.find(([pattern]) => String(pattern) === source)
             return [
                 match

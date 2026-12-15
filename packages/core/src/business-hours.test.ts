@@ -28,6 +28,19 @@ describe('business hours', () => {
         expect(businessHoursAt(hours, at(instant)).kind).toBe(kind)
     })
 
+    it('includes the last local minute before 24:00 but not the next day', () => {
+        const schedule = {
+            ...hours,
+            timezone: 'Asia/Bangkok',
+            days: { mon: [['18:00', '24:00']] as [string, string][] }
+        }
+        expect(businessHoursAt(schedule, at('2026-12-14T16:59:59.999Z'))).toEqual({ kind: 'inside' })
+        expect(businessHoursAt(schedule, at('2026-12-14T17:00:00Z'))).toEqual({
+            kind: 'outside',
+            policy: 'block'
+        })
+    })
+
     it('uses the project time zone unless the schedule sets its own', () => {
         const instant = at('2026-12-14T02:00:00Z')
         expect(businessHoursAt(hours, instant, 'Asia/Bangkok')).toEqual({ kind: 'inside' })
