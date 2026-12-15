@@ -3,6 +3,7 @@
 // work on the queue or deletes what has aged out, with dedupe keys, so a second replica running the same
 // tasks does no harm until leader election (D-09.2) picks one.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Clock } from '@grantgate/core'
 
 export interface ScheduledTask {
@@ -12,7 +13,7 @@ export interface ScheduledTask {
 }
 
 export interface Scheduler {
-    /** Runs every task that is due, one after another: resolves when they are done. */
+    /** Runs due tasks in order. A nested call from a task is a no-op, not a wait on itself. */
     tick(): Promise<void>
     /** Ticks every `tickMs` until stopped. */
     start(tickMs: number): void
@@ -26,6 +27,7 @@ export function createScheduler(options: {
     log: { error(fields: object, message: string): void }
 }): Scheduler {
     const lastRun = new Map<string, number>()
+    const tickContext = new AsyncLocalStorage<Promise<void>>()
     let ticking: Promise<void> | undefined
     let timer: ReturnType<typeof setInterval> | undefined
 
@@ -55,12 +57,28 @@ export function createScheduler(options: {
     }
 
     function tick() {
-        // One tick at a time: a tick that takes longer than the interval is not run twice at once.
-        ticking ??= runDue().finally(() => {
-            ticking = undefined
+        if (ticking) {
+            // A task must not wait for the tick that is waiting for it.
+            return tickContext.getStore() === ticking ? Promise.resolve() : ticking
+        }
+        let complete!: () => void
+        let fail!: (reason: unknown) => void
+        const promise = new Promise<void>((resolve, reject) => {
+            complete = resolve
+            fail = reject
         })
-
-        return ticking
+        ticking = promise
+        void tickContext.run(promise, runDue).then(
+            () => {
+                ticking = undefined
+                complete()
+            },
+            (error: unknown) => {
+                ticking = undefined
+                fail(error)
+            }
+        )
+        return promise
     }
 
     return {
@@ -75,6 +93,8 @@ export function createScheduler(options: {
             timer.unref()
         },
         async stop() {
+            if (ticking && tickContext.getStore() === ticking)
+                throw new Error('Cannot stop the scheduler from inside its active tick')
             clearInterval(timer)
             timer = undefined
             await ticking
