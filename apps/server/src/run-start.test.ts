@@ -255,7 +255,7 @@ describe('run dispatch snapshot', () => {
         expect(await readRunDispatchSnapshot(store, { orgId: ids.next() }, run.id)).toBeUndefined()
     })
 
-    it('does not store secret input keys in the dispatch snapshot', async () => {
+    it('does not store secret input keys in the admitted run', async () => {
         await publish({
             action: {
                 inputs: [
@@ -272,8 +272,33 @@ describe('run dispatch snapshot', () => {
         const response = await start(owner, { inputs: { note: 'Deploy' } })
         expect(response.status).toBe(201)
         const { run } = await json(response)
-        const snapshot = await readRunDispatchSnapshot(store, scope, run.id)
-        expect(snapshot?.admission.inputs).toEqual({ note: 'Deploy', context: null })
+        const admission = await store.getRunAdmission(scope, run.id)
+        expect(admission?.inputs).toEqual({ note: 'Deploy', context: null })
+    })
+
+    it('omits legacy secret keys using the admitted revision without changing stored inputs', async () => {
+        await publish({
+            action: {
+                inputs: [
+                    { key: 'credential', label: 'Credential', type: 'secret', visibleWhen: 'false' },
+                    { key: 'note', label: 'Note', type: 'text' }
+                ]
+            }
+        })
+        const response = await start(person('owner'), { inputs: { note: 'Deploy' } })
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        const admission = await store.getRunAdmission(scope, run.id)
+        if (!admission) throw new Error('test run has no admitted inputs')
+        const legacy = { ...admission, inputs: { credential: null, note: 'Deploy' } }
+        await publish({ action: { inputs: [{ key: 'credential', label: 'Credential', type: 'text' }] } })
+        const snapshot = await readRunDispatchSnapshot(
+            { getRunAdmission: async () => legacy, getRevision: store.getRevision },
+            scope,
+            run.id
+        )
+        expect(snapshot?.admission.inputs).toEqual({ note: 'Deploy' })
+        expect(legacy.inputs).toEqual({ credential: null, note: 'Deploy' })
     })
 
     it('preserves a run with no environment rather than picking a configured one', async () => {

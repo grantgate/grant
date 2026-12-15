@@ -62,5 +62,10 @@ export async function readRunDispatchSnapshot(
     const environment = config.environments.find(({ id }) => id === admission.environmentId) ?? null
     if (!environment && admission.environmentId !== null) return undefined
 
-    return { admission, config, action, environment }
+    // Older runs could retain null placeholders for secret inputs. Never pass those keys to a worker.
+    const inputs = { ...admission.inputs }
+    for (const input of action.inputs) {
+        if (input.type === 'secret') delete inputs[input.key]
+    }
+    return { admission: { ...admission, inputs }, config, action, environment }
 }
