@@ -639,6 +639,21 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         }
 
+        let nonFinite = false
+        walkJson(document, (value) => {
+            if (typeof value === 'number' && !Number.isFinite(value)) {
+                nonFinite = true
+                return 'stop'
+            }
+        })
+        if (nonFinite)
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The draft cannot be stored',
+                detail: 'The document has a number outside the supported JSON range. Use a finite number and save again.'
+            })
+
         const now = options.clock.now()
         const current = await store.getOpenRevision(project.id)
 

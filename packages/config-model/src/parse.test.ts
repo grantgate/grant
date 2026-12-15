@@ -23,6 +23,19 @@ describe('parseConfig', () => {
         expect(parseConfig(doc).issues).toEqual([])
     })
 
+    it.each([NaN, Infinity, -Infinity])(
+        'refuses non-finite numbers in free-form executor config: %s',
+        (value) => {
+            const result = parseWith((doc) => {
+                doc.actions[0].executor.config.values = [{ threshold: value }]
+            })
+            expect(result.config).toBeUndefined()
+            expect(result.issues).toMatchObject([
+                { code: 'CFG-103', pointer: ['actions', 0, 'executor', 'config', 'values', 0, 'threshold'] }
+            ])
+        }
+    )
+
     it('fills every default, including those that depend on other values', () => {
         const { config } = parseConfig(EXAMPLES.web)
         const [staging, production] = config?.environments ?? []
