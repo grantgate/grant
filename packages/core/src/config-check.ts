@@ -37,6 +37,8 @@ export interface ConfigCheckContext {
      * when checking an export whose placeholders are still to be bound (03 §21.3).
      */
     requireBound?: boolean
+    /** Warn instead of blocking transfer of an older freeze schedule that needs repair. */
+    allowLegacyFreezeCron?: boolean
 }
 
 export interface ConfigCheck {
@@ -218,7 +220,8 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         ...validateReferences(config, {
             connections: context.connections,
             guardrails: context.guardrails,
-            requireBound: context.requireBound ?? true
+            requireBound: context.requireBound ?? true,
+            allowLegacyFreezeCron: context.allowLegacyFreezeCron ?? false
         })
     ]
     const add = (pointer: Segment[], found: Issue) =>
@@ -299,7 +302,7 @@ export function preparePublish(
     published: unknown,
     context: ConfigCheckContext & { requireApprovalForProtectedScope: boolean }
 ): PreparedPublish {
-    const checked = checkConfig(document, context)
+    const checked = checkConfig(document, { ...context, allowLegacyFreezeCron: false })
 
     if (!checked.config || checked.errors.length > 0) {
         return { ok: false, errors: checked.errors, warnings: checked.warnings }

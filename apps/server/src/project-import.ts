@@ -104,9 +104,8 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
 }
 
 /**
- * `readExport`, then everything publishing would check of the document but its placeholders, which are still
- * to be bound (04 §17.2 step 2: errors are fixed in the file, not after importing), and what the database
- * could not store of it.
+ * `readExport`, then the publish checks and storage checks. Placeholders can still be unbound
+ * (04 §17.2 step 2), and legacy freeze expressions warn so an imported draft can repair them.
  */
 export function readImport(
     envelope: unknown,
@@ -122,7 +121,12 @@ export function readImport(
     }
 
     const checked = read.parsed?.config
-        ? checkConfig(read.envelope.document, { ...CHECK_CONTEXT, connections, requireBound: false })
+        ? checkConfig(read.envelope.document, {
+              ...CHECK_CONTEXT,
+              connections,
+              requireBound: false,
+              allowLegacyFreezeCron: true
+          })
         : { errors: [], warnings: [] }
     const rooted = [...checked.errors, ...checked.warnings].map((issue) =>
         configIssue(

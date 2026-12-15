@@ -91,6 +91,25 @@ describe('checkConfig', () => {
         ])
     })
 
+    it('warns during transfer but blocks publishing an unevaluable legacy freeze', () => {
+        const document = documentOf((doc) => {
+            doc.environments[0].policies = {
+                freeze: [{ id: 'legacy', cron: '1-2-3 * * * *', duration: '1h', reason: 'Maintenance' }]
+            }
+        })
+        const issue = { code: 'CFG-109', path: 'environments[staging].policies.freeze[legacy].cron' }
+        const transfer = checkConfig(document, { ...context, allowLegacyFreezeCron: true })
+        expect(transfer.errors).toEqual([])
+        expect(transfer.warnings).toContainEqual(expect.objectContaining(issue))
+        expect(
+            preparePublish(document, document, {
+                ...context,
+                requireApprovalForProtectedScope: true,
+                allowLegacyFreezeCron: true
+            })
+        ).toMatchObject({ ok: false, errors: [issue] })
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

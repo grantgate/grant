@@ -99,7 +99,10 @@ export async function validateProjectFile(
         const parsed = exported ? exported.parsed : parseConfig(raw)
         issues = [...(exported?.issues ?? parsed?.issues ?? [])]
         if (parsed?.config) {
-            for (const issue of validateReferences(parsed.config, { requireBound: !isExport })) {
+            for (const issue of validateReferences(parsed.config, {
+                requireBound: !isExport,
+                allowLegacyFreezeCron: isExport
+            })) {
                 issues.push(exported ? { ...issue, pointer: ['document', ...issue.pointer] } : issue)
             }
         }
