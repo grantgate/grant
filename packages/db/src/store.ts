@@ -75,13 +75,33 @@ export interface RunAdmission {
     dispatchAt: Date | null
     requestHash: string
     rerun: RerunPolicy
+    /**
+     * Epoch milliseconds, from inclusive to exclusive, in which the database's own clock must fall for
+     * what was evaluated to still hold. Guarded writes leave overdue approvals to the background sweep.
+     */
+    timeWindow?: { from: number; until: number }
 }
 
 export type RunAdmissionSnapshot = Omit<
     RunAdmission,
-    'releaseRowVersion' | 'projectAccess' | 'clock' | 'requestHash' | 'rerun'
+    'releaseRowVersion' | 'projectAccess' | 'clock' | 'timeWindow' | 'requestHash' | 'rerun'
 > &
     Pick<NewRun, 'projectId' | 'releaseId' | 'actionId' | 'environmentId'>
+
+/** Said by a store asked to admit a run with a time window its clock cannot be compared with. */
+export const TIME_WINDOW_ERROR =
+    'Run admission time window must be integer epoch milliseconds, from before until' as const
+
+/** An admission's time window is one a database clock can be compared with, or there is none. */
+export function isTimeWindow(window: RunAdmission['timeWindow']): boolean {
+    return (
+        window === undefined ||
+        (window !== null &&
+            Number.isSafeInteger(window.from) &&
+            Number.isSafeInteger(window.until) &&
+            window.from < window.until)
+    )
+}
 
 /** Validate decoded input maps so neither dialect exposes malformed stored inputs to a worker. */
 export function isAdmissionInputMap(value: unknown): value is RunAdmissionSnapshot['inputs'] {
@@ -147,7 +167,8 @@ export type CreateRunResult =
     | { created: false; reason: 'locked'; holder: RunRow }
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
-    | { created: false; reason: 'stale' | 'access_changed' | 'rerun' }
+    /** Stale, or the caller lost access, or the database clock left the admission's time window. */
+    | { created: false; reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' }
 
 /** A conditional status change, with the columns and run events that go with it (core's RunTransition). */
 export type Transition = RunTransition

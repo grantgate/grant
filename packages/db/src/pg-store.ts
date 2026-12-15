@@ -13,6 +13,7 @@ import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
     isAdmissionInputMap,
+    isTimeWindow,
     type JobClaim,
     type JobFailure,
     type JobRow,
@@ -25,6 +26,7 @@ import {
     type RunEventRow,
     type RunRow,
     type RunStore,
+    TIME_WINDOW_ERROR,
     type Transition
 } from './store.ts'
 
@@ -145,6 +147,13 @@ const conflictingRunLock = (input: NewRun) => sql`
     (${input.lockKey}::text IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
 
+// A single database-clock sample for both bounds. Flooring preserves exact integer millisecond bounds.
+const databaseClock = sql`floor(extract(epoch FROM clock_timestamp()) * 1000)::double precision`
+const withinTimeWindow = (window: { from: number; until: number }) => sql`
+    (SELECT instant >= ${window.from} AND instant < ${window.until}
+     FROM (SELECT ${databaseClock} AS instant OFFSET 0) AS sampled)`
+const windowClosed = new Error('Run admission time window closed during the write')
+
 const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
     const sameTarget = sameRunTarget(input, admission)
 
@@ -197,7 +206,7 @@ export function createPgStore(db: PgDb): RunStore {
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(
         input: NewRun,
-        conflict: false | 'stale' | 'access_changed'
+        conflict: false | 'stale' | 'access_changed' | 'outside_window'
     ): Promise<CreateRunResult | undefined> {
         if (conflict === 'access_changed') return { created: false, reason: conflict }
         // A replay still holds its own lock, and must get its run back before any conflict is reported.
@@ -231,6 +240,14 @@ export function createPgStore(db: PgDb): RunStore {
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
             if (!state.rows[0]?.allowed) return { created: false, reason: 'rerun' }
+        }
+        // Diagnose against the current clock after checking replay and other conflicts.
+        const window = input.admission?.timeWindow
+        if (window) {
+            const clock = await db.execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            const now = clock.rows[0]?.now
+            if (typeof now !== 'number' || now < window.from || now >= window.until)
+                return { created: false, reason: 'outside_window' }
         }
         return undefined
     }
@@ -292,42 +309,45 @@ export function createPgStore(db: PgDb): RunStore {
         },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const a = input.admission
+            if (!isTimeWindow(a?.timeWindow)) throw new Error(TIME_WINDOW_ERROR)
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
-                const created = await db.transaction(
-                    async (tx) => {
-                        // Serialize run creation per project: run numbers never collide and the environment check
-                        // below cannot be raced. Projects create a few runs a minute, so this costs nothing.
-                        await lockProjectRuns(tx, input.projectId)
+                const created = await db
+                    .transaction(
+                        async (tx) => {
+                            // Serialize run creation per project: run numbers never collide and the environment check
+                            // below cannot be raced. Projects create a few runs a minute, so this costs nothing.
+                            await lockProjectRuns(tx, input.projectId)
 
-                        if (a) {
-                            // Hold both rows until the run commits. A publish or release write either goes first
-                            // and makes this stale, or sees this run after admission has committed.
-                            const project = await tx.execute<{ current: boolean }>(sql`
+                            if (a) {
+                                // Hold both rows until the run commits. A publish or release write either goes first
+                                // and makes this stale, or sees this run after admission has committed.
+                                const project = await tx.execute<{ current: boolean }>(sql`
                             SELECT published_revision_id IS NOT DISTINCT FROM ${a.configRevisionId}::uuid
                                 AND archived_at IS NULL AS current FROM project
                             WHERE id = ${input.projectId}::uuid AND org_id = ${input.orgId}::uuid FOR SHARE`)
 
-                            const { userId, orgRole, roles } = a.projectAccess
-                            const access = { userId, orgRole, roles: [...roles] }
-                            if (!(await lockMatchingProjectMember(tx, input.orgId, access)))
-                                return 'access_changed' as const
-                            const release = await tx.execute<{ id: string }>(sql`
+                                const { userId, orgRole, roles } = a.projectAccess
+                                const access = { userId, orgRole, roles: [...roles] }
+                                if (!(await lockMatchingProjectMember(tx, input.orgId, access)))
+                                    return 'access_changed' as const
+                                const release = await tx.execute<{ id: string }>(sql`
                             SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
                             AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}
                             AND row_version = ${a.releaseRowVersion} FOR SHARE`)
-                            const checkedAt = a.clock.now()
-                            if (!(await matchesProjectRoles(tx, input, access, checkedAt)))
-                                return 'access_changed' as const
-                            if (!project.rows[0]?.current || !release.rows.length) return 'stale' as const
-                            await expireApprovals(
-                                tx,
-                                checkedAt,
-                                sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                                const checkedAt = a.clock.now()
+                                if (!(await matchesProjectRoles(tx, input, access, checkedAt)))
+                                    return 'access_changed' as const
+                                if (!project.rows[0]?.current || !release.rows.length) return 'stale' as const
+                                if (!a.timeWindow)
+                                    await expireApprovals(
+                                        tx,
+                                        checkedAt,
+                                        sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
                                 AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))`
-                            )
-                        }
+                                    )
+                            }
 
-                        const inserted = await tx.execute<{ id: string }>(sql`
+                            const inserted = await tx.execute<{ id: string }>(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, actor_id, source, idempotency_key,
                                          request_hash, config_revision_id, release_revision, inputs, reason,
@@ -341,32 +361,45 @@ export function createPgStore(db: PgDb): RunStore {
                                ${a?.expiresAt ?? null}::timestamptz, ${a?.queuedAt ?? null}::timestamptz,
                                ${a?.dispatchAt ?? null}::timestamptz, ${input.now}::timestamptz, ${input.now}::timestamptz
                         WHERE ${a ? rerunAllowed(input, a) : sql`true`}
+                          AND ${a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}
                           AND (${input.envKey}::text IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
                               AND (env_exclusive OR ${input.envExclusive})))
                         ON CONFLICT DO NOTHING
                         RETURNING id`)
 
-                        if (inserted.rows.length === 0) {
-                            return false
-                        }
+                            if (inserted.rows.length === 0) {
+                                return false
+                            }
 
-                        if (a)
-                            await insertEvent(
-                                tx,
-                                input.id,
-                                { type: 'status_changed', toStatus: input.status, actor: input.actorId },
-                                input.now
-                            )
+                            if (a)
+                                await insertEvent(
+                                    tx,
+                                    input.id,
+                                    { type: 'status_changed', toStatus: input.status, actor: input.actorId },
+                                    input.now
+                                )
 
-                        for (const item of jobs) {
-                            await insertJob(tx, item)
-                        }
+                            for (const item of jobs) {
+                                await insertJob(tx, item)
+                            }
 
-                        return true
-                    },
-                    { isolationLevel: 'read committed' }
-                )
+                            // A unique-index or job write can wait after the INSERT predicate was evaluated.
+                            if (a?.timeWindow) {
+                                const checked = await tx.execute<{ allowed: boolean }>(
+                                    sql`SELECT ${withinTimeWindow(a.timeWindow)} AS allowed`
+                                )
+                                if (!checked.rows[0]?.allowed) throw windowClosed
+                            }
+
+                            return true
+                        },
+                        { isolationLevel: 'read committed' }
+                    )
+                    .catch((error: unknown) => {
+                        if (error === windowClosed) return 'outside_window' as const
+                        throw error
+                    })
 
                 if (created === true) {
                     return { created: true, run: (await getRun(input.id)) as RunRow }

@@ -16,7 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore, type PgDb } from './pg-store.ts'
-import type { NewJob, NewRun, Store } from './store.ts'
+import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
 
 const orgId = ids.next()
 const scope = { orgId }
@@ -363,6 +363,158 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             dispatchAt: run.now
         })
         expect(await store.getRunAdmission({ orgId: ids.next() }, admitted.run.id)).toBeUndefined()
+    })
+
+    // The database's clock is real time, which the fixed Clock of this harness cannot stand in for.
+    const realNow = () => Date.now()
+
+    it('admits only while the database clock is inside the time window of what was evaluated', async () => {
+        const run = press()
+        const now = realNow()
+        const passed = { from: 0, until: now - 60_000 }
+        const ahead = { from: now + 60_000, until: now + 120_000 }
+        const around = { from: now - 60_000, until: now + 60_000 }
+        for (const timeWindow of [passed, ahead]) {
+            const refused = press({ timeWindow })
+            expect(await store.createRun(refused, [jobFor(refused)])).toEqual({
+                created: false,
+                reason: 'outside_window'
+            })
+            expect(await store.getRun(refused.id)).toBeUndefined()
+            expect(await jobsOf(refused.id)).toEqual([])
+            expect(await store.listRunEvents(refused.id)).toEqual([])
+        }
+        // The window refuses, not the run: the same run is admitted inside one.
+        expect(await store.createRun({ ...run, admission: press({ timeWindow: passed }).admission })).toEqual(
+            { created: false, reason: 'outside_window' }
+        )
+        expect(
+            (
+                await store.createRun({ ...run, admission: press({ timeWindow: around }).admission }, [
+                    jobFor(run)
+                ])
+            ).created
+        ).toBe(true)
+        // A replay is answered with its run once the window has closed.
+        const replay = { ...run, admission: press({ timeWindow: passed }).admission }
+        expect(await store.createRun(replay, [jobFor(run)])).toMatchObject({
+            created: false,
+            reason: 'duplicate',
+            existing: { id: run.id }
+        })
+        expect(await jobsOf(run.id)).toHaveLength(1)
+    })
+
+    it('reports a held lock before the time window, on every database', async () => {
+        const target = { projectId, releaseId, actionId: 'ship', environmentId: null }
+        const lock = runLocks({ scope: 'release' }, target)
+        const holder = { ...press(), ...lock }
+        expect((await store.createRun(holder)).created).toBe(true)
+        const now = realNow()
+        for (const timeWindow of [
+            { from: 0, until: now - 60_000 },
+            { from: now - 60_000, until: now + 60_000 }
+        ]) {
+            const blocked = { ...press({ timeWindow }), ...lock }
+            expect(await store.createRun(blocked, [jobFor(blocked)])).toMatchObject({
+                created: false,
+                reason: 'locked',
+                holder: { id: holder.id }
+            })
+            expect(await jobsOf(blocked.id)).toEqual([])
+        }
+    })
+
+    it('leaves overdue approvals untouched when a guarded admission is refused', async () => {
+        const due = new Date(clock.now().getTime() + 60_000)
+        const holder: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            lockKey: `run:${releaseId}`,
+            status: 'awaiting_approval'
+        }
+        expect((await store.createRun(holder)).created).toBe(true)
+        const next = {
+            ...press({ clock: { now: () => due }, timeWindow: { from: 0, until: 1 } }),
+            now: due,
+            lockKey: holder.lockKey
+        }
+        expect(await store.createRun(next, [jobFor(next)])).toMatchObject({
+            created: false,
+            reason: 'locked'
+        })
+        expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+        expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+        expect(await jobsOf(next.id)).toEqual([])
+        expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
+    })
+
+    it.runIf(dialect === 'postgres')(
+        'rolls back guarded admission when a blocked job write outlasts the window',
+        async () => {
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let pending: ReturnType<Store['createRun']> | undefined
+            try {
+                await writer.query('BEGIN')
+                await writer.query('LOCK TABLE job IN ACCESS EXCLUSIVE MODE')
+                const { rows } = await writer.query<{ pid: number; now: number }>(
+                    'SELECT pg_backend_pid() AS pid, floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now'
+                )
+                const sample = rows[0]
+                if (!sample) throw new Error('test writer has no clock sample')
+                const until = sample.now + 2500
+                const run = press({ timeWindow: { from: sample.now, until } })
+                pending = store.createRun(run, [jobFor(run)])
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const blocked = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [sample.pid]
+                            )
+                            expect(blocked.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 2000 }
+                    ),
+                    pending.then(() => {
+                        throw new Error('admission returned before the job lock was released')
+                    })
+                ])
+                await writer.query(
+                    'SELECT pg_sleep(GREATEST(0, $1::float8 / 1000 - extract(epoch FROM clock_timestamp())))',
+                    [until + 10]
+                )
+                await writer.query('ROLLBACK')
+                expect(await pending).toEqual({ created: false, reason: 'outside_window' })
+                expect(await store.getRun(run.id)).toBeUndefined()
+                expect(await store.listRunEvents(run.id)).toEqual([])
+                expect(await jobsOf(run.id)).toEqual([])
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await pending?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                }
+            }
+        },
+        10_000
+    )
+
+    it('refuses a time window its clock cannot be compared with', async () => {
+        for (const timeWindow of [
+            null as never,
+            { from: 0, until: Number.NaN },
+            { from: 0, until: 0.5 },
+            { from: 0, until: Number.POSITIVE_INFINITY },
+            { from: 10, until: 10 },
+            { from: 20, until: 10 }
+        ]) {
+            const run = press({ timeWindow })
+            await expect(store.createRun(run, [jobFor(run)])).rejects.toThrow(TIME_WINDOW_ERROR)
+            expect(await store.getRun(run.id)).toBeUndefined()
+            expect(await jobsOf(run.id)).toEqual([])
+        }
     })
 
     it('preserves the selected environment in the snapshot and omits snapshots for legacy runs', async () => {
