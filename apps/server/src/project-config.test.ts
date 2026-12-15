@@ -84,12 +84,21 @@ describe('projects and their configuration over HTTP', () => {
     })
 
     /** The app, with some store methods replaced to reach answers only a race produces. */
-    function build(overrides: Partial<Store> = {}) {
+    function build(overrides: Partial<Store> = {}, cacheControl?: string) {
+        const auth = fakeAuth(people, () => now)
+        const getSession = auth.getSession
         return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
             identity: {
-                auth: fakeAuth(people, () => now),
+                auth: {
+                    ...auth,
+                    async getSession(headers) {
+                        const result = await getSession(headers)
+                        if (cacheControl) result.headers.set('cache-control', cacheControl)
+                        return result
+                    }
+                },
                 setup: {
                     setup: store,
                     tokens: {
@@ -406,6 +415,65 @@ describe('projects and their configuration over HTTP', () => {
                 ],
                 nextCursor: null
             })
+        })
+
+        it('returns a superseded document only to a configurator of the same project', async () => {
+            const owner = person('owner')
+            const member = person('member')
+            expect((await create(owner)).status).toBe(201)
+            expect((await write(owner, documentOf())).ok).toBe(true)
+            const first = await publish(owner, await tagOf(owner))
+            expect(first.status).toBe(200)
+            const { revisionId } = (await first.json()) as { revisionId: string }
+            const newer = documentOf('web', (doc) => {
+                doc.project.name = 'New name'
+            })
+            expect((await write(owner, newer, undefined, 'web', revisionId)).ok).toBe(true)
+            const second = await publish(owner, await tagOf(owner))
+            expect(second.status).toBe(200)
+            const { revisionId: currentId } = (await second.json()) as { revisionId: string }
+            app = build(
+                { projectRolesOf: async (_scope, _project, user) => (user === member.id ? ['builder'] : []) },
+                'public, max-age=60'
+            )
+            const current = await call(member, 'GET', `${path}/${currentId}`)
+            expect(current.status).toBe(200)
+            expect(current.headers.get('cache-control')).toBe('no-store')
+            expect(await current.json()).toMatchObject({ status: 'published', document: newer })
+            const result = await call(owner, 'GET', `${path}/${revisionId}`)
+            expect(result.status).toBe(200)
+            expect(result.headers.get('cache-control')).toBe('no-store')
+            expect(await result.json()).toMatchObject({
+                revisionId,
+                number: 1,
+                status: 'superseded',
+                publishedAt: now.toISOString(),
+                document: documentOf()
+            })
+            expect((await call(person('member'), 'GET', `${path}/${revisionId}`)).status).toBe(403)
+            expect((await call({ headers: {} }, 'GET', `${path}/${revisionId}`)).status).toBe(401)
+            expect((await create(owner, 'another')).status).toBe(201)
+            expect((await call(owner, 'GET', `/another/config/revisions/${revisionId}`)).status).toBe(404)
+            expect((await call(owner, 'GET', `${path}/invalid`)).status).toBe(404)
+        })
+
+        it('hides drafts from revision detail and returns a retryable problem when lookup fails', async () => {
+            const owner = person('owner')
+            await create(owner)
+            expect((await write(owner, documentOf())).ok).toBe(true)
+            const draft = await call(owner, 'GET', '/web/config/draft')
+            const { id: revisionId } = (await draft.json()) as { id: string }
+            expect(revisionId).toBeTruthy()
+            expect((await call(owner, 'GET', `${path}/${revisionId}`)).status).toBe(404)
+            app = build({
+                getRevision: async () => {
+                    throw new Error('test revision read failure')
+                }
+            })
+            const failed = await call(owner, 'GET', `${path}/${revisionId}`)
+            expect(failed.status).toBe(503)
+            expect(failed.headers.get('cache-control')).toBe('no-store')
+            expect(await failed.json()).toMatchObject({ code: 'config.revision_unavailable' })
         })
 
         it('requires organization membership and rejects invalid pages', async () => {

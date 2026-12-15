@@ -550,6 +550,13 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(
             await store.getRevision(mixedRevision, { orgId: mixedOrg, projectId: mixedProject })
         ).toMatchObject({ status: 'draft' })
+        expect(
+            await store.getRevision(mixedRevision.toUpperCase(), {
+                orgId: mixedOrg,
+                projectId: mixedProject,
+                exactId: true
+            })
+        ).toMatchObject({ status: 'draft' })
     })
 
     it('does not trust a revision organization that disagrees with the project owner', async () => {
@@ -567,6 +574,9 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.getRevision(draft.id)).toBeDefined()
         expect(await store.getRevision(draft.id, { orgId: org, projectId })).toBeUndefined()
         expect(await store.getRevision(draft.id, { orgId: otherOrg, projectId })).toBeUndefined()
+        expect(
+            await store.getRevision(draft.id, { orgId: otherOrg, projectId, exactId: true })
+        ).toBeUndefined()
     })
 
     it('reverts by publishing an old document again as a new revision', async () => {
