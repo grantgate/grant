@@ -255,6 +255,27 @@ describe('run dispatch snapshot', () => {
         expect(await readRunDispatchSnapshot(store, { orgId: ids.next() }, run.id)).toBeUndefined()
     })
 
+    it('does not store secret input keys in the dispatch snapshot', async () => {
+        await publish({
+            action: {
+                inputs: [
+                    { key: 'credential', label: 'Credential', type: 'secret', visibleWhen: 'false' },
+                    { key: 'note', label: 'Note', type: 'text' },
+                    { key: 'context', label: 'Context', type: 'text' }
+                ]
+            }
+        })
+        const owner = person('owner')
+        expect((await start(owner, { inputs: { credential: 'not-accepted' } })).status).toBe(422)
+        expect(await store.listJobs()).toEqual([])
+
+        const response = await start(owner, { inputs: { note: 'Deploy' } })
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        const snapshot = await readRunDispatchSnapshot(store, scope, run.id)
+        expect(snapshot?.admission.inputs).toEqual({ note: 'Deploy', context: null })
+    })
+
     it('preserves a run with no environment rather than picking a configured one', async () => {
         await publish({ action: { availability: { releaseTypes: ['web'], environments: [] } } })
         const response = await start(person('owner'), { environmentId: null })

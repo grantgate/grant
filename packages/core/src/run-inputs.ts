@@ -191,5 +191,11 @@ export function validateRunInputs(
             add(input.key, 'Enter a value for this required input.')
         }
     }
-    return issues.length ? { ok: false, issues } : { ok: true, inputs: values }
+    if (issues.length) return { ok: false, issues }
+
+    // Secret fields are not persisted, even when hidden and omitted from the request.
+    for (const input of fields) {
+        if (input.type === 'secret') delete values[input.key]
+    }
+    return { ok: true, inputs: values }
 }
