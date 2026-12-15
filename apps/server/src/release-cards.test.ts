@@ -199,6 +199,7 @@ describe('release cards', () => {
         expect(
             await store.publish({
                 id: draft,
+                expectedStatus: 'draft',
                 expectedVersion: 1,
                 document: config,
                 documentHash: await documentHash(config),

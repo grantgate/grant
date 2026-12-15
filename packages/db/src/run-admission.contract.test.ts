@@ -96,6 +96,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(
             await store.publish({
                 id: configRevisionId,
+                expectedStatus: 'draft',
                 expectedVersion: 1,
                 document: config,
                 documentHash: await documentHash(config),
@@ -535,6 +536,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 ).toBe(true)
                 return {
                     id,
+                    expectedStatus: 'draft' as const,
                     expectedVersion: 1,
                     document,
                     documentHash: await documentHash(document),

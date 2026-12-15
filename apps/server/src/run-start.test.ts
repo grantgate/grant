@@ -145,6 +145,7 @@ async function publish(
     expect(
         await store.publish({
             id,
+            expectedStatus: 'draft',
             expectedVersion: 1,
             document: config,
             documentHash: await documentHash(config),

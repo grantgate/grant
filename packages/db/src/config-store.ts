@@ -222,6 +222,8 @@ export function changedRunActions(previous: unknown, document: unknown): string[
 
 export interface PublishRevision {
     id: string
+    /** A normal submission publishes only a draft; an approval publishes only a pending revision. */
+    expectedStatus: 'draft' | 'pending_approval'
     expectedVersion: number
     /** The validated, normalized document (every default filled in). */
     document: unknown

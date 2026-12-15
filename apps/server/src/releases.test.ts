@@ -114,6 +114,7 @@ async function publish(store: Store, orgId: string, projectId: string, slug: str
 
     const result = await store.publish({
         id: opened.draft.id,
+        expectedStatus: 'draft',
         expectedVersion: opened.draft.draftVersion,
         document: config,
         documentHash: await documentHash(config),
