@@ -89,11 +89,12 @@ export function recurringFreezeAt(
         const fellBack =
             aDayAgo === undefined ? 0 : aDayAgo - (minuteOf - foldWindowMs) - (nowReading - minuteOf)
         const oneFallBackAgo = fellBack >= minuteMs ? readingOf(minuteOf - fellBack) : undefined
-        let todayThrough = local.hour * 60 + local.minute
-        if (oneFallBackAgo === nowReading) todayThrough = Math.min(1439, todayThrough + fellBack / minuteMs)
-        const today = Date.parse(`${local.date}T00:00:00Z`)
+        // A backward transition can revisit the previous date. The upper wall-clock bound must
+        // include starts already seen on the first pass, even when they are on a later date.
+        const repeating = oneFallBackAgo === nowReading
+        const throughReading = repeating ? nowReading + fellBack : nowReading
+        const throughDay = Math.floor(throughReading / dayMs) * dayMs
 
-        // The latest occurrence is on the latest local date that has one, so look back one date at a time.
         /** The latest start at or before now among the day's cron times up to `through`, in ms. */
         const occurrenceOn = (calendar: CronDay, wallDate: string, through: number): number => {
             let latest = -Infinity
@@ -114,27 +115,30 @@ export function recurringFreezeAt(
             }
         }
 
-        for (let day = 0; ; day += 1) {
-            const date = new Date(today - day * dayMs)
+        let latestStart = -Infinity
+        for (let day = throughDay; ; day -= dayMs) {
+            // No start on this or an earlier date can be later than this conservative UTC bound.
+            const upperBound = day + dayMs + zoneLeadMs
+            if (upperBound <= Math.max(at - duration, latestStart)) break
+            if (day < minInstant) return { kind: 'unavailable' }
+            const date = new Date(day)
             const calendar: CronDay = {
                 day: date.getUTCDate(),
                 month: date.getUTCMonth() + 1,
                 weekday: date.getUTCDay()
             }
             const wallDate = date.toISOString().slice(0, 10)
-            const started = occurrenceOn(calendar, wallDate, day === 0 ? todayThrough : 1439)
+            const through = day === throughDay ? Math.floor((throughReading - day) / minuteMs) : 1439
+            const started = occurrenceOn(calendar, wallDate, through)
             if (Number.isNaN(started)) return { kind: 'unavailable' }
-            if (started !== -Infinity) {
-                // A start that already ended means every earlier one did too.
-                if (started + duration > at) {
-                    if (started + duration >= maxInstant) return { kind: 'unavailable' }
-                    latestEnd = Math.max(latestEnd, started + duration)
-                }
-                break
-            }
-            // A date's last time begins up to a day behind UTC, after its midnight in UTC.
-            if (today - day * dayMs + dayMs + zoneLeadMs + duration <= at) break
-            if (today - day * dayMs < minInstant) return { kind: 'unavailable' }
+            latestStart = Math.max(latestStart, started)
+            // Outside a fold, the last occurrence of a later local date is not earlier than
+            // the last occurrence of a preceding date. Do not resolve unnecessary older dates.
+            if (!repeating && latestStart !== -Infinity) break
+        }
+        if (latestStart + duration > at) {
+            if (latestStart + duration >= maxInstant) return { kind: 'unavailable' }
+            latestEnd = Math.max(latestEnd, latestStart + duration)
         }
     }
     return latestEnd === -Infinity ? { kind: 'inactive' } : { kind: 'active', endsAt: new Date(latestEnd) }
