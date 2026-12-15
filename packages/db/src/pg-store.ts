@@ -7,7 +7,7 @@ import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { lockMatchingProjectMember, matchesProjectRoles } from './pg-project-access.ts'
+import { lockMatchingProjectMember, readProjectRoleCheck } from './pg-project-access.ts'
 import { run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
@@ -153,6 +153,7 @@ const withinTimeWindow = (window: { from: number; until: number }) => sql`
     (SELECT instant >= ${window.from} AND instant < ${window.until}
      FROM (SELECT ${databaseClock} AS instant OFFSET 0) AS sampled)`
 const windowClosed = new Error('Run admission time window closed during the write')
+const accessChanged = new Error('Project access changed during the admission write')
 
 const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
     const sameTarget = sameRunTarget(input, admission)
@@ -340,6 +341,7 @@ export function createPgStore(db: PgDb): RunStore {
                             // below cannot be raced. Projects create a few runs a minute, so this costs nothing.
                             await lockProjectRuns(tx, input.projectId)
 
+                            let rolesCurrent: ((at: Date) => boolean) | undefined
                             if (a) {
                                 // Hold both rows until the run commits. A publish or release write either goes first
                                 // and makes this stale, or sees this run after admission has committed.
@@ -391,10 +393,10 @@ export function createPgStore(db: PgDb): RunStore {
                                         else throw error
                                     }
                                 }
-                                // Sample freshness after all snapshot row locks, including the revision.
+                                rolesCurrent = await readProjectRoleCheck(tx, input, access)
+                                // The project lock keeps bindings stable; time can still change their effective set.
                                 const checkedAt = a.clock.now()
-                                if (!(await matchesProjectRoles(tx, input, access, checkedAt)))
-                                    return 'access_changed' as const
+                                if (!rolesCurrent(checkedAt)) return 'access_changed' as const
                                 if (revisionBusy) return 'revision_busy' as const
                                 if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
                                     return 'stale' as const
@@ -429,6 +431,7 @@ export function createPgStore(db: PgDb): RunStore {
                         RETURNING id`)
 
                             if (inserted.rows.length === 0) {
+                                if (a && rolesCurrent && !rolesCurrent(a.clock.now())) throw accessChanged
                                 return false
                             }
 
@@ -445,18 +448,22 @@ export function createPgStore(db: PgDb): RunStore {
                             }
 
                             // A unique-index or job write can wait after the INSERT predicate was evaluated.
+                            let windowAllowed = true
                             if (a?.timeWindow) {
                                 const checked = await tx.execute<{ allowed: boolean }>(
                                     sql`SELECT ${withinTimeWindow(a.timeWindow)} AS allowed`
                                 )
-                                if (!checked.rows[0]?.allowed) throw windowClosed
+                                windowAllowed = checked.rows[0]?.allowed === true
                             }
+                            if (a && rolesCurrent && !rolesCurrent(a.clock.now())) throw accessChanged
+                            if (!windowAllowed) throw windowClosed
 
                             return true
                         },
                         { isolationLevel: 'read committed' }
                     )
                     .catch((error: unknown) => {
+                        if (error === accessChanged) return 'access_changed' as const
                         if (error === windowClosed) return 'outside_window' as const
                         throw error
                     })

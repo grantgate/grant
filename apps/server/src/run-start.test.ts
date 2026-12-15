@@ -1754,6 +1754,23 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    it('returns an authorized concurrent replay after a write reports changed project access', async () => {
+        const owner = person('owner')
+        let winner = ''
+        app = build({
+            createRun: async (run, jobs) => {
+                const accepted = await store.createRun(run, jobs)
+                if (!accepted.created) throw new Error('test run was not admitted')
+                winner = accepted.run.id
+                return { created: false, reason: 'access_changed' }
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(200)
+        expect(await json(response)).toMatchObject({ run: { id: winner } })
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
     it('refuses a project role that expires between evaluation and admission', async () => {
         const userId = person('member')
         const deadline = new Date(now.getTime() + 1000)
