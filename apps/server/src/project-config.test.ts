@@ -613,6 +613,32 @@ describe('projects and their configuration over HTTP', () => {
             })
         })
 
+        it('rejects numeric overflow without saving it as null', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.actions[0].executor.config = { threshold: 'OVERFLOW' }
+            })
+            const body = JSON.stringify({ document, baseRevisionId: null }).replace('"OVERFLOW"', '1e400')
+            const check = await app.request(`${BASE}/api/v1/projects/web/config/validate`, {
+                method: 'POST',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ document }).replace('"OVERFLOW"', '1e400')
+            })
+            expect(check.status).toBe(200)
+            expect(await check.json()).toMatchObject({
+                valid: false,
+                errors: [{ code: 'CFG-103', pointer: ['actions', 0, 'executor', 'config', 'threshold'] }]
+            })
+            const save = await app.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                method: 'PUT',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body
+            })
+            expect(save.status).toBe(422)
+            expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
+        })
+
         it('authorizes before pulling a publication body', async () => {
             const owner = person('owner')
             await create(owner)

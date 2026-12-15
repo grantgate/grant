@@ -110,6 +110,8 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
     let bytes = 0
     let refused: ConfigIssue | null = null
 
+    let hasNonFinite = false
+
     walkJson(raw, (value, path) => {
         const key = path[path.length - 1]
         const container = value !== null && typeof value === 'object'
@@ -142,6 +144,13 @@ function inspectRaw(raw: unknown): ConfigIssue[] {
                 { max: LIMITS.depth }
             )
             return 'stop'
+        }
+
+        if (!hasNonFinite && typeof value === 'number' && !Number.isFinite(value)) {
+            hasNonFinite = true
+            issues.push(
+                configIssue(raw, 'CFG-103', path, 'Use a finite number within the supported JSON range')
+            )
         }
 
         // Reported, and still walked: what is under it counts towards the size like the rest.
