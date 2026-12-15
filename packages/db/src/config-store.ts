@@ -315,8 +315,13 @@ export interface ConfigStore {
      * previous revision, moves the project pointer and rebuilds every projection.
      */
     publish(revision: PublishRevision): Promise<PublishResult>
-    /** For externally scoped reads, both the revision and its project must belong to the organization. */
-    getRevision(id: string, scope?: OrgScope & { projectId: string }): Promise<RevisionRow | undefined>
+    /** For externally scoped reads, both the revision and its project must belong to the organization.
+     * `exactId` allows SQLite to use its primary key when the ID came from a stored revision.
+     */
+    getRevision(
+        id: string,
+        scope?: OrgScope & { projectId: string; exactId?: boolean }
+    ): Promise<RevisionRow | undefined>
     getOpenRevision(projectId: string): Promise<RevisionRow | undefined>
     getPublished(projectId: string): Promise<RevisionRow | undefined>
     listRevisions(projectId: string): Promise<RevisionRow[]>

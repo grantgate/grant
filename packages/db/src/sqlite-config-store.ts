@@ -141,14 +141,18 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             .from(configRevision)
             .where(
                 and(
-                    scope
-                        ? sql`lower(${configRevision.id}) = ${sameId(id)}`
-                        : eq(configRevision.id, sameId(id)),
+                    scope?.exactId
+                        ? eq(configRevision.id, id)
+                        : scope
+                          ? sql`lower(${configRevision.id}) = ${sameId(id)}`
+                          : eq(configRevision.id, sameId(id)),
                     scope
                         ? and(
                               sql`lower(${configRevision.orgId}) = ${sameId(scope.orgId)}`,
                               sql`lower(${configRevision.projectId}) = ${sameId(scope.projectId)}`,
-                              sql`exists (select 1 from ${project} where lower(${project.id}) = ${sameId(scope.projectId)} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
+                              scope.exactId
+                                  ? sql`exists (select 1 from ${project} where ${project.id} = ${configRevision.projectId} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
+                                  : sql`exists (select 1 from ${project} where lower(${project.id}) = ${sameId(scope.projectId)} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
                           )
                         : undefined
                 )

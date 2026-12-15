@@ -36,7 +36,7 @@ import {
     orgAccess,
     type ProjectRoles
 } from './org-access.ts'
-import { readPage, writeCursor } from './paging.ts'
+import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -578,6 +578,53 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             })
         } catch {
             return unavailable()
+        }
+    })
+
+    app.use('/:project/config/revisions/:revisionId', async (c, next) => {
+        await next()
+        c.res.headers.set('cache-control', 'no-store')
+    })
+
+    app.get('/:project/config/revisions/:revisionId', async (c) => {
+        const missing = () =>
+            problem(c, {
+                status: 404,
+                code: 'not_found',
+                title: 'Published revision not found',
+                detail: 'Choose a revision from this project’s published history.'
+            })
+        try {
+            // Older documents can contain settings since removed from the current public project view.
+            const found = await projectFor(c, 'project.configure')
+            if (!found.ok) return found.response
+            const id = c.req.param('revisionId')
+            if (!cursorUuid(id)) return missing()
+            const revision = await store.getRevision(id, {
+                orgId: found.access.orgId,
+                projectId: found.project.id,
+                exactId: true
+            })
+            if (
+                !revision ||
+                (revision.status !== 'published' && revision.status !== 'superseded') ||
+                revision.number === null
+            )
+                return missing()
+            return c.json({
+                revisionId: revision.id,
+                number: revision.number,
+                status: revision.status,
+                publishedAt: revision.publishedAt?.toISOString() ?? null,
+                document: revision.document
+            })
+        } catch {
+            return problem(c, {
+                status: 503,
+                code: 'config.revision_unavailable',
+                title: 'Could not load the published revision',
+                detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+            })
         }
     })
 
