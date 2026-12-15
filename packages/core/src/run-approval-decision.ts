@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import type { RunStatus } from '@grantgate/config-model'
+import { MAX_RUN_APPROVALS, type RunStatus } from '@grantgate/config-model'
 
 export type RunApprovalDecision = 'approved' | 'rejected'
 
@@ -53,7 +53,7 @@ export function decideRunApproval(input: {
         !Number.isFinite(received) ||
         !Number.isInteger(required) ||
         required < 1 ||
-        required > 5
+        required > MAX_RUN_APPROVALS
     ) {
         return { kind: 'invalid_policy' }
     }
