@@ -49,6 +49,8 @@ import {
 
 /** The `schemaVersion` this release writes (D-02.10). Older documents are migrated on read (§20). */
 export const SCHEMA_VERSION = 1
+/** The highest configurable quorum for a run approval. */
+export const MAX_RUN_APPROVALS = 5
 
 export const LIMITS = {
     documentBytes: 256 * 1024,
@@ -131,7 +133,7 @@ const environment = z.strictObject({
         .strictObject({
             approvals: z
                 .strictObject({
-                    required: z.int().min(0).max(5).optional(),
+                    required: z.int().min(0).max(MAX_RUN_APPROVALS).optional(),
                     preventSelfApproval: z.boolean().default(true),
                     approvers: principals.optional(),
                     expiresAfter: duration('1m', '30d').default('24h')
@@ -391,7 +393,7 @@ const action = z.strictObject({
             approve: principals.optional(),
             approvals: z
                 .strictObject({
-                    required: z.int().min(0).max(5).optional(),
+                    required: z.int().min(0).max(MAX_RUN_APPROVALS).optional(),
                     preventSelfApproval: z.boolean().optional(),
                     expiresAfter: duration('1m', '30d').optional()
                 })

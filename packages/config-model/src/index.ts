@@ -89,6 +89,7 @@ export {
     type Channel,
     type Environment,
     LIMITS,
+    MAX_RUN_APPROVALS,
     type ProjectConfig,
     type ProjectConfigInput,
     projectConfigSchema,

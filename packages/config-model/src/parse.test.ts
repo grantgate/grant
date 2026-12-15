@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { EXAMPLES, minimal } from './examples.fixtures.ts'
 import { parseConfig } from './parse.ts'
-import { projectConfigSchema } from './schema.ts'
+import { MAX_RUN_APPROVALS, projectConfigSchema } from './schema.ts'
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 type Doc = Record<string, any>
@@ -35,6 +35,21 @@ describe('parseConfig', () => {
             ])
         }
     )
+
+    it('uses the same quorum ceiling for actions and environments', () => {
+        const withQuorum = (required: number) =>
+            parseWith((doc) => {
+                doc.actions[0].guards = { ...doc.actions[0].guards, approvals: { required } }
+                doc.environments[0].policies = { ...doc.environments[0].policies, approvals: { required } }
+            })
+        expect(withQuorum(MAX_RUN_APPROVALS).issues).toEqual([])
+        expect(withQuorum(MAX_RUN_APPROVALS + 1).issues.map(({ pointer }) => pointer)).toEqual(
+            expect.arrayContaining([
+                ['actions', 0, 'guards', 'approvals', 'required'],
+                ['environments', 0, 'policies', 'approvals', 'required']
+            ])
+        )
+    })
 
     it('fills every default, including those that depend on other values', () => {
         const { config } = parseConfig(EXAMPLES.web)
