@@ -257,4 +257,6 @@ export const glob = z.string().min(1).max(512)
 
 export const rfc3339 = z.iso.datetime({ offset: true })
 export const isoDate = z.iso.date()
-export const hhmm = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)
+export const BUSINESS_HOURS_START = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+export const BUSINESS_HOURS_END = /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/
+export const hhmm = z.string().regex(BUSINESS_HOURS_START)

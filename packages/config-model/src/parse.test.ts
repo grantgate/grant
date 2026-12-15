@@ -68,6 +68,27 @@ describe('parseConfig', () => {
         })
     })
 
+    it('accepts 24:00 as the exclusive end of a business-hours interval', () => {
+        const { config, issues } = parseWith((doc) => {
+            doc.environments[0].policies = { businessHours: { days: { mon: [['00:00', '24:00']] } } }
+        })
+        expect(issues).toEqual([])
+        expect(config?.environments[0]?.policies.businessHours?.days.mon).toEqual([['00:00', '24:00']])
+    })
+
+    it.each([
+        ['24:00', '23:59', '24:00 is only an end time'],
+        ['00:00', '24:01', '24:00 to end at midnight'],
+        ['18:00', '00:00', '`from` must be before `to`'],
+        ['18:00', '18:00', '`from` must be before `to`']
+    ])('rejects invalid business-hours interval %s–%s', (from, to, guidance) => {
+        const { config, issues } = parseWith((doc) => {
+            doc.environments[0].policies = { businessHours: { days: { mon: [[from, to]] } } }
+        })
+        expect(config).toBeUndefined()
+        expect(issues[0]).toMatchObject({ code: 'CFG-103', message: expect.stringContaining(guidance) })
+    })
+
     it('trims strings and lower-cases emails', () => {
         const { config } = parseWith((doc) => {
             doc.project.name = '  Docs site  '

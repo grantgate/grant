@@ -23,6 +23,7 @@ import {
     SOURCE_KINDS
 } from './enums.ts'
 import {
+    BUSINESS_HOURS_END,
     cel,
     colorToken,
     connectionRef,
@@ -100,13 +101,16 @@ const freezeDate = z.strictObject({ id: slug, start: rfc3339, end: rfc3339, reas
 
 const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
 
+// Midnight belongs to the next day; allow it only as an exclusive end.
+const businessHoursEnd = z.string().regex(BUSINESS_HOURS_END)
+
 const businessHours = z.strictObject({
     timezone: timeZone.optional(),
     days: z.partialRecord(
         z.enum(WEEKDAYS),
         z
             .array(
-                z.tuple([hhmm, hhmm]).refine(([from, to]) => from < to, {
+                z.tuple([hhmm, businessHoursEnd]).refine(([from, to]) => from < to, {
                     message: '`from` must be before `to`',
                     params: { cfg: 'CFG-103' }
                 })
