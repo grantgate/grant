@@ -1,3 +1,4 @@
 # Load tests
 
-k6 scripts against compose Postgres, compared with the performance budgets. Weekly from Phase 6.
+The k6 suite against Compose with PostgreSQL is planned. No load scripts or performance results
+are shipped in this directory yet.

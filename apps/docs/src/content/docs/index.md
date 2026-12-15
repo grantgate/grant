@@ -9,7 +9,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 ## What works today
 
 - Set up an instance, sign in, and create projects. Edit, validate, publish, and approve project configuration.
-  If your configuration permissions come only from a project role, use the HTTP API rather than the dashboard.
+  Browse published and superseded revisions from the Configuration page. Opening a revision document
+  requires configuration permission in the project and does not modify the draft. If your configuration
+  permissions come only from a project role, use the HTTP API to edit or manage drafts and to export.
 - Connect a GitHub App or Google Chat and test the connection. Background jobs check enabled, testable
   connections about every 15 minutes.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send
@@ -21,8 +23,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
   support roles and verified email addresses, not team membership.
-  Requests for environments with freeze windows, freeze dates or business hours are rejected because those
-  policies cannot yet be evaluated.
+  New run requests for environments with freeze windows, freeze dates or business hours are rejected because
+  calendar evaluation is not yet wired into run admission.
 
 ## What isn't wired in yet
 
