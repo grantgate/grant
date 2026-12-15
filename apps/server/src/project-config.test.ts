@@ -479,6 +479,102 @@ describe('projects and their configuration over HTTP', () => {
             ).toMatchObject({ valid: true, requiresApproval: true, summary: { touchesProtected: true } })
         })
 
+        it('authorizes before pulling a publication body', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await write(owner, documentOf())
+            const etag = await tagOf(owner)
+            const attempt = async (headers: Record<string, string>, tag?: string) => {
+                let pulled = false
+                const body = new ReadableStream(
+                    {
+                        pull(controller) {
+                            pulled = true
+                            controller.enqueue(new Uint8Array(512 * 1024 + 1))
+                            controller.close()
+                        }
+                    },
+                    { highWaterMark: 0 }
+                )
+                const response = await app.request(`${BASE}/api/v1/projects/web/config/publish`, {
+                    method: 'POST',
+                    headers: { ...headers, ...(tag && { 'if-match': tag }) },
+                    body,
+                    duplex: 'half'
+                } as RequestInit)
+                return { status: response.status, pulled }
+            }
+            expect(await attempt({}, etag)).toEqual({ status: 401, pulled: false })
+            expect(await attempt(person('member').headers, etag)).toEqual({ status: 403, pulled: false })
+            expect(await attempt(owner.headers, etag)).toEqual({ status: 413, pulled: true })
+            expect(await tagOf(owner)).toBe(etag)
+            expect(events).toEqual([])
+        })
+
+        it('does not publish when the caller loses configuration access during upload', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await write(owner, documentOf())
+            const etag = await tagOf(owner)
+            const member = people.get(owner.id)
+            if (!member) throw new Error('test owner is missing')
+            const body = new ReadableStream(
+                {
+                    pull(controller) {
+                        member.roles[org] = 'member'
+                        controller.enqueue(new TextEncoder().encode('{"acknowledgeWarnings":true}'))
+                        controller.close()
+                    }
+                },
+                { highWaterMark: 0 }
+            )
+            const response = await app.request(`${BASE}/api/v1/projects/web/config/publish`, {
+                method: 'POST',
+                headers: { ...owner.headers, 'if-match': etag },
+                body,
+                duplex: 'half'
+            } as RequestInit)
+            expect(response.status).toBe(403)
+            expect(await tagOf(person('owner'))).toBe(etag)
+            expect(events).toEqual([])
+        })
+
+        it.each(['missing', 'wrong status', 'changed'] as const)(
+            'does not publish when the draft base is %s',
+            async (failure) => {
+                const owner = person('owner')
+                await create(owner)
+                await write(owner, documentOf())
+                const first = await publish(owner, await tagOf(owner))
+                expect(first.status).toBe(200)
+                const { revisionId } = (await first.json()) as { revisionId: string }
+                expect((await write(owner, documentOf(), undefined, 'web', revisionId)).ok).toBe(true)
+                const tag = await tagOf(owner)
+                app = build({
+                    getRevision: async (...args) => {
+                        const revision = await store.getRevision(...args)
+                        return failure === 'missing'
+                            ? undefined
+                            : revision && { ...revision, status: 'draft' }
+                    },
+                    findProject: async (...args) => {
+                        const found = await store.findProject(...args)
+                        return failure === 'changed' && found
+                            ? { ...found, publishedRevisionId: ids.next() }
+                            : found
+                    }
+                })
+                const refused = await publish(owner, tag)
+                expect(refused.status).toBe(409)
+                expect(await refused.json()).toMatchObject({
+                    code: failure === 'changed' ? 'config.rebase_required' : 'config.base_unavailable'
+                })
+                expect(await tagOf(owner)).toBe(tag)
+                expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({ revisionId })
+                expect(events.map(({ type }) => type)).toEqual(['config.revision.published'])
+            }
+        )
+
         it('publishes a checked draft the caller has read, and serves it', async () => {
             const owner = person('owner')
             await create(owner)
