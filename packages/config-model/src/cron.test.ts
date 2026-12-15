@@ -24,6 +24,16 @@ describe('compileCron', () => {
         expect(matches(`* * * * ${sunday}`)).toBe(false)
     })
 
+    it('finds the latest matching minute of a selected day without looking ahead', () => {
+        const cron = compileCron('10,40 8,18 * DEC FRI')
+        expect(cron?.latestMinuteOfDay(friday, 18 * 60 + 40)).toBe(18 * 60 + 40)
+        expect(cron?.latestMinuteOfDay(friday, 18 * 60 + 39)).toBe(18 * 60 + 10)
+        expect(cron?.latestMinuteOfDay(friday, 18 * 60 + 9)).toBe(8 * 60 + 40)
+        expect(cron?.latestMinuteOfDay(friday, 8 * 60 + 9)).toBeUndefined()
+        expect(cron?.latestMinuteOfDay({ ...friday, weekday: 6 }, 1439)).toBeUndefined()
+        expect(cron?.latestMinuteOfDay(friday, 1440)).toBeUndefined()
+    })
+
     it('matches either day restriction when both day fields are restricted', () => {
         const cron = '* * 10 * fri'
         expect(matches(cron)).toBe(true)

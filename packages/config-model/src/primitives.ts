@@ -169,7 +169,12 @@ function expandCronField(field: string, index: number): Set<number> | undefined 
 // February can have 29 days. Across Gregorian years every valid month/day can fall on any weekday.
 const maxMonthDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
-type CronMatcher = (minute: CronMinute) => boolean
+type CronDay = Pick<CronMinute, 'month' | 'day' | 'weekday'>
+
+type CronMatcher = ((minute: CronMinute) => boolean) & {
+    /** Latest matching minute of this local day at or before `through` (0–1439). */
+    latestMinuteOfDay(day: CronDay, through: number): number | undefined
+}
 
 // Keep diagnostics and evaluation on the same grammar and Gregorian day rules.
 export function analyzeCron(value: string): CronMatcher | 'syntax' | 'no_date' {
@@ -188,8 +193,8 @@ export function analyzeCron(value: string): CronMatcher | 'syntax' | 'no_date' {
     // With OR, the weekday can match even when none of the selected days of the month exist.
     if (!restrictedDays && Math.min(...days) > Math.max(...[...months].map((n) => maxMonthDays[n - 1] ?? 0)))
         return 'no_date'
-    return (at) => {
-        if (!minutes.has(at.minute) || !hours.has(at.hour) || !months.has(at.month)) return false
+    const matchesDay = (at: CronDay) => {
+        if (!months.has(at.month)) return false
         if (!Number.isInteger(at.day) || at.day < 1 || at.day > (maxMonthDays[at.month - 1] ?? 0))
             return false
         if (!Number.isInteger(at.weekday) || at.weekday < 0 || at.weekday > 6) return false
@@ -197,6 +202,20 @@ export function analyzeCron(value: string): CronMatcher | 'syntax' | 'no_date' {
         const inWeek = weekdays.has(at.weekday)
         return restrictedDays ? inMonth || inWeek : inMonth && inWeek
     }
+    const descending = (a: number, b: number) => b - a
+    const sortedHours = [...hours].sort(descending)
+    const sortedMinutes = [...minutes].sort(descending)
+    return Object.assign((at: CronMinute) => minutes.has(at.minute) && hours.has(at.hour) && matchesDay(at), {
+        latestMinuteOfDay(day: CronDay, through: number) {
+            if (!Number.isInteger(through) || through < 0 || through >= 1440 || !matchesDay(day))
+                return undefined
+            for (const hour of sortedHours) {
+                const minute = sortedMinutes.find((value) => hour * 60 + value <= through)
+                if (minute !== undefined) return hour * 60 + minute
+            }
+            return undefined
+        }
+    })
 }
 
 /** Compile a cron expression to match projected local minutes, not absolute instants.
