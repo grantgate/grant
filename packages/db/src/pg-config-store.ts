@@ -343,6 +343,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         },
 
         async publish(input: PublishRevision): Promise<PublishResult> {
+            if (input.expectedStatus !== 'draft' && input.expectedStatus !== 'pending_approval')
+                return { published: false, reason: 'stale' }
             const revision = await getRevision(input.id)
 
             if (!revision) {
@@ -381,7 +383,22 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             .limit(1)
 
                         if (clash) {
-                            return { published: false, reason: 'slug_taken' } as const
+                            const [fresh] = await tx
+                                .select({
+                                    status: configRevision.status,
+                                    version: configRevision.draftVersion
+                                })
+                                .from(configRevision)
+                                .where(eq(configRevision.id, input.id))
+                                .limit(1)
+                            return {
+                                published: false,
+                                reason:
+                                    fresh?.status === input.expectedStatus &&
+                                    fresh.version === input.expectedVersion
+                                        ? 'slug_taken'
+                                        : 'stale'
+                            } as const
                         }
 
                         const number = current.revision_seq + 1
@@ -402,7 +419,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                             .where(
                                 and(
                                     eq(configRevision.id, input.id),
-                                    inArray(configRevision.status, OPEN),
+                                    eq(configRevision.status, input.expectedStatus),
                                     eq(configRevision.draftVersion, input.expectedVersion),
                                     sql`${configRevision.baseRevisionId} IS NOT DISTINCT FROM ${current.published_revision_id}::uuid`
                                 )
@@ -421,7 +438,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                                 .where(eq(configRevision.id, input.id))
                             const stale =
                                 !fresh ||
-                                !OPEN.includes(fresh.status) ||
+                                fresh.status !== input.expectedStatus ||
                                 fresh.draftVersion !== input.expectedVersion
                             return {
                                 published: false,

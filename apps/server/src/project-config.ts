@@ -385,6 +385,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const { config } = prepared
         const result = await store.publish({
             id: revision.id,
+            expectedStatus: approved ? 'pending_approval' : 'draft',
             expectedVersion: revision.draftVersion,
             document: config,
             documentHash: await documentHash(config),
@@ -454,8 +455,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                           hint: 'Reject it with that reason, so its author writes it again from the published configuration.'
                       })
                     : rebaseRequired(c)
-            default:
-                return conflict(c, await store.getOpenRevision(project.id))
+            default: {
+                const current = await store.getOpenRevision(project.id)
+                if (!approved && current?.id === revision.id && current.status === 'pending_approval')
+                    return pendingApproval(c)
+                return conflict(c, current)
+            }
         }
     }
 

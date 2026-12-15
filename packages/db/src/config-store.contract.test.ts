@@ -86,6 +86,7 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         const config = parse(document)
         return {
             id,
+            expectedStatus: 'draft',
             expectedVersion,
             document: config,
             documentHash: await documentHash(config),
@@ -630,6 +631,27 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
             publishedRevisionId: draft.id
         })
         expect((await store.readProjections(projectId)).actions).toHaveLength(1)
+    })
+
+    it('publishes only from the revision state the caller authorized', async () => {
+        const draft = draftOf(await openDraft(doc()))
+        const input = await publishInput(draft.id, 1, doc())
+        expect(await store.publish({ ...input, expectedStatus: 'pending_approval' })).toEqual({
+            published: false,
+            reason: 'stale'
+        })
+        expect(await store.requestApproval(draft.id, 1, input.changeSummary, clock.now(), 'alice')).toBe(true)
+        expect(await store.publish(input)).toEqual({ published: false, reason: 'stale' })
+        expect(await store.getRevision(draft.id)).toMatchObject({
+            status: 'pending_approval',
+            draftVersion: 1
+        })
+        expect(await store.getPublished(projectId)).toBeUndefined()
+        expect(await store.readProjections(projectId)).toMatchObject({ actions: [], revisionIds: [] })
+        expect(await store.publish({ ...input, expectedStatus: 'pending_approval' })).toEqual({
+            published: true,
+            number: 1
+        })
     })
 
     it('holds edits while a revision awaits approval, then publishes or returns it', async () => {

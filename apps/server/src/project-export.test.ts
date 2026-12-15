@@ -143,6 +143,7 @@ describe('exporting a project over HTTP', () => {
         })
         await store.publish({
             id: draft,
+            expectedStatus: 'draft',
             expectedVersion: 1,
             // What was stored, when a test needs a document this version of Grant cannot read.
             document: stored ?? config,

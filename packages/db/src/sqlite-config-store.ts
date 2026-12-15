@@ -204,10 +204,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return { published: false, reason: 'not_found' }
         }
 
-        if (
-            !['draft', 'pending_approval'].includes(revision.status) ||
-            revision.draftVersion !== input.expectedVersion
-        ) {
+        if (revision.status !== input.expectedStatus || revision.draftVersion !== input.expectedVersion) {
             return { published: false, reason: 'stale' }
         }
 
@@ -425,6 +422,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         },
 
         async publish(given: PublishRevision): Promise<PublishResult> {
+            if (given.expectedStatus !== 'draft' && given.expectedStatus !== 'pending_approval')
+                return { published: false, reason: 'stale' }
             // Ids compare without case, as on Postgres, in every statement below.
             const input = { ...given, id: sameId(given.id) }
             const revision = await getRevision(input.id)
@@ -452,7 +451,14 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .limit(1)
 
             if (clash) {
-                return { published: false, reason: 'slug_taken' }
+                const fresh = await getRevision(input.id)
+                return {
+                    published: false,
+                    reason:
+                        fresh?.status === input.expectedStatus && fresh.draftVersion === input.expectedVersion
+                            ? 'slug_taken'
+                            : 'stale'
+                }
             }
 
             const at = iso(input.now)
@@ -470,7 +476,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             op_token = ${token}, published_by = ${input.publishedBy}, published_at = ${at}, rejection = NULL,
                             updated_at = ${at}
                         WHERE id = ${input.id} AND project_id = ${projectId}
-                          AND status IN ('draft', 'pending_approval') AND draft_version = ${input.expectedVersion}
+                          AND status = ${input.expectedStatus} AND draft_version = ${input.expectedVersion}
                           AND base_revision_id IS (SELECT published_revision_id FROM project WHERE id = ${projectId})`),
                 (db) =>
                     db.run(sql`

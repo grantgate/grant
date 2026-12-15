@@ -116,6 +116,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
 
         const result = await store.publish({
             id: opened.draft.id,
+            expectedStatus: 'draft',
             expectedVersion: opened.draft.draftVersion,
             document: config,
             documentHash: await documentHash(config),

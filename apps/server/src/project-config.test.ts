@@ -501,6 +501,34 @@ describe('projects and their configuration over HTTP', () => {
             expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
         })
 
+        it('does not publish directly if the same draft was concurrently submitted for approval', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await write(owner, documentOf())
+            const tag = await tagOf(owner)
+            app = build({
+                publish: async (input) => {
+                    expect(input.expectedStatus).toBe('draft')
+                    expect(
+                        await store.requestApproval(
+                            input.id,
+                            input.expectedVersion,
+                            input.changeSummary,
+                            now,
+                            owner.id
+                        )
+                    ).toBe(true)
+                    return store.publish(input)
+                }
+            })
+            const rejected = await publish(owner, tag)
+            expect(rejected.status).toBe(409)
+            expect(await rejected.json()).toMatchObject({ code: 'config.pending_approval' })
+            expect(await tagOf(owner)).toBe(tag)
+            expect((await call(owner, 'GET', '/web/config')).status).toBe(404)
+            expect(events).toEqual([])
+        })
+
         it('refuses errors, and asks to acknowledge warnings first', async () => {
             const owner = person('owner')
             await create(owner)
