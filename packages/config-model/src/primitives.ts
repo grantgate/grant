@@ -103,6 +103,13 @@ const CRON_FIELDS: readonly [number, number, readonly string[]][] = [
     [0, 7, ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']]
 ]
 
+const fieldNumber = (part: string, index: number) => {
+    const [min, max, names] = CRON_FIELDS[index] as (typeof CRON_FIELDS)[number]
+    const named = names.indexOf(part.toUpperCase())
+    const parsed = named >= 0 ? named + (index === 3 ? 1 : 0) : /^\d+$/.test(part) ? Number(part) : Number.NaN
+    return parsed >= min && parsed <= max ? parsed : undefined
+}
+
 /** Standard 5-field cron: lists, ranges, steps, `*`, and month/weekday names. */
 export function isCron(value: string): boolean {
     const fields = value.trim().split(/\s+/)
@@ -112,14 +119,6 @@ export function isCron(value: string): boolean {
     }
 
     return fields.every((field, index) => {
-        const [min, max, names] = CRON_FIELDS[index] as (typeof CRON_FIELDS)[number]
-        const number = (part: string) => {
-            const named = names.indexOf(part.toUpperCase())
-            const parsed =
-                named >= 0 ? named + (index === 3 ? 1 : 0) : /^\d+$/.test(part) ? Number(part) : Number.NaN
-            return parsed >= min && parsed <= max ? parsed : undefined
-        }
-
         return field.split(',').every((item) => {
             const [range = '', step] = item.split('/')
 
@@ -132,12 +131,67 @@ export function isCron(value: string): boolean {
             }
 
             const [from = '', to] = range.split('-')
-            const start = number(from)
-            const end = to === undefined ? start : number(to)
+            const start = fieldNumber(from, index)
+            const end = to === undefined ? start : fieldNumber(to, index)
 
             return start !== undefined && end !== undefined && start <= end
         })
     })
+}
+
+export interface CronMinute {
+    minute: number
+    hour: number
+    day: number
+    month: number
+    /** 0 is Sunday (7 is accepted in the expression only). */
+    weekday: number
+}
+
+function expandCronField(field: string, index: number): Set<number> | undefined {
+    const [min, max] = CRON_FIELDS[index] as (typeof CRON_FIELDS)[number]
+    const values = new Set<number>()
+    for (const item of field.split(',')) {
+        const [range = '', step = '1', ...extra] = item.split('/')
+        if (extra.length || !/^[1-9]\d*$/.test(step)) return undefined
+        // No field can take a second step once the stride exceeds its width.
+        const stride = Math.min(Number(step), max - min + 1)
+        const [from = '', to, ...trailing] = range.split('-')
+        if (trailing.length || (range !== '*' && to === undefined && item.includes('/'))) return undefined
+        const start = range === '*' ? min : fieldNumber(from, index)
+        const end = range === '*' ? max : to === undefined ? start : fieldNumber(to, index)
+        if (start === undefined || end === undefined || start > end) return undefined
+        for (let n = start; n <= end; n += stride) values.add(index === 4 ? n % 7 : n)
+    }
+    return values
+}
+
+/** Compile a cron expression to match projected local minutes, not absolute instants.
+ * Invalid or ambiguous legacy expressions return undefined; this does not change config validation.
+ * If both day fields are restricted, either can match, as in Vixie cron. A field beginning with `*`
+ * (including a stepped wildcard) is considered unrestricted for choosing the day-field operator.
+ */
+export function compileCron(value: string): ((minute: CronMinute) => boolean) | undefined {
+    const [min, hour, day, month, weekday, ...extra] = value.trim().split(/\s+/)
+    if (!min || !hour || !day || !month || !weekday || extra.length) return undefined
+    // A wildcard mixed with explicit day values makes the day-field operator ambiguous.
+    if ([day, weekday].some((field) => field.includes('*') && field.includes(','))) return undefined
+    const minutes = expandCronField(min, 0)
+    const hours = expandCronField(hour, 1)
+    const days = expandCronField(day, 2)
+    const months = expandCronField(month, 3)
+    const weekdays = expandCronField(weekday, 4)
+    if (!minutes || !hours || !days || !months || !weekdays) return undefined
+
+    const restrictedDays = !day.startsWith('*') && !weekday.startsWith('*')
+    return (at) => {
+        if (!minutes.has(at.minute) || !hours.has(at.hour) || !months.has(at.month)) return false
+        if (!Number.isInteger(at.day) || at.day < 1 || at.day > 31) return false
+        if (!Number.isInteger(at.weekday) || at.weekday < 0 || at.weekday > 6) return false
+        const inMonth = days.has(at.day)
+        const inWeek = weekdays.has(at.weekday)
+        return restrictedDays ? inMonth || inWeek : inMonth && inWeek
+    }
 }
 
 export const cron = z
