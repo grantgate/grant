@@ -331,6 +331,28 @@ describe('importing a project over HTTP', () => {
         expect((await post('/import', person('admin').headers, importing())).status).toBe(201)
     })
 
+    it('reports the normalized document limit in import checks and refuses to create the project', async () => {
+        const owner = person('owner')
+        const envelope = exported((file) => {
+            file.document.variables = Array.from({ length: 64 }, (_, index) => ({
+                key: `VAR_${index}`,
+                value: 'é'.repeat(2048)
+            }))
+            const excess = Buffer.byteLength(JSON.stringify(file.document)) - (256 * 1024 - 16)
+            file.document.variables[0].value = 'é'.repeat(2048 - Math.ceil(excess / 2))
+        })
+        const preview = await post('/import/check', owner.headers, { envelope })
+        expect(preview.status).toBe(200)
+        expect((await json(preview)).errors).toContainEqual(
+            expect.objectContaining({ code: 'CFG-407', path: 'document' })
+        )
+        const created = await post('/import', owner.headers, importing({ envelope }))
+        expect(created.status).toBe(422)
+        expect((await json(created)).errors).toContainEqual(
+            expect.objectContaining({ code: 'CFG-407', path: 'document' })
+        )
+    })
+
     it('names a character the database cannot store when checking, not when importing', async () => {
         const owner = person('owner')
         const withNull = exported((envelope) => {
