@@ -6,6 +6,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Clock } from '@grantgate/core'
 
+// Poll more frequently than the shortest production task interval (15 seconds). If a poll
+// arrives just before a task is due, it can pick it up on the next poll, not a full interval later.
+export const SCHEDULER_POLL_MS = 1000
+
 export interface ScheduledTask {
     name: string
     everyMs: number
@@ -24,6 +28,8 @@ export interface Scheduler {
 export function createScheduler(options: {
     tasks: readonly ScheduledTask[]
     clock: Clock
+    /** Optional monotonic time source for scheduling; tasks still receive the wall clock. */
+    elapsedMs?: () => number
     log: { error(fields: object, message: string): void }
 }): Scheduler {
     const lastRun = new Map<string, number>()
@@ -37,7 +43,7 @@ export function createScheduler(options: {
         for (const task of options.tasks) {
             if (stopped) break
             const now = options.clock.now()
-            const startedAt = now.getTime()
+            const startedAt = options.elapsedMs?.() ?? now.getTime()
             const last = lastRun.get(task.name)
 
             // After a backward clock correction, run on this tick and start a new interval.

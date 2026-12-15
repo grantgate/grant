@@ -31,7 +31,7 @@ import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { releaseCardHandler } from './release-cards.ts'
-import { createScheduler } from './scheduler.ts'
+import { createScheduler, SCHEDULER_POLL_MS } from './scheduler.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
 
@@ -250,7 +250,6 @@ function closeServer(graceMs: number): Promise<void> {
 
 /** Requests and jobs under way when the process is told to stop get this long; the rest are claimed again. */
 const SHUTDOWN_GRACE_MS = 20_000
-const SCHEDULER_TICK_MS = 15_000
 
 // Background work (09 §8): `web` replicas leave it to the workers (D-09.1).
 const background = config.GRANT_ROLE === 'web' ? undefined : startBackground()
@@ -294,11 +293,12 @@ function startBackground() {
             approvalExpiry(store)
         ],
         clock,
+        elapsedMs: () => performance.now(),
         log: jobLog
     })
 
     runner.start()
-    scheduler.start(SCHEDULER_TICK_MS)
+    scheduler.start(SCHEDULER_POLL_MS)
     return { runner, scheduler }
 }
 
