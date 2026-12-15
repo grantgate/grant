@@ -130,7 +130,7 @@ export {
     type RunApprovalDecision,
     type RunApprovalOutcome
 } from './run-approval-decision.ts'
-export { runApprovalPolicy } from './run-approval-policy.ts'
+export { runApprovalPolicy, runApprovalRequirement } from './run-approval-policy.ts'
 export {
     type AuthenticatedRun,
     appendRunEventByCallback,
