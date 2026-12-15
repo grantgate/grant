@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { type AuthSession, isFresh, SESSION } from './better-auth.ts'
+import { type AuthSession, freshUntil, isFresh, SESSION } from './better-auth.ts'
 
 const started = Date.parse('2026-12-15T12:00:00Z')
 const at = (deltaMs: number) => new Date(started + deltaMs)
@@ -37,5 +37,30 @@ describe('isFresh', () => {
         expect(isFresh(session(at(NaN)), at(0))).toBe(false)
         expect(isFresh(session(), at(0), Infinity)).toBe(false)
         expect(isFresh(session(), at(0), -1)).toBe(false)
+    })
+})
+
+describe('freshUntil', () => {
+    it('includes the last fresh millisecond but not the session expiry', () => {
+        expect(freshUntil(session())).toBe(started + SESSION.freshSeconds * 1000 + 1)
+        expect(freshUntil(session(at(60_000)))).toBe(started + 60_000)
+    })
+
+    it.each([0, SESSION.freshSeconds * 1000, SESSION.freshSeconds * 1000 + 1, 60_000])(
+        'matches the existing check at offset %s for the default window',
+        (offset) => {
+            for (const observed of [session(), session(at(60_000))]) {
+                expect(at(offset).getTime() < (freshUntil(observed) ?? -Infinity)).toBe(
+                    isFresh(observed, at(offset))
+                )
+            }
+        }
+    )
+
+    it('does not return a deadline for invalid session timestamps', () => {
+        const invalid = session()
+        invalid.session.createdAt = at(NaN)
+        expect(freshUntil(invalid)).toBeUndefined()
+        expect(freshUntil(session(at(NaN)))).toBeUndefined()
     })
 })
