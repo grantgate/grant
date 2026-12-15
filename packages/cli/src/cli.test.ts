@@ -96,6 +96,16 @@ describe('grant run finish', () => {
         expect(seen).toEqual([])
     })
 
+    it.each<Record<string, string>>([{}, { GRANT_CONTEXT: 'not JSON' }])(
+        'reports an invalid status before reading missing or malformed context: %j',
+        async (env) => {
+            const seen: Array<{ url: string; body: unknown }> = []
+            const result = await cli(['run', 'finish', '--status', 'skipped'], answering(200, {}, seen), env)
+            expect(result).toMatchObject({ code: 2, err: expect.stringContaining('--status must be') })
+            expect(seen).toEqual([])
+        }
+    )
+
     it('fails the step when GRANT_CONTEXT is missing or Grant refuses the token', async () => {
         expect(await cli(['run', 'finish', '--status', 'success'], undefined, {})).toMatchObject({
             code: 1,
