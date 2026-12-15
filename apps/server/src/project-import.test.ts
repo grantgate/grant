@@ -353,6 +353,26 @@ describe('importing a project over HTTP', () => {
         )
     })
 
+    it('warns about a legacy freeze but lets the owner import it as a draft', async () => {
+        const owner = person('owner')
+        const envelope = exported((file) => {
+            file.document.environments[0].policies = {
+                freeze: [{ id: 'legacy', cron: '4/3 * * * *', duration: '1h', reason: 'Maintenance' }]
+            }
+        })
+        const preview = await post('/import/check', owner.headers, { envelope })
+        expect(preview.status).toBe(200)
+        const checked = await json(preview)
+        expect(checked.errors).toEqual([])
+        expect(checked.warnings).toContainEqual(
+            expect.objectContaining({
+                code: 'CFG-109',
+                path: 'document.environments[production].policies.freeze[legacy].cron'
+            })
+        )
+        expect((await post('/import', owner.headers, importing({ envelope }))).status).toBe(201)
+    })
+
     it('names a character the database cannot store when checking, not when importing', async () => {
         const owner = person('owner')
         const withNull = exported((envelope) => {

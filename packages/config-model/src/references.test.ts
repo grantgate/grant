@@ -19,6 +19,22 @@ const check = (base: object, edit: (doc: Doc) => void = () => {}, context: Refer
 }
 
 describe('validateReferences', () => {
+    it('can read legacy freeze schedules but reports each unevaluable cron for publish', () => {
+        const issues = check(minimal, (doc) => {
+            doc.environments[0].policies = {
+                freeze: [
+                    { id: 'legacy-step', cron: '4/3 * * * *', duration: '1h', reason: 'Maintenance' },
+                    { id: 'weekend', cron: '0 18 * * FRI', duration: '62h', reason: 'Weekend' },
+                    { id: 'legacy-days', cron: '0 18 15,* * FRI', duration: '1h', reason: 'Maintenance' }
+                ]
+            }
+        })
+        expect(issues.filter((issue) => issue.startsWith('CFG-109 '))).toEqual([
+            'CFG-109 environments[production].policies.freeze[legacy-step].cron',
+            'CFG-109 environments[production].policies.freeze[legacy-days].cron'
+        ])
+    })
+
     it.each([
         [
             'unknown release type',
