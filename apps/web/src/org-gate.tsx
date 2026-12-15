@@ -5,11 +5,32 @@
 // switch made in another one must not move this page to another organization's projects.
 
 import type { Permission } from '@grantgate/config-model'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type ReactNode, useRef } from 'react'
-import { api, apiFor, type Me } from './api.ts'
+import { ApiError, api, apiFor, type Me } from './api.ts'
 import { ErrorNote, Page } from './ui.tsx'
+
+/**
+ * For a page to call with what the server refused. A refusal that says the session changed (ended, works
+ * in another organization, or its role there no longer allows this) makes the gate ask again who is signed
+ * in, which then says so above the page or stops it. Any other refusal is left to the page.
+ */
+export function useAskAgainWhenRefused() {
+    const queryClient = useQueryClient()
+
+    return (caught: unknown) => {
+        if (
+            caught instanceof ApiError &&
+            (caught.status === 401 ||
+                caught.code === 'auth.organization_changed' ||
+                caught.code === 'auth.session_changed' ||
+                caught.code === 'auth.forbidden')
+        ) {
+            void queryClient.invalidateQueries({ queryKey: ['me'] })
+        }
+    }
+}
 
 /** The organization a page opened in, which it keeps working in. */
 export interface PinnedOrganization {
@@ -22,6 +43,7 @@ export interface PinnedOrganization {
      * else signed in.
      */
     stopped: boolean
+    sessionEnded?: boolean
 }
 
 export function OrgGate({
@@ -180,7 +202,7 @@ export function OrgGate({
                     on here.
                 </p>
             )}
-            {children(as, { ...organization, stopped })}
+            {children(as, { ...organization, stopped, sessionEnded: me.data === null })}
         </Page>
     )
 }

@@ -37,6 +37,41 @@ export interface OpenRevision {
     baseRevisionId: string | null
 }
 
+/**
+ * The problem set for the next read of the history or of a document, if there is one. It runs out: the
+ * last time it is answered, it is forgotten.
+ */
+function problemToAnswer(of: 'historyProblem' | 'documentProblem' | 'accessProblem') {
+    const problem = server[of]
+
+    if (!problem) return null
+    problem.times = (problem.times ?? 1) - 1
+    if (problem.times <= 0) server[of] = null
+    return problem
+}
+
+/** Publishing the pending revision: it is the published one now, and the one before it is superseded. */
+function publishedNow(draft: OpenRevision) {
+    const published = {
+        revisionId: draft.id,
+        number: (server.published?.number ?? 0) + 1,
+        publishedAt: '2026-12-10T10:00:00.000Z',
+        document: draft.document
+    }
+
+    server.revisions = [
+        { ...published, status: 'published' as const },
+        ...server.revisions.map((item) =>
+            item.revisionId === server.published?.revisionId && item.status === 'published'
+                ? { ...item, status: 'superseded' as const }
+                : item
+        )
+    ]
+    server.published = published
+    server.draft = null
+    return json(200, { status: 'published', revisionId: published.revisionId, number: published.number })
+}
+
 /** A test that finds the connection working. */
 function testedOk(connection: ConnectionView): Record<string, unknown> {
     return {
@@ -51,8 +86,21 @@ function testedOk(connection: ConnectionView): Record<string, unknown> {
 export const server = {
     userId: 'u-owner',
     permissions: [] as string[],
+    projectPermissions: [] as string[],
     projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
     published: null as null | { revisionId: string; number: number; publishedAt: string; document: unknown },
+    revisions: [] as Array<{
+        revisionId: string
+        number: number
+        status: 'published' | 'superseded'
+        publishedAt: string
+        document: unknown
+    }>,
+    /** Answered to the next `times` reads of the revision history (once by default). */
+    historyProblem: null as (Problem & { times?: number }) | null,
+    /** Answered to the next `times` reads of a revision document (once by default). */
+    documentProblem: null as (Problem & { times?: number }) | null,
+    accessProblem: null as (Problem & { times?: number }) | null,
     draft: null as OpenRevision | null,
     check: { valid: true, errors: [], warnings: [] } as Record<string, unknown>,
     /** What publishing answers next: published, sent for approval, or a problem. */
@@ -89,6 +137,9 @@ export const server = {
     renamedTo: null as string | null,
     /** Holds a read of the published configuration, answered as it stood when asked, until released. */
     holdConfigGet: null as Promise<void> | null,
+    /** Holds a read of one revision document, answered as it stood when asked, until released. */
+    holdDocumentGet: null as Promise<void> | null,
+    holdHistoryGet: null as Promise<void> | null,
     /** Runs once, after the next publish went through (another tab acting, say). */
     afterPublish: null as (() => void) | null,
     /** How many reads of the published configuration fail (503) before one is answered. */
@@ -314,6 +365,11 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         })
     }
 
+    const viewer = headers.get('x-grant-viewer')
+    if (viewer !== null && viewer !== server.userId) {
+        return json(409, { code: 'auth.session_changed', detail: 'Open the project again.' })
+    }
+
     if (server.gone && url.startsWith('/api/v1/projects/web/')) {
         return json(404, {
             code: 'not_found',
@@ -438,6 +494,46 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(201, created)
     }
 
+    if (
+        method === 'GET' &&
+        (url === `${config}/revisions` || url === `${config}/revisions?cursor=older%2B1`)
+    ) {
+        const problem = problemToAnswer('historyProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        const offset = url.includes('?') ? 1 : 0
+        const answer = json(200, {
+            items: server.revisions.slice(offset, offset + 1).map(({ document: _document, ...item }) => item),
+            nextCursor: offset === 0 && server.revisions.length > 1 ? 'older+1' : null
+        })
+        const held = server.holdHistoryGet
+        server.holdHistoryGet = null
+        return held ? held.then(() => answer) : answer
+    }
+    if (method === 'GET' && url === '/api/v1/projects/web/me') {
+        const problem = problemToAnswer('accessProblem')
+        if (problem) return json(problem.status, problem.body)
+        return json(200, { permissions: [...server.permissions, ...server.projectPermissions] })
+    }
+    if (method === 'GET' && url.startsWith(`${config}/revisions/`)) {
+        const problem = problemToAnswer('documentProblem')
+
+        if (problem) return json(problem.status, problem.body)
+        if (![...server.permissions, ...server.projectPermissions].includes('project.configure'))
+            return json(403, { code: 'auth.forbidden', detail: 'Ask a project admin for the builder role.' })
+        const revision = server.revisions.find((item) => url === `${config}/revisions/${item.revisionId}`)
+        const answer = revision
+            ? json(200, revision)
+            : json(404, { code: 'not_found', detail: 'No revision.' })
+
+        if (server.holdDocumentGet) {
+            const held = server.holdDocumentGet
+            server.holdDocumentGet = null
+            return held.then(() => answer)
+        }
+        return answer
+    }
+
     if (url === config && server.configFailures > 0) {
         server.configFailures -= 1
         return json(503, { code: 'unavailable', detail: 'Down for a moment.' })
@@ -557,14 +653,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
             })
         }
 
-        server.published = {
-            revisionId: 'r-1',
-            number: 1,
-            publishedAt: '2026-12-10T10:00:00.000Z',
-            document: draft?.document
-        }
-        server.draft = null
-        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+        return publishedNow(draft as OpenRevision)
     }
 
     if (url === `${config}/revisions/r-1/approve` && typeof server.approve === 'object') {
@@ -580,14 +669,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
 
     if (url === `${config}/revisions/r-1/approve`) {
-        server.published = {
-            revisionId: 'r-1',
-            number: 1,
-            publishedAt: '2026-12-10T10:00:00.000Z',
-            document: draft?.document
-        }
-        server.draft = null
-        return json(200, { status: 'published', revisionId: 'r-1', number: 1 })
+        return publishedNow(draft as OpenRevision)
     }
 
     if (url === `${config}/revisions/r-1/reject`) {
@@ -798,14 +880,26 @@ export const refetchDraft = async () => {
     await settle()
 }
 
+export const refetchRevisions = async () => {
+    await act(async () => {
+        void queries.refetchQueries({ queryKey: ['revision-history'] })
+    })
+    await settle()
+}
+
 /** Gives each test of the calling file a fresh scripted server and page. */
 export function scriptedPages() {
     beforeEach(() => {
         Object.assign(server, {
             userId: 'u-owner',
+            projectPermissions: [],
             permissions: ['project.create', 'project.configure', 'project.publish'],
             projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
             published: null,
+            revisions: [],
+            historyProblem: null,
+            documentProblem: null,
+            accessProblem: null,
             draft: null,
             check: { valid: true, errors: [], warnings: [] },
             publish: 'published',
@@ -829,6 +923,8 @@ export function scriptedPages() {
             afterPublish: null,
             configFailures: 0,
             holdConfigGet: null,
+            holdDocumentGet: null,
+            holdHistoryGet: null,
             once: null,
             inOrganization: true,
             me: 'ok',

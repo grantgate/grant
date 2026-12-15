@@ -69,6 +69,19 @@ export async function orgAccess(
         return { ok: false, response: notSignedIn(c) }
     }
 
+    const expectedViewer = c.req.header('x-grant-viewer')
+    if (expectedViewer !== undefined && expectedViewer !== session.user.id) {
+        return {
+            ok: false,
+            response: problem(c, {
+                status: 409,
+                code: 'auth.session_changed',
+                title: 'Signed in as someone else',
+                detail: 'Open the project again to work with the current account.'
+            })
+        }
+    }
+
     const organizations = await auth.organizations(c.req.raw.headers)
 
     // Signed out in another tab since the session was read.
