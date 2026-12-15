@@ -646,6 +646,69 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     )
 
+    it('expires waiting approvals when a valid publish repairs an unreadable base', async () => {
+        const document = parseConfig((await store.getPublished(projectId))?.document).config
+        if (!document) throw new Error('test project has no published configuration')
+        const now = clock.now()
+        const draft = ids.next()
+        expect(
+            await store.openDraft({
+                id: draft,
+                projectId,
+                orgId,
+                baseRevisionId: configRevisionId,
+                document,
+                schemaVersion: SCHEMA_VERSION,
+                authorId: 'publisher',
+                now
+            })
+        ).toMatchObject({ created: true })
+        const waiting: NewRun = {
+            ...press({ approvalsRequired: 1, rerun: 'always' }),
+            status: 'awaiting_approval'
+        }
+        const { admission: _admission, ...legacy } = {
+            ...waiting,
+            id: ids.next(),
+            idempotencyKey: ids.next()
+        }
+        const queued = press({ rerun: 'always' })
+        for (const run of [waiting, legacy, queued])
+            expect(await store.createRun(run)).toMatchObject({ created: true })
+        const broken = JSON.stringify({ ...document, schemaVersion: 999 })
+        if (dialect === 'postgres') {
+            await authDb().execute(
+                sql`UPDATE config_revision SET document = ${broken}::jsonb WHERE id = ${configRevisionId}::uuid`
+            )
+        } else {
+            await authDb().run(
+                sql`UPDATE config_revision SET document = ${broken} WHERE id = ${configRevisionId}`
+            )
+        }
+        expect(
+            await store.publish({
+                id: draft,
+                expectedStatus: 'draft',
+                expectedVersion: 1,
+                document,
+                documentHash: await documentHash(document),
+                schemaVersion: SCHEMA_VERSION,
+                changeSummary: summarizeChanges(diffConfig({}, document), undefined, document),
+                projections: projectConfig(document),
+                project: document.project,
+                publishedBy: 'reviewer',
+                now
+            })
+        ).toMatchObject({ published: true })
+        expect(await store.getRun(waiting.id)).toMatchObject({ status: 'expired', version: 2 })
+        expect(await store.listRunEvents(waiting.id)).toMatchObject([
+            { toStatus: 'awaiting_approval' },
+            { toStatus: 'expired', payload: { reason: 'config_changed' } }
+        ])
+        expect(await store.getRun(legacy.id)).toMatchObject({ status: 'expired', version: 2 })
+        expect(await store.getRun(queued.id)).toMatchObject({ status: 'queued', version: 1 })
+    })
+
     it.runIf(dialect === 'postgres')(
         'expires approvals committed while publish waits, even with a repeatable-read default',
         async () => {

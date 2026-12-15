@@ -199,7 +199,7 @@ export interface SaveDraft {
 
 /** Publish invalidates waiting approvals for changed actions or changed environment approval or step-up settings. */
 export function changedRunTargets(previous: unknown, document: unknown) {
-    const before = previous ? parseConfig(previous).config : undefined
+    const before = previous === undefined ? undefined : parseConfig(previous).config
     const after = parseConfig(document).config
     const settings = ({
         availability,
@@ -241,6 +241,7 @@ export function changedRunTargets(previous: unknown, document: unknown) {
     const newEnvironments = approvalSettings(after)
     const current = new Map(after?.actions.map((action) => [action.id, settings(action)]))
     return {
+        all: previous !== undefined && before === undefined,
         actions:
             before?.actions
                 .filter((action) => current.get(action.id) !== settings(action))
