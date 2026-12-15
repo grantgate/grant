@@ -2,6 +2,7 @@
 import {
     diffConfig,
     documentHash,
+    type ProjectConfig,
     parseConfig,
     projectConfig,
     SCHEMA_VERSION,
@@ -13,6 +14,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore, type PgDb } from './pg-store.ts'
 import type { NewJob, NewRun, Store } from './store.ts'
 
@@ -486,6 +488,123 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 } finally {
                     writer.release()
                     reader?.release(true)
+                }
+            }
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'expires approvals committed while publish waits, even with a repeatable-read default',
+        async () => {
+            const previous = parseConfig((await store.getPublished(projectId))?.document).config
+            if (!previous) throw new Error('test project has no published configuration')
+            const oldAction = {
+                id: 'ship',
+                label: 'Ship',
+                availability: { releaseTypes: ['web'], environments: [] },
+                executor: { kind: 'manual.checklist' },
+                result: { mode: 'manual' }
+            }
+            const before = parseConfig({ ...previous, actions: [oldAction] }).config
+            const after = parseConfig({
+                ...previous,
+                actions: [{ ...oldAction, label: 'Changed', guards: { reasonRequired: true } }]
+            }).config
+            if (!before || !after) throw new Error('test action configuration is invalid')
+            // Install the initial action through normal publish, then prepare its replacement.
+            async function prepare(
+                document: ProjectConfig,
+                baseRevisionId: string,
+                previousDocument: ProjectConfig
+            ) {
+                const id = ids.next()
+                const now = clock.now()
+                expect(
+                    (
+                        await store.openDraft({
+                            id,
+                            orgId,
+                            projectId,
+                            baseRevisionId,
+                            document,
+                            schemaVersion: SCHEMA_VERSION,
+                            authorId: 'publisher',
+                            now
+                        })
+                    ).created
+                ).toBe(true)
+                return {
+                    id,
+                    expectedVersion: 1,
+                    document,
+                    documentHash: await documentHash(document),
+                    schemaVersion: SCHEMA_VERSION,
+                    changeSummary: summarizeChanges(
+                        diffConfig(previousDocument, document),
+                        previousDocument,
+                        document
+                    ),
+                    projections: projectConfig(document),
+                    project: document.project,
+                    publishedBy: 'reviewer',
+                    now
+                }
+            }
+            const original = await prepare(before, configRevisionId, previous)
+            expect((await store.publish(original)).published).toBe(true)
+            const replacement = await prepare(after, original.id, before)
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let publisher: PoolClient | undefined
+            let publishing: ReturnType<Store['publish']> | undefined
+            try {
+                const client = await pool.connect()
+                publisher = client
+                await client.query("SET default_transaction_isolation = 'repeatable read'")
+                await client.query('SET statement_timeout = 5000')
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM project WHERE id = $1 FOR SHARE', [projectId])
+                const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test writer has no backend pid')
+                const runId = ids.next()
+                const now = clock.now()
+                // Mirror the relevant admission insert while holding the same shared project lock.
+                await writer.query(
+                    `INSERT INTO run (id, org_id, project_id, number, action_id, release_id, status,
+                actor_id, source, config_revision_id, approvals_required, expires_at, created_at, updated_at)
+                VALUES ($1, $2, $3, 1, 'ship', $4, 'awaiting_approval', 'user:alice', 'web', $5, 1, $6, $7, $7)`,
+                    [runId, orgId, projectId, releaseId, original.id, new Date(now.getTime() + 60_000), now]
+                )
+                publishing = createPgConfigStore(drizzle({ client }) as unknown as PgDb).publish(replacement)
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const waiting = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [pid]
+                            )
+                            expect(waiting.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 3000 }
+                    ),
+                    publishing.then(() => {
+                        throw new Error('publish returned before the project lock was released')
+                    })
+                ])
+                await writer.query('COMMIT')
+                expect((await publishing).published).toBe(true)
+                expect(await store.getRun(runId)).toMatchObject({ status: 'expired' })
+                expect(await store.listRunEvents(runId)).toMatchObject([
+                    { toStatus: 'expired', payload: { reason: 'config_changed' } }
+                ])
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await publishing?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                    publisher?.release(true)
                 }
             }
         }
