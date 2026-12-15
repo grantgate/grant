@@ -761,6 +761,77 @@ describe('projects and their configuration over HTTP', () => {
             }
         )
 
+        it.each(['missing', 'changed', 'read error'] as const)(
+            'does not approve when the published base is %s',
+            async (failure) => {
+                const owner = person('owner')
+                const admin = person('admin')
+                await create(owner)
+                await write(owner, documentOf())
+                const first = await publish(owner, await tagOf(owner))
+                expect(first.status).toBe(200)
+                const { revisionId: baseId } = (await first.json()) as { revisionId: string }
+                expect((await write(owner, withProduction(), undefined, 'web', baseId)).ok).toBe(true)
+                const { revisionId, etag } = await submit(owner, withProduction())
+                app = build({
+                    getRevision: async (id, scope) => {
+                        if (id !== baseId) return store.getRevision(id, scope)
+                        if (failure === 'read error') throw new Error('test base read failed')
+                        return undefined
+                    },
+                    findProject: async (...args) => {
+                        const project = await store.findProject(...args)
+                        return failure === 'changed' && project
+                            ? { ...project, publishedRevisionId: ids.next() }
+                            : project
+                    }
+                })
+                const preview = await call(admin, 'POST', '/web/config/validate', {})
+                expect(preview.status).toBe(failure === 'read error' ? 503 : 409)
+                const refused = await decide(admin, revisionId, 'approve', etag, {
+                    acknowledgeWarnings: true
+                })
+                expect(refused.status).toBe(failure === 'read error' ? 503 : 409)
+                expect(await refused.json()).toMatchObject({
+                    code:
+                        failure === 'changed'
+                            ? 'config.rebase_required'
+                            : failure === 'missing'
+                              ? 'config.base_unavailable'
+                              : 'config.base_read_unavailable'
+                })
+                expect(await tagOf(owner)).toBe(etag)
+                expect(await store.getRevision(revisionId)).toMatchObject({ status: 'pending_approval' })
+                expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({
+                    revisionId: baseId
+                })
+                expect(events.map(({ type }) => type)).toEqual([
+                    'config.revision.published',
+                    'config.revision.submitted'
+                ])
+            }
+        )
+
+        it('approves against the stored base and records the protected changes', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            await write(owner, documentOf())
+            const first = await publish(owner, await tagOf(owner))
+            expect(first.status).toBe(200)
+            const { revisionId: baseId } = (await first.json()) as { revisionId: string }
+            expect((await write(owner, withProduction(), undefined, 'web', baseId)).ok).toBe(true)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const approved = await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
+            expect(approved.status).toBe(200)
+            expect(await store.getRevision(revisionId)).toMatchObject({
+                number: 2,
+                baseRevisionId: baseId,
+                status: 'published',
+                changeSummary: { touchesProtected: true }
+            })
+        })
+
         it('approves only the version the approver reviewed, not one resubmitted since', async () => {
             const owner = person('owner')
             const admin = person('admin')

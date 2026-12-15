@@ -297,6 +297,15 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             hint: 'Read GET …/config again, reapply your change, and write it as a new draft.'
         })
 
+    const approvalRebaseRequired = (c: Context) =>
+        problem(c, {
+            status: 409,
+            code: 'config.rebase_required',
+            title: 'Published since it was submitted',
+            detail: 'Another revision was published after this one was written, so approving it would undo that one unseen.',
+            hint: 'Reject the revision so its author can start again from the published configuration.'
+        })
+
     /** A write that lost a race: the revision moved on, or was submitted for approval meanwhile. */
     async function lostRace(c: Context, projectId: string) {
         const now = await store.getOpenRevision(projectId)
@@ -446,15 +455,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                         : 'Choose another connection in the draft, then publish again.'
                 })
             case 'rebase':
-                return approved
-                    ? problem(c, {
-                          status: 409,
-                          code: 'config.rebase_required',
-                          title: 'Published since it was submitted',
-                          detail: 'Another revision was published after this one was written, so approving it would undo that one unseen.',
-                          hint: 'Reject it with that reason, so its author writes it again from the published configuration.'
-                      })
-                    : rebaseRequired(c)
+                return approved ? approvalRebaseRequired(c) : rebaseRequired(c)
             default: {
                 const current = await store.getOpenRevision(project.id)
                 if (!approved && current?.id === revision.id && current.status === 'pending_approval')
@@ -745,12 +746,17 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return noDraft(c, found.project)
         }
 
-        const published = found.project.publishedRevisionId
-            ? await store.getPublished(found.project.id)
-            : undefined
+        const base = await readPublishBase(
+            c,
+            found.project,
+            found.access.orgId,
+            draft ? draft.baseRevisionId : found.project.publishedRevisionId,
+            draft?.status === 'pending_approval'
+        )
+        if (!base.ok) return base.response
         const prepared = preparePublish(
             document,
-            published?.document,
+            base.document,
             await checkContext(options.connections, found.access.orgId)
         )
 
@@ -766,6 +772,50 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 : { valid: false, errors: prepared.errors, warnings: prepared.warnings }
         )
     })
+
+    async function readPublishBase(
+        c: Context,
+        project: ProjectRow,
+        orgId: string,
+        baseRevisionId: string | null,
+        pending = false
+    ): Promise<{ ok: true; document: unknown } | { ok: false; response: Response }> {
+        if (baseRevisionId !== project.publishedRevisionId)
+            return { ok: false, response: pending ? approvalRebaseRequired(c) : rebaseRequired(c) }
+        if (baseRevisionId === null) return { ok: true, document: undefined }
+        let published: RevisionRow | undefined
+        try {
+            published = await store.getRevision(baseRevisionId, { orgId, projectId: project.id })
+        } catch {
+            return {
+                ok: false,
+                response: problem(c, {
+                    status: 503,
+                    code: 'config.base_read_unavailable',
+                    title: 'Could not load the draft base',
+                    detail: 'Try again after the configuration store is available.'
+                })
+            }
+        }
+        if (
+            !published ||
+            published.id !== baseRevisionId ||
+            published.projectId !== project.id ||
+            published.document === undefined ||
+            (published.status !== 'published' && published.status !== 'superseded')
+        ) {
+            return {
+                ok: false,
+                response: problem(c, {
+                    status: 409,
+                    code: 'config.base_unavailable',
+                    title: 'The draft base cannot be read',
+                    detail: 'Load the published configuration again. Ask a project admin to investigate if it is still unavailable.'
+                })
+            }
+        }
+        return { ok: true, document: published.document }
+    }
 
     app.post('/:project/config/publish', async (c) => {
         const found = await projectFor(c, 'project.configure')
@@ -824,24 +874,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return refused
         }
 
-        if (draft.baseRevisionId !== current.project.publishedRevisionId) return rebaseRequired(c)
-        const published = draft.baseRevisionId
-            ? await store.getRevision(draft.baseRevisionId, { orgId: access.orgId, projectId: project.id })
-            : undefined
-        if (
-            draft.baseRevisionId &&
-            (!published || (published.status !== 'published' && published.status !== 'superseded'))
-        ) {
-            return problem(c, {
-                status: 409,
-                code: 'config.base_unavailable',
-                title: 'The draft base cannot be read',
-                detail: 'Load the published configuration again. Ask a project admin to investigate if it is still unavailable.'
-            })
-        }
+        const base = await readPublishBase(c, current.project, access.orgId, draft.baseRevisionId)
+        if (!base.ok) return base.response
         const prepared = preparePublish(
             draft.document,
-            published?.document,
+            base.document,
             await checkContext(options.connections, access.orgId)
         )
 
@@ -971,11 +1008,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 'Reload the project and sign in again before approving the revision.'
             )
 
-        // Checked again: the organization may have changed since it was submitted.
-        const published = project.publishedRevisionId ? await store.getPublished(project.id) : undefined
+        const base = await readPublishBase(c, current.project, access.orgId, revision.baseRevisionId, true)
+        if (!base.ok) return base.response
         const prepared = preparePublish(
             revision.document,
-            published?.document,
+            base.document,
             await checkContext(options.connections, access.orgId)
         )
 
