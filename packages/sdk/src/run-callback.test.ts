@@ -39,7 +39,9 @@ describe('toRunResultStatus', () => {
         expect(
             ['success', 'failure', 'cancelled', 'Succeeded', 'failed', 'canceled'].map(toRunResultStatus)
         ).toEqual(['succeeded', 'failed', 'cancelled', 'succeeded', 'failed', 'cancelled'])
-        expect(toRunResultStatus('skipped')).toBeUndefined()
+        for (const invalid of ['skipped', 'constructor', '__proto__']) {
+            expect(toRunResultStatus(invalid)).toBeUndefined()
+        }
     })
 })
 

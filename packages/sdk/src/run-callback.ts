@@ -81,7 +81,8 @@ const JOB_STATUSES: Record<string, RunResultStatus> = {
 
 /** GitHub's `job.status` (success, failure, cancelled) or Grant's own names. */
 export function toRunResultStatus(value: string): RunResultStatus | undefined {
-    return JOB_STATUSES[value.trim().toLowerCase()]
+    const key = value.trim().toLowerCase()
+    return Object.hasOwn(JOB_STATUSES, key) ? JOB_STATUSES[key] : undefined
 }
 
 /** The run token and callback URL come from GRANT_CONTEXT, which the user passes on, not writes. */
