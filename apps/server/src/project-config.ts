@@ -6,6 +6,7 @@
 
 import {
     type ChangeSummary,
+    configIssue,
     documentHash,
     LIMITS,
     type OrgConnection,
@@ -803,6 +804,49 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             base.document,
             await checkContext(options.connections, refreshed.access.orgId)
         )
+
+        const cannot = unstorable(document)
+        if (cannot?.reason === 'character') {
+            // A bad key has no safe field pointer; point to its containing object instead.
+            const badKey = cannot.pointer.findIndex(
+                (part) => typeof part === 'string' && UNSTORABLE.test(part)
+            )
+            const pointer = badKey < 0 ? cannot.pointer : cannot.pointer.slice(0, badKey)
+            const issue = configIssue(
+                null,
+                'CFG-103',
+                pointer,
+                badKey < 0
+                    ? 'Text has U+0000 or an unpaired surrogate, which cannot be stored. Remove it and try again.'
+                    : 'This object contains a key with U+0000 or an unpaired surrogate. Rename the key and try again.'
+            )
+            const errors = prepared.ok ? [] : prepared.errors
+            if (!errors.some(({ code }) => code === 'CFG-407')) {
+                // A schema diagnostic can contain the malformed key or a malformed identity in its path.
+                const safe = (item: ReturnType<typeof configIssue>) =>
+                    !UNSTORABLE.test(item.path) &&
+                    !UNSTORABLE.test(item.message) &&
+                    !item.pointer.some((part) => typeof part === 'string' && UNSTORABLE.test(part))
+                return c.json({
+                    valid: false,
+                    errors: [
+                        ...errors
+                            .filter(
+                                (item) =>
+                                    safe(item) &&
+                                    !(
+                                        item.code === issue.code &&
+                                        item.pointer.length === pointer.length &&
+                                        item.pointer.every((part, index) => part === pointer[index])
+                                    )
+                            )
+                            .map(({ params: _params, ...item }) => item),
+                        issue
+                    ],
+                    warnings: prepared.warnings.filter(safe).map(({ params: _params, ...item }) => item)
+                })
+            }
+        }
 
         return c.json(
             prepared.ok

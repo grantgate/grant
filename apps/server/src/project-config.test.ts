@@ -563,6 +563,56 @@ describe('projects and their configuration over HTTP', () => {
             }
         )
 
+        it.each([
+            ['NUL', '\u0000'],
+            ['unpaired surrogate', '\ud800']
+        ] as const)('reports %s in text before the user tries to save', async (_label, character) => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.project.name = `Before${character}After`
+            })
+            const result = await call(owner, 'POST', '/web/config/validate', { document })
+            expect(result.status).toBe(200)
+            expect(await result.json()).toMatchObject({
+                valid: false,
+                errors: [{ code: 'CFG-103', pointer: ['project', 'name'] }]
+            })
+            expect((await write(owner, document)).status).toBe(422)
+            expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
+        })
+
+        it('reports an invalid object key without printing that key', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.actions[0].executor.config = { 'bad\u0000key': 'value' }
+            })
+            const response = await call(owner, 'POST', '/web/config/validate', { document })
+            expect(response.status).toBe(200)
+            expect(await response.json()).toMatchObject({
+                valid: false,
+                errors: [{ code: 'CFG-103', pointer: ['actions', 0, 'executor', 'config'] }]
+            })
+        })
+
+        it('keeps independent schema errors when reporting unstoreable text', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.project.name = 'Before\u0000After'
+                doc.actions[0].order = 'not a number'
+            })
+            const result = await call(owner, 'POST', '/web/config/validate', { document })
+            expect(await result.json()).toMatchObject({
+                valid: false,
+                errors: expect.arrayContaining([
+                    expect.objectContaining({ pointer: ['project', 'name'] }),
+                    expect.objectContaining({ pointer: ['actions', 0, 'order'] })
+                ])
+            })
+        })
+
         it('authorizes before pulling a publication body', async () => {
             const owner = person('owner')
             await create(owner)
