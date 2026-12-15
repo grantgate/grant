@@ -17,6 +17,7 @@ import {
     type Me,
     type Project
 } from '../api.ts'
+import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 import { ProjectNav } from './releases.tsx'
@@ -464,6 +465,7 @@ function ConfigEditor({
             )
         }
 
+        requireFiniteConfigNumbers(document)
         return document
     }
 

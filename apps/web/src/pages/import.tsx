@@ -13,6 +13,7 @@ import {
     type ImportCheck,
     type ImportPlaceholder
 } from '../api.ts'
+import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 
@@ -102,6 +103,7 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                 )
             }
 
+            requireFiniteConfigNumbers(envelope)
             const result = await client.checkImport(envelope)
             const defaults: Record<string, string> = {}
 
