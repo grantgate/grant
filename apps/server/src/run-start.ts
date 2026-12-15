@@ -20,6 +20,7 @@ import {
 import {
     actionAvailability,
     type Clock,
+    calendarAt,
     evaluateActionRules,
     type IdGenerator,
     matchesActionTarget,
@@ -135,7 +136,7 @@ function isAllowed(action: Action, roles: readonly ProjectRole[], email: string 
     )
 }
 
-// Until the calendar evaluator exists, never admit an action that could bypass one of these policies.
+// Until calendar boundaries are guarded at the write, never admit an action under these policies.
 const hasCalendarPolicy = (env: Environment | null) =>
     env !== null &&
     (env.policies.freeze.length > 0 ||
@@ -377,13 +378,35 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 })
             if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
                 return unavailableAction('AVAILABILITY')
-            if (hasCalendarPolicy(environment))
-                return refuse({
-                    status: 409,
-                    code: 'run.policy_unavailable',
-                    title: 'Environment calendar policy cannot be checked',
-                    detail: 'This server does not yet evaluate freeze windows or business hours. Do not remove the policy to retry; use your approved release process.'
+            if (hasCalendarPolicy(environment)) {
+                return refuseUnlessReplayed(() => {
+                    // Do not claim freeze took precedence over a visibility or rule check we have not run.
+                    const calendar =
+                        action.availability.visibleWhen === null && config.rules.length === 0
+                            ? calendarAt(environment, clock.now(), config.project.timezone)
+                            : null
+                    if (
+                        calendar?.kind === 'known' &&
+                        calendar.state.frozen &&
+                        (action.guards.freeze === 'block' || environment?.policies.freezeBehavior === 'block')
+                    ) {
+                        return problem(c, {
+                            status: 423,
+                            code: 'run.freeze_active',
+                            title: 'The environment is frozen',
+                            detail: 'Use your approved release process. This API cannot admit runs under calendar policies yet, even after the freeze ends.',
+                            freezeReason: calendar.state.freezeReason,
+                            freezeEndsAt: calendar.state.freezeEndsAt?.toISOString() ?? null
+                        })
+                    }
+                    return problem(c, {
+                        status: 409,
+                        code: 'run.policy_unavailable',
+                        title: 'Environment calendar policy cannot be enforced at admission',
+                        detail: 'Do not remove the policy to retry; use your approved release process.'
+                    })
                 })
+            }
 
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
             let refreshedCandidates = false
