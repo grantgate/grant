@@ -15,6 +15,7 @@ import {
     press,
     queries,
     refetchDraft,
+    refetchRevisions,
     render,
     scriptedPages,
     sent,
@@ -24,6 +25,12 @@ import {
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
+
+/** What the revision history lists, without dates, newest first. */
+const listed = () =>
+    [...container.querySelectorAll('[aria-label="Revision history"] > ul > li')].map(
+        (item) => item.textContent?.split(' · ')[0] ?? ''
+    )
 
 describe('a project configuration', () => {
     it('starts a first draft on nothing published, from a document that announces releases', async () => {
@@ -64,6 +71,433 @@ describe('a project configuration', () => {
         await press('Edit in a draft')
 
         expect(sent('PUT', '/config/draft')[0]?.body).toEqual({ baseRevisionId: 'r-0', document: { v: 3 } })
+    })
+
+    it('loads published history on demand and shows older documents without changing the draft', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.draft = draftAt(3, { draft: true })
+        server.revisions = [
+            { ...server.published, status: 'published' },
+            {
+                revisionId: 'r-1',
+                number: 1,
+                publishedAt,
+                status: 'superseded',
+                document: { historical: true }
+            }
+        ]
+        await render('/projects/web')
+        expect(sent('GET', '/config/revisions')).toEqual([])
+        const original = editor().value
+        await press('Show revision history')
+        expect(button('View revision 2')).toBeTruthy()
+        await press('Load older revisions')
+        expect(sent('GET', '/config/revisions?cursor=older%2B1')).toHaveLength(1)
+        await press('View revision 1')
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain(
+            '"historical": true'
+        )
+        expect(editor().value).toBe(original)
+        expect(sent('PUT', '/config/draft')).toEqual([])
+        await press('Hide revision history')
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+    })
+
+    it('lists history for a member without offering documents they cannot open', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.permissions = []
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { hidden: true } }
+        ]
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(container.textContent).toContain('Superseded revision 1')
+        expect(button('View revision 1')).toBeUndefined()
+        expect(sent('GET', '/config/revisions/r-1')).toEqual([])
+    })
+
+    it('lets a project builder without organization-wide configure permission open a revision', async () => {
+        server.permissions = []
+        server.projectPermissions = ['project.configure']
+        server.published = {
+            revisionId: 'r-2',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 2')
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain('"v": 2')
+        server.projectPermissions = []
+        await refetchRevisions()
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+        expect(button('View revision 2')).toBeUndefined()
+    })
+
+    it('offers a document that failed to load again through Retry, and shows a refusal as the answer', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { v: 1 } }
+        ]
+        await render('/projects/web')
+        await press('Show revision history')
+        // Fails until the person asks again: the dashboard retries a retryable answer on its own first.
+        server.documentProblem = {
+            status: 503,
+            times: 100,
+            body: { code: 'config.revision_unavailable', detail: 'Could not load the published revision.' }
+        }
+        await press('View revision 1')
+        const shown = () => container.querySelector('[aria-label="Revision document"]')
+
+        expect(shown()?.querySelector('[role="alert"]')?.textContent).toContain('Could not load')
+        expect(button('Retry revision document')).toBeTruthy()
+        server.documentProblem = null
+        await press('Retry revision document')
+        expect(shown()?.textContent).toContain('"v": 1')
+
+        // A revision that is not there: asking again is not what changes that.
+        server.documentProblem = {
+            status: 404,
+            body: { code: 'not_found', detail: 'Choose a revision from this project’s published history.' }
+        }
+        await refetchRevisions()
+        expect(shown()?.textContent).not.toContain('"v": 1')
+        expect(shown()?.querySelector('[role="alert"]')?.textContent).toContain('Choose a revision')
+        expect(button('Retry revision document')).toBeUndefined()
+    })
+
+    it('says a document is loading while its read is out', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { v: 1 } }
+        ]
+        let release = () => {}
+        server.holdDocumentGet = new Promise((resolve) => {
+            release = resolve
+        })
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        expect(container.querySelector('[aria-label="Revision document"] [role="status"]')?.textContent).toBe(
+            'Loading revision document…'
+        )
+        expect(document.activeElement?.textContent).toBe('Revision document')
+
+        await act(async () => release())
+        await settle()
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain('"v": 1')
+    })
+
+    it('asks again who is signed in when a document read is refused, then hides what the role no longer allows', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { v: 1 } }
+        ]
+        await render('/projects/web')
+        await press('Show revision history')
+        const asked = sent('GET', '/api/v1/me').length
+
+        // The role changed elsewhere: the server refuses, and what it refuses says the session may have.
+        server.documentProblem = {
+            status: 403,
+            body: { code: 'auth.forbidden', detail: 'Your roles cannot change its configuration.' }
+        }
+        server.permissions = []
+        await press('View revision 1')
+        expect(sent('GET', '/api/v1/me')).toHaveLength(asked + 1)
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+        expect(button('View revision 1')).toBeUndefined()
+        expect(listed()).toEqual(['Superseded revision 1'])
+    })
+
+    it('hides an open document once the role no longer allows opening one', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { v: 1 } }
+        ]
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain('"v": 1')
+
+        server.permissions = []
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+        expect(button('View revision 1')).toBeUndefined()
+    })
+
+    it('offers history that failed to load again through Retry', async () => {
+        server.published = {
+            revisionId: 'r-2',
+            number: 2,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 2 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        // Fails until the person asks again: the dashboard retries a retryable answer on its own first.
+        server.historyProblem = {
+            status: 503,
+            times: 100,
+            body: { code: 'config.history_unavailable', detail: 'Could not load configuration history.' }
+        }
+        await render('/projects/web')
+        await press('Show revision history')
+        const noted = () =>
+            container.querySelector('[aria-label="Revision history"] > [role="alert"]')?.textContent
+
+        expect(noted()).toContain('Could not load configuration history')
+        expect(container.textContent).not.toContain('No published revisions.')
+        expect(button('Retry revision history')).toBeTruthy()
+
+        server.historyProblem = null
+        await press('Retry revision history')
+        expect(noted()).toBeUndefined()
+        expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+    })
+
+    it('shows a refusal of the history as the answer, without a retry', async () => {
+        server.historyProblem = {
+            status: 404,
+            body: { code: 'not_found', detail: 'There is no project web in this organization.' }
+        }
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(
+            container.querySelector('[aria-label="Revision history"] > [role="alert"]')?.textContent
+        ).toContain('There is no project web')
+        expect(container.textContent).not.toContain('No published revisions.')
+        expect(button('Retry revision history')).toBeUndefined()
+        expect(sent('GET', '/config/revisions')).toHaveLength(1)
+    })
+
+    it('keeps what loaded when older revisions do not, asking for them again through the same button', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-2', number: 2, publishedAt, document: { v: 2 } }
+        server.revisions = [
+            { ...server.published, status: 'published' },
+            { revisionId: 'r-1', number: 1, publishedAt, status: 'superseded', document: { v: 1 } }
+        ]
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+
+        server.historyProblem = {
+            status: 503,
+            times: 100,
+            body: { code: 'config.history_unavailable', detail: 'Try again with the same page parameters.' }
+        }
+        await press('Load older revisions')
+        expect(
+            container.querySelector('[aria-label="Revision history"] > [role="alert"]')?.textContent
+        ).toContain('Could not load older revisions')
+        expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+        expect(button('Retry revision history')).toBeUndefined()
+
+        server.historyProblem = null
+        await press('Load older revisions')
+        expect(container.querySelector('[aria-label="Revision history"] > [role="alert"]')).toBeNull()
+        expect(listed()).toEqual([
+            'View revision 2 — Published revision 2',
+            'View revision 1 — Superseded revision 1'
+        ])
+    })
+
+    it('says when the history is empty', async () => {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(container.textContent).toContain('No published revisions.')
+        expect(button('Load older revisions')).toBeUndefined()
+    })
+
+    it('lists the revision published from this page in a history that is already open', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-0', number: 1, publishedAt, document: { v: 1 } }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        server.draft = draftAt(2, { v: 2 })
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(listed()).toEqual(['View revision 1 — Published revision 1'])
+
+        await press('Publish')
+        expect(container.textContent).toContain('Published as revision 2.')
+        // The page read before is asked for again; the one before it is an older page now.
+        expect(sent('GET', '/config/revisions')).toHaveLength(2)
+        expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+        await press('Load older revisions')
+        expect(listed()).toEqual([
+            'View revision 2 — Published revision 2',
+            'View revision 1 — Superseded revision 1'
+        ])
+        await press('View revision 2')
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain('"v": 2')
+    })
+
+    it('lists the revision approved from this page in a history that is already open', async () => {
+        const publishedAt = '2026-12-09T10:00:00.000Z'
+        server.published = { revisionId: 'r-0', number: 1, publishedAt, document: { v: 1 } }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        server.draft = { ...draftAt(4, { v: 2 }), status: 'pending_approval', editors: ['u-author'] }
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(listed()).toEqual(['View revision 1 — Published revision 1'])
+
+        await press('Approve and publish')
+        expect(container.textContent).toContain('Published as revision 2.')
+        expect(sent('GET', '/config/revisions')).toHaveLength(2)
+        await press('Load older revisions')
+        expect(listed()).toEqual([
+            'View revision 2 — Published revision 2',
+            'View revision 1 — Superseded revision 1'
+        ])
+    })
+
+    it.each(['before', 'after'] as const)(
+        'updates the config when a history request hangs %s publish',
+        async (when) => {
+            server.published = {
+                revisionId: 'r-0',
+                number: 1,
+                publishedAt: '2026-12-09T10:00:00.000Z',
+                document: { v: 1 }
+            }
+            server.revisions = [{ ...server.published, status: 'published' }]
+            server.draft = draftAt(2, { v: 2 })
+            let release = () => {}
+            const held = new Promise<void>((resolve) => {
+                release = resolve
+            })
+            onTestFinished(() => release())
+            await render('/projects/web')
+            if (when === 'before') server.holdHistoryGet = held
+            await press('Show revision history')
+            if (when === 'after') server.holdHistoryGet = held
+            await press('Publish')
+            expect(container.textContent).toContain('Published revision 2,')
+            expect(sent('GET', '/config/revisions')).toHaveLength(2)
+            if (when === 'before') expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+            await act(async () => release())
+            await settle()
+            expect(listed()).toEqual(['View revision 2 — Published revision 2'])
+        }
+    )
+
+    it('hides cached history and its open document when a refresh finds no project', async () => {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        server.historyProblem = { status: 404, body: { code: 'not_found', detail: 'No project.' } }
+        await refetchRevisions()
+        expect(listed()).toEqual([])
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+        expect(container.textContent).toContain('No project.')
+    })
+
+    it('does not automatically retry a forbidden document when access still says it is allowed', async () => {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        server.documentProblem = {
+            status: 403,
+            times: 100,
+            body: { code: 'auth.forbidden', detail: 'Refused.' }
+        }
+        await render('/projects/web')
+        await press('Show revision history')
+        await press('View revision 1')
+        expect(sent('GET', '/config/revisions/r-1')).toHaveLength(1)
+        expect(container.querySelector('[aria-label="Revision document"]')?.textContent).toContain('Refused.')
+    })
+
+    it('offers to retry a temporary access lookup failure and hides documents after the session ends', async () => {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        server.accessProblem = {
+            status: 503,
+            times: 100,
+            body: { detail: 'Could not check revision access.' }
+        }
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(container.textContent).toContain('Could not check revision access.')
+        expect(button('View revision 1')).toBeUndefined()
+        server.accessProblem = null
+        await press('Retry checking revision access')
+        await press('View revision 1')
+        expect(container.querySelector('[aria-label="Revision document"] pre')).not.toBeNull()
+        server.me = 'ended'
+        await act(async () => {
+            await queries.refetchQueries({ queryKey: ['me'] })
+        })
+        await settle()
+        expect(container.querySelector('[aria-label="Revision history"]')).toBeNull()
+        expect(container.textContent).toContain('Your session ended')
+    })
+
+    it('does not open a revision with another account’s session', async () => {
+        server.published = {
+            revisionId: 'r-1',
+            number: 1,
+            publishedAt: '2026-12-09T10:00:00.000Z',
+            document: { v: 1 }
+        }
+        server.revisions = [{ ...server.published, status: 'published' }]
+        await render('/projects/web')
+        await press('Show revision history')
+        server.userId = 'u-other'
+        await press('View revision 1')
+        expect(container.textContent).toContain('signed in since this page opened')
+        expect(container.querySelector('[aria-label="Revision document"]')).toBeNull()
+    })
+
+    it('opens history while the draft is still loading', async () => {
+        let release = () => {}
+        server.holdDraftGet = new Promise((resolve) => {
+            release = resolve
+        })
+        onTestFinished(() => release())
+        await render('/projects/web')
+        await press('Show revision history')
+        expect(container.textContent).toContain('No published revisions.')
     })
 
     it('saves over the ETag it read, and says where the text stops being JSON', async () => {
@@ -342,7 +776,9 @@ describe('a project configuration', () => {
         expect(container.textContent).toContain('can read the configuration, not change it')
         expect(container.querySelector('pre')?.textContent).toContain('"v": 2')
         expect(sent('GET', '/config/draft')).toEqual([])
-        expect(container.querySelectorAll('button')).toHaveLength(0)
+        expect([...container.querySelectorAll('button')].map((item) => item.textContent)).toEqual([
+            'Show revision history'
+        ])
     })
 })
 

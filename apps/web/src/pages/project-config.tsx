@@ -18,9 +18,10 @@ import {
     type Project
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
-import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 import { ProjectNav } from './releases.tsx'
+import { RevisionHistory } from './revision-history.tsx'
 
 /** Where a project with nothing published starts: releases announced from CI, and one environment. */
 export function starterDocument(schemaVersion: number, project: Pick<Project, 'slug' | 'name'>) {
@@ -190,6 +191,7 @@ function ConfigEditor({
 }) {
     const queryClient = useQueryClient()
     const navigate = useNavigate()
+    const askAgainWhenRefused = useAskAgainWhenRefused()
     const canConfigure = me.permissions.includes('project.configure')
     const canPublish = me.permissions.includes('project.publish')
     // Every request says which organization it is for, and the server refuses it once the session works in
@@ -351,21 +353,6 @@ function ConfigEditor({
     }
 
     /**
-     * A refusal that says the session changed (ended, works in another organization, or its role no longer
-     * allows this): the gate asks again who is signed in, then says so above the page or stops it.
-     */
-    const askAgainWhenRefused = (caught: unknown) => {
-        if (
-            caught instanceof ApiError &&
-            (caught.status === 401 ||
-                caught.code === 'auth.organization_changed' ||
-                caught.code === 'auth.forbidden')
-        ) {
-            void queryClient.invalidateQueries({ queryKey: ['me'] })
-        }
-    }
-
-    /**
      * Shows the revision as the server has it after `done` went through. A read that fails says the write
      * did go through, so nobody repeats it.
      */
@@ -417,7 +404,10 @@ function ConfigEditor({
         await queryClient.invalidateQueries({ queryKey: configKey })
     }
 
-    /** After a publish: the draft is gone, and the document may have renamed the project. */
+    /**
+     * After a publish: the draft is gone, the history has a new revision, and the document may have renamed
+     * the project.
+     */
     const published_ = async (document: unknown, number: number) => {
         const slug = slugOf(document)
 
@@ -513,10 +503,24 @@ function ConfigEditor({
         )
     }
 
-    // Until both were read for this visit: a cached answer from an earlier one may be out of date, and the
-    // editor and "Edit in a draft" start from what is read.
+    const historyPanel = !organization.sessionEnded && (
+        <RevisionHistory
+            key={me.user.id}
+            organization={organization}
+            project={project}
+            viewer={me.user.id}
+            orgCanConfigure={canConfigure}
+            publishedId={published.data?.revisionId ?? null}
+        />
+    )
+
     if (!published.isFetchedAfterMount || (canConfigure && !open.isFetchedAfterMount)) {
-        return <p>Loading…</p>
+        return (
+            <>
+                {historyPanel}
+                <p>Loading…</p>
+            </>
+        )
     }
 
     const draft = base?.draft
@@ -528,6 +532,7 @@ function ConfigEditor({
 
     return (
         <>
+            {historyPanel}
             <p>
                 <Link to="/projects" className="underline">
                     Projects

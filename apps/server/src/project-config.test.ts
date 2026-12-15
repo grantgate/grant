@@ -436,6 +436,12 @@ describe('projects and their configuration over HTTP', () => {
                 { projectRolesOf: async (_scope, _project, user) => (user === member.id ? ['builder'] : []) },
                 'public, max-age=60'
             )
+            const wrongViewer = await call(member, 'GET', `${path}/${currentId}`, undefined, {
+                'x-grant-viewer': owner.id
+            })
+            expect(wrongViewer.status).toBe(409)
+            expect(await wrongViewer.json()).toMatchObject({ code: 'auth.session_changed' })
+            expect(wrongViewer.headers.get('cache-control')).toBe('no-store')
             const current = await call(member, 'GET', `${path}/${currentId}`)
             expect(current.status).toBe(200)
             expect(current.headers.get('cache-control')).toBe('no-store')

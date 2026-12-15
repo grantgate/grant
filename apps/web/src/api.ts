@@ -44,6 +44,17 @@ export interface PublishedConfig {
     document: Record<string, unknown>
 }
 
+export interface RevisionSummary {
+    revisionId: string
+    number: number
+    status: 'published' | 'superseded'
+    publishedAt: string | null
+}
+
+export interface RevisionDocument extends RevisionSummary {
+    document: unknown
+}
+
 export interface Draft {
     id: string
     status: 'draft' | 'pending_approval'
@@ -317,17 +328,19 @@ export interface NewToken {
 const PASSING = [408, 429]
 
 /**
- * Whether a query tries again: not after an answer that will not change by asking again (a 4xx such as not
- * found, forbidden or invalid), nor after one the client itself refused (status 0, such as an ETag a proxy
- * removed), so the page says so at once instead of after several seconds. A network failure is no
- * `ApiError` and is tried again.
+ * Whether an answer is refused, so that asking again cannot help: a 4xx that will not change (not found,
+ * forbidden or invalid), or one the client itself refused (status 0, such as an ETag a proxy removed). A
+ * network failure is no `ApiError`, so it is not refused.
  */
-export const retryUnlessRefused = (failures: number, error: unknown) =>
-    failures < 3 &&
-    !(
-        error instanceof ApiError &&
-        (error.status === 0 || (error.status >= 400 && error.status < 500 && !PASSING.includes(error.status)))
-    )
+export const isRefused = (error: unknown) =>
+    error instanceof ApiError &&
+    (error.status === 0 || (error.status >= 400 && error.status < 500 && !PASSING.includes(error.status)))
+
+/**
+ * Whether a query tries again, up to three times: not after a refusal, so the page says so at once instead
+ * of after several seconds.
+ */
+export const retryUnlessRefused = (failures: number, error: unknown) => failures < 3 && !isRefused(error)
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -567,6 +580,16 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        projectPermissions: (project: string) =>
+            call<{ permissions: Permission[] }>(
+                `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/me`
+            ),
+        revisionHistory: (project: string, cursor?: string) =>
+            call<{ items: RevisionSummary[]; nextCursor: string | null }>(
+                configPath(project, `/revisions${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`)
+            ),
+        revisionDocument: (project: string, id: string) =>
+            call<RevisionDocument>(configPath(project, `/revisions/${encodeURIComponent(id)}`)),
         /** The open revision (a draft, or one waiting for approval) and its ETag, or null when there is none. */
         draft: (project: string) =>
             orNull('config.no_draft', async () => tagged(await send<Draft>(configPath(project, '/draft')))),
@@ -649,10 +672,14 @@ export const api = createApi()
  * shared by every tab; the server refuses these requests (`auth.organization_changed`) once it works in
  * another, so the page never reads or writes another organization's project of the same slug.
  */
-export const apiFor = (organizationId: string) =>
+export const apiFor = (organizationId: string, viewer?: string) =>
     createApi((input, init = {}) =>
         fetch(input, {
             ...init,
-            headers: { ...(init.headers as Record<string, string>), 'x-grant-organization': organizationId }
+            headers: {
+                ...(init.headers as Record<string, string>),
+                'x-grant-organization': organizationId,
+                ...(viewer !== undefined && { 'x-grant-viewer': viewer })
+            }
         })
     )
