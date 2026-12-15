@@ -24,7 +24,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
   support roles and verified email addresses, not team membership.
   New run requests for environments with freeze windows, freeze dates or business hours are rejected because
-  calendar evaluation is not yet wired into run admission.
+  those policies are not yet enforced at the write. When the API can identify a blocking freeze without
+  evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
 
 ## What isn't wired in yet
 

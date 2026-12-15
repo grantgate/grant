@@ -1307,9 +1307,52 @@ describe('POST /api/v1/runs', () => {
                 }
             }
         })
+        const window = await start(owner)
+        expect(window.status).toBe(423)
+        expect(await json(window)).toMatchObject({
+            code: 'run.freeze_active',
+            freezeReason: 'Maintenance',
+            freezeEndsAt: '2026-12-14T11:00:00.000Z'
+        })
+        requestTime = new Date('2026-12-14T11:00:00Z')
         expect(await json(await start(owner))).toMatchObject({ code: 'run.policy_unavailable' })
         expect(await store.listJobs()).toEqual([])
     })
+
+    it.each([
+        ['block', 'break_glass', 423],
+        ['break_glass', 'block', 423],
+        ['break_glass', 'break_glass', 409]
+    ] as const)(
+        'uses the stricter freeze policy (%s action, %s environment)',
+        async (actionPolicy, environmentPolicy, status) => {
+            await publish({
+                action: { guards: { freeze: actionPolicy } },
+                environment: {
+                    policies: {
+                        freezeBehavior: environmentPolicy,
+                        freezeDates: [
+                            {
+                                id: 'maintenance',
+                                start: '2026-12-14T09:00:00Z',
+                                end: '2026-12-14T11:00:00Z',
+                                reason: 'Maintenance'
+                            }
+                        ]
+                    }
+                }
+            })
+            const owner = person('owner')
+            const key = ids.next()
+            const response = await start(owner, {}, { 'idempotency-key': key })
+            expect(response.status).toBe(status)
+            expect(await json(response)).toMatchObject({
+                code: status === 423 ? 'run.freeze_active' : 'run.policy_unavailable'
+            })
+            expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
 
     it.each(['environment', 'status', 'release type', 'expression'] as const)(
         'checks static %s availability before refusing an unsupported calendar policy',

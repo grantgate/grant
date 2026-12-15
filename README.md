@@ -39,7 +39,8 @@ Grant is not feature-complete. On `main` you can:
 `Idempotency-Key`. Reuse the same key and body when retrying the same request. Grant checks the current release
 and published configuration, permissions, action rules and inputs. Run allowlists support roles and verified
 email addresses, not team membership. Grant rejects new run requests for environments with freeze windows, freeze dates
-or business hours because calendar evaluation is not yet wired into run admission.
+or business hours because those policies are not yet enforced at the write. When the API can identify a blocking
+freeze without evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
 
 For number inputs, the minimum is the step base (zero if omitted). CEL treats the input as a `double`
 if either the base or the step is fractional. Use double literals in arithmetic with these inputs,
