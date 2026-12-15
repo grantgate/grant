@@ -1136,6 +1136,7 @@ describe('POST /api/v1/runs', () => {
 
     it.each([
         ['protection', { protected: true }],
+        ['step-up', { policies: { approvals: { required: 1 }, stepUp: true } }],
         ['quorum', { policies: { approvals: { required: 2 } } }],
         ['deadline', { policies: { approvals: { required: 1, expiresAfter: '2h' } } }],
         ['self-approval', { policies: { approvals: { required: 1, preventSelfApproval: false } } }],
@@ -1145,7 +1146,7 @@ describe('POST /api/v1/runs', () => {
         ]
     ] as const)(
         'expires only waiting approvals for the environment with changed %s',
-        async (_change, update) => {
+        async (change, update) => {
             const initial = {
                 policies: {
                     approvals: {
@@ -1218,7 +1219,13 @@ describe('POST /api/v1/runs', () => {
                 'policies' in update
                     ? { ...initial.policies.approvals, ...update.policies.approvals }
                     : initial.policies.approvals
-            await publish({ ...targets, environment: { ...update, policies: { approvals } } })
+            await publish({
+                ...targets,
+                environment: {
+                    ...update,
+                    policies: { ...('policies' in update ? update.policies : {}), approvals }
+                }
+            })
             expect(await json(await start(owner, { rev: revision }, headers))).toMatchObject({
                 run: { id: run.id, status: 'expired', version: 2 }
             })
@@ -1230,6 +1237,13 @@ describe('POST /api/v1/runs', () => {
             expect(await store.getRun(queued)).toMatchObject({ status: 'queued', version: 1 })
             expect(await store.listRunEvents(queued)).toEqual([])
             expect(await store.listJobs()).toEqual([])
+            if (change === 'step-up') {
+                sessionAt = new Date(now.getTime() - 301_000)
+                const denied = await start(owner)
+                expect(denied.status).toBe(403)
+                expect(await json(denied)).toMatchObject({ code: 'auth.step_up_required' })
+                sessionAt = now
+            }
             expect((await start(owner, {}, { 'X-Grant-Confirm': 'yes' })).status).toBe(201)
         }
     )
