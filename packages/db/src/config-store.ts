@@ -92,6 +92,35 @@ export interface OpenDraft {
     now: Date
 }
 
+/** The draft as it was inserted, not an observation made after another writer could edit it. */
+export function openedDraftView(row: {
+    id: string
+    project_id: string
+    base_revision_id: string | null
+    document: unknown
+    author_id: string
+    schema_version: number
+}): RevisionRow {
+    return {
+        id: row.id,
+        projectId: row.project_id,
+        baseRevisionId: row.base_revision_id,
+        document: row.document,
+        authorId: row.author_id,
+        schemaVersion: row.schema_version,
+        status: 'draft',
+        number: null,
+        documentHash: null,
+        draftVersion: 1,
+        changeSummary: null,
+        requiresApproval: false,
+        editors: [row.author_id],
+        rejection: null,
+        publishedBy: null,
+        publishedAt: null
+    }
+}
+
 export type OpenDraftResult =
     | { created: true; draft: RevisionRow }
     /** Someone already has the project's draft open (D-03.1). */

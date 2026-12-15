@@ -13,6 +13,7 @@ import {
     isUuid,
     type NewProject,
     type OpenDraft,
+    openedDraftView,
     type ProjectRow,
     type PublishResult,
     type PublishRevision,
@@ -286,21 +287,27 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
         async openDraft(input: OpenDraft) {
             const at = iso(input.now)
-            const [changes] = await driver.atomic([
-                (db) =>
-                    db.run(sql`
-                        INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
-                                                     draft_version, author_id, editors, created_at, updated_at)
-                        SELECT ${input.id}, org_id, id, 'draft', ${input.schemaVersion}, ${json(input.document)},
-                               published_revision_id, 1, ${input.authorId}, ${json([input.authorId])}, ${at}, ${at}
-                        FROM project WHERE id = ${input.projectId} AND lower(org_id) = ${sameId(input.orgId)}
-                          AND published_revision_id IS ${input.baseRevisionId}
-                        ON CONFLICT DO NOTHING`)
-            ])
-
-            if (changes === 1) {
-                return { created: true, draft: (await getRevision(input.id)) as RevisionRow }
-            }
+            const [written] = await db.all<{
+                id: string
+                project_id: string
+                base_revision_id: string | null
+                document: string
+                author_id: string
+                schema_version: number
+            }>(sql`
+                INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
+                                             draft_version, author_id, editors, created_at, updated_at)
+                SELECT ${input.id}, org_id, id, 'draft', ${input.schemaVersion}, ${json(input.document)},
+                       published_revision_id, 1, ${input.authorId}, ${json([input.authorId])}, ${at}, ${at}
+                FROM project WHERE id = ${input.projectId} AND lower(org_id) = ${sameId(input.orgId)}
+                  AND published_revision_id IS ${input.baseRevisionId}
+                ON CONFLICT DO NOTHING
+                RETURNING id, project_id, base_revision_id, document, author_id, schema_version`)
+            if (written)
+                return {
+                    created: true,
+                    draft: openedDraftView({ ...written, document: JSON.parse(written.document) })
+                }
 
             const current = await getProject(input.projectId)
             if (!current || sameId(current.orgId) !== sameId(input.orgId)) {

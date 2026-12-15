@@ -11,6 +11,7 @@ import {
     isUuid,
     type NewProject,
     type OpenDraft,
+    openedDraftView,
     type ProjectRow,
     type PublishResult,
     type PublishRevision,
@@ -202,7 +203,14 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             // PostgreSQL rechecks the base predicate after waiting, before acquiring the draft slot.
             const inserted = await db.transaction(
                 (tx) =>
-                    tx.execute<{ id: string }>(sql`
+                    tx.execute<{
+                        id: string
+                        project_id: string
+                        base_revision_id: string | null
+                        document: unknown
+                        author_id: string
+                        schema_version: number
+                    }>(sql`
                 INSERT INTO config_revision (id, org_id, project_id, status, schema_version, document, base_revision_id,
                                              draft_version, author_id, editors, created_at, updated_at)
                 SELECT ${input.id}::uuid, org_id, id, 'draft', ${input.schemaVersion},
@@ -215,13 +223,12 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                   AND published_revision_id IS NOT DISTINCT FROM ${input.baseRevisionId}::uuid
                 FOR SHARE
                 ON CONFLICT DO NOTHING
-                RETURNING id`),
+                RETURNING id, project_id, base_revision_id, document, author_id, schema_version`),
                 { isolationLevel: 'read committed' }
             )
 
-            if (inserted.rows.length === 1) {
-                return { created: true, draft: (await getRevision(input.id)) as RevisionRow }
-            }
+            const [written] = inserted.rows
+            if (written) return { created: true, draft: openedDraftView(written) }
 
             const current = await getProject(input.projectId)
             if (!current || sameId(current.orgId) !== sameId(input.orgId)) {

@@ -273,6 +273,42 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         }
     )
 
+    it('returns the exact inserted draft even when the revision UUID is supplied in uppercase', async () => {
+        const id = 'aaaaaaaa-0000-7000-8000-000000000005'
+        const document = doc({ name: 'Initial content' })
+        const result = await store.openDraft({
+            id: id.toUpperCase(),
+            orgId: org,
+            projectId,
+            baseRevisionId: null,
+            document,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: 'editor',
+            now: clock.now()
+        })
+        expect(result).toEqual({
+            created: true,
+            draft: {
+                id: _name === 'postgres' ? id : id.toUpperCase(),
+                projectId,
+                number: null,
+                status: 'draft',
+                schemaVersion: SCHEMA_VERSION,
+                document,
+                documentHash: null,
+                baseRevisionId: null,
+                draftVersion: 1,
+                changeSummary: null,
+                requiresApproval: false,
+                authorId: 'editor',
+                editors: ['editor'],
+                rejection: null,
+                publishedBy: null,
+                publishedAt: null
+            }
+        })
+    })
+
     it('does not open a draft or disclose an existing draft to the wrong organization', async () => {
         const otherOrg = ids.next()
         const wrongScope = () =>
