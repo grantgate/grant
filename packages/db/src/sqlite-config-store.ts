@@ -7,7 +7,7 @@
 import { and, asc, desc, eq, gt, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
-    changedRunActions,
+    changedRunTargets,
     isMissingConnection,
     isSlugClash,
     isUuid,
@@ -493,14 +493,15 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
             // A winning publish must still have this immutable revision as its base (checked above).
             const previous = revision.baseRevisionId ? await getRevision(revision.baseRevisionId) : undefined
-            const changed = changedRunActions(previous?.document, input.document)
-            if (changed.length) {
+            const changed = changedRunTargets(previous?.document, input.document)
+            if (changed.actions.length || changed.environments.length) {
                 statements.push(
                     ...expireApprovals(
                         input.now,
                         sql`org_id = ${current?.orgId ?? ''}
                     AND project_id = ${projectId} AND config_revision_id IS NOT NULL AND ${owned}
-                    AND action_id IN (SELECT value FROM json_each(${json(changed)}))`,
+                    AND (action_id IN (SELECT value FROM json_each(${json(changed.actions)}))
+                      OR environment_id IN (SELECT value FROM json_each(${json(changed.environments)})))`,
                         'config_changed'
                     )
                 )
