@@ -98,6 +98,7 @@ export type {
     SetupTokens
 } from './ports.ts'
 export { MAX_SETUP_TOKENS } from './ports.ts'
+export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
 export {
     type CardProject,
     projectNamespace,
@@ -158,4 +159,3 @@ export {
     type StartSetupResult,
     startSetup
 } from './setup.ts'
-export { type UtcRecurringFreezeOutcome, utcRecurringFreezeAt } from './utc-recurring-freeze.ts'
