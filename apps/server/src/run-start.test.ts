@@ -346,6 +346,25 @@ describe('run dispatch snapshot', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    it.each([null, '0'.repeat(64)])(
+        'does not queue a run with an invalid revision hash: %s',
+        async (hash) => {
+            const owner = person('owner')
+            const key = ids.next()
+            const revision = await store.getRevision(rev)
+            if (!revision) throw new Error('test project has no published revision')
+            app = build({ getRevision: async () => ({ ...revision, documentHash: hash }) })
+            const response = await start(owner, {}, { 'idempotency-key': key })
+            expect(response.status).toBe(409)
+            expect(await json(response)).toMatchObject({
+                code: 'run.invalid_config',
+                title: 'Published configuration integrity could not be verified'
+            })
+            expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
     it('evaluates the scoped revision document, not the initial published lookup document', async () => {
         const owner = person('owner')
         const revision = await store.getRevision(rev)
