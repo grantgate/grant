@@ -501,7 +501,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             if (changed.actions.length || changed.environments.length) {
                 statements.push(
                     ...expireApprovals(
-                        input.now,
+                        null,
                         sql`org_id = ${current?.orgId ?? ''}
                     AND project_id = ${projectId} AND config_revision_id IS NOT NULL AND ${owned}
                     AND (action_id IN (SELECT value FROM json_each(${json(changed.actions)}))

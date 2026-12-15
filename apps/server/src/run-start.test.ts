@@ -1134,46 +1134,105 @@ describe('POST /api/v1/runs', () => {
         expect((await start(owner)).status).toBe(201)
     })
 
-    it('expires waiting approvals when the selected environment becomes protected', async () => {
-        const initial = { policies: { approvals: { required: 1 } } }
-        const targets = {
-            action: {
-                availability: { ...action.availability, environments: ['staging', 'qa'] },
-                lock: { scope: 'environment' }
-            },
-            extraEnvironments: [{ id: 'qa', name: 'QA', ...initial }]
-        }
-        person('admin')
-        person('admin')
-        await publish({ ...targets, environment: initial })
-        const owner = person('owner')
-        const headers = { 'idempotency-key': ids.next() }
-        const revision = rev
-        const accepted = await start(owner, {}, headers)
-        expect(accepted.status).toBe(201)
-        const { run } = await json(accepted)
-        expect(run.status).toBe('awaiting_approval')
-        const qa = await start(owner, { environmentId: 'qa' })
-        expect(qa.status).toBe(201)
-        const { run: qaRun } = await json(qa)
+    it.each([
+        ['protection', { protected: true }],
+        ['quorum', { policies: { approvals: { required: 2 } } }],
+        ['deadline', { policies: { approvals: { required: 1, expiresAfter: '2h' } } }],
+        ['self-approval', { policies: { approvals: { required: 1, preventSelfApproval: false } } }],
+        [
+            'approver allowlist',
+            { policies: { approvals: { required: 1, approvers: { roles: ['project_admin'] } } } }
+        ]
+    ] as const)(
+        'expires only waiting approvals for the environment with changed %s',
+        async (_change, update) => {
+            const initial = {
+                policies: {
+                    approvals: {
+                        required: 1,
+                        expiresAfter: '24h',
+                        approvers: {
+                            roles: ['approver', 'project_admin'],
+                            users: ['Build@acme.test']
+                        }
+                    }
+                }
+            }
+            const targets = {
+                action: {
+                    availability: { ...action.availability, environments: ['staging', 'qa'] },
+                    lock: { scope: 'environment' }
+                },
+                extraEnvironments: [{ id: 'qa', name: 'QA', ...initial }]
+            }
+            person('admin')
+            person('admin')
+            await publish({ ...targets, environment: initial })
+            const owner = person('owner')
+            const headers = { 'idempotency-key': ids.next() }
+            const revision = rev
+            const accepted = await start(owner, {}, headers)
+            expect(accepted.status).toBe(201)
+            const { run } = await json(accepted)
+            expect(run.status).toBe('awaiting_approval')
+            const qa = await start(owner, { environmentId: 'qa' })
+            expect(qa.status).toBe(201)
+            const { run: qaRun } = await json(qa)
+            const queued = ids.next()
+            expect(
+                await store.createRun({
+                    id: queued,
+                    orgId,
+                    projectId,
+                    releaseId,
+                    actionId: action.id,
+                    environmentId: 'staging',
+                    status: 'queued',
+                    lockKey: null,
+                    envKey: null,
+                    envExclusive: false,
+                    actorId: `user:${owner}`,
+                    source: 'web',
+                    now
+                })
+            ).toMatchObject({ created: true })
 
-        await publish({
-            ...targets,
-            environment: { ...initial, color: 'amber' }
-        })
-        expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval' })
-        await publish({ ...targets, environment: { ...initial, protected: true } })
-        expect(await json(await start(owner, { rev: revision }, headers))).toMatchObject({
-            run: { id: run.id, status: 'expired', version: 2 }
-        })
-        expect(await store.listRunEvents(run.id)).toMatchObject([
-            { toStatus: 'awaiting_approval' },
-            { toStatus: 'expired', payload: { reason: 'config_changed' } }
-        ])
-        expect(await store.getRun(qaRun.id)).toMatchObject({ status: 'awaiting_approval' })
-        expect(await store.listJobs()).toEqual([])
-        expect((await start(owner, {}, { 'X-Grant-Confirm': 'yes' })).status).toBe(201)
-    })
+            await publish({
+                ...targets,
+                environment: {
+                    color: 'amber',
+                    policies: {
+                        approvals: {
+                            ...initial.policies.approvals,
+                            expiresAfter: '1d',
+                            approvers: {
+                                roles: ['project_admin', 'approver'],
+                                users: ['build@acme.test']
+                            }
+                        }
+                    }
+                }
+            })
+            expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval' })
+            const approvals =
+                'policies' in update
+                    ? { ...initial.policies.approvals, ...update.policies.approvals }
+                    : initial.policies.approvals
+            await publish({ ...targets, environment: { ...update, policies: { approvals } } })
+            expect(await json(await start(owner, { rev: revision }, headers))).toMatchObject({
+                run: { id: run.id, status: 'expired', version: 2 }
+            })
+            expect(await store.listRunEvents(run.id)).toMatchObject([
+                { toStatus: 'awaiting_approval' },
+                { toStatus: 'expired', payload: { reason: 'config_changed' } }
+            ])
+            expect(await store.getRun(qaRun.id)).toMatchObject({ status: 'awaiting_approval' })
+            expect(await store.getRun(queued)).toMatchObject({ status: 'queued', version: 1 })
+            expect(await store.listRunEvents(queued)).toEqual([])
+            expect(await store.listJobs()).toEqual([])
+            expect((await start(owner, {}, { 'X-Grant-Confirm': 'yes' })).status).toBe(201)
+        }
+    )
 
     it('requires typed confirmation and a reason when a rule warns', async () => {
         await publish({ rules: [operation({ warn: ['ship'] })] })
