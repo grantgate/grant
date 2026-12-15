@@ -192,8 +192,8 @@ export interface RunStore extends RunRepository {
      * inserted by this call (lock held, duplicate id or idempotency key), no job is written.
      */
     createRun(run: NewRun, jobs?: readonly NewJob[]): Promise<CreateRunResult>
-    /** Expires up to `limit` overdue approval requests and records their events in the same write. */
-    expireDueApprovals(now: Date, limit: number): Promise<number>
+    /** Expires up to `limit` overdue requests and records their events atomically. Null uses the database clock. */
+    expireDueApprovals(now: Date | null, limit: number): Promise<number>
     /** Expire one overdue approval before replying to a replay. */
     expireRunApproval(scope: OrgScope, id: string, now: Date): Promise<boolean>
     /** The immutable admission data of a run in this organization; older runs have no snapshot. */
