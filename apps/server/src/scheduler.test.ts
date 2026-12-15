@@ -122,6 +122,36 @@ describe('scheduler', () => {
         expect(calls).toBe(2)
     })
 
+    it('does not overlap or deadlock when a task awaits a nested tick', async () => {
+        const order: string[] = []
+        const scheduler = createScheduler({
+            tasks: [
+                {
+                    name: 'first',
+                    everyMs: 1000,
+                    async run() {
+                        await Promise.resolve()
+                        await scheduler.tick()
+                        await expect(scheduler.stop()).rejects.toThrow('inside its active tick')
+                        order.push('first completed')
+                    }
+                },
+                {
+                    name: 'second',
+                    everyMs: 1000,
+                    async run() {
+                        order.push('second started')
+                    }
+                }
+            ],
+            clock,
+            log: { error: () => {} }
+        })
+        const outer = scheduler.tick()
+        await outer
+        expect(order).toEqual(['first completed', 'second started'])
+    })
+
     it('ticks on its own once started, until stopped', async () => {
         let calls = 0
         const scheduler = createScheduler({
