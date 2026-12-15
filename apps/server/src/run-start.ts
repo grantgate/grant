@@ -47,7 +47,7 @@ import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
     auth: OrgAuth
-    store: Pick<ConfigStore, 'getProject' | 'getPublished' | 'getRevision'> &
+    store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
         Pick<ProjectRoleStore, 'projectRolesOf' | 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
@@ -331,36 +331,52 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             }
             const refuse = (description: Parameters<typeof problem>[1]) =>
                 refuseUnlessReplayed(() => problem(c, description))
-            let published: Awaited<ReturnType<ConfigStore['getPublished']>>
-            try {
-                published = await store.getPublished(project.id)
-            } catch {
-                log?.error('initial published configuration read for run admission failed')
-                return problem(c, {
-                    status: 503,
-                    code: 'run.snapshot_unavailable',
-                    title: 'Could not load the published configuration',
-                    detail: 'Try again with the same idempotency key and request body.'
-                })
+            if (release.revision !== request.releaseRevision) return refuseUnlessReplayed(() => stale(c))
+            // The project was first read before checking access. A publish could have completed since then.
+            if (project.publishedRevisionId !== request.rev) {
+                let latest: Awaited<ReturnType<ConfigStore['getProject']>>
+                try {
+                    latest = await store.getProject(project.id)
+                } catch {
+                    return refuse({
+                        status: 503,
+                        code: 'run.snapshot_unavailable',
+                        title: 'Could not verify the published configuration',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
+                }
+                if (latest?.orgId !== scope.orgId || latest.publishedRevisionId !== request.rev)
+                    return refuseUnlessReplayed(() => stale(c))
             }
-            if (release.revision !== request.releaseRevision || !published || published.id !== request.rev) {
-                return refuseUnlessReplayed(() => stale(c))
+            const revisionId = request.rev
+            const revisionScope = { orgId: scope.orgId, projectId: project.id, exactId: true }
+            const publishedPointerState = async () => {
+                try {
+                    const latest = await store.getProject(project.id)
+                    return latest?.orgId === scope.orgId && latest.publishedRevisionId === revisionId
+                        ? 'current'
+                        : 'stale'
+                } catch {
+                    return 'unavailable'
+                }
             }
-            if (published.status !== 'published')
-                return refuse({
-                    status: 409,
-                    code: 'run.invalid_config',
-                    title: 'The current revision is not published',
-                    detail: 'Ask a Grant administrator to check the project’s published revision before retrying.'
-                })
+            const invalidRevision = async (title: string, detail: string) => {
+                const pointer = await publishedPointerState()
+                if (pointer === 'stale') return refuseUnlessReplayed(() => stale(c))
+                if (pointer === 'unavailable')
+                    return refuse({
+                        status: 503,
+                        code: 'run.snapshot_unavailable',
+                        title: 'Could not verify the published configuration',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
+                return refuse({ status: 409, code: 'run.invalid_config', title, detail })
+            }
             let scopedRevision: Awaited<ReturnType<ConfigStore['getRevision']>>
             try {
-                scopedRevision = await store.getRevision(published.id, {
-                    orgId: scope.orgId,
-                    projectId: project.id,
-                    exactId: true
-                })
+                scopedRevision = await store.getRevision(revisionId, revisionScope)
             } catch {
+                if ((await publishedPointerState()) === 'stale') return refuseUnlessReplayed(() => stale(c))
                 log?.error('scoped published configuration read for run admission failed')
                 return refuse({
                     status: 503,
@@ -371,16 +387,18 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             }
             if (
                 !scopedRevision ||
-                scopedRevision.id !== published.id ||
+                scopedRevision.id !== revisionId ||
                 scopedRevision.projectId !== project.id
             )
-                return refuse({
-                    status: 409,
-                    code: 'run.invalid_config',
-                    title: 'Published revision does not match this project',
-                    detail: 'Ask a Grant administrator to check the published revision and its project ownership.'
-                })
-            if (scopedRevision.status !== 'published') return refuseUnlessReplayed(() => stale(c))
+                return invalidRevision(
+                    'Published revision does not match this project',
+                    'Ask a Grant administrator to check the published revision and its project ownership.'
+                )
+            if (scopedRevision.status !== 'published')
+                return invalidRevision(
+                    'The current revision is not published',
+                    'Ask a Grant administrator to check the project’s published revision before retrying.'
+                )
             const { config } = parseConfig(scopedRevision.document)
             if (!config)
                 return refuse({
@@ -592,14 +610,29 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         }
                         const denied = await checkLiveAccess()
                         if (denied) return denied
-                        let stillCurrent: boolean
                         try {
-                            const current = await store.getPublished(project.id)
+                            const current = await store.getProject(project.id)
+                            if (current?.orgId !== scope.orgId || current.publishedRevisionId !== revisionId)
+                                return refuseUnlessReplayed(() => stale(c))
+                            const currentRevision = await store.getRevision(revisionId, revisionScope)
+                            if (
+                                currentRevision?.id !== revisionId ||
+                                currentRevision.projectId !== project.id ||
+                                currentRevision.status !== 'published' ||
+                                currentRevision.documentHash !== scopedRevision.documentHash ||
+                                !parseConfig(currentRevision.document).config ||
+                                !matchesRevisionHash(currentRevision)
+                            )
+                                return invalidRevision(
+                                    'Published configuration integrity could not be verified',
+                                    'Ask a Grant administrator to check the stored revision before running this action.'
+                                )
                             const currentRelease = await store.getRelease(scope, release.id)
-                            stillCurrent =
-                                current?.id === published.id &&
-                                currentRelease?.rowVersion === release.rowVersion
+                            if (currentRelease?.rowVersion !== release.rowVersion)
+                                return refuseUnlessReplayed(() => stale(c))
                         } catch {
+                            if ((await publishedPointerState()) === 'stale')
+                                return refuseUnlessReplayed(() => stale(c))
                             return refuse({
                                 status: 503,
                                 code: 'run.snapshot_unavailable',
@@ -607,7 +640,6 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                                 detail: 'Try again with the same idempotency key and request body.'
                             })
                         }
-                        if (!stillCurrent) return refuseUnlessReplayed(() => stale(c))
                         continue
                     }
                     if (candidates === null)
@@ -679,7 +711,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     status: approvalsRequired ? 'awaiting_approval' : 'queued',
                     idempotencyKey: requestKey,
                     admission: {
-                        configRevisionId: published.id,
+                        configRevisionId: revisionId,
                         releaseRevision: release.revision,
                         releaseRowVersion: release.rowVersion,
                         projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },

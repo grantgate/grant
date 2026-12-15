@@ -317,21 +317,40 @@ describe('run dispatch snapshot', () => {
         ['other_project', 409, 'run.invalid_config'],
         ['superseded', 409, 'run.stale_revision'],
         ['invalid_pointer', 409, 'run.invalid_config'],
-        ['unavailable', 503, 'run.snapshot_unavailable']
+        ['pointer_unavailable', 503, 'run.snapshot_unavailable'],
+        ['missing_pointer_unavailable', 503, 'run.snapshot_unavailable'],
+        ['unavailable', 503, 'run.snapshot_unavailable'],
+        ['initial_publish_read_fails', 409, 'run.stale_revision']
     ])('does not queue a run if its scoped revision is %s', async (failure, status, code) => {
         const owner = person('owner')
         const key = ids.next()
         const revision = await store.getRevision(rev)
         if (!revision) throw new Error('test project has no published revision')
         const reads: Parameters<Store['getRevision']>[] = []
+        let projectReads = 0
         app = build({
-            ...(failure === 'invalid_pointer' && {
-                getPublished: async () => ({ ...revision, status: 'superseded' as const })
-            }),
+            getProject: async (id) => {
+                if (
+                    ++projectReads === 2 &&
+                    ['pointer_unavailable', 'missing_pointer_unavailable'].includes(failure)
+                )
+                    throw new Error('test project read failure')
+                return store.getProject(id)
+            },
             getRevision: async (...args) => {
                 reads.push(args)
                 if (failure === 'unavailable') throw new Error('test revision read failure')
-                if (failure === 'superseded') return { ...revision, status: 'superseded' }
+                if (failure === 'initial_publish_read_fails') {
+                    await publish()
+                    throw new Error('test revision read failure after publish')
+                }
+                if (failure === 'superseded') await publish()
+                if (
+                    failure === 'superseded' ||
+                    failure === 'invalid_pointer' ||
+                    failure === 'pointer_unavailable'
+                )
+                    return { ...revision, status: 'superseded' }
                 if (failure === 'other_project') return { ...revision, projectId: ids.next() }
                 return undefined
             }
@@ -339,9 +358,7 @@ describe('run dispatch snapshot', () => {
         const response = await start(owner, {}, { 'idempotency-key': key })
         expect(response.status).toBe(status)
         expect(await json(response)).toMatchObject({ code })
-        expect(reads).toEqual(
-            failure === 'invalid_pointer' ? [] : [[rev, { orgId, projectId, exactId: true }]]
-        )
+        expect(reads).toEqual([[revision.id, { orgId, projectId, exactId: true }]])
         expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
         expect(await store.listJobs()).toEqual([])
     })
@@ -365,13 +382,115 @@ describe('run dispatch snapshot', () => {
         }
     )
 
-    it('evaluates the scoped revision document, not the initial published lookup document', async () => {
+    it('does not use an unscoped config lookup to admit a queued run', async () => {
+        let unscopedReads = 0
+        app = build({
+            getPublished: async (id) => {
+                unscopedReads++
+                return store.getPublished(id)
+            }
+        })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(201)
+        expect(await json(response)).toMatchObject({ run: { status: 'queued' } })
+        expect(unscopedReads).toBe(0)
+    })
+
+    it.each([
+        'admit',
+        'revision_missing',
+        'revision_modified',
+        'hash_modified',
+        'new_revision',
+        'publish_during_read',
+        'publish_and_read_fails',
+        'read_fails',
+        'release_changes'
+    ])('uses only scoped revision reads before and after the approval check: %s', async (outcome) => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
         const owner = person('owner')
-        const revision = await store.getRevision(rev)
-        if (!revision) throw new Error('test project has no published revision')
-        app = build({ getPublished: async () => ({ ...revision, document: null }) })
-        expect((await start(owner)).status).toBe(201)
-        expect(await store.listJobs()).toHaveLength(1)
+        person('admin')
+        const reads: Parameters<Store['getRevision']>[] = []
+        const selectedRevision = rev
+        const key = ids.next()
+        let releaseChanged = false
+        let unscopedReads = 0
+        app = build({
+            getRelease: async (...args) => {
+                const release = await store.getRelease(...args)
+                return release && releaseChanged
+                    ? { ...release, rowVersion: release.rowVersion + 1 }
+                    : release
+            },
+            listApprovalCandidates: async (...args) => {
+                if (args[3] === undefined && outcome === 'new_revision') await publish()
+                return store.listApprovalCandidates(...args)
+            },
+            getPublished: async (id) => {
+                unscopedReads++
+                return store.getPublished(id)
+            },
+            getRevision: async (...args) => {
+                reads.push(args)
+                if (reads.length === 2 && outcome === 'publish_during_read') await publish()
+                if (reads.length === 2 && outcome === 'publish_and_read_fails') {
+                    await publish()
+                    throw new Error('test scoped revision read failure')
+                }
+                const revision = await store.getRevision(...args)
+                if (reads.length === 2 && outcome === 'new_revision')
+                    throw new Error('obsolete revision read')
+                if (reads.length === 2 && outcome === 'read_fails')
+                    throw new Error('test scoped read failure')
+                if (reads.length === 2 && outcome === 'release_changes') releaseChanged = true
+                if (reads.length === 2 && outcome === 'revision_missing') return undefined
+                if (
+                    reads.length === 2 &&
+                    ['revision_modified', 'hash_modified'].includes(outcome) &&
+                    revision
+                ) {
+                    const { config } = parseConfig(revision.document)
+                    if (!config) throw new Error('test config must be valid')
+                    const document = { ...config, project: { ...config.project, name: 'Changed name' } }
+                    return {
+                        ...revision,
+                        document,
+                        documentHash:
+                            outcome === 'hash_modified' ? await documentHash(document) : revision.documentHash
+                    }
+                }
+                return revision
+            }
+        })
+        const response = await start(owner, { rev: selectedRevision }, { 'idempotency-key': key })
+        expect(response.status).toBe(outcome === 'admit' ? 201 : outcome === 'read_fails' ? 503 : 409)
+        expect(await json(response)).toMatchObject(
+            outcome === 'admit'
+                ? { run: { status: 'awaiting_approval' } }
+                : {
+                      code:
+                          outcome === 'read_fails'
+                              ? 'run.snapshot_unavailable'
+                              : [
+                                      'new_revision',
+                                      'publish_during_read',
+                                      'publish_and_read_fails',
+                                      'release_changes'
+                                  ].includes(outcome)
+                                ? 'run.stale_revision'
+                                : 'run.invalid_config'
+                  }
+        )
+        expect(reads).toEqual(
+            Array.from({ length: outcome === 'new_revision' ? 1 : 2 }, () => [
+                selectedRevision,
+                { orgId, projectId, exactId: true }
+            ])
+        )
+        expect(unscopedReads).toBe(0)
+        if (outcome !== 'admit')
+            expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+        expect(await store.listJobs()).toEqual([])
     })
 
     it('looks up the exact admitted revision within the run organization and project', async () => {
@@ -603,14 +722,14 @@ describe('POST /api/v1/runs', () => {
         const previous = rev
         let original: Awaited<ReturnType<typeof json>> | undefined
         app = build({
-            getPublished: async (id) => {
+            getRevision: async (...args) => {
                 // A concurrent request won after the first replay lookup, then the project published.
                 app = build()
                 const accepted = await start(owner, { rev: previous }, headers)
                 expect(accepted.status).toBe(201)
                 original = await json(accepted)
                 await publish()
-                return store.getPublished(id)
+                return store.getRevision(...args)
             }
         })
         const replay = await start(owner, { rev: previous }, headers)
@@ -939,9 +1058,9 @@ describe('POST /api/v1/runs', () => {
         let reads = 0
         app = build(
             {
-                getPublished: async (id) => {
+                getRevision: async (...args) => {
                     if (++reads === 1) throw new Error('test configuration data unavailable')
-                    return store.getPublished(id)
+                    return store.getRevision(...args)
                 }
             },
             { error: (message) => errors.push(message) }
@@ -952,7 +1071,7 @@ describe('POST /api/v1/runs', () => {
             code: 'run.snapshot_unavailable',
             detail: 'Try again with the same idempotency key and request body.'
         })
-        expect(errors).toEqual(['initial published configuration read for run admission failed'])
+        expect(errors).toEqual(['scoped published configuration read for run admission failed'])
         expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
         expect(await store.listJobs()).toEqual([])
 
@@ -967,9 +1086,9 @@ describe('POST /api/v1/runs', () => {
         const headers = { 'idempotency-key': ids.next() }
         let reads = 0
         app = build({
-            getPublished: async (id) => {
+            getRevision: async (...args) => {
                 if (++reads > 1) throw new Error('test configuration data unavailable')
-                return store.getPublished(id)
+                return store.getRevision(...args)
             },
             listApprovalCandidates: async (...args) => {
                 if (args[3] !== undefined) return store.listApprovalCandidates(...args)
@@ -1174,13 +1293,38 @@ describe('POST /api/v1/runs', () => {
         expect((await start(member)).status).toBe(201)
     })
 
+    it.each([false, true])('refreshes an older project pointer (read fails: %s)', async (unavailable) => {
+        const original = await store.getProject(projectId)
+        await publish()
+        let reads = 0
+        app = build({
+            getProject: async (id) => {
+                if (++reads === 1) return original
+                if (unavailable) throw new Error('test project pointer read failure')
+                return store.getProject(id)
+            }
+        })
+        const owner = person('owner')
+        const key = ids.next()
+        const response = await start(owner, {}, { 'idempotency-key': key })
+        expect(response.status).toBe(unavailable ? 503 : 201)
+        expect(reads).toBe(2)
+        if (unavailable) {
+            expect(await json(response)).toMatchObject({ code: 'run.snapshot_unavailable' })
+            expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
+            expect(await store.listJobs()).toEqual([])
+        }
+    })
+
     it('evaluates the project slug from the same revision as the rules', async () => {
         const original = await store.getProject(projectId)
         await publish({
             slug: 'renamed',
             rules: [operation({ disable: ['ship'] }, "project.slug == 'renamed'")]
         })
-        app = build({ getProject: async () => original })
+        app = build({
+            getProject: async () => original && { ...original, publishedRevisionId: rev }
+        })
         expect(await json(await start(person('owner')))).toMatchObject({ code: 'run.rule_blocked' })
     })
 
