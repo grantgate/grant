@@ -316,6 +316,79 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await mine(now)).toEqual([owner])
     })
 
+    it.runIf(dialect !== 'postgres')(
+        'reads approval candidates only for exact stored project keys',
+        async () => {
+            const lowerOrg = `a${ids.next().slice(1)}`
+            const otherOrg = lowerOrg.toUpperCase()
+            const lowerProject = `a${ids.next().slice(1)}`
+            const upperProject = lowerProject.toUpperCase()
+            const now = clock.now()
+            for (const [id, role] of [
+                [lowerOrg, 'owner'],
+                [otherOrg, 'member']
+            ]) {
+                await authDb()
+                    .insert(table('auth_organization'))
+                    .values({ id, name: 'Organization', slug: id, createdAt: now })
+                await authDb()
+                    .insert(table('auth_member'))
+                    .values({ id: ids.next(), organizationId: id, userId, role, createdAt: now })
+            }
+            await store.createProject({
+                id: lowerProject,
+                orgId: lowerOrg,
+                slug: 'lower',
+                name: 'Lower',
+                now
+            })
+            await store.createProject({
+                id: upperProject,
+                orgId: otherOrg,
+                slug: 'upper',
+                name: 'Upper',
+                now
+            })
+            await authDb().run(sql`INSERT INTO role_binding
+            (id, org_id, project_id, subject_id, subject_type, role, created_at)
+            VALUES (${ids.next()}, ${otherOrg}, ${upperProject}, ${userId}, 'user', 'approver', ${now.toISOString()})`)
+            const lowerScope = { orgId: lowerOrg }
+            const otherScope = { orgId: otherOrg }
+            expect(await store.listApprovalCandidates(otherScope, upperProject, now, userId)).toMatchObject([
+                { userId, orgRole: 'member', projectRoles: ['approver'] }
+            ])
+            expect(await store.listApprovalCandidates(lowerScope, lowerProject, now, userId)).toMatchObject([
+                { userId, orgRole: 'owner', projectRoles: [] }
+            ])
+            expect(await store.listApprovalCandidates(otherScope, lowerProject, now)).toEqual([])
+            expect(await store.listApprovalCandidates(lowerScope, upperProject, now)).toEqual([])
+
+            // SQLite stores user IDs as text. Both modes must resolve the same stored identity.
+            const legacyUser = `legacy-${ids.next()}`
+            await authDb()
+                .insert(table('auth_user'))
+                .values({
+                    id: legacyUser,
+                    name: 'Legacy user',
+                    email: `${legacyUser}@acme.test`,
+                    createdAt: now,
+                    updatedAt: now
+                })
+            await authDb().insert(table('auth_member')).values({
+                id: ids.next(),
+                organizationId: otherOrg,
+                userId: legacyUser,
+                role: 'member',
+                createdAt: now
+            })
+            const all = await store.listApprovalCandidates(otherScope, upperProject, now)
+            expect(all).toContainEqual(expect.objectContaining({ userId: legacyUser }))
+            expect(await store.listApprovalCandidates(otherScope, upperProject, now, legacyUser)).toEqual(
+                all.filter(({ userId }) => userId === legacyUser)
+            )
+        }
+    )
+
     it('records the first event and returns the original run on duplicate admission', async () => {
         const run = press()
         const repeated = { ...run, id: ids.next() }

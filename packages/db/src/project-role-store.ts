@@ -58,7 +58,10 @@ export function groupApprovalCandidates(
 }
 
 export interface ProjectRoleStore {
-    /** Read current membership and live bindings together. Callers must still evaluate approval policy. */
+    /**
+     * Read current membership and live bindings together. Use the exact authorized stored IDs on
+     * SQLite/D1. Callers must still evaluate approval policy and recheck at the write boundary.
+     */
     listApprovalCandidates(
         scope: OrgScope,
         projectId: string,
