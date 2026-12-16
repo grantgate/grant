@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { type AuthSession, freshUntil, isFresh, SESSION } from './better-auth.ts'
+import { type AuthSession, freshUntil, isFresh, SESSION, sessionValidUntil } from './better-auth.ts'
 
 const started = Date.parse('2026-12-15T12:00:00Z')
 const at = (deltaMs: number) => new Date(started + deltaMs)
@@ -62,5 +62,27 @@ describe('freshUntil', () => {
         invalid.session.createdAt = at(NaN)
         expect(freshUntil(invalid)).toBeUndefined()
         expect(freshUntil(session(at(NaN)))).toBeUndefined()
+    })
+})
+
+describe('sessionValidUntil', () => {
+    it('does not let idle refresh extend the absolute age limit', () => {
+        const absoluteAge = SESSION.absoluteSeconds * 1000
+        const observed = session(at(absoluteAge + SESSION.idleSeconds * 1000))
+        expect(sessionValidUntil(observed, false)).toBe(started + absoluteAge + 1)
+        expect(sessionValidUntil(observed, true)).toBe(started + SESSION.freshSeconds * 1000 + 1)
+    })
+
+    it('uses the stored expiry if it is sooner than either age limit', () => {
+        const observed = session(at(60_000))
+        expect(sessionValidUntil(observed, false)).toBe(started + 60_000)
+        expect(sessionValidUntil(observed, true)).toBe(started + 60_000)
+    })
+
+    it('rejects invalid time evidence without step-up as well', () => {
+        const invalid = session()
+        invalid.session.createdAt = at(NaN)
+        expect(sessionValidUntil(invalid, false)).toBeUndefined()
+        expect(sessionValidUntil(session(at(NaN)), false)).toBeUndefined()
     })
 })

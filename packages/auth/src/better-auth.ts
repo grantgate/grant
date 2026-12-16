@@ -187,15 +187,23 @@ export interface Auth {
     memberRole(userId: string, organizationId: string): Promise<string | null>
 }
 
-/** Exclusive epoch-millisecond deadline for Grant's default step-up window and session lifetime.
+/** Exclusive epoch-millisecond deadline for an observed session, optionally requiring step-up.
  * This bounds the observed session in time; it does not revalidate revocation or membership.
  */
-export function freshUntil(session: AuthSession): number | undefined {
+export function sessionValidUntil(session: AuthSession, requireStepUp: boolean): number | undefined {
     const created = session.session.createdAt.getTime()
     const expires = session.session.expiresAt.getTime()
     if (!Number.isFinite(created) || !Number.isFinite(expires)) return undefined
-    // Both age checks include their last millisecond; the stored expiration does not.
-    return Math.min(expires, created + Math.min(SESSION.freshSeconds, SESSION.absoluteSeconds) * 1000 + 1)
+    const age = requireStepUp
+        ? Math.min(SESSION.freshSeconds, SESSION.absoluteSeconds)
+        : SESSION.absoluteSeconds
+    // The age checks include their last millisecond; the stored expiration does not.
+    return Math.min(expires, created + age * 1000 + 1)
+}
+
+/** Exclusive deadline for Grant's default step-up window and session lifetime. */
+export function freshUntil(session: AuthSession): number | undefined {
+    return sessionValidUntil(session, true)
 }
 
 /**
