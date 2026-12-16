@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { type LockSettings, runLocks } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
-import type { JobRow, NewJob, NewRun, RunStore } from './store.ts'
+import type { JobRow, NewJob, NewRun, RunStore, Transition } from './store.ts'
 
 const org = ids.next()
 const runIdOf = (job: JobRow) => (job.payload as { runId?: string }).runId
@@ -189,6 +189,44 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         expect(results.filter(Boolean)).toHaveLength(1)
         expect(written).toHaveLength(1)
         expect(written[0]?.id).toBe(results[0] ? a.id : b.id)
+    })
+
+    scenario('guards the transition, events and jobs with the database clock and version', async () => {
+        const run = press({ scope: 'none' })
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        const next: Transition = {
+            id: run.id,
+            from: ['queued'],
+            to: 'running',
+            now: clock.now(),
+            expectedVersion: 1,
+            events: [{ type: 'status_changed', fromStatus: 'queued', toStatus: 'running', actor: 'system' }]
+        }
+        const pending = job(run.id, { type: 'notify.card' })
+        for (const timeWindow of [
+            { from: -1, until: 0 },
+            { from: Number.MAX_SAFE_INTEGER - 1, until: Number.MAX_SAFE_INTEGER }
+        ]) {
+            expect(await store.transition({ ...next, timeWindow }, [pending])).toBe(false)
+        }
+        await expect(
+            store.transition({ ...next, timeWindow: { from: 0, until: 0 } }, [pending])
+        ).rejects.toThrow('Run transition time window must be integer epoch milliseconds')
+        // A caller timestamp inside an otherwise expired window must not authorize the write.
+        expect(
+            await store.transition({ ...next, now: new Date(-1), timeWindow: { from: -1, until: 0 } }, [
+                pending
+            ])
+        ).toBe(false)
+        const timeWindow = { from: Number.MIN_SAFE_INTEGER, until: Number.MAX_SAFE_INTEGER }
+        expect(await store.transition({ ...next, expectedVersion: 2, timeWindow }, [pending])).toBe(false)
+        expect(await store.getRun(run.id)).toMatchObject({ status: 'queued', version: 1 })
+        expect(await store.listRunEvents(run.id)).toEqual([])
+        expect(await jobsOf(run.id)).toEqual([])
+        expect(await store.transition({ ...next, timeWindow }, [pending])).toBe(true)
+        expect(await store.getRun(run.id)).toMatchObject({ status: 'running', version: 2 })
+        expect(await store.listRunEvents(run.id)).toMatchObject([{ toStatus: 'running' }])
+        expect(await jobsOf(run.id)).toHaveLength(1)
     })
 
     scenario('reports the winner even when a later transition has already moved the run on', async () => {

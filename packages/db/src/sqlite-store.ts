@@ -26,6 +26,7 @@ import {
     type RunRow,
     type RunStore,
     TIME_WINDOW_ERROR,
+    TRANSITION_TIME_WINDOW_ERROR,
     type Transition
 } from './store.ts'
 
@@ -430,9 +431,12 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
         },
 
         async transition(
-            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [], timeWindow }: Transition,
             jobs: readonly NewJob[] = []
         ) {
+            const window =
+                timeWindow == null ? timeWindow : { from: timeWindow.from, until: timeWindow.until }
+            if (!isTimeWindow(window)) throw new Error(TRANSITION_TIME_WINDOW_ERROR)
             const token = crypto.randomUUID()
             const update: Statement = (db) =>
                 db
@@ -448,7 +452,8 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                         and(
                             eq(run.id, id),
                             inArray(run.status, [...from]),
-                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion),
+                            window ? withinTimeWindow(window) : undefined
                         )
                     )
 
