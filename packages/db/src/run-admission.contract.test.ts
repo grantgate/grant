@@ -16,6 +16,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore, type PgDb } from './pg-store.ts'
+import {
+    approvalEligibilityParameters,
+    type ObservedApprover,
+    pgApprovalEligibilityMatches,
+    sqliteApprovalEligibilityMatches
+} from './run-approval-eligibility.ts'
+import { approvalHistoryParameters } from './run-approval-history.ts'
+import type { SqliteDb } from './sqlite-store.ts'
 import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
@@ -388,6 +396,112 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             )
         }
     )
+
+    it('rechecks the eligibility inputs of both the voter and historical approvers', async () => {
+        const other = ids.next()
+        const membershipId = ids.next()
+        const email = `${other}@acme.test`
+        const now = clock.now()
+        await authDb().insert(table('auth_user')).values({
+            id: other,
+            name: 'Other',
+            email,
+            emailVerified: true,
+            createdAt: now,
+            updatedAt: now
+        })
+        const execute = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? authDb().execute(statement) : authDb().run(statement)
+        const addMembership = () =>
+            authDb().insert(table('auth_member')).values({
+                id: membershipId,
+                organizationId: orgId,
+                userId: other,
+                role: 'member',
+                createdAt: now
+            })
+        const owner: ObservedApprover = {
+            userId,
+            membership: { orgRole: 'owner', verifiedEmail: null, projectRoles: [] }
+        }
+        const observer = (membership: ObservedApprover['membership']): ObservedApprover => ({
+            userId: other,
+            membership
+        })
+        const run = press()
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        const otherProject = ids.next()
+        await store.createProject({
+            id: otherProject,
+            orgId,
+            slug: `other-${otherProject}`,
+            name: 'Other',
+            now
+        })
+        const matches = async (observed: ObservedApprover[], org = scope, targetProject = projectId) => {
+            const history = approvalHistoryParameters(org, run.id, userId, [other])
+            if (!history) throw new Error('test voters must have valid stored IDs')
+            const snapshot = approvalEligibilityParameters(history, targetProject, observed)
+            if (!snapshot) return false
+            if (dialect === 'postgres') {
+                const result = await (store.authDatabase.db as PgDb).execute<{ matched: boolean }>(
+                    sql`SELECT ${pgApprovalEligibilityMatches(snapshot)} AS matched`
+                )
+                return result.rows[0]?.matched === true
+            }
+            const [result] = await (store.authDatabase.db as SqliteDb).all<{ matched: number }>(
+                sql`SELECT ${sqliteApprovalEligibilityMatches(snapshot)} AS matched`
+            )
+            return result?.matched === 1
+        }
+        expect(await matches([owner, observer(null)])).toBe(true)
+        expect(await matches([owner])).toBe(false)
+        expect(await matches([observer(null)])).toBe(false)
+        expect(await matches([owner, owner, observer(null)])).toBe(false)
+        expect(await matches([owner, observer(null), { userId: ids.next(), membership: null }])).toBe(false)
+        expect(await matches([owner, observer(null)], { orgId: ids.next() })).toBe(false)
+        expect(await matches([owner, observer(null)], scope, otherProject)).toBe(false)
+        await addMembership()
+        const member = { orgRole: 'member', verifiedEmail: email, projectRoles: ['approver'] as const }
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId: other,
+            roles: member.projectRoles,
+            expiresAt: null,
+            ids: [ids.next()],
+            by: userId,
+            now
+        })
+        expect(await matches([owner, observer(null)])).toBe(false)
+        expect(await matches([owner, observer(member)])).toBe(true)
+        expect(await matches([owner, observer({ ...member, projectRoles: ['deployer'] })])).toBe(false)
+        await execute(sql`UPDATE auth_user SET email = ${`changed-${email}`} WHERE id = ${other}`)
+        expect(await matches([owner, observer(member)])).toBe(false)
+        await execute(
+            sql`UPDATE auth_user SET email_verified = ${dialect === 'postgres' ? false : 0} WHERE id = ${other}`
+        )
+        const unverified = { ...member, verifiedEmail: null }
+        expect(await matches([owner, observer(unverified)])).toBe(true)
+        const setExpiry = (at: string) =>
+            execute(sql`UPDATE role_binding SET expires_at = ${at}
+            WHERE org_id = ${orgId} AND project_id = ${projectId} AND subject_id = ${other}`)
+        await setExpiry('9999-12-31T23:59:59.999+00:00')
+        expect(await matches([owner, observer(unverified)])).toBe(true)
+        await setExpiry('2000-01-01T00:00:00.000Z')
+        expect(await matches([owner, observer(unverified)])).toBe(false)
+        if (dialect === 'postgres') {
+            await setExpiry('290000-01-01T00:00:00.000Z')
+            expect(await matches([owner, observer(unverified)])).toBe(false)
+        }
+        const noRoles = { ...unverified, projectRoles: [] }
+        expect(await matches([owner, observer(noRoles)])).toBe(true)
+        await execute(sql`UPDATE auth_member SET role = 'admin' WHERE id = ${membershipId}`)
+        expect(await matches([owner, observer(noRoles)])).toBe(false)
+        await execute(sql`DELETE FROM auth_member WHERE id = ${membershipId}`)
+        expect(await matches([owner, observer(null)])).toBe(true)
+        await execute(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+        expect(await matches([owner, observer(null)])).toBe(false)
+    })
 
     it('records the first event and returns the original run on duplicate admission', async () => {
         const run = press()

@@ -18,10 +18,16 @@ export function approvalHistoryParameters(
         return undefined
     const history = [...new Set(approvedBy)]
     if (!history.every(canonical) || history.includes(approverId)) return undefined
-    return Object.freeze({ orgId, runId, approverId, approvedByJson: JSON.stringify(history) })
+    return Object.freeze({
+        orgId,
+        runId,
+        approverId,
+        approvedBy: Object.freeze(history),
+        approvedByJson: JSON.stringify(history)
+    })
 }
 
-type HistoryParameters = NonNullable<ReturnType<typeof approvalHistoryParameters>>
+export type HistoryParameters = NonNullable<ReturnType<typeof approvalHistoryParameters>>
 
 const historyMatches = (org: SQL, run: SQL, approver: SQL, expected: SQL) => sql`
     EXISTS (
