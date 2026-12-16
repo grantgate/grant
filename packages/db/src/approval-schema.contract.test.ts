@@ -80,6 +80,121 @@ describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
             VALUES (${approverId}, 'Reviewer', ${`${approverId}@acme.test`}, ${at}, ${at})`)
     })
 
+    async function createVotingRun(runId = subjectId) {
+        const projectId = ids.next()
+        const now = clock.now()
+        await store.createProject({ id: projectId, orgId, slug: `votes-${projectId}`, name: 'Votes', now })
+        expect(
+            await store.createRun({
+                id: runId,
+                orgId,
+                projectId,
+                releaseId: ids.next(),
+                actionId: 'ship',
+                environmentId: 'preview',
+                status: 'awaiting_approval',
+                actorId: 'user:requester',
+                source: 'web',
+                lockKey: null,
+                envKey: null,
+                envExclusive: false,
+                now
+            })
+        ).toMatchObject({ created: true })
+        return projectId
+    }
+
+    it('returns only the requested standard decision for a canonical run', async () => {
+        orgId = 'aaaaaaaa-0000-7000-8000-000000000001'
+        subjectId = 'bbbbbbbb-0000-7000-8000-000000000001'
+        approverId = 'cccccccc-0000-7000-8000-000000000001'
+        const at = clock.now().toISOString()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${orgId}, 'Case test', ${orgId}, ${at})`)
+        await createVotingRun()
+        const scope = { orgId }
+        const decision = (actor = approverId) => store.getRunApprovalDecision(scope, subjectId, actor)
+        await insert({ kind: 'break_glass' })
+        expect(await decision()).toBeUndefined()
+        const other = ids.next()
+        await insert({ approverId: other, decision: 'rejected' })
+        await insert()
+        expect(await decision()).toBe('approved')
+        const aliasDecision = _dialect === 'postgres' ? 'approved' : undefined
+        expect(
+            await store.getRunApprovalDecision({ orgId: orgId.toUpperCase() }, subjectId, approverId)
+        ).toBe(aliasDecision)
+        expect(await store.getRunApprovalDecision(scope, subjectId.toUpperCase(), approverId)).toBe(
+            aliasDecision
+        )
+        expect(await decision(approverId.toUpperCase())).toBe(aliasDecision)
+        expect(await decision(other)).toBe('rejected')
+        const otherRun = ids.next()
+        await createVotingRun(otherRun)
+        await insert({ subjectId: otherRun, decision: 'rejected' })
+        expect(await store.getRunApprovalDecision(scope, otherRun, approverId)).toBe('rejected')
+        await execute(sql`UPDATE run SET status = 'rejected' WHERE id = ${subjectId}`)
+        expect(await decision()).toBe('approved')
+        expect(await decision(ids.next())).toBeUndefined()
+        expect(await decision('not-an-id')).toBeUndefined()
+        expect(await store.getRunApprovalDecision(scope, 'not-an-id', approverId)).toBeUndefined()
+        expect(
+            await store.getRunApprovalDecision({ orgId: 'not-an-id' }, subjectId, approverId)
+        ).toBeUndefined()
+    })
+
+    it('requires the vote, run and current project owner to agree on scope', async () => {
+        const scope = { orgId }
+        const otherOrg = ids.next()
+        const at = clock.now().toISOString()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${otherOrg}, 'Other org', ${otherOrg}, ${at})`)
+        await insert()
+        expect(await store.getRunApprovalDecision(scope, subjectId, approverId)).toBeUndefined()
+        const projectId = await createVotingRun()
+        const otherApprover = ids.next()
+        await insert({ orgId: otherOrg, approverId: otherApprover })
+        expect(await store.getRunApprovalDecision(scope, subjectId, approverId)).toBe('approved')
+        expect(await store.getRunApprovalDecision({ orgId: otherOrg }, subjectId, approverId)).toBeUndefined()
+        expect(await store.getRunApprovalDecision(scope, subjectId, otherApprover)).toBeUndefined()
+        expect(
+            await store.getRunApprovalDecision({ orgId: otherOrg }, subjectId, otherApprover)
+        ).toBeUndefined()
+        await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
+        expect(await store.getRunApprovalDecision(scope, subjectId, approverId)).toBeUndefined()
+        await execute(sql`UPDATE project SET org_id = ${orgId} WHERE id = ${projectId}`)
+        expect(await store.getRunApprovalDecision(scope, subjectId, approverId)).toBe('approved')
+        await execute(sql`DELETE FROM project WHERE id = ${projectId}`)
+        expect(await store.getRunApprovalDecision(scope, subjectId, approverId)).toBeUndefined()
+    })
+
+    it.skipIf(_dialect === 'postgres')('does not redirect a case-distinct organization scope', async () => {
+        orgId = 'eeeeeeee-0000-7000-8000-000000000001'
+        const otherOrg = orgId.toUpperCase()
+        for (const id of [orgId, otherOrg]) {
+            await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+                VALUES (${id}, 'Case test', ${id}, ${clock.now().toISOString()})`)
+        }
+        const projectId = await createVotingRun()
+        await insert()
+        expect(await store.getRunApprovalDecision({ orgId }, subjectId, approverId)).toBe('approved')
+        expect(await store.getRunApprovalDecision({ orgId: otherOrg }, subjectId, approverId)).toBeUndefined()
+        await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
+        expect(await store.getRunApprovalDecision({ orgId }, subjectId, approverId)).toBeUndefined()
+    })
+
+    it.skipIf(_dialect === 'postgres')(
+        'does not associate a vote with a case-distinct stored run',
+        async () => {
+            subjectId = 'dddddddd-0000-7000-8000-000000000001'
+            await createVotingRun()
+            const canonical = subjectId
+            await execute(sql`UPDATE run SET id = ${canonical.toUpperCase()} WHERE id = ${canonical}`)
+            await insert()
+            expect(await store.getRunApprovalDecision({ orgId }, canonical, approverId)).toBeUndefined()
+        }
+    )
+
     it('records a decision with defaults and rejects a second decision on the same subject and kind', async () => {
         const id = ids.next()
         const at = clock.now().toISOString()
