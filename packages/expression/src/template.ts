@@ -698,7 +698,8 @@ function formatDate(value: Value, format: string, timeZone: string, range: Issue
         )
     }
 
-    const pattern = DATE_FORMATS[format] ?? format
+    const alias = Object.hasOwn(DATE_FORMATS, format) ? DATE_FORMATS[format] : undefined
+    const pattern = alias ?? format
 
     let parts: Intl.DateTimeFormatPart[]
 
