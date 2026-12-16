@@ -20,6 +20,7 @@ import type {
     ReleaseRecord,
     ReleaseRepository,
     ReleaseWrite,
+    RunApprovalDecision,
     RunDetail,
     RunRepository,
     RunTransition,
@@ -217,6 +218,17 @@ export interface RunStore extends RunRepository {
     expireRunApproval(scope: OrgScope, id: string, now: Date | null): Promise<boolean>
     /** The immutable admission data of a run whose project is still in this organization; older runs have no snapshot. */
     getRunAdmission(scope: OrgScope, id: string): Promise<RunAdmissionSnapshot | undefined>
+    /**
+     * A historical standard decision, scoped to the run and its current project owner. The org scope
+     * must come from an authorized context and any exposure requires separate project/run authorization.
+     * On SQLite/D1, pass the exact identifiers from the authorized stored rows; do not case-fold them.
+     * Undefined does not authorize a new vote. A writer must verify live guards atomically.
+     */
+    getRunApprovalDecision(
+        scope: OrgScope,
+        runId: string,
+        approverId: string
+    ): Promise<RunApprovalDecision | undefined>
     /** A validated request may be replayed by the same actor without creating another run. */
     findRunRequest(
         scope: OrgScope,

@@ -6,8 +6,9 @@
 import type { RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
+import { isUuid } from './config-store.ts'
 import { lockHoldingList } from './schema/shared.ts'
-import { run, runEvent } from './schema/sqlite.ts'
+import { approval, project, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
     type CreateRunResult,
@@ -373,6 +374,27 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                 queuedAt,
                 dispatchAt
             }
+        },
+        async getRunApprovalDecision({ orgId }, runId, approverId) {
+            if (![orgId, runId, approverId].every(isUuid)) return undefined
+            // SQLite can hold distinct rows that differ only in case. Use exact lookup and join keys
+            // rather than redirecting an authorized identifier to a different stored row.
+            const [vote] = await db
+                .select({ decision: approval.decision })
+                .from(approval)
+                .innerJoin(run, and(eq(run.id, approval.subjectId), eq(run.orgId, approval.orgId)))
+                .innerJoin(project, and(eq(project.id, run.projectId), eq(project.orgId, run.orgId)))
+                .where(
+                    and(
+                        eq(approval.orgId, orgId),
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, runId),
+                        eq(approval.kind, 'standard'),
+                        eq(approval.approverId, approverId)
+                    )
+                )
+                .limit(1)
+            return vote?.decision === 'approved' || vote?.decision === 'rejected' ? vote.decision : undefined
         },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const now = iso(input.now)

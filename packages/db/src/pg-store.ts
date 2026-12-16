@@ -8,7 +8,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
 import { lockMatchingProjectMember, readProjectRoleCheck } from './pg-project-access.ts'
-import { run, runEvent } from './schema/pg.ts'
+import { approval, project, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
@@ -346,6 +346,25 @@ export function createPgStore(db: PgDb): RunStore {
                 releaseRevision: row.releaseRevision,
                 inputs: row.inputs
             }
+        },
+        async getRunApprovalDecision({ orgId }, runId, approverId) {
+            if (![orgId, runId, approverId].every(isUuid)) return undefined
+            const [vote] = await db
+                .select({ decision: approval.decision })
+                .from(approval)
+                .innerJoin(run, and(eq(run.id, approval.subjectId), eq(run.orgId, approval.orgId)))
+                .innerJoin(project, and(eq(project.id, run.projectId), eq(project.orgId, run.orgId)))
+                .where(
+                    and(
+                        eq(approval.orgId, orgId),
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, runId),
+                        eq(approval.kind, 'standard'),
+                        eq(approval.approverId, approverId)
+                    )
+                )
+                .limit(1)
+            return vote?.decision === 'approved' || vote?.decision === 'rejected' ? vote.decision : undefined
         },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const a = input.admission
