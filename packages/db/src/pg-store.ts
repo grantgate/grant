@@ -27,6 +27,7 @@ import {
     type RunRow,
     type RunStore,
     TIME_WINDOW_ERROR,
+    TRANSITION_TIME_WINDOW_ERROR,
     type Transition
 } from './store.ts'
 
@@ -148,7 +149,7 @@ const conflictingRunLock = (input: NewRun) => sql`
     OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
 
 // A single database-clock sample for both bounds. Flooring preserves exact integer millisecond bounds.
-const databaseClock = sql`floor(extract(epoch FROM clock_timestamp()) * 1000)::double precision`
+const databaseClock = sql`floor(extract(epoch FROM pg_catalog.clock_timestamp()) * 1000)::double precision`
 const withinTimeWindow = (window: { from: number; until: number }) => sql`
     (SELECT instant >= ${window.from} AND instant < ${window.until}
      FROM (SELECT ${databaseClock} AS instant OFFSET 0) AS sampled)`
@@ -485,46 +486,61 @@ export function createPgStore(db: PgDb): RunStore {
         },
 
         async transition(
-            { id, from, to, now, expectedVersion, patch, events = [] }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [], timeWindow }: Transition,
             jobs: readonly NewJob[] = []
         ) {
+            const window =
+                timeWindow == null ? timeWindow : { from: timeWindow.from, until: timeWindow.until }
+            if (!isTimeWindow(window)) throw new Error(TRANSITION_TIME_WINDOW_ERROR)
             if (!isUuid(id)) {
                 return false
             }
+            const matches = and(
+                eq(run.id, id),
+                inArray(run.status, [...from]),
+                expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
+            )
 
-            return db.transaction(async (tx) => {
-                const updated = await tx
-                    .update(run)
-                    .set({
-                        ...patchColumns(patch),
-                        status: to,
-                        updatedAt: now,
-                        version: sql`${run.version} + 1`
-                    })
-                    .where(
-                        and(
-                            eq(run.id, id),
-                            inArray(run.status, [...from]),
-                            expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
-                        )
-                    )
-                    .returning({ id: run.id })
+            return db
+                .transaction(
+                    async (tx) => {
+                        const updated = await tx
+                            .update(run)
+                            .set({
+                                ...patchColumns(patch),
+                                status: to,
+                                updatedAt: now,
+                                version: sql`${run.version} + 1`
+                            })
+                            .where(and(matches, window ? withinTimeWindow(window) : undefined))
+                            .returning({ id: run.id })
 
-                // Losing the race (0 rows) means no side effects at all.
-                if (updated.length === 0) {
-                    return false
-                }
+                        // Losing the race (0 rows) means no side effects at all.
+                        if (updated.length === 0) {
+                            return false
+                        }
 
-                for (const event of events) {
-                    await insertEvent(tx, id, event, now)
-                }
+                        for (const event of events) {
+                            await insertEvent(tx, id, event, now)
+                        }
 
-                for (const item of jobs) {
-                    await insertJob(tx, item)
-                }
+                        for (const item of jobs) {
+                            await insertJob(tx, item)
+                        }
 
-                return true
-            })
+                        if (window) {
+                            const checked = await tx.execute<{ allowed: boolean }>(sql`
+                        SELECT ${withinTimeWindow(window)} AS allowed`)
+                            if (checked.rows[0]?.allowed !== true) throw windowClosed
+                        }
+                        return true
+                    },
+                    window ? { isolationLevel: 'read committed' } : undefined
+                )
+                .catch((error: unknown) => {
+                    if (error === windowClosed) return false
+                    throw error
+                })
         },
 
         async enqueue(item: NewJob) {

@@ -501,6 +501,73 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         10_000
     )
 
+    it.runIf(dialect === 'postgres')(
+        'rolls back a guarded transition at the exclusive deadline',
+        async () => {
+            const run = press()
+            expect(await store.createRun(run)).toMatchObject({ created: true })
+            const pool = (store.authDatabase.db as PgDb).$client
+            const client = await pool.connect()
+            try {
+                // Substitute clock samples on this test connection only; execute the actual SQL otherwise.
+                let samples = 0
+                const statements: string[] = []
+                const guardedClient = new Proxy(client, {
+                    get(target, key) {
+                        if (key !== 'query') return Reflect.get(target, key)
+                        return new Proxy(target.query, {
+                            apply(query, _receiver, args) {
+                                const config = args[0]
+                                if (config && typeof config.text === 'string') {
+                                    statements.push(config.text)
+                                    args[0] = {
+                                        ...config,
+                                        text: config.text.replaceAll(
+                                            'pg_catalog.clock_timestamp()',
+                                            () => `pg_catalog.to_timestamp(${++samples})`
+                                        )
+                                    }
+                                }
+                                return Reflect.apply(query, target, args)
+                            }
+                        })
+                    }
+                })
+                const guarded = createPgStore(drizzle({ client: guardedClient }) as unknown as PgDb)
+                expect(
+                    await guarded.transition(
+                        {
+                            id: run.id,
+                            from: ['queued'],
+                            to: 'running',
+                            now: run.now,
+                            expectedVersion: 1,
+                            timeWindow: { from: 1000, until: 2000 },
+                            events: [{ type: 'status_changed', toStatus: 'running', actor: 'system' }]
+                        },
+                        [jobFor(run)]
+                    )
+                ).toBe(false)
+                expect(samples).toBe(2)
+                const finalSample = statements.findLastIndex((text) =>
+                    text.includes('pg_catalog.clock_timestamp()')
+                )
+                for (const table of ['run_event', 'job']) {
+                    const inserted = statements.findIndex((text) =>
+                        new RegExp(`insert into "?${table}\\b`, 'i').test(text)
+                    )
+                    expect(inserted).toBeGreaterThanOrEqual(0)
+                    expect(inserted).toBeLessThan(finalSample)
+                }
+                expect(await store.getRun(run.id)).toMatchObject({ status: 'queued', version: 1 })
+                expect(await store.listRunEvents(run.id)).toMatchObject([{ toStatus: 'queued' }])
+                expect(await jobsOf(run.id)).toEqual([])
+            } finally {
+                client.release(true)
+            }
+        }
+    )
+
     it('refuses a time window its clock cannot be compared with', async () => {
         for (const timeWindow of [
             null as never,

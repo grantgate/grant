@@ -178,8 +178,19 @@ export type CreateRunResult =
     /** Stale, or the caller lost access, or the database clock left the admission's time window. */
     | { created: false; reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' | 'revision_busy' }
 
-/** A conditional status change, with the columns and run events that go with it (core's RunTransition). */
-export type Transition = RunTransition
+/** A conditional status change, optionally bounded by the database's clock. */
+export type Transition = RunTransition & {
+    /**
+     * [from, until) in epoch milliseconds. SQLite/D1 check at UPDATE; PostgreSQL rechecks before commit.
+     * This bounds the clock samples, not lock waits or commit visibility. Write errors still propagate.
+     * Supply valid patch, event and job data
+     * even if the transition may be refused: adapters can serialize it before evaluating the guard.
+     */
+    timeWindow?: RunAdmission['timeWindow']
+}
+
+export const TRANSITION_TIME_WINDOW_ERROR =
+    'Run transition time window must be integer epoch milliseconds, from before until' as const
 
 export interface RunEventRow {
     id: number
