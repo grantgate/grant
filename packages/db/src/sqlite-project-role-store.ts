@@ -5,7 +5,7 @@
 import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
-import { sameId } from './config-store.ts'
+import { isUuid, sameId } from './config-store.ts'
 import {
     groupApprovalCandidates,
     type ProjectRoleStore,
@@ -25,7 +25,9 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
         )
 
     return {
-        async listApprovalCandidates(scope, projectId, now, userId) {
+        async listApprovalCandidates({ orgId }, projectId, now, userId) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return []
+            // Run reads carry stored scope. A case-distinct ID must never resolve to another tenant.
             const rows = await db
                 .select({
                     userId: authMember.userId,
@@ -42,15 +44,17 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                 .leftJoin(
                     roleBinding,
                     and(
-                        inForce(scope, projectId, now),
+                        eq(roleBinding.orgId, project.orgId),
+                        eq(roleBinding.projectId, project.id),
+                        or(isNull(roleBinding.expiresAt), gt(roleBinding.expiresAt, iso(now))),
                         eq(roleBinding.subjectType, 'user'),
                         eq(roleBinding.subjectId, authMember.userId)
                     )
                 )
                 .where(
                     and(
-                        eq(project.orgId, sameId(scope.orgId)),
-                        eq(project.id, sameId(projectId)),
+                        eq(project.orgId, orgId),
+                        eq(project.id, projectId),
                         userId === undefined ? undefined : eq(authMember.userId, userId)
                     )
                 )
