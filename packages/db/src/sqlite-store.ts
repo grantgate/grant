@@ -176,7 +176,7 @@ const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission
             ? sql`1 = 1`
             : sql`
         EXISTS (SELECT 1 FROM config_revision WHERE id = ${admission.configRevisionId}
-            AND lower(org_id) = lower(${input.orgId}) AND project_id = ${input.projectId}
+            AND org_id = ${input.orgId} AND project_id = ${input.projectId}
             AND status = 'published' AND document_hash = ${admission.configDocumentHash})`
     }
     AND EXISTS (SELECT 1 FROM release WHERE id = ${input.releaseId} AND org_id = ${input.orgId}

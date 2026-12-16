@@ -417,6 +417,25 @@ describe('projects and their configuration over HTTP', () => {
             })
         })
 
+        it('passes stored project keys to the exact history lookup', async () => {
+            const owner = person('owner')
+            const id = `A${ids.next().slice(1).toUpperCase()}`
+            await store.createProject({ id, orgId: org, slug: 'web', name: 'Web', now })
+            let calls = 0
+            app = build({
+                pageRevisionHistory: async (scope, projectId, page) => {
+                    calls++
+                    expect(scope).toEqual({ orgId: org })
+                    expect(projectId).toBe(id)
+                    expect(page).toMatchObject({ exactIds: true })
+                    return []
+                }
+            })
+            const response = await call(owner, 'GET', path)
+            expect(response.status).toBe(200)
+            expect(calls).toBe(1)
+        })
+
         it('returns a superseded document only to a configurator of the same project', async () => {
             const owner = person('owner')
             const member = person('member')

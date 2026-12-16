@@ -562,7 +562,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         try {
             const rows = await store.pageRevisionHistory({ orgId: found.access.orgId }, found.project.id, {
                 limit: page.limit + 1,
-                before: page.after
+                before: page.after,
+                exactIds: true
             })
             const revisions = rows.slice(0, page.limit)
             const last = revisions.at(-1)

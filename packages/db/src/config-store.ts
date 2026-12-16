@@ -340,7 +340,7 @@ export interface ConfigStore {
      */
     publish(revision: PublishRevision): Promise<PublishResult>
     /** For externally scoped reads, both the revision and its project must belong to the organization.
-     * `exactId` allows SQLite to use its primary key when the ID came from a stored revision.
+     * With `exactId`, SQLite/D1 compare all three identifiers as stored, without case folding.
      */
     getRevision(
         id: string,
@@ -349,11 +349,13 @@ export interface ConfigStore {
     getOpenRevision(projectId: string): Promise<RevisionRow | undefined>
     getPublished(projectId: string): Promise<RevisionRow | undefined>
     listRevisions(projectId: string): Promise<RevisionRow[]>
-    /** Published history in descending number order, scoped to the project's organization. Limit: 1–201. */
+    /** Published history in descending number order, scoped to the project's organization. Limit: 1–201.
+     * Set `exactIds` for a stored SQLite/D1 organization and project to avoid case folding.
+     */
     pageRevisionHistory(
         scope: OrgScope,
         projectId: string,
-        page: { limit: number; before?: number }
+        page: { limit: number; before?: number; exactIds?: boolean }
     ): Promise<RevisionHistoryRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>

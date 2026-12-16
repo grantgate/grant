@@ -18,7 +18,7 @@ import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { Store } from './store.ts'
 
 const GITHUB = '0193f2c4-0000-7000-8000-00000000c0de'
-const org = ids.next()
+const org = `a${ids.next().slice(1)}`
 
 /** A small valid project: one environment per entry in `envs`, one action per entry in `actions`. */
 function documentOf({
@@ -512,6 +512,21 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.pageRevisionHistory({ orgId: 'invalid' }, projectId, { limit: 1 })).toEqual([])
     })
 
+    it.runIf(_name !== 'postgres')('omits history entries whose stored owner differs by case', async () => {
+        const valid = await publishDocument(doc({ name: 'One' }))
+        const invalid = await publishDocument(doc({ name: 'Two' }))
+        const statement = sql`UPDATE config_revision SET org_id = ${org.toUpperCase()} WHERE id = ${invalid}`
+        await (store.authDatabase.db as { run(query: typeof statement): unknown }).run(statement)
+        const scope = { orgId: org }
+        const page = { limit: 1, exactIds: true }
+        expect(await store.pageRevisionHistory(scope, projectId, page)).toEqual([
+            { id: valid, number: 1, status: 'superseded', publishedAt: clock.now() }
+        ])
+        expect(await store.pageRevisionHistory({ orgId: org.toUpperCase() }, projectId, page)).toEqual([])
+        expect(await store.getRevision(valid, { ...scope, projectId, exactId: true })).toBeDefined()
+        expect(await store.getRevision(invalid, { ...scope, projectId, exactId: true })).toBeUndefined()
+    })
+
     it('reads revisions only within the organization and project when a scope is supplied', async () => {
         const revision = await publishDocument(doc())
         expect(await store.getRevision(revision, { orgId: org, projectId })).toMatchObject({ id: revision })
@@ -530,33 +545,46 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await store.getRevision(revision, null as never)).toBeUndefined()
     })
 
-    it('compares valid UUIDs without case in scoped revision reads', async () => {
-        const mixedOrg = 'aaaaaaaa-0000-7000-8000-000000000001'
-        const mixedProject = 'aaaaaaaa-0000-7000-8000-000000000002'
-        const mixedRevision = 'aaaaaaaa-0000-7000-8000-000000000003'
+    it('compares stored keys exactly only when requested on SQLite and D1', async () => {
+        const casefulId = () => `A${ids.next().slice(1).toUpperCase()}`
+        const mixedOrg = casefulId()
+        const mixedProject = casefulId()
+        const mixedRevision = casefulId()
         await store.createProject({
-            id: mixedProject.toUpperCase(),
-            orgId: mixedOrg.toUpperCase(),
+            id: mixedProject,
+            orgId: mixedOrg,
             slug: 'mixed-case',
             name: 'Mixed case',
             now: clock.now(),
             draft: {
-                id: mixedRevision.toUpperCase(),
+                id: mixedRevision,
                 document: doc(),
                 schemaVersion: SCHEMA_VERSION,
                 authorId: 'editor'
             }
         })
         expect(
-            await store.getRevision(mixedRevision, { orgId: mixedOrg, projectId: mixedProject })
-        ).toMatchObject({ status: 'draft' })
-        expect(
-            await store.getRevision(mixedRevision.toUpperCase(), {
-                orgId: mixedOrg,
-                projectId: mixedProject,
-                exactId: true
+            await store.getRevision(mixedRevision.toLowerCase(), {
+                orgId: mixedOrg.toLowerCase(),
+                projectId: mixedProject.toLowerCase()
             })
         ).toMatchObject({ status: 'draft' })
+        const exactScope = { orgId: mixedOrg, projectId: mixedProject, exactId: true }
+        expect(await store.getRevision(mixedRevision, exactScope)).toMatchObject({ status: 'draft' })
+        for (const [id, scope] of [
+            [mixedRevision.toLowerCase(), exactScope],
+            [mixedRevision, { ...exactScope, orgId: mixedOrg.toLowerCase() }],
+            [mixedRevision, { ...exactScope, projectId: mixedProject.toLowerCase() }]
+        ] as const) {
+            const revision = await store.getRevision(id, scope)
+            if (_name === 'postgres') expect(revision).toMatchObject({ status: 'draft' })
+            else expect(revision).toBeUndefined()
+        }
+        if (_name !== 'postgres') {
+            const statement = sql`UPDATE project SET org_id = ${mixedOrg.toLowerCase()} WHERE id = ${mixedProject}`
+            await (store.authDatabase.db as { run(query: typeof statement): unknown }).run(statement)
+            expect(await store.getRevision(mixedRevision, exactScope)).toBeUndefined()
+        }
     })
 
     it('does not trust a revision organization that disagrees with the project owner', async () => {
