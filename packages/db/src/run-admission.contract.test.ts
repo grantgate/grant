@@ -644,6 +644,28 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     })
 
+    it.runIf(dialect === 'postgres')(
+        'does not expose admission timestamps outside the JavaScript Date range',
+        async () => {
+            const run = press()
+            expect(await store.createRun(run)).toMatchObject({ created: true })
+            const original = await store.getRunAdmission(scope, run.id)
+            expect(original).toMatchObject({ expiresAt: null, queuedAt: run.now, dispatchAt: run.now })
+            for (const [invalid, repair] of [
+                [sql`expires_at = 'infinity'::timestamptz`, sql`expires_at = NULL`],
+                [sql`expires_at = '290000-01-01 00:00:00+00'::timestamptz`, sql`expires_at = NULL`],
+                [sql`queued_at = '-infinity'::timestamptz`, sql`queued_at = ${run.now}::timestamptz`],
+                [sql`dispatch_at = 'infinity'::timestamptz`, sql`dispatch_at = ${run.now}::timestamptz`]
+            ] as const) {
+                await authDb().execute(sql`UPDATE run SET ${invalid} WHERE id = ${run.id}::uuid`)
+                expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+                await authDb().execute(sql`UPDATE run SET ${repair} WHERE id = ${run.id}::uuid`)
+                expect(await store.getRunAdmission(scope, run.id)).toEqual(original)
+            }
+            expect(await store.getRun(run.id)).toMatchObject({ status: 'queued', version: 1 })
+        }
+    )
+
     it('requires the exact live user-role set that was used to evaluate admission', async () => {
         const binding = { projectId, userId, expiresAt: null, by: 'admin', now: clock.now() }
         const grantDeployer = () =>
