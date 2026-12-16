@@ -355,14 +355,23 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                 return undefined
             }
             if (!isAdmissionInputMap(inputs)) return undefined
+            const expiresAt = date(row.expiresAt)
+            const queuedAt = date(row.queuedAt)
+            const dispatchAt = date(row.dispatchAt)
+            if (
+                [expiresAt, queuedAt, dispatchAt].some(
+                    (value) => value !== null && !Number.isFinite(value.getTime())
+                )
+            )
+                return undefined
             return {
                 ...row,
                 configRevisionId: row.configRevisionId,
                 releaseRevision: row.releaseRevision,
                 inputs,
-                expiresAt: date(row.expiresAt),
-                queuedAt: date(row.queuedAt),
-                dispatchAt: date(row.dispatchAt)
+                expiresAt,
+                queuedAt,
+                dispatchAt
             }
         },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {

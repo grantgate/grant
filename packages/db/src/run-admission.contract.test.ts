@@ -666,6 +666,36 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     )
 
+    it.runIf(dialect !== 'postgres')('does not expose invalid SQLite admission dates', async () => {
+        const run = press()
+        const admitted = await store.createRun(run, [jobFor(run)])
+        expect(admitted).toMatchObject({ created: true })
+        const original = await store.getRunAdmission(scope, run.id)
+        expect(original).toMatchObject({ expiresAt: null, queuedAt: run.now, dispatchAt: run.now })
+        const now = run.now.toISOString()
+        for (const [invalid, repair] of [
+            [sql`expires_at = 'not-a-date'`, sql`expires_at = NULL`],
+            [sql`queued_at = 'not-a-date'`, sql`queued_at = ${now}`],
+            [sql`dispatch_at = 'not-a-date'`, sql`dispatch_at = ${now}`]
+        ] as const) {
+            await authDb().run(sql`UPDATE run SET ${invalid} WHERE id = ${run.id}`)
+            expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+            const retry = { ...run, id: ids.next() }
+            expect(await store.createRun(retry, [jobFor(retry)])).toMatchObject({
+                created: false,
+                reason: 'duplicate',
+                existing: { id: run.id },
+                requestHash: 'fingerprint'
+            })
+            expect(await store.getRun(retry.id)).toBeUndefined()
+            expect(await jobsOf(retry.id)).toEqual([])
+            await authDb().run(sql`UPDATE run SET ${repair} WHERE id = ${run.id}`)
+            expect(await store.getRunAdmission(scope, run.id)).toEqual(original)
+        }
+        expect(await store.listRunEvents(run.id)).toHaveLength(1)
+        expect(await jobsOf(run.id)).toHaveLength(1)
+    })
+
     it('requires the exact live user-role set that was used to evaluate admission', async () => {
         const binding = { projectId, userId, expiresAt: null, by: 'admin', now: clock.now() }
         const grantDeployer = () =>
