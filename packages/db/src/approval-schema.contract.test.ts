@@ -143,6 +143,38 @@ describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
         ).toBeUndefined()
     })
 
+    it('lists only historical standard approvals for one run and its current owner', async () => {
+        const scope = { orgId }
+        const projectId = await createVotingRun()
+        const first = ids.next()
+        const second = ids.next()
+        const otherRun = ids.next()
+        await createVotingRun(otherRun)
+        await insert({ approverId: second })
+        await insert({ approverId: first })
+        await insert({ decision: 'rejected' })
+        await insert({ kind: 'break_glass' })
+        await insert({ subjectId: otherRun })
+        const otherOrg = ids.next()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${otherOrg}, 'Other org', ${otherOrg}, ${clock.now().toISOString()})`)
+        await insert({ orgId: otherOrg, approverId: ids.next() })
+        expect(await store.listRunStandardApprovers(scope, subjectId)).toEqual([first, second])
+        expect(await store.listRunStandardApprovers(scope, otherRun)).toEqual([approverId])
+        expect(await store.listRunStandardApprovers({ orgId: otherOrg }, subjectId)).toEqual([])
+        expect(await store.listRunStandardApprovers(scope, ids.next())).toEqual([])
+        expect(await store.listRunStandardApprovers(scope, 'invalid')).toEqual([])
+        expect(await store.listRunStandardApprovers({ orgId: 'invalid' }, subjectId)).toEqual([])
+        const past = new Date(clock.now().getTime() - 1).toISOString()
+        await execute(sql`UPDATE run SET expires_at = ${past} WHERE id = ${subjectId}`)
+        expect(await store.listRunStandardApprovers(scope, subjectId)).toEqual([first, second])
+        await execute(sql`UPDATE run SET status = 'rejected' WHERE id = ${subjectId}`)
+        expect(await store.listRunStandardApprovers(scope, subjectId)).toEqual([first, second])
+        await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
+        expect(await store.listRunStandardApprovers(scope, subjectId)).toEqual([])
+        expect(await store.listRunStandardApprovers({ orgId: otherOrg }, subjectId)).toEqual([])
+    })
+
     it('requires the vote, run and current project owner to agree on scope', async () => {
         const scope = { orgId }
         const otherOrg = ids.next()
@@ -179,8 +211,11 @@ describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
         await insert()
         expect(await store.getRunApprovalDecision({ orgId }, subjectId, approverId)).toBe('approved')
         expect(await store.getRunApprovalDecision({ orgId: otherOrg }, subjectId, approverId)).toBeUndefined()
+        expect(await store.listRunStandardApprovers({ orgId }, subjectId)).toEqual([approverId])
+        expect(await store.listRunStandardApprovers({ orgId: otherOrg }, subjectId)).toEqual([])
         await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
         expect(await store.getRunApprovalDecision({ orgId }, subjectId, approverId)).toBeUndefined()
+        expect(await store.listRunStandardApprovers({ orgId }, subjectId)).toEqual([])
     })
 
     it.skipIf(_dialect === 'postgres')(
@@ -192,6 +227,8 @@ describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
             await execute(sql`UPDATE run SET id = ${canonical.toUpperCase()} WHERE id = ${canonical}`)
             await insert()
             expect(await store.getRunApprovalDecision({ orgId }, canonical, approverId)).toBeUndefined()
+            expect(await store.listRunStandardApprovers({ orgId }, canonical)).toEqual([])
+            expect(await store.listRunStandardApprovers({ orgId }, canonical.toUpperCase())).toEqual([])
         }
     )
 

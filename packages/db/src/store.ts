@@ -229,6 +229,12 @@ export interface RunStore extends RunRepository {
         runId: string,
         approverId: string
     ): Promise<RunApprovalDecision | undefined>
+    /**
+     * Historical actor IDs with a standard approval, scoped like `getRunApprovalDecision`.
+     * Does not check eligibility, status or deadline and does not join any caller transaction.
+     * A writer must read or recheck this history inside its own atomic decision boundary.
+     */
+    listRunStandardApprovers(scope: OrgScope, runId: string): Promise<string[]>
     /** A validated request may be replayed by the same actor without creating another run. */
     findRunRequest(
         scope: OrgScope,

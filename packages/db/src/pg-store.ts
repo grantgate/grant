@@ -366,6 +366,25 @@ export function createPgStore(db: PgDb): RunStore {
                 .limit(1)
             return vote?.decision === 'approved' || vote?.decision === 'rejected' ? vote.decision : undefined
         },
+        async listRunStandardApprovers({ orgId }, runId) {
+            if (!isUuid(orgId) || !isUuid(runId)) return []
+            const votes = await db
+                .select({ approverId: approval.approverId })
+                .from(approval)
+                .innerJoin(run, and(eq(run.id, approval.subjectId), eq(run.orgId, approval.orgId)))
+                .innerJoin(project, and(eq(project.id, run.projectId), eq(project.orgId, run.orgId)))
+                .where(
+                    and(
+                        eq(approval.orgId, orgId),
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, runId),
+                        eq(approval.kind, 'standard'),
+                        eq(approval.decision, 'approved')
+                    )
+                )
+                .orderBy(asc(approval.approverId))
+            return votes.map(({ approverId }) => approverId)
+        },
         async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const a = input.admission
             if (!isTimeWindow(a?.timeWindow)) throw new Error(TIME_WINDOW_ERROR)
