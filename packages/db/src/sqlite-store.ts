@@ -336,7 +336,14 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
                     dispatchAt: run.dispatchAt
                 })
                 .from(run)
-                .where(and(eq(run.orgId, orgId), eq(run.id, id)))
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        eq(run.id, id),
+                        sql`EXISTS (SELECT 1 FROM project WHERE project.id = ${run.projectId}
+                        AND lower(project.org_id) = lower(${run.orgId}))`
+                    )
+                )
                 .limit(1)
             if (!row?.configRevisionId || row.releaseRevision === null || row.inputs === null)
                 return undefined
