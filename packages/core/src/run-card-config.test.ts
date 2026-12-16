@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { renderCard } from '@grantgate/card-model'
 import { bindExport, EXPORT_VERSION, readExport, SCHEMA_VERSION } from '@grantgate/config-model'
+import { evaluateCondition } from '@grantgate/expression'
 import { expect, it } from 'vitest'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
 import { routeEvent, selectCardTemplate } from './release-card.ts'
+import { finishedRunCardTiming } from './run-card-timing.ts'
 
 it('selects and renders imported run cards for their lifecycle events', () => {
     const connection = '0193d1f2-0000-7000-8000-00000000c001'
@@ -35,12 +37,20 @@ it('selects and renders imported run cards for their lifecycle events', () => {
                     executor: { kind: 'manual.checklist' }
                 }
             ],
-            channels: [{ id: 'releases', kind: 'google_chat', connection: `\${CHAT}`, target: 'spaces/AAA' }],
+            channels: [
+                { id: 'releases', kind: 'google_chat', connection: `\${CHAT}`, target: 'spaces/AAA' },
+                { id: 'slow-runs', kind: 'google_chat', connection: `\${CHAT}`, target: 'spaces/BBB' }
+            ],
             routing: [
                 {
                     id: 'preview-lifecycle',
                     when: "event.environment.id == 'preview' && event.type in ['run.started', 'run.finished']",
                     channels: ['releases']
+                },
+                {
+                    id: 'preview-slow-runs',
+                    when: "event.environment.id == 'preview' && event.type == 'run.finished' && event.run.durationSeconds != null && event.run.durationSeconds > 240",
+                    channels: ['slow-runs']
                 }
             ],
             cards: [
@@ -62,6 +72,7 @@ it('selects and renders imported run cards for their lifecycle events', () => {
                     blocks: [
                         { type: 'header', title: 'Finished: {{ result.title }} · {{ release.tag }}' },
                         { type: 'status' },
+                        { type: 'facts', items: [{ label: 'Elapsed', value: '{{ result.duration }}' }] },
                         { type: 'actions', items: 'auto' },
                         { type: 'links', items: ['open_in_grant'] }
                     ]
@@ -82,20 +93,62 @@ it('selects and renders imported run cards for their lifecycle events', () => {
 
     const openInGrant = 'https://grant.example.test/runs/42'
     const release = { tag: 'v1.2.0' }
+    const finishedAt = new Date('2026-12-16T10:00:00Z')
+    const startedAt = new Date('2026-12-16T09:55:48Z')
+    const atSlowThreshold = new Date('2026-12-16T09:56:00Z')
     // These are card inputs, not an exercise of the run lifecycle or delivery workers.
-    for (const [type, status, result, title] of [
-        ['run.started', 'running', null, 'Started: Verify site · Preview'],
-        ['run.finished', 'succeeded', { title: 'Checks passed' }, 'Finished: Checks passed · v1.2.0']
+    for (const [type, status, start, resultTitle, title, expectedDuration, isSlow] of [
+        ['run.started', 'running', startedAt, null, 'Started: Verify site · Preview', null, false],
+        [
+            'run.finished',
+            'succeeded',
+            startedAt,
+            'Checks passed',
+            'Finished: Checks passed · v1.2.0',
+            '4m 12s',
+            true
+        ],
+        [
+            'run.finished',
+            'failed',
+            startedAt,
+            'Checks failed',
+            'Finished: Checks failed · v1.2.0',
+            '4m 12s',
+            true
+        ],
+        ['run.finished', 'failed', atSlowThreshold, '', 'Run finished', '4m 0s', false],
+        [
+            'run.finished',
+            'dispatch_failed',
+            null,
+            'Dispatch refused',
+            'Finished: Dispatch refused · v1.2.0',
+            null,
+            false
+        ]
     ] as const) {
+        const timing = finishedRunCardTiming(
+            { startedAt: start, finishedAt: type === 'run.finished' ? finishedAt : null },
+            'en'
+        )
         const context = {
-            event: { type, status, environment },
+            event: { type, status, environment, run: timing.run },
             project: config.project,
             action,
             environment,
             release,
-            result,
-            now: new Date('2026-12-16T10:00:00Z')
+            run: timing.run,
+            result: resultTitle === null ? null : { title: resultTitle, ...timing.result },
+            now: finishedAt
         }
+        expect(
+            evaluateCondition(
+                'event.run.durationSeconds != null && event.run.durationSeconds % 60 == 12',
+                context,
+                'routing.when'
+            )
+        ).toBe(isSlow)
         expect(
             routeEvent(config, { ...context, event: { ...context.event, environment: { id: 'other' } } })
         ).toEqual({ channels: [], failed: [] })
@@ -107,7 +160,10 @@ it('selects and renders imported run cards for their lifecycle events', () => {
         ).toEqual({ channels: [], failed: [] })
         const routed = routeEvent(config, context)
         expect(routed.failed).toEqual([])
-        expect(routed.channels).toMatchObject([{ id: 'releases', connection, target: 'spaces/AAA' }])
+        expect(routed.channels).toMatchObject([
+            { id: 'releases', connection, target: 'spaces/AAA' },
+            ...(isSlow ? [{ id: 'slow-runs', connection, target: 'spaces/BBB' }] : [])
+        ])
         const channel = routed.channels[0]
         if (!channel) throw new Error(`Missing notification channel for ${type}`)
         const template = selectCardTemplate(config, type, channel, releaseType.id)
@@ -128,6 +184,9 @@ it('selects and renders imported run cards for their lifecycle events', () => {
         expect(card.blocks).toMatchObject([
             { type: 'header', title },
             { type: 'status', status },
+            ...(expectedDuration
+                ? [{ type: 'facts', items: [{ label: 'Elapsed', value: expectedDuration }] }]
+                : []),
             { type: 'links', items: [{ kind: 'open_in_grant', url: openInGrant }] }
         ])
     }

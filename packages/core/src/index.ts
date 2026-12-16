@@ -146,6 +146,7 @@ export {
     type FinishInput,
     finishRunByCallback
 } from './run-callback.ts'
+export { finishedRunCardTiming } from './run-card-timing.ts'
 export { type RunInputIssue, type RunInputValue, validateRunInputs } from './run-inputs.ts'
 export {
     type CompleteSetupInput,
