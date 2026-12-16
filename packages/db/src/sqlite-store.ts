@@ -218,7 +218,8 @@ export function expireApprovals(
     const token = crypto.randomUUID()
     const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
-    const finished = reason === 'config_changed' ? sql`MAX(${at}, created_at)` : at
+    // Keep the event and terminal timestamps at or after creation even across clock skew.
+    const finished = sql`MAX(${at}, created_at)`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     return [
         (db) =>
