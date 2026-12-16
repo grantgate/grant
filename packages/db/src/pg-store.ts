@@ -183,7 +183,8 @@ export async function expireApprovals(
             ? sql`sampled AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS at),`
             : sql``
     const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now}::timestamptz`
-    const finished = reason === 'config_changed' ? sql`GREATEST(${at}, run.created_at)` : at
+    // Keep the event and terminal timestamps at or after creation even across clock skew.
+    const finished = sql`GREATEST(${at}, run.created_at)`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     const result = await tx.execute<{ run_id: string }>(sql`
         WITH ${sampled} due AS (

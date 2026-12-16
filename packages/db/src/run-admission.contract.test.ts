@@ -1036,28 +1036,30 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     )
 
+    const databaseNow = async (): Promise<number> => {
+        const row =
+            dialect === 'postgres'
+                ? (
+                      await authDb().execute(
+                          sql`SELECT extract(epoch FROM clock_timestamp())::double precision * 1000 AS ms`
+                      )
+                  ).rows[0]
+                : await authDb().get(
+                      sql`SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) AS ms`
+                  )
+        if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
+        return Math.floor(row.ms)
+    }
+
     it.each(['sweep', 'scoped'] as const)(
         'uses the database clock for %s expiry and its timestamps',
         async (mode) => {
-            const databaseNow = async (): Promise<number> => {
-                const row =
-                    dialect === 'postgres'
-                        ? (
-                              await authDb().execute(
-                                  sql`SELECT extract(epoch FROM clock_timestamp())::double precision * 1000 AS ms`
-                              )
-                          ).rows[0]
-                        : await authDb().get(
-                              sql`SELECT CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER) AS ms`
-                          )
-                if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
-                return Math.floor(row.ms)
-            }
             const before = await databaseNow()
             const past = new Date(before - 60_000)
             const future = new Date(before + 60_000)
             const waiting = (expiresAt: Date): NewRun => ({
                 ...press({ expiresAt, approvalsRequired: 1, rerun: 'always' }),
+                now: past,
                 status: 'awaiting_approval'
             })
             const overdue = waiting(past)
@@ -1208,6 +1210,41 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect((await store.getRun(queued.id))?.status).toBe('queued')
         expect(await store.expireRunApproval(scope, live.id, later)).toBe(true)
     })
+
+    it.each(['scoped', 'sweep', 'admission', 'database'] as const)(
+        'keeps %s expiry at or after creation when the cutoff clock is behind',
+        async (path) => {
+            const databaseSample = path === 'database' ? await databaseNow() : undefined
+            const cutoff = databaseSample === undefined ? clock.now() : new Date(databaseSample - 60_000)
+            const createdAt = new Date(cutoff.getTime() + 120_000)
+            const holder: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: cutoff, queuedAt: null, dispatchAt: null }),
+                now: createdAt,
+                lockKey: `run:${releaseId}`,
+                status: 'awaiting_approval'
+            }
+            expect(await store.createRun(holder)).toMatchObject({ created: true })
+            // Being past the deadline still decides expiry; the timestamp floor must not change that.
+            const before = new Date(cutoff.getTime() - 1)
+            expect(await store.expireRunApproval(scope, holder.id, before)).toBe(false)
+            if (path === 'scoped') expect(await store.expireRunApproval(scope, holder.id, cutoff)).toBe(true)
+            if (path === 'database') expect(await store.expireRunApproval(scope, holder.id, null)).toBe(true)
+            if (path === 'sweep') expect(await store.expireDueApprovals(cutoff, 1)).toBe(1)
+            if (path === 'admission') {
+                const next = { ...press(), lockKey: holder.lockKey }
+                expect(await store.createRun(next, [jobFor(next)])).toMatchObject({ created: true })
+            }
+            expect(await store.getRunDetail(holder.id)).toMatchObject({
+                status: 'expired',
+                finishedAt: createdAt,
+                updatedAt: createdAt
+            })
+            expect(await store.listRunEvents(holder.id)).toMatchObject([
+                { toStatus: 'awaiting_approval', createdAt },
+                { toStatus: 'expired', createdAt, payload: { reason: 'approval_expired' } }
+            ])
+        }
+    )
 
     it('expires a lock holder inside admission and rolls back that expiry if a side effect fails', async () => {
         const now = clock.now()
