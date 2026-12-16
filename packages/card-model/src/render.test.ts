@@ -391,6 +391,76 @@ describe('URLs with values', () => {
         expect(find(doc.blocks, 'links')?.items[0]?.url).toBe('https://example.com/t?q=v1%26admin%3D1')
     })
 
+    it('omits links and images with a failed URL interpolation, not the other content', () => {
+        const failed = 'https://example.com/t?q={{ release.tag | join }}'
+        const doc = renderCard(
+            card([
+                {
+                    type: 'links',
+                    items: [
+                        { label: 'Wrong target', url: failed },
+                        { label: 'Working target', url: 'https://example.com/{{ release.tag }}' }
+                    ]
+                },
+                { type: 'image', url: failed, alt: 'Screenshot' },
+                { type: 'text', text: 'Tag: {{ release.tag | join }}' }
+            ]),
+            withTag('—')
+        )
+
+        expect(doc.blocks).toEqual([
+            { type: 'links', items: [{ label: 'Working target', url: 'https://example.com/%E2%80%94' }] },
+            { type: 'text', text: [{ text: 'Tag: —' }] }
+        ])
+        expect(doc.warnings).toEqual(
+            ['blocks[0].items[0].url', 'blocks[1].url', 'blocks[2].text'].map((path) =>
+                expect.objectContaining({
+                    code: 'CARD-208',
+                    path,
+                    message: expect.stringContaining('TPL-133')
+                })
+            )
+        )
+    })
+
+    it('does not use the remaining lines of a failed URL and keeps a divider-only card visible', () => {
+        const doc = renderCard(
+            card([
+                { type: 'divider' },
+                {
+                    type: 'links',
+                    items: [
+                        {
+                            label: 'Docs',
+                            url: 'https://example.com/overview\n{{ release.tag | join }}{{ release.fields.optional }}'
+                        }
+                    ]
+                }
+            ]),
+            withTag('v1')
+        )
+
+        expect(doc.blocks).toEqual([{ type: 'header', title: 'Release ready' }, { type: 'divider' }])
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({ code: 'CARD-208', path: 'blocks[1].items[0].url' })
+        ])
+    })
+
+    it('omits an image with invalid template syntax and retains a visible event title', () => {
+        const doc = renderCard(
+            card([{ type: 'image', url: 'https://example.com/{{ release.tag', alt: 'Screenshot' }]),
+            withTag('v1')
+        )
+        expect(doc.blocks).toEqual([{ type: 'header', title: 'Release ready' }])
+        expect(doc.warnings).toEqual([
+            expect.objectContaining({
+                code: 'CARD-208',
+                path: 'blocks[0].url',
+                message: expect.stringContaining('TPL-100')
+            })
+        ])
+    })
+
     it('leaves out a URL whose host comes from a value', () => {
         const doc = renderCard(
             card([

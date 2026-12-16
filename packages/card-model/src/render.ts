@@ -125,6 +125,8 @@ interface State {
     timezone: string
     /** Whether the card has its one "More actions" button yet (D-08.12). */
     moreActions: boolean
+    /** A link or image was omitted because its template could not be evaluated. */
+    failedUrl?: true
     warnings: CardIssue[]
 }
 
@@ -157,11 +159,18 @@ function validTimezone(timezone: string | undefined, warnings: CardIssue[]): str
  * builder's text with a value that renders empty is left out whole, so no label or separator is left
  * hanging (D-08.21); a value that cannot be rendered becomes "—" and the rest of the line stays.
  */
-function pieces(source: string, state: State, path: string, extra: Record<string, unknown> = {}): Piece[] {
+function pieces(
+    source: string,
+    state: State,
+    path: string,
+    extra: Record<string, unknown> = {},
+    reportError: (cause?: { code: string; message: string }) => void = (cause) =>
+        unrenderable(state, path, cause)
+): Piece[] {
     const { ast, issues } = parseTemplate(source)
 
     if (!ast) {
-        unrenderable(state, path, issues[0])
+        reportError(issues[0])
         return [{ text: '—', value: true }]
     }
 
@@ -193,7 +202,7 @@ function pieces(source: string, state: State, path: string, extra: Record<string
         })
 
         if (error) {
-            unrenderable(state, path, error)
+            reportError(error)
             line.pieces.push({ text: '—', value: true })
             continue
         }
@@ -267,7 +276,19 @@ function rich(
  * points somewhere else.
  */
 function url(source: string, state: State, path: string): string | undefined {
-    const parts = pieces(source, state, path)
+    let failed = false
+    const parts = pieces(source, state, path, {}, (cause) => {
+        failed = true
+        state.warnings.push({
+            code: 'CARD-208',
+            message: `A URL could not be rendered and was left out${cause ? `: ${cause.message} (${cause.code})` : ''}`,
+            path
+        })
+    })
+    if (failed) {
+        state.failedUrl = true
+        return undefined
+    }
 
     if (parts.every((piece) => piece.text.trim() === '')) {
         return ''
@@ -760,6 +781,10 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                 break
             }
         }
+    }
+
+    if (state.failedUrl && !blocks.some((block) => block.type !== 'divider')) {
+        blocks.unshift({ type: 'header', title: eventName })
     }
 
     const header = blocks.find((block) => block.type === 'header')
