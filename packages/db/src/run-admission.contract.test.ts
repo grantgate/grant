@@ -596,6 +596,41 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.getRunAdmission(scope, legacy.id)).toBeUndefined()
     })
 
+    it('does not read an admission snapshot after the project changes organization', async () => {
+        const run = press()
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        expect(await store.getRunAdmission(scope, run.id)).toMatchObject({ projectId, configRevisionId })
+        const newOrg = ids.next()
+        const statement = sql`UPDATE project SET org_id = ${newOrg} WHERE id = ${projectId}`
+        if (dialect === 'postgres') await authDb().execute(statement)
+        else await authDb().run(statement)
+        expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+        expect(await store.getRunAdmission({ orgId: newOrg }, run.id)).toBeUndefined()
+    })
+
+    it('does not read an admission snapshot after its project is removed', async () => {
+        const run = press()
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        const statement = sql`DELETE FROM project WHERE id = ${projectId}`
+        if (dialect === 'postgres') await authDb().execute(statement)
+        else await authDb().run(statement)
+        expect(await store.getRun(run.id)).toBeDefined()
+        expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+    })
+
+    it.runIf(dialect !== 'postgres')('compares the same stored organization UUID without case', async () => {
+        const run = press()
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        const owner = 'abcdef00-0000-7000-8000-000000000001'
+        await authDb().run(sql`UPDATE run SET org_id = ${owner} WHERE id = ${run.id}`)
+        await authDb().run(sql`UPDATE project SET org_id = ${owner.toUpperCase()} WHERE id = ${projectId}`)
+        expect(await store.getRunAdmission({ orgId: owner }, run.id)).toMatchObject({
+            projectId,
+            configRevisionId
+        })
+        expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+    })
+
     it('refuses malformed stored input maps', async () => {
         const malformed: unknown[] = [null, [], { notes: { nested: true } }, { items: ['valid', 2] }]
         for (const inputs of malformed) {

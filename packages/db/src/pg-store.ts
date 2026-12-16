@@ -321,7 +321,14 @@ export function createPgStore(db: PgDb): RunStore {
                     dispatchAt: run.dispatchAt
                 })
                 .from(run)
-                .where(and(eq(run.orgId, orgId), eq(run.id, id)))
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        eq(run.id, id),
+                        sql`EXISTS (SELECT 1 FROM project WHERE project.id = ${run.projectId}
+                        AND project.org_id = ${run.orgId})`
+                    )
+                )
                 .limit(1)
             if (!row?.configRevisionId || row.releaseRevision === null || !isAdmissionInputMap(row.inputs))
                 return undefined
