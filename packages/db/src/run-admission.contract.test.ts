@@ -18,7 +18,7 @@ import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore, type PgDb } from './pg-store.ts'
 import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
 
-const orgId = ids.next()
+const orgId = `a${ids.next().slice(1)}`
 const scope = { orgId }
 const version = parseVersion('v1.0.0', { scheme: 'semver' })
 if (!version) throw new Error('test tag is not valid semver')
@@ -1141,6 +1141,40 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await store.getRun(run.id)).toBeUndefined()
             expect(await jobsOf(run.id)).toEqual([])
             expect(await store.listRunEvents(run.id)).toEqual([])
+        }
+    )
+
+    it.runIf(dialect !== 'postgres')(
+        'refuses a guarded write for a case-distinct revision owner',
+        async () => {
+            const revision = await store.getRevision(configRevisionId)
+            if (!revision?.documentHash) throw new Error('test configuration must have a stored hash')
+            const due = new Date(clock.now().getTime() + 60_000)
+            const holder: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                lockKey: `run:${releaseId}`,
+                status: 'awaiting_approval'
+            }
+            expect((await store.createRun(holder)).created).toBe(true)
+            const otherOrg = orgId.toUpperCase()
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id: otherOrg, name: 'Other', slug: otherOrg, createdAt: clock.now() })
+            await authDb().run(
+                sql`UPDATE config_revision SET org_id = ${otherOrg} WHERE id = ${configRevisionId}`
+            )
+            const run = {
+                ...press({ configDocumentHash: revision.documentHash, clock: { now: () => due } }),
+                lockKey: holder.lockKey,
+                now: due
+            }
+            expect(await store.createRun(run, [jobFor(run)])).toEqual({ created: false, reason: 'stale' })
+            expect(await store.getRun(run.id)).toBeUndefined()
+            expect(await jobsOf(run.id)).toEqual([])
+            expect(await store.listRunEvents(run.id)).toEqual([])
+            expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+            expect(await store.expireRunApproval(scope, holder.id, due)).toBe(true)
         }
     )
 

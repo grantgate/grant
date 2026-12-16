@@ -135,29 +135,23 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             (!scope || !isUuid(id) || !isUuid(scope.orgId) || !isUuid(scope.projectId))
         )
             return undefined
-        // Ids compare without case, as on Postgres (`sameId`).
-        const [row] = await db
-            .select()
-            .from(configRevision)
-            .where(
-                and(
-                    scope?.exactId
-                        ? eq(configRevision.id, id)
-                        : scope
-                          ? sql`lower(${configRevision.id}) = ${sameId(id)}`
-                          : eq(configRevision.id, sameId(id)),
-                    scope
-                        ? and(
-                              sql`lower(${configRevision.orgId}) = ${sameId(scope.orgId)}`,
-                              sql`lower(${configRevision.projectId}) = ${sameId(scope.projectId)}`,
-                              scope.exactId
-                                  ? sql`exists (select 1 from ${project} where ${project.id} = ${configRevision.projectId} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
-                                  : sql`exists (select 1 from ${project} where lower(${project.id}) = ${sameId(scope.projectId)} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
-                          )
-                        : undefined
+        // An exact lookup compares stored keys without redirecting a case-distinct SQLite ID.
+        const filter = scope?.exactId
+            ? and(
+                  eq(configRevision.id, id),
+                  eq(configRevision.orgId, scope.orgId),
+                  eq(configRevision.projectId, scope.projectId),
+                  sql`exists (select 1 from ${project} where ${project.id} = ${scope.projectId} and ${project.orgId} = ${scope.orgId})`
+              )
+            : scope
+              ? and(
+                    sql`lower(${configRevision.id}) = ${sameId(id)}`,
+                    sql`lower(${configRevision.orgId}) = ${sameId(scope.orgId)}`,
+                    sql`lower(${configRevision.projectId}) = ${sameId(scope.projectId)}`,
+                    sql`exists (select 1 from ${project} where lower(${project.id}) = ${sameId(scope.projectId)} and lower(${project.orgId}) = ${sameId(scope.orgId)})`
                 )
-            )
-            .limit(1)
+              : eq(configRevision.id, sameId(id))
+        const [row] = await db.select().from(configRevision).where(filter).limit(1)
         return row ? toRevision(row) : undefined
     }
 
@@ -579,7 +573,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return rows.map(toRevision)
         },
 
-        async pageRevisionHistory({ orgId }, projectId, { limit, before }) {
+        async pageRevisionHistory({ orgId }, projectId, { limit, before, exactIds }) {
             if (!isUuid(orgId) || !isUuid(projectId)) return []
             if (!Number.isInteger(limit) || limit < 1 || limit > 201) return []
             if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) return []
@@ -591,12 +585,14 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                     publishedAt: configRevision.publishedAt
                 })
                 .from(configRevision)
-                .innerJoin(project, eq(project.id, configRevision.projectId))
+                .innerJoin(
+                    project,
+                    and(eq(project.id, configRevision.projectId), eq(project.orgId, configRevision.orgId))
+                )
                 .where(
                     and(
-                        eq(project.id, sameId(projectId)),
-                        eq(project.orgId, sameId(orgId)),
-                        sql`lower(${configRevision.orgId}) = ${sameId(orgId)}`,
+                        eq(project.id, exactIds ? projectId : sameId(projectId)),
+                        eq(project.orgId, exactIds ? orgId : sameId(orgId)),
                         isNotNull(configRevision.number),
                         inArray(configRevision.status, ['published', 'superseded']),
                         before === undefined ? undefined : lt(configRevision.number, before)
