@@ -332,6 +332,14 @@ export function createPgStore(db: PgDb): RunStore {
                 .limit(1)
             if (!row?.configRevisionId || row.releaseRevision === null || !isAdmissionInputMap(row.inputs))
                 return undefined
+            // PostgreSQL permits timestamps (such as infinity) that cannot become usable JS dates.
+            if (
+                [row.expiresAt, row.queuedAt, row.dispatchAt].some(
+                    (value) =>
+                        value !== null && (!(value instanceof Date) || !Number.isFinite(value.getTime()))
+                )
+            )
+                return undefined
             return {
                 ...row,
                 configRevisionId: row.configRevisionId,
