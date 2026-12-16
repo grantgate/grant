@@ -18,10 +18,12 @@ import {
     DEFAULT_RUN_TIMEOUT_MS,
     type DispatchTarget,
     dispatchRun,
+    type IdGenerator,
     reconcileUncertainDispatch,
+    runLocks,
     TOKEN_GRACE_MS
 } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { type NewRun, openSqlite, type Store } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
@@ -34,16 +36,23 @@ let ctx: TestContext
 let store: Store
 let app: Hono
 let executor: Executor
+let setBeforeProviderDispatch: (gate: (() => Promise<void>) | undefined) => void
 let sequence = 0
 
-const nextId = () => `0193d1f2-7a00-7000-8000-${(++sequence).toString(16).padStart(12, '0')}`
+const ids: IdGenerator = {
+    next: () => `0193d1f2-7a00-7000-8000-${(++sequence).toString(16).padStart(12, '0')}`
+}
 const ports = () => ({ runs: store, tokens: createRunTokens(), clock: ctx.clock })
 
 async function setup(options: { returnRunDetails?: boolean } = {}) {
+    let beforeProviderDispatch: (() => Promise<void>) | undefined
+    setBeforeProviderDispatch = (gate) => {
+        beforeProviderDispatch = gate
+    }
     ctx = createTestContext({ now: new Date('2026-12-07T08:00:00Z') })
     const clock = ctx.clock
 
-    fake = await fakeGitHub({
+    const provider = await fakeGitHub({
         now: () => clock.now(),
         ...options,
         repos: {
@@ -62,9 +71,19 @@ async function setup(options: { returnRunDetails?: boolean } = {}) {
             }
         }
     })
+    fake = provider
     ctx = createTestContext({
-        now: clock.now(),
-        fakes: [fake],
+        clock,
+        fakes: [
+            {
+                url: provider.url,
+                async fetch(request) {
+                    if (request.method === 'POST' && new URL(request.url).pathname.endsWith('/dispatches'))
+                        await beforeProviderDispatch?.()
+                    return provider.fetch(request)
+                }
+            }
+        ],
         baseUrl: BASE_URL,
         connection: { kind: 'github', config: { apiUrl: fake.url, clientId: fake.clientId } },
         secrets: { PRIVATE_KEY: fake.privateKeyPkcs1Pem }
@@ -75,14 +94,13 @@ async function setup(options: { returnRunDetails?: boolean } = {}) {
     app = createApp({ version: 'test', baseUrl: BASE_URL, runs: ports() })
 }
 
-async function queuedRun(): Promise<string> {
-    const id = nextId()
-    const created = await store.createRun({
-        id,
+function queuedRequest(): NewRun {
+    return {
+        id: ids.next(),
         orgId: ORG,
         projectId: '0193d1f2-0000-7000-8000-0000000000bb',
         actionId: 'deploy',
-        releaseId: nextId(),
+        releaseId: ids.next(),
         environmentId: 'production',
         lockKey: null,
         envKey: null,
@@ -91,18 +109,21 @@ async function queuedRun(): Promise<string> {
         actorId: 'alice',
         source: 'web',
         now: ctx.clock.now()
-    })
+    }
+}
 
-    expect(created.created).toBe(true)
-    return id
+async function queuedRun(): Promise<string> {
+    const run = queuedRequest()
+    expect(await store.createRun(run)).toMatchObject({ created: true })
+    return run.id
 }
 
 /** What the composition root builds from the published action and the run. */
-function targetFor(runId: string, workflow = 'deploy.yml'): DispatchTarget {
+function targetFor(runId: string, workflow = 'deploy.yml', number = 1): DispatchTarget {
     const request = (token: string): DispatchRequest => ({
         run: {
             id: runId,
-            number: 1,
+            number,
             url: `${BASE_URL}/runs/${runId}`,
             actor: { id: 'alice', label: 'alice@example.com' },
             source: 'web'
@@ -149,7 +170,7 @@ async function workflowReports(runIndex: number, args: string[]) {
 }
 
 beforeEach(() => setup())
-afterEach(() => store.close())
+afterEach(() => store?.close())
 
 describe('workflow_dispatch with a callback, end to end', () => {
     it('dispatches, lets the workflow report success, and records it', async () => {
@@ -264,6 +285,69 @@ describe('workflow_dispatch with a callback, end to end', () => {
             kind: 'dispatch_failed'
         })
         expect((await store.getRunDetail(lost))?.result?.error?.code).toBe('correlation_timeout')
+    })
+
+    it('holds a release-scoped run lock until the fake provider refuses dispatch', async ({ signal }) => {
+        const repository = store
+        const provider = fake
+        const first = queuedRequest()
+        const locked = { ...first, ...runLocks({ scope: 'release' }, first) }
+        const nextTarget = { ...first, id: ids.next(), environmentId: 'staging' }
+        const next = { ...nextTarget, ...runLocks({ scope: 'release' }, nextTarget) }
+        expect(await repository.createRun(locked)).toMatchObject({ created: true })
+        expect(await repository.createRun(next)).toMatchObject({
+            created: false,
+            reason: 'locked',
+            holder: { id: locked.id }
+        })
+
+        provider.failNext('dispatch', { status: 404 })
+        let inFlight: Awaited<ReturnType<Store['getRunDetail']>>
+        let competing: Awaited<ReturnType<Store['createRun']>> | undefined
+        const setGate = setBeforeProviderDispatch
+        setGate(async () => {
+            signal.throwIfAborted()
+            inFlight = await repository.getRunDetail(locked.id)
+            competing = await repository.createRun(next)
+        })
+        try {
+            expect(
+                await dispatchRun(ports(), {
+                    runId: locked.id,
+                    attempt: 1,
+                    target: targetFor(locked.id)
+                })
+            ).toEqual({ kind: 'dispatch_failed' })
+        } finally {
+            setGate(undefined)
+        }
+        expect(inFlight).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect(competing).toMatchObject({ created: false, reason: 'locked', holder: { id: locked.id } })
+        expect(await repository.getRunDetail(locked.id)).toMatchObject({
+            status: 'dispatch_failed',
+            dispatchUncertain: false,
+            result: {
+                error: {
+                    code: 'not_found',
+                    providerStatus: 404,
+                    message: expect.stringContaining('deploy.yml'),
+                    hint: expect.stringContaining('Check the file name')
+                }
+            }
+        })
+        expect(provider.runs).toHaveLength(0)
+        const replacement = await repository.createRun(next)
+        if (!replacement.created) throw new Error('the replacement run was not created after lock release')
+        expect(
+            await dispatchRun(ports(), {
+                runId: next.id,
+                target: targetFor(next.id, 'deploy.yml', replacement.run.number),
+                attempt: 1
+            })
+        ).toEqual({ kind: 'running' })
+        expect(provider.runs).toHaveLength(1)
+        expect(provider.runs[0]?.displayTitle).toContain(`grant:${next.id}`)
+        expect(JSON.parse(provider.runs[0]?.inputs.grant_context ?? '{}').runId).toBe(next.id)
     })
 
     it('retries with a new installation token after GitHub refuses the cached one', async () => {
