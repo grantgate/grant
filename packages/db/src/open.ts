@@ -26,7 +26,12 @@ import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
-import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
+import {
+    createSqliteStore,
+    type SqliteDb,
+    type SqliteDriver,
+    type SqliteRunRejectionStore
+} from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
 /** Absolute path of a migrations folder; fileURLToPath copes with spaces, non-ASCII and Windows drives. */
@@ -36,7 +41,7 @@ export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
 const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
 
 /** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
-export function openSqlite(path: string): Store {
+export function openSqlite(path: string): Store & SqliteRunRejectionStore {
     const client = new Database(path)
 
     try {

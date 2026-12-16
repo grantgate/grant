@@ -3,13 +3,14 @@
 // two is how a group of statements is made atomic: a transaction on better-sqlite3, batch() on D1.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type { RunPatch } from '@grantgate/core'
+import type { OrgScope, RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
 import { lockHoldingList } from './schema/shared.ts'
-import { approval, project, run, runEvent } from './schema/sqlite.ts'
+import { approval, configRevision, project, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
+import { commitSqliteRunRejection, type EvaluatedRejection } from './sqlite-run-rejection.ts'
 import {
     type CreateRunResult,
     isAdmissionInputMap,
@@ -239,7 +240,16 @@ export function expireApprovals(
     ]
 }
 
-export function createSqliteStore(driver: SqliteDriver): RunStore {
+export interface SqliteRunRejectionStore {
+    /** Internal revision evidence; never include this in a decision response. */
+    getRunDecisionRevision(
+        scope: OrgScope & { projectId: string },
+        revisionId: string
+    ): Promise<{ document: string; documentHash: string } | undefined>
+    commitRunRejection(scope: OrgScope, input: EvaluatedRejection): Promise<boolean>
+}
+
+export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRejectionStore {
     const { db } = driver
 
     const getRun = async (id: string) =>
@@ -310,6 +320,28 @@ export function createSqliteStore(driver: SqliteDriver): RunStore {
     }
 
     return {
+        async getRunDecisionRevision({ orgId, projectId }, revisionId) {
+            if (![orgId, projectId, revisionId].every(isUuid)) return undefined
+            const [row] = await db
+                .select({ document: configRevision.document, documentHash: configRevision.documentHash })
+                .from(configRevision)
+                .innerJoin(
+                    project,
+                    and(eq(project.id, configRevision.projectId), eq(project.orgId, configRevision.orgId))
+                )
+                .where(
+                    and(
+                        eq(configRevision.id, revisionId),
+                        eq(configRevision.projectId, projectId),
+                        eq(configRevision.orgId, orgId),
+                        inArray(configRevision.status, ['published', 'superseded'])
+                    )
+                )
+                .limit(1)
+            if (!row?.documentHash) return undefined
+            return { document: row.document, documentHash: row.documentHash }
+        },
+        commitRunRejection: (scope, input) => commitSqliteRunRejection(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))

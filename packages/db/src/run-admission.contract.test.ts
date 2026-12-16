@@ -23,7 +23,8 @@ import {
     sqliteApprovalEligibilityMatches
 } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
-import type { SqliteDb } from './sqlite-store.ts'
+import type { EvaluatedRejection } from './sqlite-run-rejection.ts'
+import type { SqliteDb, SqliteRunRejectionStore } from './sqlite-store.ts'
 import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
@@ -485,8 +486,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         const setExpiry = (at: string) =>
             execute(sql`UPDATE role_binding SET expires_at = ${at}
             WHERE org_id = ${orgId} AND project_id = ${projectId} AND subject_id = ${other}`)
-        await setExpiry('9999-12-31T23:59:59.999+00:00')
+        await setExpiry('9999-12-31T23:59:59.999Z')
         expect(await matches([owner, observer(unverified)])).toBe(true)
+        if (dialect !== 'postgres') {
+            await setExpiry('9999-12-31T23:59:59.999+00:00')
+            expect(await matches([owner, observer(unverified)])).toBe(false)
+            // An unnormalized imported expiry must not authorize the mutation.
+            expect(await matches([owner, observer({ ...unverified, projectRoles: [] })])).toBe(true)
+        }
         await setExpiry('2000-01-01T00:00:00.000Z')
         expect(await matches([owner, observer(unverified)])).toBe(false)
         if (dialect === 'postgres') {
@@ -501,6 +508,189 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await matches([owner, observer(null)])).toBe(true)
         await execute(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
         expect(await matches([owner, observer(null)])).toBe(false)
+    })
+
+    describe.runIf(dialect !== 'postgres')('committing evaluated run rejections', () => {
+        let pending: NewRun
+        let input: EvaluatedRejection
+        let sessionId: string
+        const rejectionStore = () => store as Store & SqliteRunRejectionStore
+        const commit = (patch: Partial<EvaluatedRejection> = {}, org = scope) =>
+            rejectionStore().commitRunRejection(org, { ...input, ...patch })
+        const sqlite = () => store.authDatabase.db as SqliteDb
+
+        beforeEach(async () => {
+            const [time] = await sqlite().all<{ instant: string }>(sql`
+                SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS instant`)
+            if (!time) throw new Error('test database must provide its clock')
+            const dbNow = Date.parse(time.instant)
+            const createdAt = new Date(dbNow - 60_000)
+            const expiresAt = new Date(dbNow + 3_600_000)
+            sessionId = ids.next()
+            await authDb().insert(table('auth_session')).values({
+                id: sessionId,
+                token: sessionId,
+                userId,
+                activeOrganizationId: orgId,
+                createdAt,
+                updatedAt: createdAt,
+                expiresAt
+            })
+            // Keep the stored JSON's formatting, not a reconstruction from the decoded revision.
+            await sqlite().run(
+                sql`UPDATE config_revision SET document = ' ' || document WHERE id = ${configRevisionId}`
+            )
+            const revision = await rejectionStore().getRunDecisionRevision(
+                { ...scope, projectId },
+                configRevisionId
+            )
+            if (!revision?.documentHash) throw new Error('test revision must have a stored hash')
+            pending = {
+                ...press({ approvalsRequired: 1, expiresAt, queuedAt: null, dispatchAt: null }),
+                now: createdAt,
+                status: 'awaiting_approval',
+                lockKey: `run:${releaseId}`
+            }
+            expect(await store.createRun(pending)).toMatchObject({ created: true })
+            input = {
+                voteId: ids.next(),
+                runId: pending.id,
+                projectId,
+                runVersion: 1,
+                requesterActorId: pending.actorId,
+                actionId: pending.actionId,
+                environmentId: pending.environmentId,
+                approvalsRequired: 1,
+                expiresAt,
+                approvedBy: [],
+                observed: [
+                    { userId, membership: { orgRole: 'owner', verifiedEmail: null, projectRoles: [] } }
+                ],
+                session: { sessionId, userId, createdAt, validUntil: expiresAt.getTime() },
+                admittedRevisionId: configRevisionId,
+                admittedHash: revision.documentHash,
+                admittedDocument: revision.document,
+                policyRevisionId: configRevisionId,
+                policyHash: revision.documentHash,
+                policyDocument: revision.document,
+                releaseId,
+                releaseRevision: 1,
+                releaseRowVersion: 1,
+                stepUpUntil: null,
+                comment: 'Wait for the verification results.'
+            }
+        })
+
+        it('commits only one veto and one event across concurrent attempts without dispatch', async () => {
+            const results = await Promise.all([commit(), commit({ voteId: ids.next() })])
+            expect(results.filter(Boolean)).toHaveLength(1)
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'rejected', version: 2 })
+            expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBe('rejected')
+            expect(
+                await sqlite().all(sql`SELECT comment FROM approval WHERE subject_id = ${pending.id}`)
+            ).toEqual([{ comment: input.comment }])
+            const events = await store.listRunEvents(pending.id)
+            expect(events).toHaveLength(2)
+            expect(events[1]).toMatchObject({
+                type: 'status_changed',
+                fromStatus: 'awaiting_approval',
+                toStatus: 'rejected',
+                actor: `user:${userId}`
+            })
+            expect(events[1]?.createdAt).toEqual((await store.getRunDetail(pending.id))?.finishedAt)
+            expect(await jobsOf(pending.id)).toEqual([])
+            expect(
+                await store.createRun({ ...pending, id: ids.next(), idempotencyKey: ids.next() })
+            ).toMatchObject({ created: true })
+        })
+
+        it('records the fresh session and decision time without moving the run clock back', async () => {
+            const stepUpUntil = input.session.createdAt.getTime() + 120_000
+            const future = new Date(stepUpUntil + 1000).toISOString()
+            await sqlite().run(sql`UPDATE run SET updated_at = ${future} WHERE id = ${pending.id}`)
+            expect(await commit({ stepUpUntil, session: { ...input.session, validUntil: Infinity } })).toBe(
+                false
+            )
+            expect(await commit({ stepUpUntil })).toBe(true)
+            const [vote] = await sqlite().all<{ step_up_at: string; created_at: string }>(sql`
+                SELECT step_up_at, created_at FROM approval WHERE subject_id = ${pending.id}`)
+            expect(vote?.step_up_at).toBe(input.session.createdAt.toISOString())
+            expect(Date.parse(vote?.created_at ?? '')).toBeLessThan(stepUpUntil)
+            expect((await store.getRunDetail(pending.id))?.finishedAt?.toISOString()).toBe(future)
+        })
+
+        it('refuses stale scope, identity, release, revision and eligibility evidence', async () => {
+            expect(await commit({}, { orgId: ids.next() })).toBe(false)
+            expect(await commit({ runVersion: 2 })).toBe(false)
+            expect(await commit({ approvalsRequired: 2 })).toBe(false)
+            expect(await commit({ expiresAt: new Date(input.expiresAt.getTime() + 1) })).toBe(false)
+            expect(await commit({ releaseRowVersion: 2 })).toBe(false)
+            expect(await commit({ admittedHash: '0'.repeat(64) })).toBe(false)
+            expect(await commit({ policyHash: '0'.repeat(64) })).toBe(false)
+            expect(await commit({ policyRevisionId: ids.next() })).toBe(false)
+            expect(
+                await commit({
+                    session: { ...input.session, validUntil: input.session.createdAt.getTime() + 1 }
+                })
+            ).toBe(false)
+            await sqlite().run(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+            expect(await commit()).toBe(false)
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+            expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+        })
+
+        it('refuses an expired run or step-up and changes to a revision without a new hash', async () => {
+            const previousDeadline = input.expiresAt.toISOString()
+            expect(await commit({ stepUpUntil: input.session.createdAt.getTime() + 1 })).toBe(false)
+            const pastDeadline = new Date('2000-01-01T00:00:00.000Z')
+            await sqlite().run(
+                sql`UPDATE run SET expires_at = ${pastDeadline.toISOString()} WHERE id = ${pending.id}`
+            )
+            expect(await commit({ expiresAt: pastDeadline })).toBe(false)
+            const futureCreation = new Date(input.expiresAt.getTime() - 1_000).toISOString()
+            await sqlite().run(sql`UPDATE run SET expires_at = ${previousDeadline}, created_at = ${futureCreation}
+                WHERE id = ${pending.id}`)
+            expect(await commit()).toBe(false)
+            await sqlite().run(
+                sql`UPDATE run SET created_at = ${pending.now.toISOString()} WHERE id = ${pending.id}`
+            )
+            await sqlite().run(sql`UPDATE config_revision SET document = '{}' WHERE id = ${configRevisionId}`)
+            expect(await commit()).toBe(false)
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+            expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+        })
+
+        it('refuses changed targets and an existing veto from another voter', async () => {
+            await sqlite().run(sql`UPDATE run SET actor_id = ${`user:${userId}`} WHERE id = ${pending.id}`)
+            expect(await commit()).toBe(false)
+            await sqlite().run(sql`UPDATE run SET actor_id = ${pending.actorId}, action_id = 'another'
+                WHERE id = ${pending.id}`)
+            expect(await commit()).toBe(false)
+            await sqlite().run(sql`UPDATE run SET action_id = ${pending.actionId}, environment_id = 'other'
+                WHERE id = ${pending.id}`)
+            expect(await commit()).toBe(false)
+            await sqlite().run(
+                sql`UPDATE run SET environment_id = ${pending.environmentId} WHERE id = ${pending.id}`
+            )
+            await sqlite().run(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+                VALUES (${ids.next()}, ${orgId}, 'run', ${pending.id}, 'rejected', ${ids.next()}, 'web', ${input.session.createdAt.toISOString()})`)
+            expect(await commit()).toBe(false)
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+        })
+
+        it('rolls back the run update if the vote insert fails', async () => {
+            const at = input.session.createdAt.toISOString()
+            await sqlite().run(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+                VALUES (${input.voteId}, ${orgId}, 'run', ${ids.next()}, 'approved', ${userId}, 'web', ${at})`)
+            await expect(commit()).rejects.toThrow()
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+            expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+            expect(await commit({ voteId: ids.next() })).toBe(true)
+        })
     })
 
     it('records the first event and returns the original run on duplicate admission', async () => {
