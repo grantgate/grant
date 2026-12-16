@@ -20,10 +20,15 @@ import {
     uniqueIndex,
     uuid
 } from 'drizzle-orm/pg-core'
+import { authOrganization } from './pg-auth.ts'
 import {
     apiTokenKindCheck,
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
+    approvalDecisionCheck,
+    approvalKindCheck,
+    approvalSourceCheck,
+    approvalSubjectCheck,
     cardChannelModeCheck,
     cardUpdateModeCheck,
     channelModeCheck,
@@ -114,6 +119,45 @@ export const run = pgTable(
         index('run_release').on(t.releaseId, t.createdAt.desc()),
         index('run_project_recent').on(t.projectId, t.createdAt.desc()),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
+    ]
+)
+
+// Run decisions only. The writer must prove run ownership and approver eligibility before recording a vote.
+export const approval = pgTable(
+    'approval',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id')
+            .notNull()
+            .references(() => authOrganization.id, { onDelete: 'cascade' }),
+        subjectType: text('subject_type').notNull(),
+        subjectId: uuid('subject_id').notNull(),
+        kind: text('kind').notNull().default('standard'),
+        decision: text('decision').notNull(),
+        // Keep the historical actor ID after an account is deleted (13 §17.2).
+        approverId: uuid('approver_id').notNull(),
+        comment: text('comment'),
+        source: text('source').notNull(),
+        stepUpAt: timestamp('step_up_at', tz),
+        // Supply the decision time, not the transaction's start time.
+        createdAt: timestamp('created_at', tz).notNull()
+    },
+    (t) => [
+        check(
+            'approval_created_at_check',
+            sql`created_at >= TIMESTAMPTZ '0001-01-01 00:00:00+00' AND created_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'`
+        ),
+        check(
+            'approval_step_up_at_check',
+            sql`step_up_at >= TIMESTAMPTZ '0001-01-01 00:00:00+00' AND step_up_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'`
+        ),
+        check('approval_subject_type_check', approvalSubjectCheck),
+        check('approval_kind_check', approvalKindCheck),
+        check('approval_decision_check', approvalDecisionCheck),
+        check('approval_source_check', approvalSourceCheck),
+        uniqueIndex('approval_one_decision').on(t.subjectType, t.subjectId, t.kind, t.approverId),
+        index('approval_org').on(t.orgId),
+        index('approval_approver').on(t.approverId)
     ]
 )
 

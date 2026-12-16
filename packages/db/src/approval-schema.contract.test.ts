@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: Apache-2.0
+import { type SQL, sql } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { PgDb } from './pg-store.ts'
+import type { SqliteDb } from './sqlite-store.ts'
+import type { Store } from './store.ts'
+
+describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
+    let harness: Harness
+    let store: Store
+    let orgId: string
+    let approverId: string
+    let subjectId: string
+
+    const execute = async (statement: SQL, readRows = false) => {
+        const { db, provider } = store.authDatabase
+        try {
+            if (provider === 'pg') {
+                return await (readRows
+                    ? (db as PgDb).execute(statement, 'objects')
+                    : (db as PgDb).execute(statement))
+            }
+            return await (readRows ? (db as SqliteDb).all(statement) : (db as SqliteDb).run(statement))
+        } catch (error) {
+            // Drizzle's outer error reports the SQL. Assert the database's actual reason for refusal.
+            if (error instanceof Error && error.cause instanceof Error) throw error.cause
+            throw error
+        }
+    }
+
+    const insert = (
+        overrides: Partial<{
+            id: string | null
+            orgId: string
+            subjectType: string
+            subjectId: string
+            kind: string
+            decision: string
+            approverId: string
+            source: string
+        }> = {}
+    ) => {
+        const vote = {
+            id: ids.next(),
+            orgId,
+            subjectType: 'run',
+            subjectId,
+            kind: 'standard',
+            decision: 'approved',
+            approverId,
+            source: 'web',
+            ...overrides
+        }
+        return execute(sql`INSERT INTO approval
+            (id, org_id, subject_type, subject_id, kind, decision, approver_id, source, created_at)
+            VALUES (${vote.id}, ${vote.orgId}, ${vote.subjectType}, ${vote.subjectId}, ${vote.kind},
+                    ${vote.decision}, ${vote.approverId}, ${vote.source}, ${clock.now().toISOString()})`)
+    }
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+    })
+    afterAll(async () => {
+        try {
+            await store?.close()
+        } finally {
+            await harness?.dispose()
+        }
+    })
+    beforeEach(async () => {
+        orgId = ids.next()
+        approverId = ids.next()
+        subjectId = ids.next()
+        const at = clock.now().toISOString()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${orgId}, 'Acme', ${orgId}, ${at})`)
+        await execute(sql`INSERT INTO auth_user (id, name, email, created_at, updated_at)
+            VALUES (${approverId}, 'Reviewer', ${`${approverId}@acme.test`}, ${at}, ${at})`)
+    })
+
+    it('records a decision with defaults and rejects a second decision on the same subject and kind', async () => {
+        const id = ids.next()
+        const at = clock.now().toISOString()
+        const result = await execute(
+            sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+            VALUES (${id}, ${orgId}, 'run', ${subjectId}, 'approved', ${approverId}, 'web', ${at})
+            RETURNING id, kind, decision, comment, step_up_at, created_at`,
+            true
+        )
+        expect(result).toEqual([
+            {
+                id,
+                kind: 'standard',
+                decision: 'approved',
+                comment: null,
+                step_up_at: null,
+                created_at: _dialect === 'postgres' ? new Date(at) : at
+            }
+        ])
+        await expect(insert({ decision: 'rejected' })).rejects.toThrow(/approval_one_decision|UNIQUE/i)
+        await insert({ kind: 'break_glass', source: 'chat' })
+        await insert({ approverId: ids.next(), decision: 'rejected', source: 'api' })
+        await insert({ subjectId: ids.next() })
+        expect(await execute(sql`SELECT decision FROM approval WHERE org_id = ${orgId}`, true)).toHaveLength(
+            4
+        )
+    })
+
+    it.each([
+        ['subject type', { subjectType: 'config_revision' }, 'approval_subject_type_check'],
+        ['kind', { kind: 'emergency' }, 'approval_kind_check'],
+        ['decision', { decision: 'pending' }, 'approval_decision_check'],
+        ['source', { source: 'agent' }, 'approval_source_check'],
+        ['missing ID', { id: null }, 'approval_id_uuid|not-null'],
+        ['malformed ID', { id: 'not-a-uuid' }, 'approval_id_uuid|invalid input syntax for type uuid']
+    ] as const)('rejects invalid %s at the database boundary', async (_field, values, constraint) => {
+        await expect(insert(values)).rejects.toThrow(new RegExp(constraint, 'i'))
+    })
+
+    it('cannot add a second vote by changing the representation of either UUID', async () => {
+        approverId = 'aaaaaaaa-0000-7000-8000-000000000001'
+        subjectId = 'bbbbbbbb-0000-7000-8000-000000000001'
+        await insert()
+        for (const alternate of [(id: string) => id.toUpperCase(), (id: string) => id.replaceAll('-', '')]) {
+            await expect(insert({ subjectId: alternate(subjectId) })).rejects.toThrow(
+                /approval_subject_id_uuid|approval_one_decision/i
+            )
+            await expect(insert({ approverId: alternate(approverId) })).rejects.toThrow(
+                /approval_approver_id_uuid|approval_one_decision/i
+            )
+        }
+    })
+
+    it.skipIf(_dialect === 'postgres')('rejects SQLite UUIDs with a hidden suffix after NUL', async () => {
+        await insert()
+        await expect(insert({ subjectId: `${subjectId}\0extra` })).rejects.toThrow(
+            /approval_subject_id_uuid/i
+        )
+        await expect(insert({ approverId: `${approverId}\0extra` })).rejects.toThrow(
+            /approval_approver_id_uuid/i
+        )
+    })
+
+    it('rejects invalid decision timestamps and accepts explicitly supplied UTC times', async () => {
+        const at = clock.now().toISOString()
+        const vote = (createdAt: string, stepUpAt: string) =>
+            execute(sql`INSERT INTO approval
+            (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at, step_up_at)
+            VALUES (${ids.next()}, ${orgId}, 'run', ${subjectId}, 'approved', ${approverId}, 'web', ${createdAt}, ${stepUpAt})`)
+        await expect(vote('2026-02-30T00:00:00.000Z', at)).rejects.toThrow(
+            /approval_created_at_check|date\/time field value out of range/i
+        )
+        await expect(vote('infinity', at)).rejects.toThrow(/approval_created_at_check/i)
+        await expect(vote(at, 'not-a-date')).rejects.toThrow(
+            /approval_step_up_at_check|invalid input syntax for type timestamp/i
+        )
+        await vote(at, at)
+        const expected = _dialect === 'postgres' ? new Date(at) : at
+        expect(
+            await execute(sql`SELECT created_at, step_up_at FROM approval WHERE org_id = ${orgId}`, true)
+        ).toEqual([{ created_at: expected, step_up_at: expected }])
+    })
+
+    it('retains the actor ID after account deletion and removes votes when the organization is deleted', async () => {
+        await expect(insert({ orgId: ids.next() })).rejects.toThrow(/foreign key/i)
+        await insert()
+        await execute(sql`DELETE FROM auth_user WHERE id = ${approverId}`)
+        expect(await execute(sql`SELECT id FROM auth_user WHERE id = ${approverId}`, true)).toEqual([])
+        expect(await execute(sql`SELECT approver_id FROM approval WHERE org_id = ${orgId}`, true)).toEqual([
+            { approver_id: approverId }
+        ])
+        await execute(sql`DELETE FROM auth_organization WHERE id = ${orgId}`)
+        expect(await execute(sql`SELECT id FROM approval WHERE org_id = ${orgId}`, true)).toEqual([])
+    })
+})
