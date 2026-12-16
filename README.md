@@ -86,6 +86,8 @@ become the instance admin.
 
 One process serves the API and the dashboard and runs background jobs, such as connection health checks. With
 Postgres you can run several replicas and split them with `GRANT_ROLE=web` and `GRANT_ROLE=worker`.
+When upgrading a shared Postgres database, start one replica of the new version and wait for it to
+finish starting before starting more new replicas. Startup migrations are not serialized across replicas.
 
 ## Repository layout
 

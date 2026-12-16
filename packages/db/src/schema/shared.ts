@@ -24,6 +24,12 @@ export const runSourceCheck = sql`source IN (${list(['web', 'chat', 'api', 'agen
 export const runEventTypeCheck = sql`type IN (${list(RUN_EVENT_TYPES)})`
 export const jobStatusCheck = sql`status IN (${list(['pending', 'running', 'succeeded', 'dead'])})`
 
+// Approval decision facts (.plan/10 §9.3), not a permission check.
+export const approvalSubjectCheck = sql`subject_type = 'run'`
+export const approvalKindCheck = sql`kind IN ('standard', 'break_glass')`
+export const approvalDecisionCheck = sql`decision IN ('approved', 'rejected')`
+export const approvalSourceCheck = sql`source IN ('web', 'chat', 'api')`
+
 /** Partial index predicate behind the one-active-run-per-lock rule (D-10.4, .plan/10 §9.1). */
 export const lockHoldingPredicate = sql`lock_key IS NOT NULL AND status IN (${list(LOCK_HOLDING_STATUSES)})`
 

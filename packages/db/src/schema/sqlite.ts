@@ -18,6 +18,10 @@ import {
     apiTokenKindCheck,
     apiTokenOwnerCheck,
     apiTokenSourceCheck,
+    approvalDecisionCheck,
+    approvalKindCheck,
+    approvalSourceCheck,
+    approvalSubjectCheck,
     cardChannelModeCheck,
     cardUpdateModeCheck,
     channelModeCheck,
@@ -38,6 +42,21 @@ import {
     runStatusCheck,
     secretVersionCheck
 } from './shared.ts'
+import { authOrganization } from './sqlite-auth.ts'
+
+// Keep GLOB short for D1. Reject NUL explicitly; length(text) stops there.
+const approvalTime = (column: 'created_at' | 'step_up_at') => {
+    const value = sql.identifier(column)
+    return sql`coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', ${value}, '+0 seconds') = ${value}
+        AND ${value} >= '0001-01-01T00:00:00.000Z', 0)`
+}
+
+const approvalUuid = (column: 'id' | 'subject_id' | 'approver_id') => {
+    const value = sql.identifier(column)
+    return sql`typeof(${value}) = 'text' AND length(${value}) = 36 AND instr(${value}, char(0)) = 0
+        AND ${value} GLOB '????????-????-????-????-????????????'
+        AND length(replace(${value}, '-', '')) = 32 AND ${value} NOT GLOB '*[^0-9a-f-]*'`
+}
 
 export const run = sqliteTable(
     'run',
@@ -108,6 +127,42 @@ export const run = sqliteTable(
         index('run_release').on(t.releaseId, t.createdAt),
         index('run_project_recent').on(t.projectId, t.createdAt),
         index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
+    ]
+)
+
+// Run decisions only. The writer must prove run ownership and approver eligibility before recording a vote.
+export const approval = sqliteTable(
+    'approval',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id')
+            .notNull()
+            .references(() => authOrganization.id, { onDelete: 'cascade' }),
+        subjectType: text('subject_type').notNull(),
+        subjectId: text('subject_id').notNull(),
+        kind: text('kind').notNull().default('standard'),
+        decision: text('decision').notNull(),
+        // Keep the historical actor ID after an account is deleted (13 §17.2).
+        approverId: text('approver_id').notNull(),
+        comment: text('comment'),
+        source: text('source').notNull(),
+        stepUpAt: text('step_up_at'),
+        createdAt: text('created_at').notNull()
+    },
+    (t) => [
+        // The type check also disallows NULL in SQLite's non-integer primary key.
+        check('approval_id_uuid', approvalUuid('id')),
+        check('approval_subject_id_uuid', approvalUuid('subject_id')),
+        check('approval_approver_id_uuid', approvalUuid('approver_id')),
+        check('approval_subject_type_check', approvalSubjectCheck),
+        check('approval_kind_check', approvalKindCheck),
+        check('approval_decision_check', approvalDecisionCheck),
+        check('approval_source_check', approvalSourceCheck),
+        check('approval_created_at_check', approvalTime('created_at')),
+        check('approval_step_up_at_check', sql`step_up_at IS NULL OR ${approvalTime('step_up_at')}`),
+        uniqueIndex('approval_one_decision').on(t.subjectType, t.subjectId, t.kind, t.approverId),
+        index('approval_org').on(t.orgId),
+        index('approval_approver').on(t.approverId)
     ]
 )
 
