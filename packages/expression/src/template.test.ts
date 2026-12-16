@@ -182,13 +182,15 @@ describe('filters', () => {
         ['{{ run.startedAt | date("time", "America/New_York") }}', '02:05'],
         ['{{ run.startedAt | date("YYYY/MM/DD HH:mm:ss Z") }}', '2026/12/07 14:05:00 +07:00'],
         ['{{ run.startedAt | date("HH:mm Z", "UTC") }}', '07:05 Z'],
+        ['{{ run.startedAt | date("constructor") }}', 'constructor'],
+        ['{{ run.startedAt | date("__proto__") }}', '__proto__'],
         ['{{ release.nothing | lower | default("-") }}', '-']
     ])('%s → %s', (source, expected) => {
         expect(value(source, display)).toBe(expected)
     })
 
     it('truncates by grapheme, never inside a Thai vowel or an emoji', () => {
-        const family = '👨‍👩‍👧‍👦'
+        const family = ['👨', '👩', '👧', '👦'].join(String.fromCodePoint(0x200d))
         const thai = { ...activation, release: { tag: `${family}${family}${family}`, note: 'กี่ที่นี่' } }
         expect(render('{{ release.tag | truncate(2, "") }}', thai, card).value).toBe(`${family}${family}`)
         expect(render('{{ release.note | truncate(2, "") }}', thai, card).value).toBe('กี่ที่')
