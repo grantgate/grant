@@ -24,7 +24,8 @@ export {
     type OidcProvider,
     ORGANIZATION_LIMITS,
     SESSION,
-    sessionCookieName
+    sessionCookieName,
+    sessionValidUntil
 } from './better-auth.ts'
 export { ORG_ROLES, type OrgRole, permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
 export { isRunApproverEligible } from './run-approver.ts'
