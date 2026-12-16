@@ -3,6 +3,11 @@ import { type SQL, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import type { PgDb } from './pg-store.ts'
+import {
+    approvalHistoryParameters,
+    pgApprovalHistoryMatches,
+    sqliteApprovalHistoryMatches
+} from './run-approval-history.ts'
 import type { SqliteDb } from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
@@ -173,6 +178,66 @@ describe.each(harnesses)('approval migration on %s', (_dialect, make) => {
         await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
         expect(await store.listRunStandardApprovers(scope, subjectId)).toEqual([])
         expect(await store.listRunStandardApprovers({ orgId: otherOrg }, subjectId)).toEqual([])
+    })
+
+    async function historyMatches(approvedBy: readonly string[], actor = approverId, org = orgId) {
+        const parameters = approvalHistoryParameters({ orgId: org }, subjectId, actor, approvedBy)
+        if (!parameters) return false
+        const predicate = (_dialect === 'postgres' ? pgApprovalHistoryMatches : sqliteApprovalHistoryMatches)(
+            parameters
+        )
+        const rows = await execute(sql`SELECT CASE WHEN ${predicate} THEN 1 ELSE 0 END AS matched`, true)
+        expect(rows).toEqual([{ matched: expect.any(Number) }])
+        return (rows as { matched: number }[])[0]?.matched === 1
+    }
+
+    it('refuses missing history, noncanonical actors and the voter in the approved set', () => {
+        const scope = { orgId }
+        const caseful = `a${ids.next().slice(1)}`.toUpperCase()
+        for (const invalid of [undefined, null, {}, [caseful], [approverId]]) {
+            expect(approvalHistoryParameters(scope, subjectId, approverId, invalid as never)).toBeUndefined()
+        }
+        expect(approvalHistoryParameters(scope, caseful, approverId, [])).toBeUndefined()
+        expect(approvalHistoryParameters(scope, subjectId, caseful, [])).toBeUndefined()
+    })
+
+    it('compares the set used to evaluate a vote, not just its size', async () => {
+        await createVotingRun()
+        const first = ids.next()
+        const second = ids.next()
+        expect(await historyMatches([])).toBe(true)
+        await insert({ approverId: first })
+        expect(await historyMatches([])).toBe(false)
+        expect(await historyMatches([first])).toBe(true)
+        expect(await historyMatches([second])).toBe(false)
+        expect(await historyMatches([second, first])).toBe(false)
+        await insert({ approverId: second })
+        expect(await historyMatches([first])).toBe(false)
+        expect(await historyMatches([second, first, first])).toBe(true)
+        await execute(sql`DELETE FROM approval WHERE subject_id = ${subjectId} AND approver_id = ${first}`)
+        expect(await historyMatches([first, second])).toBe(false)
+        expect(await historyMatches([second])).toBe(true)
+    })
+
+    it('checks one current run owner and rejects a prior standard decision by the voter', async () => {
+        await insert({ kind: 'break_glass' })
+        expect(await historyMatches([])).toBe(false)
+        const projectId = await createVotingRun()
+        const otherOrg = ids.next()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${otherOrg}, 'Other org', ${otherOrg}, ${clock.now().toISOString()})`)
+        await insert({ orgId: otherOrg, approverId: ids.next() })
+        await insert({ subjectId: ids.next(), approverId: ids.next() })
+        await insert({ approverId: ids.next(), decision: 'rejected' })
+        expect(await historyMatches([])).toBe(true)
+        expect(await historyMatches([], approverId, otherOrg)).toBe(false)
+        await insert({ orgId: otherOrg, decision: 'rejected' })
+        expect(await historyMatches([])).toBe(false)
+        const nextVoter = ids.next()
+        expect(await historyMatches([], nextVoter)).toBe(true)
+        await execute(sql`UPDATE project SET org_id = ${otherOrg} WHERE id = ${projectId}`)
+        expect(await historyMatches([], nextVoter)).toBe(false)
+        expect(await historyMatches([], nextVoter, otherOrg)).toBe(false)
     })
 
     it('requires the vote, run and current project owner to agree on scope', async () => {
