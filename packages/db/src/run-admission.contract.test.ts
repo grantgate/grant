@@ -618,17 +618,26 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
     })
 
-    it.runIf(dialect !== 'postgres')('compares the same stored organization UUID without case', async () => {
+    it.runIf(dialect !== 'postgres')('requires exact stored ownership for admission snapshots', async () => {
+        const owner = `a${ids.next().slice(1)}`
+        const otherOwner = owner.toUpperCase()
+        for (const id of [owner, otherOwner]) {
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id, name: 'Owner', slug: id, createdAt: clock.now() })
+        }
         const run = press()
         expect(await store.createRun(run)).toMatchObject({ created: true })
-        const owner = 'abcdef00-0000-7000-8000-000000000001'
-        await authDb().run(sql`UPDATE run SET org_id = ${owner} WHERE id = ${run.id}`)
-        await authDb().run(sql`UPDATE project SET org_id = ${owner.toUpperCase()} WHERE id = ${projectId}`)
-        expect(await store.getRunAdmission({ orgId: owner }, run.id)).toMatchObject({
+        await authDb().run(sql`UPDATE run SET org_id = ${otherOwner} WHERE id = ${run.id}`)
+        await authDb().run(sql`UPDATE project SET org_id = ${otherOwner} WHERE id = ${projectId}`)
+        expect(await store.getRunAdmission({ orgId: otherOwner }, run.id)).toMatchObject({
             projectId,
             configRevisionId
         })
-        expect(await store.getRunAdmission(scope, run.id)).toBeUndefined()
+        expect(await store.getRunAdmission({ orgId: owner }, run.id)).toBeUndefined()
+        await authDb().run(sql`UPDATE project SET org_id = ${owner} WHERE id = ${projectId}`)
+        expect(await store.getRunAdmission({ orgId: otherOwner }, run.id)).toBeUndefined()
+        expect(await store.getRunAdmission({ orgId: owner }, run.id)).toBeUndefined()
     })
 
     it('refuses malformed stored input maps', async () => {
