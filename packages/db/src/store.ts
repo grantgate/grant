@@ -56,6 +56,8 @@ export interface NewRun {
 export interface ProjectAccessSnapshot {
     userId: string
     orgRole: string
+    /** Exact verified email used to evaluate the guards, or null when the account has none. */
+    verifiedEmail: string | null
     roles: readonly ProjectRole[]
 }
 
@@ -177,7 +179,10 @@ export type CreateRunResult =
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
     /** Stale, or the caller lost access, or the database clock left the admission's time window. */
-    | { created: false; reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' | 'revision_busy' }
+    | {
+          created: false
+          reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' | 'revision_busy' | 'access_busy'
+      }
 
 /** A conditional status change, optionally bounded by the database's clock. */
 export type Transition = RunTransition & {

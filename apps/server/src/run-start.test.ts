@@ -649,6 +649,71 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toHaveLength(1)
     })
 
+    it('uses the verified account email for the run list and CEL, not the session email', async () => {
+        const userId = person('owner')
+        const email = `${userId}@acme.test`
+        await publish({
+            action: {
+                guards: { run: { users: ['a@acme.test', email] } },
+                inputs: [
+                    {
+                        key: 'ticket',
+                        label: 'Ticket',
+                        type: 'text',
+                        required: true,
+                        visibleWhen: `actor.email == "${email}"`
+                    }
+                ]
+            }
+        })
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        // The fake session still claims a verified allowlisted email, but the account has none.
+        const denied = await start(userId, {}, headers)
+        expect(denied.status).toBe(403)
+        expect(await json(denied)).toMatchObject({ code: 'run.not_in_run_list' })
+        expect(await store.findRunRequest(scope, `user:${userId}:${key}`)).toBeUndefined()
+        authDb().update(authTable('auth_user')).set({ emailVerified: true }).run()
+        await publish({
+            action: {
+                guards: { run: { users: [email] } },
+                inputs: [
+                    {
+                        key: 'ticket',
+                        label: 'Ticket',
+                        type: 'text',
+                        required: true,
+                        visibleWhen: `actor.email == "${email}"`
+                    }
+                ]
+            }
+        })
+        expect((await start(userId, {}, headers)).status).toBe(422)
+        expect(await store.listJobs()).toEqual([])
+
+        let attempted = ''
+        app = build({
+            createRun: (run, jobs) => {
+                attempted = run.id
+                authDb().update(authTable('auth_user')).set({ emailVerified: false }).run()
+                return store.createRun(run, jobs)
+            }
+        })
+        const revoked = await start(userId, { inputs: { ticket: 'release verification' } }, headers)
+        expect(revoked.status).toBe(403)
+        expect(await json(revoked)).toMatchObject({ code: 'run.access_changed' })
+        expect(attempted).not.toBe('')
+        expect(await store.getRun(attempted)).toBeUndefined()
+        expect(await store.listRunEvents(attempted)).toEqual([])
+        expect(await store.listJobs()).toEqual([])
+
+        authDb().update(authTable('auth_user')).set({ emailVerified: true }).run()
+        app = build()
+        expect((await start(userId, { inputs: { ticket: 'release verification' } }, headers)).status).toBe(
+            201
+        )
+    })
+
     it('queues a project deployer’s run with an event and one delayed job; concurrent presses share a lock', async () => {
         const user = person('member')
         await store.setProjectRoles(scope, {
@@ -1834,7 +1899,8 @@ describe('POST /api/v1/runs', () => {
 
     it.each([
         ['stale', 409, 'run.stale_revision'],
-        ['revision_busy', 503, 'run.snapshot_unavailable']
+        ['revision_busy', 503, 'run.snapshot_unavailable'],
+        ['access_busy', 503, 'run.access_unavailable']
     ] as const)(
         'supplies the verified hash and handles %s at the write boundary',
         async (reason, status, code) => {

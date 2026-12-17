@@ -10,12 +10,18 @@ export const currentProjectAccess = (
     projectAccess: ProjectAccessSnapshot,
     checkedAt: Date
 ) => {
+    const { verifiedEmail } = projectAccess
+    if (verifiedEmail !== null && typeof verifiedEmail !== 'string') return sql`false`
     const expected = [...new Set(projectAccess.roles)]
     const liveBindings = sql`FROM role_binding WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
         AND subject_type = 'user' AND subject_id = ${projectAccess.userId}
         AND ${sqliteRoleInForce(sql`expires_at`, sql`${checkedAt.toISOString()}`)}`
-    const member = sql`EXISTS (SELECT 1 FROM auth_member WHERE organization_id = ${input.orgId}
-        AND user_id = ${projectAccess.userId} AND role = ${projectAccess.orgRole})`
+    const member = sql`EXISTS (SELECT 1 FROM auth_member AS member
+        INNER JOIN auth_user AS account ON account.id = member.user_id
+        WHERE member.organization_id = ${input.orgId}
+            AND member.user_id = ${projectAccess.userId} AND member.role = ${projectAccess.orgRole}
+            AND (CASE WHEN account.email_verified = 1 THEN account.email ELSE NULL END)
+                IS ${verifiedEmail})`
     if (!expected.length) return sql`${member} AND NOT EXISTS (SELECT 1 ${liveBindings})`
     return sql`${member} AND (SELECT count(*) ${liveBindings}) = ${expected.length}
         AND NOT EXISTS (SELECT 1 ${liveBindings} AND role NOT IN (${sql.join(

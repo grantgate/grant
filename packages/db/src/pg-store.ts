@@ -216,7 +216,7 @@ export function createPgStore(db: PgDb): RunStore {
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(
         input: NewRun,
-        conflict: false | 'stale' | 'access_changed' | 'outside_window' | 'revision_busy'
+        conflict: false | 'stale' | 'access_changed' | 'outside_window' | 'revision_busy' | 'access_busy'
     ): Promise<CreateRunResult | undefined> {
         if (conflict === 'access_changed') return { created: false, reason: conflict }
         // A replay still holds its own lock, and must get its run back before any conflict is reported.
@@ -405,10 +405,11 @@ export function createPgStore(db: PgDb): RunStore {
                                 AND archived_at IS NULL AS current FROM project
                             WHERE id = ${input.projectId}::uuid AND org_id = ${input.orgId}::uuid FOR SHARE`)
 
-                                const { userId, orgRole, roles } = a.projectAccess
-                                const access = { userId, orgRole, roles: [...roles] }
-                                if (!(await lockMatchingProjectMember(tx, input.orgId, access)))
-                                    return 'access_changed' as const
+                                const { userId, orgRole, verifiedEmail, roles } = a.projectAccess
+                                const access = { userId, orgRole, verifiedEmail, roles: [...roles] }
+                                const membership = await lockMatchingProjectMember(tx, input.orgId, access)
+                                if (membership === 'busy') return 'access_busy' as const
+                                if (membership !== 'matching') return 'access_changed' as const
                                 const release = await tx.execute<{ id: string }>(sql`
                             SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
                             AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}

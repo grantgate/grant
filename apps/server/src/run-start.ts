@@ -259,6 +259,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         user.id
                     )
                     if (current?.userId === user.id) {
+                        if (current.verifiedEmail !== null && typeof current.verifiedEmail !== 'string')
+                            throw new Error('Invalid verified email evidence')
                         const held = liveRoles(current, clock.now())
                         const permissions = permissionsOfOrgRole(current.orgRole)
                         if (
@@ -427,7 +429,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Action or environment not found',
                     detail: 'Choose an action and environment from the current published configuration.'
                 })
-            if (!isAllowed(action, roles, user.emailVerified ? user.email : null))
+            if (!isAllowed(action, roles, current.verifiedEmail))
                 return refuse({
                     status: 403,
                     code: 'run.not_in_run_list',
@@ -578,7 +580,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     },
                     actor: {
                         id: user.id,
-                        email: user.emailVerified ? user.email : null,
+                        email: current.verifiedEmail,
                         name: user.name,
                         orgRole:
                             ORG_ROLES.find((role) =>
@@ -719,7 +721,12 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         configDocumentHash,
                         releaseRevision: release.revision,
                         releaseRowVersion: release.rowVersion,
-                        projectAccess: { userId: user.id, orgRole: current.orgRole, roles: held },
+                        projectAccess: {
+                            userId: user.id,
+                            orgRole: current.orgRole,
+                            verifiedEmail: current.verifiedEmail,
+                            roles: held
+                        },
                         clock,
                         inputs: inputs.inputs,
                         reason: request.reason || null,
@@ -753,12 +760,19 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         title: 'The published configuration is busy',
                         detail: 'Try again with the same idempotency key and request body.'
                     })
+                if (created.reason === 'access_busy')
+                    return refuse({
+                        status: 503,
+                        code: 'run.access_unavailable',
+                        title: 'The current account or membership is busy',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
                 if (created.reason === 'access_changed')
                     return refuse({
                         status: 403,
                         code: 'run.access_changed',
                         title: 'Project access changed',
-                        detail: 'Reload the release and check your current project roles before trying again.'
+                        detail: 'Reload the release and check your project roles and verified email before trying again.'
                     })
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
                 if (created.reason === 'locked')
