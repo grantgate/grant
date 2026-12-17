@@ -7,7 +7,17 @@ import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
-import { lockMatchingProjectMember, readProjectRoleCheck } from './pg-project-access.ts'
+import {
+    lockMatchingProjectMember,
+    pgProjectRolesCurrent,
+    readProjectRoleCheck
+} from './pg-project-access.ts'
+import {
+    admissionSessionParameters,
+    captureSessionAdmission,
+    captureSessionJobs
+} from './run-admission-session.ts'
+import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
 import { approval, project, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
@@ -149,10 +159,14 @@ const conflictingRunLock = (input: NewRun) => sql`
     OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
 
 // A single database-clock sample for both bounds. Flooring preserves exact integer millisecond bounds.
-const databaseClock = sql`floor(extract(epoch FROM pg_catalog.clock_timestamp()) * 1000)::double precision`
+const clockMillis = (instant: SQL) => sql`floor(extract(epoch FROM ${instant}) * 1000)::double precision`
+const databaseClock = clockMillis(sql`pg_catalog.clock_timestamp()`)
+const windowAt = (window: { from: number; until: number }, millis: SQL) =>
+    sql`${millis} >= ${window.from} AND ${millis} < ${window.until}`
 const withinTimeWindow = (window: { from: number; until: number }) => sql`
-    (SELECT instant >= ${window.from} AND instant < ${window.until}
+    (SELECT ${windowAt(window, sql`instant`)}
      FROM (SELECT ${databaseClock} AS instant OFFSET 0) AS sampled)`
+const sessionChanged = new Error('Session changed during the admission write')
 const windowClosed = new Error('Run admission time window closed during the write')
 const accessChanged = new Error('Project access changed during the admission write')
 
@@ -213,16 +227,67 @@ export function createPgStore(db: PgDb): RunStore {
                   | undefined)
             : undefined
 
+    async function readGuardedDuplicate(
+        tx: Tx,
+        input: NewRun,
+        reportCollision: boolean
+    ): Promise<CreateRunResult | undefined> {
+        const [row] = await tx.execute<RunRow & { request_hash: string | null; matches_key: boolean }>(
+            sql`
+            SELECT id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version,
+                request_hash, idempotency_key IS NOT DISTINCT FROM ${input.idempotencyKey ?? null}::text AS matches_key
+            FROM run WHERE org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                AND actor_id = ${input.actorId}
+                AND (id = ${input.id}::uuid OR idempotency_key = ${input.idempotencyKey ?? null})
+            ORDER BY CASE WHEN id = ${input.id}::uuid THEN 0 ELSE 1 END LIMIT 1`,
+            'objects'
+        )
+        if (row) {
+            const { request_hash, matches_key, ...existing } = row
+            return {
+                created: false,
+                reason: 'duplicate',
+                existing,
+                ...(input.idempotencyKey != null && matches_key ? { requestHash: request_hash } : {})
+            }
+        }
+        if (!reportCollision) return undefined
+        const [collision] = await tx.execute<{ found: boolean }>(
+            sql`
+            SELECT EXISTS (SELECT 1 FROM run WHERE id = ${input.id}::uuid
+                OR (org_id = ${input.orgId}::uuid AND idempotency_key = ${input.idempotencyKey ?? null})) AS found`,
+            'objects'
+        )
+        if (collision?.found) return { created: false, reason: 'key_conflict' }
+        return undefined
+    }
+
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(
         input: NewRun,
-        conflict: false | 'stale' | 'access_changed' | 'outside_window' | 'revision_busy' | 'access_busy'
+        conflict:
+            | false
+            | 'stale'
+            | 'access_changed'
+            | 'outside_window'
+            | 'revision_busy'
+            | 'access_busy'
+            | 'session_changed',
+        tx?: Tx
     ): Promise<CreateRunResult | undefined> {
-        if (conflict === 'access_changed') return { created: false, reason: conflict }
+        if (conflict === 'access_changed' || conflict === 'session_changed')
+            return { created: false, reason: conflict }
         // A replay still holds its own lock, and must get its run back before any conflict is reported.
-        const sameId = await getRun(input.id)
+        if (input.admission?.session && !tx) return { created: false, reason: conflict || 'session_changed' }
+        const sameId = tx ? undefined : await getRun(input.id)
+        if (tx) {
+            const replay = await readGuardedDuplicate(tx, input, true)
+            if (replay) return replay
+        }
         const existing =
-            input.idempotencyKey && (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
+            !tx &&
+            input.idempotencyKey &&
+            (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
         if (sameId && (!existing || existing.run.id !== sameId.id)) {
             return { created: false, reason: 'duplicate', existing: sameId }
         }
@@ -238,15 +303,22 @@ export function createPgStore(db: PgDb): RunStore {
 
         if (conflict) return { created: false, reason: conflict }
 
-        const holders = await db.execute<RunRow>(sql`
+        const holders = await (tx ?? db).execute<RunRow>(sql`
             SELECT id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version FROM run
             WHERE status IN (${lockHoldingList})
               AND (${conflictingRunLock(input)})
+              AND ${tx ? sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid` : sql`true`}
             LIMIT 1`)
 
         if (holders.rows[0]) return { created: false, reason: 'locked', holder: holders.rows[0] }
+        if (tx) {
+            const blocked = await tx.execute<{ found: boolean }>(sql`
+                SELECT EXISTS (SELECT 1 FROM run WHERE status IN (${lockHoldingList})
+                    AND (${conflictingRunLock(input)})) AS found`)
+            if (blocked.rows[0]?.found) return { created: false, reason: 'lock_conflict' }
+        }
         if (input.admission) {
-            const state = await db.execute<{ allowed: boolean }>(
+            const state = await (tx ?? db).execute<{ allowed: boolean }>(
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
             if (!state.rows[0]?.allowed) return { created: false, reason: 'rerun' }
@@ -254,7 +326,7 @@ export function createPgStore(db: PgDb): RunStore {
         // Diagnose against the current clock after checking replay and other conflicts.
         const window = input.admission?.timeWindow
         if (window) {
-            const clock = await db.execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            const clock = await (tx ?? db).execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
             const now = clock.rows[0]?.now
             if (typeof now !== 'number' || now < window.from || now >= window.until)
                 return { created: false, reason: 'outside_window' }
@@ -385,15 +457,40 @@ export function createPgStore(db: PgDb): RunStore {
                 .orderBy(asc(approval.approverId))
             return votes.map(({ approverId }) => approverId)
         },
-        async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
+        async createRun(proposed: NewRun, proposedJobs: readonly NewJob[] = []): Promise<CreateRunResult> {
+            const input = captureSessionAdmission(proposed)
             const a = input.admission
             if (!isTimeWindow(a?.timeWindow)) throw new Error(TIME_WINDOW_ERROR)
+            const session = admissionSessionParameters(input)
+            if (session === null) return { created: false, reason: 'session_changed' }
+            const jobs = session ? captureSessionJobs(proposedJobs) : proposedJobs
+            const readAdmissionClock = async (tx: Tx) => {
+                const bounds = a?.timeWindow
+                const checked = await tx.execute<{
+                    roles_ok: boolean
+                    window_ok: boolean
+                    session_ok: boolean
+                }>(sql`
+                    SELECT (${session && a ? pgProjectRolesCurrent(input, a.projectAccess, sql`sample.instant`) : sql`true`}) AS roles_ok,
+                        ${bounds ? windowAt(bounds, clockMillis(sql`sample.instant`)) : sql`true`} AS window_ok,
+                        ${session ? pgApprovalSessionCurrent(session, sql`sample.instant`) : sql`true`} AS session_ok
+                    FROM (SELECT pg_catalog.clock_timestamp() AS instant OFFSET 0) AS sample`)
+                const reading = checked.rows[0]
+                if (!reading) throw new Error('Could not sample the run admission clock')
+                return reading
+            }
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const created = await db
                     .transaction(
                         async (tx) => {
                             // Serialize run creation per project: run numbers never collide and the environment check
                             // below cannot be raced. Projects create a few runs a minute, so this costs nothing.
+                            if (session) {
+                                await tx.execute(sql`
+                                    SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
+                                    FROM pg_settings INNER JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
+                                        AS limits(parameter, cap) ON parameter = name`)
+                            }
                             await lockProjectRuns(tx, input.projectId)
 
                             let rolesCurrent: ((at: Date) => boolean) | undefined
@@ -405,11 +502,25 @@ export function createPgStore(db: PgDb): RunStore {
                                 AND archived_at IS NULL AS current FROM project
                             WHERE id = ${input.projectId}::uuid AND org_id = ${input.orgId}::uuid FOR SHARE`)
 
+                                if (session) {
+                                    const locked = await lockPgApprovalSession(tx, session)
+                                    if (locked === 'busy') return 'access_busy' as const
+                                    if (locked !== 'locked' || !(await readAdmissionClock(tx)).session_ok)
+                                        return 'session_changed' as const
+                                }
                                 const { userId, orgRole, verifiedEmail, roles } = a.projectAccess
                                 const access = { userId, orgRole, verifiedEmail, roles: [...roles] }
                                 const membership = await lockMatchingProjectMember(tx, input.orgId, access)
                                 if (membership === 'busy') return 'access_busy' as const
                                 if (membership !== 'matching') return 'access_changed' as const
+                                if (session) {
+                                    if (!project.rows[0]) return 'stale' as const
+                                    const replay = await readGuardedDuplicate(tx, input, false)
+                                    const read = await readAdmissionClock(tx)
+                                    if (!read.session_ok) throw sessionChanged
+                                    if (!read.roles_ok) throw accessChanged
+                                    if (replay) return replay
+                                }
                                 const release = await tx.execute<{ id: string }>(sql`
                             SELECT id FROM release WHERE id = ${input.releaseId}::uuid AND org_id = ${input.orgId}::uuid
                             AND project_id = ${input.projectId}::uuid AND revision = ${a.releaseRevision}
@@ -449,14 +560,21 @@ export function createPgStore(db: PgDb): RunStore {
                                         else throw error
                                     }
                                 }
-                                rolesCurrent = await readProjectRoleCheck(tx, input, access)
                                 // The project lock keeps bindings stable; time can still change their effective set.
-                                const checkedAt = a.clock.now()
-                                if (!rolesCurrent(checkedAt)) return 'access_changed' as const
+                                let checkedAt: Date | undefined
+                                if (session) {
+                                    const current = await readAdmissionClock(tx)
+                                    if (!current.session_ok) throw sessionChanged
+                                    if (!current.roles_ok) throw accessChanged
+                                } else {
+                                    rolesCurrent = await readProjectRoleCheck(tx, input, access)
+                                    checkedAt = a.clock.now()
+                                    if (!rolesCurrent(checkedAt)) return 'access_changed' as const
+                                }
                                 if (revisionBusy) return 'revision_busy' as const
                                 if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
                                     return 'stale' as const
-                                if (!a.timeWindow)
+                                if (!a.timeWindow && checkedAt)
                                     await expireApprovals(
                                         tx,
                                         checkedAt,
@@ -465,7 +583,7 @@ export function createPgStore(db: PgDb): RunStore {
                                     )
                             }
 
-                            const inserted = await tx.execute<{ id: string }>(sql`
+                            const inserted = await tx.execute<RunRow>(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, actor_id, source, idempotency_key,
                                          request_hash, config_revision_id, release_revision, inputs, reason,
@@ -480,13 +598,22 @@ export function createPgStore(db: PgDb): RunStore {
                                ${a?.dispatchAt ?? null}::timestamptz, ${input.now}::timestamptz, ${input.now}::timestamptz
                         WHERE ${a ? rerunAllowed(input, a) : sql`true`}
                           AND ${a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}
+                          AND ${session ? pgApprovalSessionCurrent(session) : sql`true`}
                           AND (${input.envKey}::text IS NULL OR NOT EXISTS (
                             SELECT 1 FROM run WHERE env_key = ${input.envKey} AND status IN (${lockHoldingList})
                               AND (env_exclusive OR ${input.envExclusive})))
                         ON CONFLICT DO NOTHING
-                        RETURNING id`)
+                        RETURNING id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version`)
 
-                            if (inserted.rows.length === 0) {
+                            const admitted = inserted.rows[0]
+                            if (!admitted) {
+                                if (session) {
+                                    const conflict = await explain(input, false, tx)
+                                    const read = await readAdmissionClock(tx)
+                                    if (!read.session_ok) throw sessionChanged
+                                    if (!read.roles_ok) throw accessChanged
+                                    return conflict ?? false
+                                }
                                 if (a && rolesCurrent && !rolesCurrent(a.clock.now())) throw accessChanged
                                 return false
                             }
@@ -504,30 +631,30 @@ export function createPgStore(db: PgDb): RunStore {
                             }
 
                             // A unique-index or job write can wait after the INSERT predicate was evaluated.
-                            let windowAllowed = true
-                            if (a?.timeWindow) {
-                                const checked = await tx.execute<{ allowed: boolean }>(
-                                    sql`SELECT ${withinTimeWindow(a.timeWindow)} AS allowed`
-                                )
-                                windowAllowed = checked.rows[0]?.allowed === true
-                            }
+                            const reading =
+                                a?.timeWindow || session ? await readAdmissionClock(tx) : undefined
+                            if (reading && !reading.session_ok) throw sessionChanged
+                            if (reading && !reading.roles_ok) throw accessChanged
                             if (a && rolesCurrent && !rolesCurrent(a.clock.now())) throw accessChanged
-                            if (!windowAllowed) throw windowClosed
+                            if (reading && !reading.window_ok) throw windowClosed
 
-                            return true
+                            return { created: true as const, run: admitted }
                         },
                         { isolationLevel: 'read committed' }
                     )
                     .catch((error: unknown) => {
                         if (error === accessChanged) return 'access_changed' as const
                         if (error === windowClosed) return 'outside_window' as const
+                        if (error === sessionChanged) return 'session_changed' as const
+                        if (session && error instanceof Error) {
+                            const code = (error.cause as { code?: string } | undefined)?.code
+                            if (code === '55P03' || code === '57014') return 'access_busy' as const
+                        }
                         throw error
                     })
 
-                if (created === true) {
-                    return { created: true, run: (await getRun(input.id)) as RunRow }
-                }
-
+                if (typeof created === 'object') return created
+                if (session && created === false) continue
                 const conflict = await explain(input, created)
 
                 if (conflict) {

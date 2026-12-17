@@ -752,6 +752,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 }
 
                 if (created.created) return c.json({ run: runView(created.run) }, 201)
+                if (created.reason === 'session_changed')
+                    return problem(c, {
+                        status: 409,
+                        code: 'auth.session_changed',
+                        title: 'The current session changed',
+                        detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
+                    })
+                if (created.reason === 'key_conflict')
+                    return problem(c, {
+                        status: 422,
+                        code: 'idempotency.mismatch',
+                        title: 'Run identifier already used',
+                        detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
+                    })
                 if (created.reason === 'stale') return refuseUnlessReplayed(() => stale(c))
                 if (created.reason === 'revision_busy')
                     return refuse({
@@ -775,6 +789,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: 'Reload the release and check your project roles and verified email before trying again.'
                     })
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
+                if (created.reason === 'outside_window')
+                    return problem(c, {
+                        status: 409,
+                        code: 'run.outside_window',
+                        title: 'The run request window changed',
+                        detail: 'Reload the release and retry when this action is available.'
+                    })
+                if (created.reason === 'lock_conflict')
+                    return problem(c, {
+                        status: 409,
+                        code: 'run.lock_conflict',
+                        title: 'The run request encountered a lock conflict',
+                        detail: 'Retry with the same idempotency key and request body after the lock is free.'
+                    })
                 if (created.reason === 'locked')
                     return refuse({
                         status: 409,

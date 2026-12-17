@@ -1900,7 +1900,11 @@ describe('POST /api/v1/runs', () => {
     it.each([
         ['stale', 409, 'run.stale_revision'],
         ['revision_busy', 503, 'run.snapshot_unavailable'],
-        ['access_busy', 503, 'run.access_unavailable']
+        ['access_busy', 503, 'run.access_unavailable'],
+        ['session_changed', 409, 'auth.session_changed'],
+        ['key_conflict', 422, 'idempotency.mismatch'],
+        ['lock_conflict', 409, 'run.lock_conflict'],
+        ['outside_window', 409, 'run.outside_window']
     ] as const)(
         'supplies the verified hash and handles %s at the write boundary',
         async (reason, status, code) => {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 import type { ProjectAccessSnapshot } from './store.ts'
 
@@ -8,14 +8,14 @@ import type { ProjectAccessSnapshot } from './store.ts'
 export const currentProjectAccess = (
     input: { orgId: string; projectId: string },
     projectAccess: ProjectAccessSnapshot,
-    checkedAt: Date
+    checkedAt: Date | SQL
 ) => {
     const { verifiedEmail } = projectAccess
     if (verifiedEmail !== null && typeof verifiedEmail !== 'string') return sql`false`
     const expected = [...new Set(projectAccess.roles)]
     const liveBindings = sql`FROM role_binding WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
         AND subject_type = 'user' AND subject_id = ${projectAccess.userId}
-        AND ${sqliteRoleInForce(sql`expires_at`, sql`${checkedAt.toISOString()}`)}`
+        AND ${sqliteRoleInForce(sql`expires_at`, checkedAt instanceof Date ? sql`${checkedAt.toISOString()}` : checkedAt)}`
     const member = sql`EXISTS (SELECT 1 FROM auth_member AS member
         INNER JOIN auth_user AS account ON account.id = member.user_id
         WHERE member.organization_id = ${input.orgId}

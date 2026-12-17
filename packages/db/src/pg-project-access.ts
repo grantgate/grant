@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
-import { pgRoleExpiryMillis } from './pg-role-expiry.ts'
+import { pgRoleExpiryMillis, pgRoleInForce } from './pg-role-expiry.ts'
 import type { Tx } from './pg-store.ts'
 import { roleBinding } from './schema/pg.ts'
 import type { ProjectAccessSnapshot } from './store.ts'
@@ -61,4 +61,22 @@ export async function readProjectRoleCheck(
         const held = bindings.filter(({ expiresAt }) => expiresAt === null || expiresAt > now)
         return held.length === expected.size && held.every(({ role }) => expected.has(role))
     }
+}
+
+/** Guarded admission holds the project row. Compare expiries against the full-precision DB sample. */
+export function pgProjectRolesCurrent(
+    scope: { orgId: string; projectId: string },
+    access: ProjectAccessSnapshot,
+    instant: SQL
+) {
+    const expected = [...new Set(access.roles)]
+    const live = sql`FROM role_binding WHERE org_id = ${scope.orgId}::uuid AND project_id = ${scope.projectId}::uuid
+        AND subject_type = 'user' AND subject_id = ${access.userId}
+        AND ${pgRoleInForce(sql`expires_at`, instant)}`
+    if (!expected.length) return sql`NOT EXISTS (SELECT 1 ${live})`
+    return sql`(SELECT count(*) ${live}) = ${expected.length}
+        AND NOT EXISTS (SELECT 1 ${live} AND role NOT IN (${sql.join(
+            expected.map((role) => sql`${role}`),
+            sql`, `
+        )}))`
 }

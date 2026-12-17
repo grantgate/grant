@@ -869,6 +869,371 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         })
     })
 
+    describe('session-guarded run admission', () => {
+        let session: NonNullable<NonNullable<NewRun['admission']>['session']>
+        const pg = () => store.authDatabase.db as PgDb
+        const sqlite = () => store.authDatabase.db as SqliteDb
+        const write = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? pg().execute(statement) : sqlite().run(statement)
+        const request = (patch: Partial<typeof session> = {}) => ({
+            ...press({ session: { ...session, ...patch }, rerun: 'always' }),
+            actorId: `user:${userId}`
+        })
+        const noWrites = async (input: NewRun) => {
+            expect(await store.getRun(input.id)).toBeUndefined()
+            expect(await store.listRunEvents(input.id)).toEqual([])
+            expect(await jobsOf(input.id)).toEqual([])
+        }
+        const refuses = async (input: NewRun) => {
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'session_changed'
+            })
+            await noWrites(input)
+        }
+
+        beforeEach(async () => {
+            // This guard compares the real database clock, not the fixture's domain Clock.
+            const [time] =
+                dialect === 'postgres'
+                    ? await pg().execute<{ instant: Date }>(
+                          sql`SELECT clock_timestamp() AS instant`,
+                          'objects'
+                      )
+                    : await sqlite().all<{ instant: string }>(
+                          sql`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS instant`
+                      )
+            if (!time) throw new Error('test database must provide its clock')
+            const at = new Date(time.instant).getTime()
+            const createdAt = new Date(at - 60_000)
+            const expiresAt = new Date(at + 3_600_000)
+            const sessionId = ids.next()
+            await authDb().insert(table('auth_session')).values({
+                id: sessionId,
+                token: sessionId,
+                userId,
+                activeOrganizationId: orgId,
+                createdAt,
+                updatedAt: createdAt,
+                expiresAt
+            })
+            session = { sessionId, userId, createdAt, validUntil: expiresAt.getTime() }
+        })
+
+        it('commits with live evidence without persisting it and refuses a replay after revocation', async () => {
+            const input = request()
+            expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+            const snapshot = await store.getRunAdmission(scope, input.id)
+            expect(snapshot).toBeDefined()
+            expect(snapshot).not.toHaveProperty('session')
+            expect(await store.createRun({ ...input, id: ids.next() }, [jobFor(input)])).toMatchObject({
+                created: false,
+                reason: 'duplicate',
+                existing: { id: input.id },
+                requestHash: 'fingerprint'
+            })
+            await write(sql`DELETE FROM auth_session WHERE id = ${session.sessionId}`)
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'session_changed'
+            })
+            expect(await store.listRunEvents(input.id)).toHaveLength(1)
+            expect(await jobsOf(input.id)).toHaveLength(1)
+            await refuses(request())
+        })
+
+        it('does not disclose a cross-scope run or a different actor on id collision', async () => {
+            for (const alternate of [
+                { orgId: ids.next() },
+                { projectId: ids.next() },
+                { actorId: `user:${ids.next()}` }
+            ]) {
+                const input = request()
+                const { admission: _admission, ...legacy } = input
+                expect(await store.createRun({ ...legacy, ...alternate })).toMatchObject({ created: true })
+                expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                    created: false,
+                    reason: 'key_conflict'
+                })
+                if (!('orgId' in alternate)) {
+                    const retry = { ...input, id: ids.next() }
+                    expect(await store.createRun(retry, [jobFor(retry)])).toEqual({
+                        created: false,
+                        reason: 'key_conflict'
+                    })
+                    await noWrites(retry)
+                }
+                expect(await store.listRunEvents(input.id)).toEqual([])
+                expect(await jobsOf(input.id)).toEqual([])
+            }
+        })
+
+        it('reports a stale revision before an out-of-scope key collision', async () => {
+            const input = request()
+            const { admission: _admission, ...legacy } = input
+            expect(await store.createRun({ ...legacy, id: ids.next(), projectId: ids.next() })).toMatchObject(
+                { created: true }
+            )
+            await write(sql`UPDATE project SET published_revision_id = ${ids.next()} WHERE id = ${projectId}`)
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({ created: false, reason: 'stale' })
+            await noWrites(input)
+        })
+
+        it('keeps replay across publication but not after the project changes owner', async () => {
+            const input = request()
+            expect(await store.createRun(input)).toMatchObject({ created: true })
+            // A different published pointer is stale for a new run, but not for a scoped replay.
+            await write(sql`UPDATE project SET published_revision_id = ${ids.next()} WHERE id = ${projectId}`)
+            expect(await store.createRun({ ...input, id: ids.next() })).toMatchObject({
+                created: false,
+                reason: 'duplicate',
+                existing: { id: input.id }
+            })
+            await write(
+                sql`UPDATE project SET archived_at = ${session.createdAt.toISOString()} WHERE id = ${projectId}`
+            )
+            expect(await store.createRun({ ...input, id: ids.next() })).toMatchObject({
+                created: false,
+                reason: 'duplicate',
+                existing: { id: input.id }
+            })
+            await write(sql`UPDATE project SET org_id = ${ids.next()} WHERE id = ${projectId}`)
+            expect(await store.createRun({ ...input, id: ids.next() })).toEqual({
+                created: false,
+                reason: 'stale'
+            })
+        })
+
+        it('refuses admission when the session loses its working membership', async () => {
+            await write(sql`DELETE FROM auth_member WHERE id = ${memberId}`)
+            await refuses(request())
+        })
+
+        it('compares binding expiry with the database clock in a guarded insert', async () => {
+            const expiresAt = new Date(session.createdAt.getTime() + 1)
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles: ['deployer'],
+                ids: [ids.next()],
+                expiresAt,
+                by: 'admin',
+                now: session.createdAt
+            })
+            const input = {
+                ...press({
+                    session,
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] },
+                    clock: { now: () => session.createdAt }
+                }),
+                actorId: `user:${userId}`
+            }
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+            await noWrites(input)
+        })
+
+        it('preserves the request fingerprint even for an empty stored key', async () => {
+            const input = { ...request(), idempotencyKey: '' }
+            expect(await store.createRun(input)).toMatchObject({ created: true })
+            expect(await store.createRun({ ...input, id: ids.next() })).toMatchObject({
+                created: false,
+                reason: 'duplicate',
+                existing: { id: input.id },
+                requestHash: 'fingerprint'
+            })
+        })
+
+        it('requires both a live session and an open admission window', async () => {
+            const input = {
+                ...press({ session, timeWindow: { from: 0, until: 1 } }),
+                actorId: `user:${userId}`
+            }
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'outside_window'
+            })
+            await noWrites(input)
+        })
+
+        it('refuses mismatched identity, an expired observed bound and a shortened session', async () => {
+            await refuses(request({ sessionId: ids.next() }))
+            await refuses(request({ userId: ids.next() }))
+            await refuses({ ...request(), actorId: `user:${ids.next()}` })
+            await refuses({ ...request(), source: 'api' })
+            await refuses(request({ createdAt: new Date(session.createdAt.getTime() + 1) }))
+            await refuses(request({ validUntil: session.createdAt.getTime() + 1 }))
+            await refuses(request({ validUntil: Infinity }))
+            await write(
+                sql`UPDATE auth_session SET expires_at = ${session.createdAt.toISOString()} WHERE id = ${session.sessionId}`
+            )
+            await refuses(request())
+        })
+
+        it('rejects a switched working organization but supports sole membership fallback', async () => {
+            const other = ids.next()
+            const at = session.createdAt
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id: other, name: 'Other', slug: other, createdAt: at })
+            await write(
+                sql`UPDATE auth_session SET active_organization_id = ${other} WHERE id = ${session.sessionId}`
+            )
+            expect(await store.createRun(request())).toMatchObject({ created: true })
+            await authDb()
+                .insert(table('auth_member'))
+                .values({ id: ids.next(), organizationId: other, userId, role: 'member', createdAt: at })
+            await refuses(request())
+        })
+
+        it('reports an opaque lock conflict for a holder outside the current scope', async () => {
+            const input = { ...request(), lockKey: `run:${releaseId}` }
+            const { admission: _admission, ...legacy } = input
+            const holder = { ...legacy, id: ids.next(), idempotencyKey: ids.next(), orgId: ids.next() }
+            expect(await store.createRun(holder)).toMatchObject({ created: true })
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'lock_conflict'
+            })
+            await noWrites(input)
+        })
+
+        it('leaves overdue holders to the sweep instead of performing unguarded cleanup', async () => {
+            const holder: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: clock.now(), queuedAt: null, dispatchAt: null }),
+                status: 'awaiting_approval',
+                lockKey: `run:${releaseId}`
+            }
+            expect(await store.createRun(holder)).toMatchObject({ created: true })
+            const input = { ...request(), lockKey: holder.lockKey }
+            expect(await store.createRun(input, [jobFor(input)])).toMatchObject({
+                created: false,
+                reason: 'locked',
+                holder: { id: holder.id }
+            })
+            expect(await store.getRun(holder.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+            await noWrites(input)
+            expect(await store.expireRunApproval(scope, holder.id, clock.now())).toBe(true)
+            expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+        })
+
+        it.runIf(dialect === 'postgres')(
+            'does not wait on a locked session and retries only with live evidence',
+            async () => {
+                const input = request()
+                const job = jobFor(input)
+                const writer = await pg().$client.connect()
+                let reader: PoolClient | undefined
+                try {
+                    reader = await pg().$client.connect()
+                    await reader.query("SET statement_timeout = '2s'")
+                    const guarded = createPgStore(drizzle({ client: reader }) as unknown as PgDb)
+                    await writer.query('BEGIN')
+                    await writer.query('SELECT id FROM auth_session WHERE id = $1 FOR UPDATE', [
+                        session.sessionId
+                    ])
+                    expect(await guarded.createRun(input, [job])).toEqual({
+                        created: false,
+                        reason: 'access_busy'
+                    })
+                    await noWrites(input)
+                    await writer.query('COMMIT')
+                    expect(await guarded.createRun(input, [job])).toMatchObject({ created: true })
+                    await writer.query('BEGIN')
+                    await writer.query('SELECT id FROM auth_session WHERE id = $1 FOR UPDATE', [
+                        session.sessionId
+                    ])
+                    expect(await guarded.createRun({ ...input, id: ids.next() })).toEqual({
+                        created: false,
+                        reason: 'access_busy'
+                    })
+                    await writer.query('COMMIT')
+                } finally {
+                    try {
+                        await writer.query('ROLLBACK')
+                    } finally {
+                        reader?.release(true)
+                        writer.release()
+                    }
+                }
+            }
+        )
+
+        it.runIf(dialect === 'postgres')(
+            'captures the authenticated actor and times out blocked side effects',
+            async () => {
+                const input = request()
+                const actor = input.actorId
+                const payload = { runId: input.id }
+                const job = { ...jobFor(input), payload, runAt: new Date(input.now) }
+                const at = new Date(job.runAt)
+                const writer = await pg().$client.connect()
+                try {
+                    await writer.query('BEGIN')
+                    await writer.query('LOCK TABLE job IN ACCESS EXCLUSIVE MODE')
+                    const pending = store.createRun(input, [job])
+                    input.actorId = `user:${ids.next()}`
+                    expect(await pending).toEqual({ created: false, reason: 'access_busy' })
+                    await writer.query('COMMIT')
+                    await noWrites(input)
+                    await writer.query('BEGIN')
+                    await writer.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [projectId])
+                    input.actorId = actor
+                    const labels = ['original']
+                    if (!input.admission) throw new Error('test request must carry admission evidence')
+                    input.admission.inputs.labels = labels
+                    const captured = store.createRun(input, [job])
+                    input.actorId = `user:${ids.next()}`
+                    input.source = 'api'
+                    labels[0] = 'replacement'
+                    payload.runId = ids.next()
+                    job.runAt.setTime(at.getTime() + 10_000)
+                    // The write remains bound to the identity captured before waiting for the project.
+                    await writer.query('COMMIT')
+                    expect(await captured).toMatchObject({ created: true, run: { actorId: actor } })
+                    expect(await store.listRunEvents(input.id)).toMatchObject([{ actor }])
+                    expect(await jobsOf(input.id)).toMatchObject([
+                        { payload: { runId: input.id }, runAt: at }
+                    ])
+                    expect(await store.getRunAdmission(scope, input.id)).toMatchObject({
+                        inputs: { labels: ['original'] }
+                    })
+                } finally {
+                    try {
+                        await writer.query('ROLLBACK')
+                    } finally {
+                        writer.release()
+                    }
+                }
+            }
+        )
+
+        it.runIf(dialect === 'postgres')(
+            'rolls back run, event and job when session validity changes during the write',
+            async () => {
+                const input = request()
+                await write(sql`CREATE FUNCTION expire_admission_session() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    UPDATE auth_session SET expires_at = created_at WHERE user_id = substring(NEW.actor_id from 6)::uuid;
+                    RETURN NEW;
+                END;
+            $$`)
+                try {
+                    await write(sql`CREATE TRIGGER expire_admission_session AFTER INSERT ON run
+                    FOR EACH ROW EXECUTE FUNCTION expire_admission_session()`)
+                    await refuses(input)
+                } finally {
+                    await write(sql`DROP TRIGGER IF EXISTS expire_admission_session ON run`)
+                    await write(sql`DROP FUNCTION expire_admission_session()`)
+                }
+                expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+            }
+        )
+    })
+
     it('records the first event and returns the original run on duplicate admission', async () => {
         const run = press()
         const repeated = { ...run, id: ids.next() }
