@@ -357,18 +357,39 @@ export function createPgStore(db: PgDb): RunStore {
         },
         async expireRunApproval({ orgId }, id, now) {
             if (!isUuid(orgId) || !isUuid(id)) return false
+            const cutoff = now === null ? null : new Date(now)
             return (
                 (await db.transaction(
                     async (tx) => {
-                        const scope = sql`org_id = ${orgId}::uuid AND id = ${id}::uuid`
-                        if (now === null) {
+                        // Publish and other project writers lock the project before the run.
+                        // Hold its ownership through expiry, including when a concurrent transfer wins the lock.
+                        const previous = await tx.execute<{ timeout: string }>(sql`
+                            SELECT current_setting('lock_timeout') AS timeout`)
+                        await tx.execute(sql`
+                            SELECT set_config('lock_timeout', LEAST(COALESCE(NULLIF(setting::integer, 0), 250), 250)::text, true)
+                            FROM pg_settings WHERE name = 'lock_timeout'`)
+                        const owner = await tx.execute<{ project_id: string }>(sql`
+                            SELECT owner.id AS project_id FROM project AS owner INNER JOIN run AS subject
+                                ON owner.id = subject.project_id AND owner.org_id = subject.org_id
+                            WHERE subject.id = ${id}::uuid AND subject.org_id = ${orgId}::uuid
+                                AND subject.status = 'awaiting_approval' AND subject.expires_at IS NOT NULL
+                                ${cutoff === null ? sql`` : sql`AND subject.expires_at <= ${cutoff}::timestamptz`}
+                            FOR SHARE OF owner`)
+                        await tx.execute(
+                            sql`SELECT set_config('lock_timeout', ${previous.rows[0]?.timeout ?? '0'}, true)`
+                        )
+                        const projectId = owner.rows[0]?.project_id
+                        if (!projectId) return 0
+                        const scope = sql`org_id = ${orgId}::uuid AND id = ${id}::uuid
+                            AND project_id = ${projectId}::uuid`
+                        if (cutoff === null) {
                             // Lock first: a request that waits must compare against the clock after the wait.
                             const pending = await tx.execute<{ id: string }>(sql`
                                 SELECT id FROM run WHERE ${scope} AND status = 'awaiting_approval'
                                   AND expires_at IS NOT NULL FOR UPDATE`)
                             if (!pending.rows.length) return 0
                         }
-                        return expireApprovals(tx, now, scope)
+                        return expireApprovals(tx, cutoff, scope)
                     },
                     { isolationLevel: 'read committed' }
                 )) === 1
