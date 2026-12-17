@@ -18,6 +18,7 @@ import {
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
 import type { RunRejectionStore } from './run-rejection.ts'
+import { prepareReplayExpiry } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
@@ -56,6 +57,8 @@ export interface SqliteDriver {
     db: SqliteDb
     /** Runs every statement or none of them, and returns how many rows each one changed. */
     atomic(statements: Statement[]): Promise<number[]>
+    /** Run mutations, verify them, and obtain a final scalar from the same atomic group. */
+    atomicResult(statements: Statement[], result: SQL): Promise<boolean>
     close(): Promise<void>
 }
 
@@ -228,13 +231,15 @@ export function expireApprovals(
     now: Date | null,
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
-    limit?: number
-): [Statement, Statement] {
-    const token = crypto.randomUUID()
+    limit?: number,
+    guarded?: { runId: string; token: string }
+): Statement[] {
+    const token = guarded?.token ?? crypto.randomUUID()
     const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
     // Keep the event and terminal timestamps at or after creation even across clock skew.
-    const finished = sql`MAX(${at}, created_at)`
+    const finished = sql`MAX(${at}, created_at${guarded ? sql`, updated_at` : sql``})`
+    const winner = guarded ? sql`id = ${guarded.runId} AND op_token = ${token}` : sql`op_token = ${token}`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     return [
         (db) =>
@@ -243,12 +248,20 @@ export function expireApprovals(
                            version = version + 1, op_token = ${token}
             WHERE id IN (SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                          AND (${selection}) ORDER BY expires_at, id ${top})`),
+        ...(guarded
+            ? [
+                  (db: SqliteDb) =>
+                      db.run(sql`
+                SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${winner} AND status = 'expired')
+                    THEN json('approval expiry status was not recorded') END`)
+              ]
+            : []),
         (db) =>
             db.run(sql`
             INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
             SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
                    ${JSON.stringify({ reason })}, 'system', finished_at
-            FROM run WHERE op_token = ${token} AND status = 'expired'`)
+            FROM run WHERE ${winner} AND status = 'expired'`)
     ]
 }
 
@@ -485,6 +498,46 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                 )
             )
             return expired === 1
+        },
+        async expireRunApprovalForReplay(scope, evidence) {
+            const input = prepareReplayExpiry(scope, evidence)
+            if (!input) return false
+            const { orgId, runId, runVersion, projectId, releaseId, requestKey, requestHash, actorId } = input
+            const token = crypto.randomUUID()
+            const valid = sql`
+                id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId} AND release_id = ${releaseId}
+                AND idempotency_key = ${requestKey} AND request_hash = ${requestHash}
+                AND actor_id = ${actorId} AND source = 'web'
+                AND EXISTS (SELECT 1 FROM project AS owner JOIN release AS target
+                    ON target.project_id = owner.id AND target.org_id = owner.org_id
+                    WHERE owner.id = run.project_id AND owner.org_id = run.org_id AND target.id = run.release_id)
+                AND created_at >= '0001-' AND created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+0 seconds')
+                AND updated_at >= '0001-' AND updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0 seconds')
+                AND ${currentProjectAccess(input, input.access, databaseInstant)}
+                AND ${sqliteApprovalSessionCurrent(input.session)}`
+            try {
+                return await driver.atomicResult(
+                    expireApprovals(
+                        null,
+                        sql`${valid} AND version = ${runVersion}`,
+                        'approval_expired',
+                        undefined,
+                        { runId, token }
+                    ),
+                    sql`SELECT CASE WHEN changes() <> (SELECT count(*) FROM run
+                        WHERE id = ${runId} AND op_token = ${token}) OR (changes() = 1 AND NOT EXISTS (SELECT 1 FROM run
+                        WHERE id = ${runId} AND op_token = ${token} AND status = 'expired'
+                        AND version = ${runVersion + 1} AND (${valid})
+                        AND EXISTS (SELECT 1 FROM run_event AS event WHERE event.id = last_insert_rowid()
+                            AND event.run_id = run.id AND event.org_id = run.org_id AND event.type = 'status_changed'
+                            AND event.from_status = 'awaiting_approval' AND event.to_status = 'expired'
+                            AND event.actor = 'system' AND event.payload = ${JSON.stringify({ reason: 'approval_expired' })}
+                            AND event.created_at = run.finished_at AND run.finished_at = run.updated_at)))
+                        THEN json('approval expiry event was not recorded') ELSE changes() END AS changed`
+                )
+            } catch {
+                throw new Error('Could not confirm replay approval expiry. Retry the original request.')
+            }
         },
         findRunRequest,
         async getRunAdmission({ orgId }, id) {

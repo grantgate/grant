@@ -40,6 +40,14 @@ export async function lockMatchingProjectMember(
     }
 }
 
+/** Match the same current membership and account evidence after a guarded write. */
+export const pgProjectMemberCurrent = (orgId: string, access: ProjectAccessSnapshot) => sql`EXISTS (
+    SELECT 1 FROM auth_member AS member JOIN auth_user AS account ON account.id = member.user_id
+    WHERE member.organization_id = ${orgId}::uuid AND member.user_id = ${access.userId}::uuid
+        AND member.role = ${access.orgRole}
+        AND (CASE WHEN account.email_verified THEN account.email ELSE NULL END)
+            IS NOT DISTINCT FROM ${access.verifiedEmail})`
+
 /** Call in READ COMMITTED, after taking the project row lock shared with project role writers. */
 export async function readProjectRoleCheck(
     tx: Tx,

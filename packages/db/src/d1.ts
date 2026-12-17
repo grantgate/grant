@@ -27,6 +27,7 @@ export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
+export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type { SqliteRunRejectionStore } from './sqlite-store.ts'
 export type { AuthDatabase, ReleaseStore, RunStore, Store } from './store.ts'
 
@@ -44,6 +45,15 @@ export function openD1(binding: D1Database): Store & SqliteRunRejectionStore {
             const results = await db.batch(queries as unknown as Parameters<typeof db.batch>[0])
 
             return (results as readonly unknown[]).map(changesOf)
+        },
+        async atomicResult(statements, result) {
+            const queries = [
+                ...statements.map((statement) => statement(db as unknown as SqliteDb)),
+                db.all(result)
+            ]
+            const results = await db.batch(queries as unknown as Parameters<typeof db.batch>[0])
+            const rows = results.at(-1) as readonly { changed: number }[] | undefined
+            return rows?.[0]?.changed === 1
         },
         async close() {}
     }

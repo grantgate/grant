@@ -31,6 +31,7 @@ import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
+import type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -240,6 +241,12 @@ export interface RunStore extends RunRepository {
      * This is not a replay authorization check. Null uses the database clock.
      */
     expireRunApproval(scope: OrgScope, id: string, now: Date | null): Promise<boolean>
+    /**
+     * Expire a due, matching replay with live session and project access, using database time.
+     * Requires usable run timestamps (canonical UTC on SQLite/D1); incompatible imports are left to the sweep.
+     * Returns false if no transition is eligible. Rolls back and throws if a tentative write cannot be confirmed.
+     */
+    expireRunApprovalForReplay(scope: OrgScope, evidence: EvaluatedReplayExpiry): Promise<boolean>
     /** The immutable admission data of a run whose project is still in this organization; older runs have no snapshot. */
     getRunAdmission(scope: OrgScope, id: string): Promise<RunAdmissionSnapshot | undefined>
     /**

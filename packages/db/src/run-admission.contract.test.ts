@@ -2344,6 +2344,271 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.findRunRequest(scope, key, verified)).toBeUndefined()
     })
 
+    describe('guarded replay approval expiry', () => {
+        async function pending(overdue: boolean) {
+            const at = await databaseNow()
+            const createdAt = new Date(at - 120_000)
+            const expiresAt = new Date(at + (overdue ? -60_000 : 3_600_000))
+            const input: NewRun = {
+                ...press({
+                    approvalsRequired: 1,
+                    expiresAt,
+                    queuedAt: null,
+                    dispatchAt: null,
+                    requestHash: 'a'.repeat(64),
+                    rerun: 'always'
+                }),
+                now: createdAt,
+                status: 'awaiting_approval',
+                actorId: `user:${userId}`,
+                idempotencyKey: `user:${userId}:${ids.next()}`
+            }
+            expect(await store.createRun(input)).toMatchObject({ created: true })
+            const sessionId = ids.next()
+            const validUntil = at + 3_600_000
+            await authDb()
+                .insert(table('auth_session'))
+                .values({
+                    id: sessionId,
+                    token: sessionId,
+                    userId,
+                    activeOrganizationId: orgId,
+                    createdAt,
+                    updatedAt: createdAt,
+                    expiresAt: new Date(validUntil)
+                })
+            return {
+                runId: input.id,
+                runVersion: 1,
+                projectId,
+                releaseId,
+                requestKey: input.idempotencyKey as string,
+                requestHash: 'a'.repeat(64),
+                access: { userId, orgRole: 'owner', verifiedEmail: null, roles: [] },
+                session: { sessionId, userId, createdAt, validUntil }
+            }
+        }
+        const write = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? authDb().execute(statement) : authDb().run(statement)
+
+        it('expires only the due matching run and writes one event without jobs', async () => {
+            const due = await pending(true)
+            const live = await pending(false)
+            expect(await store.expireRunApprovalForReplay(scope, live)).toBe(false)
+            expect(
+                await store.expireRunApprovalForReplay(scope, { ...due, requestHash: 'b'.repeat(64) })
+            ).toBe(false)
+            expect(
+                await store.expireRunApprovalForReplay(scope, { ...due, requestKey: live.requestKey })
+            ).toBe(false)
+            expect(await store.expireRunApprovalForReplay(scope, { ...due, releaseId: ids.next() })).toBe(
+                false
+            )
+            expect(
+                await store.expireRunApprovalForReplay(scope, {
+                    ...due,
+                    access: { ...due.access, roles: [null] as never }
+                })
+            ).toBe(false)
+            const updated = new Date(due.session.validUntil + 60_000)
+            await write(sql`UPDATE run SET updated_at = ${updated.toISOString()} WHERE id = ${due.runId}`)
+            expect(await store.expireRunApprovalForReplay(scope, due)).toBe(true)
+            expect(await store.expireRunApprovalForReplay(scope, due)).toBe(false)
+            expect(await store.getRunDetail(due.runId)).toMatchObject({ finishedAt: updated })
+            expect(await store.getRun(due.runId)).toMatchObject({ status: 'expired', version: 2 })
+            expect(await store.listRunEvents(due.runId)).toMatchObject([
+                { toStatus: 'awaiting_approval' },
+                { toStatus: 'expired', actor: 'system', payload: { reason: 'approval_expired' } }
+            ])
+            expect(await jobsOf(due.runId)).toEqual([])
+            expect(await store.getRun(live.runId)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(live.runId)).toHaveLength(1)
+        })
+
+        it('refuses stale versions and refuses to copy unusable imported timestamps into the event', async () => {
+            const input = await pending(true)
+            expect(await store.expireRunApprovalForReplay(scope, { ...input, runVersion: 2 })).toBe(false)
+            const invalid = dialect === 'postgres' ? 'infinity' : 'not a timestamp'
+            await write(sql`UPDATE run SET updated_at = ${invalid} WHERE id = ${input.runId}`)
+            expect(await store.expireRunApprovalForReplay(scope, input)).toBe(false)
+            expect(await store.getRun(input.runId)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(input.runId)).toHaveLength(1)
+            expect(await jobsOf(input.runId)).toEqual([])
+        })
+
+        it.each(['skipped', 'removed'] as const)('rolls back when the expiry event is %s', async (mode) => {
+            const input = await pending(true)
+            if (dialect === 'postgres') {
+                await write(
+                    mode === 'skipped'
+                        ? sql`CREATE FUNCTION skip_replay_expiry_event() RETURNS trigger LANGUAGE plpgsql
+                        AS $$ BEGIN RETURN NULL; END; $$`
+                        : sql`CREATE FUNCTION skip_replay_expiry_event() RETURNS trigger LANGUAGE plpgsql
+                        AS $$ BEGIN DELETE FROM run_event WHERE id = NEW.id; RETURN NEW; END; $$`
+                )
+            }
+            try {
+                await write(
+                    dialect === 'postgres'
+                        ? sql`CREATE TRIGGER skip_replay_expiry_event ${mode === 'skipped' ? sql`BEFORE` : sql`AFTER`} INSERT ON run_event
+                        FOR EACH ROW WHEN (NEW.to_status = 'expired') EXECUTE FUNCTION skip_replay_expiry_event()`
+                        : mode === 'skipped'
+                          ? sql`CREATE TRIGGER skip_replay_expiry_event BEFORE INSERT ON run_event
+                                WHEN NEW.to_status = 'expired' BEGIN SELECT RAISE(IGNORE); END`
+                          : sql`CREATE TRIGGER skip_replay_expiry_event AFTER INSERT ON run_event
+                                WHEN NEW.to_status = 'expired' BEGIN DELETE FROM run_event WHERE id = NEW.id; END`
+                )
+                await expect(store.expireRunApprovalForReplay(scope, input)).rejects.toThrow(
+                    'Could not confirm replay approval expiry'
+                )
+                expect(await store.getRun(input.runId)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 1
+                })
+                expect(await store.listRunEvents(input.runId)).toHaveLength(1)
+            } finally {
+                if (dialect === 'postgres') {
+                    await write(sql`DROP TRIGGER IF EXISTS skip_replay_expiry_event ON run_event`)
+                    await write(sql`DROP FUNCTION skip_replay_expiry_event()`)
+                } else await write(sql`DROP TRIGGER IF EXISTS skip_replay_expiry_event`)
+            }
+            expect(await store.expireRunApprovalForReplay(scope, input)).toBe(true)
+        })
+
+        it.runIf(dialect !== 'postgres')('does not trust an update whose write token was lost', async () => {
+            const input = await pending(true)
+            await write(sql`CREATE TRIGGER clear_replay_expiry_token AFTER UPDATE OF status ON run
+                WHEN NEW.status = 'expired' BEGIN UPDATE run SET op_token = NULL WHERE id = NEW.id; END`)
+            try {
+                await expect(store.expireRunApprovalForReplay(scope, input)).rejects.toThrow(
+                    'Could not confirm replay approval expiry'
+                )
+                expect(await store.getRun(input.runId)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 1
+                })
+                expect(await store.listRunEvents(input.runId)).toHaveLength(1)
+            } finally {
+                await write(sql`DROP TRIGGER clear_replay_expiry_token`)
+            }
+        })
+
+        it.runIf(dialect !== 'postgres')(
+            'reports the guarded write, not additional writes by a trigger',
+            async () => {
+                const input = await pending(true)
+                await write(sql`CREATE TABLE replay_expiry_test_audit (run_id TEXT NOT NULL)`)
+                try {
+                    await write(sql`CREATE TRIGGER record_replay_expiry_audit AFTER UPDATE OF status ON run
+                    WHEN NEW.status = 'expired' BEGIN INSERT INTO replay_expiry_test_audit VALUES (NEW.id); END`)
+                    expect(await store.expireRunApprovalForReplay(scope, input)).toBe(true)
+                    expect(await store.listRunEvents(input.runId)).toHaveLength(2)
+                } finally {
+                    await write(sql`DROP TRIGGER IF EXISTS record_replay_expiry_audit`)
+                    await write(sql`DROP TABLE replay_expiry_test_audit`)
+                }
+            }
+        )
+
+        it.runIf(dialect === 'postgres')(
+            'rolls back both writes if the session becomes invalid before commit',
+            async () => {
+                const input = await pending(true)
+                await write(sql`CREATE FUNCTION revoke_replay_expiry_session() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    UPDATE auth_session SET expires_at = created_at WHERE user_id = (
+                        SELECT substring(actor_id FROM 6)::uuid FROM run WHERE id = NEW.run_id
+                    );
+                    RETURN NEW;
+                END; $$`)
+                try {
+                    await write(sql`CREATE TRIGGER revoke_replay_expiry_session AFTER INSERT ON run_event
+                    FOR EACH ROW WHEN (NEW.to_status = 'expired') EXECUTE FUNCTION revoke_replay_expiry_session()`)
+                    await expect(store.expireRunApprovalForReplay(scope, input)).rejects.toThrow(
+                        'Could not confirm replay approval expiry'
+                    )
+                    expect(await store.getRun(input.runId)).toMatchObject({
+                        status: 'awaiting_approval',
+                        version: 1
+                    })
+                    expect(await store.listRunEvents(input.runId)).toHaveLength(1)
+                } finally {
+                    await write(sql`DROP TRIGGER IF EXISTS revoke_replay_expiry_session ON run_event`)
+                    await write(sql`DROP FUNCTION revoke_replay_expiry_session()`)
+                }
+                expect(await store.expireRunApprovalForReplay(scope, input)).toBe(true)
+            }
+        )
+
+        it.each([
+            'revoked',
+            'expired',
+            'observed deadline',
+            'organization',
+            'membership',
+            'email',
+            'role',
+            'project',
+            'release'
+        ] as const)('refuses a due write after %s changes without emitting an event', async (change) => {
+            const input = await pending(true)
+            const { sessionId } = input.session
+            if (change === 'revoked') await write(sql`DELETE FROM auth_session WHERE id = ${sessionId}`)
+            if (change === 'expired') {
+                const prior = input.session.createdAt.toISOString()
+                await write(sql`UPDATE auth_session SET expires_at = ${prior} WHERE id = ${sessionId}`)
+            }
+            if (change === 'observed deadline') input.session.validUntil = await databaseNow()
+            if (change === 'email')
+                await write(sql`UPDATE auth_user SET email_verified = TRUE WHERE id = ${userId}`)
+            if (change === 'membership')
+                await write(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+            if (change === 'role')
+                await store.setProjectRoles(scope, {
+                    projectId,
+                    userId,
+                    roles: ['deployer'],
+                    ids: [ids.next()],
+                    by: userId,
+                    expiresAt: null,
+                    now: clock.now()
+                })
+            if (change === 'organization' || change === 'release' || change === 'project') {
+                const other = ids.next()
+                const at = clock.now()
+                await authDb()
+                    .insert(table('auth_organization'))
+                    .values({ id: other, name: 'Other', slug: other, createdAt: at })
+                if (change === 'release')
+                    await write(sql`UPDATE release SET org_id = ${other} WHERE id = ${releaseId}`)
+                else if (change === 'project')
+                    await write(sql`UPDATE project SET org_id = ${other} WHERE id = ${projectId}`)
+                else {
+                    await authDb().insert(table('auth_member')).values({
+                        id: ids.next(),
+                        organizationId: other,
+                        userId,
+                        role: 'owner',
+                        createdAt: at
+                    })
+                    await write(
+                        sql`UPDATE auth_session SET active_organization_id = ${other} WHERE id = ${sessionId}`
+                    )
+                }
+            }
+            expect(await store.expireRunApprovalForReplay(scope, input)).toBe(false)
+            expect(await store.getRun(input.runId)).toMatchObject({
+                status: 'awaiting_approval',
+                version: 1
+            })
+            expect(await store.listRunEvents(input.runId)).toHaveLength(1)
+            expect(await jobsOf(input.runId)).toEqual([])
+            // The independent sweep still handles the due run, even without the caller's authority.
+            expect(await store.expireDueApprovals(null, 1000)).toBeGreaterThan(0)
+            expect(await store.getRun(input.runId)).toMatchObject({ status: 'expired', version: 2 })
+        })
+    })
+
     it('checks the stored session and working organization in the scoped replay snapshot', async () => {
         const input = press()
         const created = await store.createRun(input)

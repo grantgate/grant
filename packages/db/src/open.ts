@@ -69,6 +69,15 @@ export function openSqlite(path: string): Store & SqliteRunRejectionStore {
 
                 return changes
             },
+            async atomicResult(statements, result) {
+                return db.transaction(() => {
+                    for (const statement of statements) {
+                        const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
+                        query?.run?.()
+                    }
+                    return db.get<{ changed: number }>(result)?.changed === 1
+                })
+            },
             async close() {
                 client.close()
             }

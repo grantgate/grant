@@ -9,6 +9,7 @@ import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
 import {
     lockMatchingProjectMember,
+    pgProjectMemberCurrent,
     pgProjectRolesCurrent,
     readProjectRoleCheck
 } from './pg-project-access.ts'
@@ -23,6 +24,7 @@ import {
     lockPgApprovalSession,
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
+import { prepareReplayExpiry } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
@@ -194,7 +196,8 @@ export async function expireApprovals(
     now: Date | null,
     selection: SQL,
     reason: 'approval_expired' | 'config_changed' = 'approval_expired',
-    limit?: number
+    limit?: number,
+    guardedRun?: { id: string; version: number }
 ): Promise<number> {
     const pick = limit === undefined ? sql`FOR UPDATE` : sql`LIMIT ${limit} FOR UPDATE SKIP LOCKED`
     // Read a single wall-clock sample during execution, not before waiting for a table lock.
@@ -204,9 +207,9 @@ export async function expireApprovals(
             : sql``
     const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now}::timestamptz`
     // Keep the event and terminal timestamps at or after creation even across clock skew.
-    const finished = sql`GREATEST(${at}, run.created_at)`
+    const finished = sql`GREATEST(${at}, run.created_at${guardedRun ? sql`, run.updated_at` : sql``})`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
-    const result = await tx.execute<{ run_id: string }>(sql`
+    const result = await tx.execute<{ expired: number; recorded: number; event_id: string | null }>(sql`
         WITH ${sampled} due AS (
             SELECT id FROM run WHERE status = 'awaiting_approval' ${due}
                 AND (${selection}) ORDER BY expires_at, id ${pick}
@@ -215,12 +218,30 @@ export async function expireApprovals(
                            version = run.version + 1
             FROM due WHERE run.id = due.id AND run.status = 'awaiting_approval'
             RETURNING run.org_id, run.id, run.finished_at
-        )
+        ), events AS (
         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
         SELECT org_id, id, 'status_changed', 'awaiting_approval', 'expired',
                ${JSON.stringify({ reason })}::jsonb, 'system', finished_at FROM expired
-        RETURNING run_id`)
-    return result.rows.length
+        RETURNING id)
+        SELECT (SELECT count(*)::integer FROM expired) AS expired,
+               (SELECT count(*)::integer FROM events) AS recorded,
+               (SELECT min(id)::text FROM events) AS event_id`)
+    const { expired, recorded, event_id } = result.rows[0] ?? { expired: 0, recorded: 0, event_id: null }
+    if (guardedRun && (expired !== recorded || expired > 1))
+        throw new Error('Approval expiry event was not recorded')
+    if (guardedRun && expired === 1) {
+        const check = await tx.execute<{ recorded: boolean }>(sql`
+            SELECT EXISTS (SELECT 1 FROM run JOIN run_event AS event ON event.run_id = run.id
+                AND event.org_id = run.org_id AND event.id = ${event_id}::bigint
+                AND event.type = 'status_changed' AND event.from_status = 'awaiting_approval'
+                AND event.to_status = 'expired' AND event.actor = 'system' AND event.created_at = run.finished_at
+                AND event.payload = ${JSON.stringify({ reason })}::jsonb
+                WHERE run.id = ${guardedRun.id}::uuid AND run.status = 'expired'
+                    AND run.version = ${guardedRun.version} + 1 AND run.finished_at = run.updated_at) AS recorded`)
+        if (check.rows[0]?.recorded !== true)
+            throw new Error('Approval expiry status or event was not retained')
+    }
+    return recorded
 }
 
 export function createPgStore(db: PgDb): RunStore {
@@ -380,15 +401,7 @@ export function createPgStore(db: PgDb): RunStore {
                         WHERE ${project.id} = ${run.projectId} AND ${project.orgId} = ${run.orgId}
                             AND ${release.id} = ${run.releaseId}
                     )`,
-                    target &&
-                        access &&
-                        sql`EXISTS (
-                        SELECT 1 FROM auth_member AS member JOIN auth_user AS account ON account.id = member.user_id
-                        WHERE member.organization_id = ${orgId}::uuid AND member.user_id = ${access.userId}::uuid
-                            AND member.role = ${access.orgRole}
-                            AND (CASE WHEN account.email_verified THEN account.email ELSE NULL END)
-                                IS NOT DISTINCT FROM ${access.verifiedEmail}
-                    )`,
+                    access && pgProjectMemberCurrent(orgId, access),
                     access &&
                         pgProjectRolesCurrent(
                             { orgId, projectId: target.projectId },
@@ -455,6 +468,83 @@ export function createPgStore(db: PgDb): RunStore {
                     { isolationLevel: 'read committed' }
                 )) === 1
             )
+        },
+        async expireRunApprovalForReplay(scope, evidence) {
+            const input = prepareReplayExpiry(scope, evidence)
+            if (!input) return false
+            const {
+                orgId,
+                runId,
+                runVersion,
+                projectId,
+                releaseId,
+                requestKey,
+                requestHash,
+                actorId,
+                access,
+                session
+            } = input
+            const identity = sql`id = ${runId}::uuid AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
+                AND release_id = ${releaseId}::uuid AND idempotency_key = ${requestKey}
+                AND request_hash = ${requestHash} AND actor_id = ${actorId} AND source = 'web'`
+            try {
+                return await db.transaction(
+                    async (tx) => {
+                        await tx.execute(sql`
+                        SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
+                        FROM pg_settings INNER JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
+                            AS limits(parameter, cap) ON parameter = name`)
+                        await lockProjectRuns(tx, projectId.toLowerCase())
+                        const owner = await tx.execute<{ id: string }>(sql`
+                        SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
+                        FOR SHARE`)
+                        if (!owner.rows.length) return false
+                        const pending = await tx.execute<{ version: number }>(sql`
+                        SELECT version FROM run WHERE ${identity} AND version = ${runVersion} AND status = 'awaiting_approval'
+                            AND expires_at IS NOT NULL
+                            AND created_at >= timestamptz '0001-01-01 00:00:00+00'
+                            AND created_at < timestamptz '10000-01-01 00:00:00+00'
+                            AND updated_at >= timestamptz '0001-01-01 00:00:00+00'
+                            AND updated_at < timestamptz '10000-01-01 00:00:00+00' FOR UPDATE`)
+                        const original = pending.rows[0]
+                        if (!original) return false
+                        const target = await tx.execute<{ id: string }>(sql`
+                        SELECT id FROM release WHERE id = ${releaseId}::uuid AND org_id = ${orgId}::uuid
+                            AND project_id = ${projectId}::uuid FOR SHARE`)
+                        if (!target.rows.length || (await lockPgApprovalSession(tx, session)) !== 'locked')
+                            return false
+                        if ((await lockMatchingProjectMember(tx, orgId, access)) !== 'matching') return false
+                        const instant = sql`sampled.instant`
+                        const valid = sql`${pgApprovalSessionCurrent(session, instant)}
+                        AND ${pgProjectRolesCurrent(input, access, instant)}
+                        AND ${pgProjectMemberCurrent(orgId, access)}`
+                        const current = sql`(SELECT ${valid} FROM
+                        (SELECT pg_catalog.clock_timestamp() AS instant OFFSET 0) AS sampled)`
+                        const expired = await expireApprovals(
+                            tx,
+                            null,
+                            sql`${identity} AND ${current}`,
+                            'approval_expired',
+                            undefined,
+                            { id: runId, version: original.version }
+                        )
+                        if (expired === 0) return false
+                        const checked = await tx.execute<{ current: boolean }>(
+                            sql`SELECT ${current} AND EXISTS (SELECT 1 FROM project AS owner JOIN release AS target
+                                ON target.project_id = owner.id AND target.org_id = owner.org_id
+                                WHERE owner.id = ${projectId}::uuid AND owner.org_id = ${orgId}::uuid
+                                  AND target.id = ${releaseId}::uuid)
+                                AND EXISTS (SELECT 1 FROM run WHERE ${identity} AND status = 'expired') AS current`
+                        )
+                        if (expired !== 1 || checked.rows[0]?.current !== true)
+                            throw new Error('Replay access changed before committing approval expiry')
+                        return true
+                    },
+                    { isolationLevel: 'read committed' }
+                )
+            } catch {
+                throw new Error('Could not confirm replay approval expiry. Retry the original request.')
+            }
         },
         findRunRequest,
         async getRunAdmission({ orgId }, id) {
