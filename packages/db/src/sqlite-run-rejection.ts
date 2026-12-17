@@ -1,50 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { MAX_RUN_APPROVALS } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
-import { isUuid } from './config-store.ts'
-import {
-    approvalEligibilityParameters,
-    type ObservedApprover,
-    sqliteApprovalEligibilityMatches
-} from './run-approval-eligibility.ts'
-import { approvalHistoryParameters, sqliteApprovalHistoryMatches } from './run-approval-history.ts'
-import {
-    approvalSessionParameters,
-    type RunApprovalSession,
-    sqliteApprovalSessionCurrent
-} from './run-approval-session.ts'
+import { sqliteApprovalEligibilityMatches } from './run-approval-eligibility.ts'
+import { sqliteApprovalHistoryMatches } from './run-approval-history.ts'
+import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
+import { type EvaluatedRejection, prepareRunRejection } from './run-rejection.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
-
-/** Internal commit input, assembled only after server-side eligibility and policy evaluation. */
-export interface EvaluatedRejection {
-    voteId: string
-    runId: string
-    projectId: string
-    runVersion: number
-    requesterActorId: string
-    actionId: string
-    environmentId: string | null
-    approvalsRequired: number
-    expiresAt: Date
-    approvedBy: readonly string[]
-    observed: readonly ObservedApprover[]
-    session: RunApprovalSession
-    /** The verified admitted revision and the published policy used to evaluate the decision. */
-    admittedRevisionId: string
-    admittedHash: string
-    admittedDocument: string
-    policyRevisionId: string
-    policyHash: string
-    policyDocument: string
-    releaseId: string
-    releaseRevision: number
-    releaseRowVersion: number
-    /** An exclusive freshness bound from auth, or null when no step-up was required. */
-    stepUpUntil: number | null
-    comment: string | null
-}
 
 /**
  * Commit an evaluated veto, without enqueuing jobs. Not an authorization API: a trusted caller
@@ -56,6 +18,8 @@ export async function commitSqliteRunRejection(
     scope: OrgScope,
     input: EvaluatedRejection
 ): Promise<boolean> {
+    const prepared = prepareRunRejection(scope, input)
+    if (!prepared) return false
     const {
         voteId,
         runId,
@@ -65,10 +29,7 @@ export async function commitSqliteRunRejection(
         actionId,
         environmentId,
         approvalsRequired,
-        expiresAt,
-        approvedBy,
-        observed,
-        session,
+        deadline,
         admittedRevisionId,
         admittedHash,
         admittedDocument,
@@ -78,59 +39,12 @@ export async function commitSqliteRunRejection(
         releaseId,
         releaseRevision,
         releaseRowVersion,
-        stepUpUntil,
-        comment
-    } = input
-    if (
-        !Number.isSafeInteger(session.validUntil) ||
-        (stepUpUntil !== null && !Number.isSafeInteger(stepUpUntil))
-    )
-        return false
-    const boundSession = approvalSessionParameters(scope, {
-        ...session,
-        validUntil: stepUpUntil === null ? session.validUntil : Math.min(session.validUntil, stepUpUntil)
-    })
-    if (!boundSession) return false
-    const history = approvalHistoryParameters(boundSession, runId, boundSession.userId, approvedBy)
-    if (
-        !history ||
-        !Array.isArray(observed) ||
-        !observed.some((candidate) => candidate?.userId === history.approverId && candidate.membership)
-    )
-        return false
-    const eligibility = approvalEligibilityParameters(history, projectId, observed)
-    const uuid = (id: string) => typeof id === 'string' && isUuid(id)
-    const digest = (hash: string) => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)
-    const positive = (value: number) => Number.isSafeInteger(value) && value > 0
-    if (
-        !eligibility ||
-        ![voteId, admittedRevisionId, policyRevisionId, releaseId].every(uuid) ||
-        voteId !== voteId.toLowerCase() ||
-        !digest(admittedHash) ||
-        !digest(policyHash) ||
-        typeof admittedDocument !== 'string' ||
-        typeof policyDocument !== 'string' ||
-        typeof requesterActorId !== 'string' ||
-        typeof actionId !== 'string' ||
-        (environmentId !== null && typeof environmentId !== 'string') ||
-        (comment !== null &&
-            (typeof comment !== 'string' ||
-                !comment.trim() ||
-                comment.length > 2000 ||
-                comment.includes('\u0000') ||
-                /[\uD800-\uDFFF]/u.test(comment))) ||
-        ![runVersion, releaseRevision, releaseRowVersion].every(positive)
-    )
-        return false
-
-    if (!positive(approvalsRequired) || approvalsRequired > MAX_RUN_APPROVALS) return false
-    let deadline: string
-    try {
-        deadline = Date.prototype.toISOString.call(expiresAt)
-    } catch {
-        return false
-    }
-    if (deadline.length !== 24 || deadline < '0001-') return false
+        stepUpAt,
+        comment,
+        boundSession,
+        history,
+        eligibility
+    } = prepared
     const { orgId, approverId } = history
     const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const finished = sql`MAX(${instant}, created_at, updated_at)`
@@ -173,7 +87,7 @@ export async function commitSqliteRunRejection(
             INSERT INTO approval (id, org_id, subject_type, subject_id, kind, decision, approver_id,
                                   comment, source, step_up_at, created_at)
             SELECT ${voteId}, org_id, 'run', id, 'standard', 'rejected', ${approverId}, ${comment}, 'web',
-                   ${stepUpUntil === null ? null : boundSession.created}, substr(op_token, ${token.length + 1})
+                   ${stepUpAt}, substr(op_token, ${token.length + 1})
             FROM run WHERE ${won}`),
         (db) =>
             db.run(sql`

@@ -25,7 +25,7 @@ const changesOf = (result: unknown) =>
 
 export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
-export type { EvaluatedRejection } from './sqlite-run-rejection.ts'
+export type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
 export type { SqliteRunRejectionStore } from './sqlite-store.ts'
 export type { AuthDatabase, ReleaseStore, RunStore, Store } from './store.ts'
 
