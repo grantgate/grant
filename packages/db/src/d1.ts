@@ -12,7 +12,12 @@ import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
-import { createSqliteStore, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
+import {
+    createSqliteStore,
+    type SqliteDb,
+    type SqliteDriver,
+    type SqliteRunRejectionStore
+} from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
 const changesOf = (result: unknown) =>
@@ -20,9 +25,11 @@ const changesOf = (result: unknown) =>
 
 export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
+export type { EvaluatedRejection } from './sqlite-run-rejection.ts'
+export type { SqliteRunRejectionStore } from './sqlite-store.ts'
 export type { AuthDatabase, ReleaseStore, RunStore, Store } from './store.ts'
 
-export function openD1(binding: D1Database): Store {
+export function openD1(binding: D1Database): Store & SqliteRunRejectionStore {
     const db = drizzle(binding)
 
     const driver: SqliteDriver = {

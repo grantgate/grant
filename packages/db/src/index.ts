@@ -38,6 +38,8 @@ export {
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export type { ProjectRoleStore, ProjectRolesWrite, RoleBindingRow } from './project-role-store.ts'
 export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
+export type { EvaluatedRejection } from './sqlite-run-rejection.ts'
+export type { SqliteRunRejectionStore } from './sqlite-store.ts'
 export {
     type AuthDatabase,
     type CreateRunResult,

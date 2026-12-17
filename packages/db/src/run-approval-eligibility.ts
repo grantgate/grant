@@ -4,6 +4,7 @@ import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { HistoryParameters } from './run-approval-history.ts'
+import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 
 /** Eligibility inputs from a consistent read, before applying the selected action's policy. */
 export interface ObservedApprover {
@@ -94,7 +95,7 @@ const eligibilityMatches = ({
         FROM actual_members INNER JOIN role_binding AS binding ON binding.subject_id = actual_members.id
         CROSS JOIN sampled
         WHERE binding.org_id = ${org} AND binding.project_id = ${project}
-            AND binding.subject_type = 'user' AND (binding.expires_at IS NULL OR (${live}))
+            AND binding.subject_type = 'user' AND (${live})
     ), expected_members(id, role, email) AS (${expectedMembers}), expected_roles(id, role) AS (${expectedRoles})
     SELECT EXISTS (
         SELECT 1 FROM run AS subject INNER JOIN project AS owner
@@ -118,8 +119,7 @@ export const sqliteApprovalEligibilityMatches = (snapshot: EligibilityParameters
         userKey: sql`member.user_id`,
         verified: sql`account.email_verified = 1`,
         timeQuery: sql`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-        // Match the live candidate read's ISO text ordering. Malformed imports fail closed at evaluation.
-        live: sql`binding.expires_at > sampled.instant`
+        live: sqliteRoleInForce(sql`binding.expires_at`, sql`sampled.instant`)
     })
 
 /**
@@ -140,6 +140,6 @@ export const pgApprovalEligibilityMatches = (snapshot: EligibilityParameters) =>
         userKey: sql`member.user_id::text`,
         verified: sql`account.email_verified`,
         timeQuery: sql`SELECT clock_timestamp() OFFSET 0`,
-        live: sql`binding.expires_at > sampled.instant
-            AND binding.expires_at <= timestamptz '275760-09-13 00:00:00+00'`
+        live: sql`binding.expires_at IS NULL OR (binding.expires_at > sampled.instant
+            AND binding.expires_at <= timestamptz '275760-09-13 00:00:00+00')`
     })
