@@ -23,8 +23,8 @@ import {
     sqliteApprovalEligibilityMatches
 } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
-import type { EvaluatedRejection } from './sqlite-run-rejection.ts'
-import type { SqliteDb, SqliteRunRejectionStore } from './sqlite-store.ts'
+import type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
+import type { SqliteDb } from './sqlite-store.ts'
 import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
@@ -510,23 +510,32 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await matches([owner, observer(null)])).toBe(false)
     })
 
-    describe.runIf(dialect !== 'postgres')('committing evaluated run rejections', () => {
+    describe('committing evaluated run rejections', () => {
         let pending: NewRun
         let input: EvaluatedRejection
-        let sessionId: string
-        const rejectionStore = () => store as Store & SqliteRunRejectionStore
+        const rejectionStore = () => store as Store & RunRejectionStore
         const commit = (patch: Partial<EvaluatedRejection> = {}, org = scope) =>
             rejectionStore().commitRunRejection(org, { ...input, ...patch })
+        const pg = () => store.authDatabase.db as PgDb
         const sqlite = () => store.authDatabase.db as SqliteDb
+        const execute = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? pg().execute(statement) : sqlite().run(statement)
+        const rows = async <T extends Record<string, unknown>>(statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres'
+                ? await pg().execute<T>(statement, 'objects')
+                : await sqlite().all<T>(statement)
 
         beforeEach(async () => {
-            const [time] = await sqlite().all<{ instant: string }>(sql`
-                SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS instant`)
+            const [time] = await rows<{ instant: Date | string }>(
+                dialect === 'postgres'
+                    ? sql`SELECT clock_timestamp() AS instant`
+                    : sql`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS instant`
+            )
             if (!time) throw new Error('test database must provide its clock')
-            const dbNow = Date.parse(time.instant)
+            const dbNow = new Date(time.instant).getTime()
             const createdAt = new Date(dbNow - 60_000)
             const expiresAt = new Date(dbNow + 3_600_000)
-            sessionId = ids.next()
+            const sessionId = ids.next()
             await authDb().insert(table('auth_session')).values({
                 id: sessionId,
                 token: sessionId,
@@ -537,9 +546,11 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expiresAt
             })
             // Keep the stored JSON's formatting, not a reconstruction from the decoded revision.
-            await sqlite().run(
-                sql`UPDATE config_revision SET document = ' ' || document WHERE id = ${configRevisionId}`
-            )
+            if (dialect !== 'postgres') {
+                await execute(
+                    sql`UPDATE config_revision SET document = ' ' || document WHERE id = ${configRevisionId}`
+                )
+            }
             const revision = await rejectionStore().getRunDecisionRevision(
                 { ...scope, projectId },
                 configRevisionId
@@ -586,9 +597,9 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(results.filter(Boolean)).toHaveLength(1)
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'rejected', version: 2 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBe('rejected')
-            expect(
-                await sqlite().all(sql`SELECT comment FROM approval WHERE subject_id = ${pending.id}`)
-            ).toEqual([{ comment: input.comment }])
+            expect(await rows(sql`SELECT comment FROM approval WHERE subject_id = ${pending.id}`)).toEqual([
+                { comment: input.comment }
+            ])
             const events = await store.listRunEvents(pending.id)
             expect(events).toHaveLength(2)
             expect(events[1]).toMatchObject({
@@ -604,58 +615,131 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             ).toMatchObject({ created: true })
         })
 
+        it('uses the superseded admission document and current policy from different revisions', async () => {
+            const previous = parseConfig((await store.getPublished(projectId))?.document).config
+            if (!previous) throw new Error('test project must have a valid revision')
+            const document = { ...previous, project: { ...previous.project, name: 'Renamed' } }
+            const policyRevisionId = ids.next()
+            const now = clock.now()
+            expect(
+                await store.openDraft({
+                    id: policyRevisionId,
+                    projectId,
+                    orgId,
+                    document,
+                    baseRevisionId: configRevisionId,
+                    schemaVersion: SCHEMA_VERSION,
+                    authorId: 'publisher',
+                    now
+                })
+            ).toMatchObject({ created: true })
+            expect(
+                await store.publish({
+                    id: policyRevisionId,
+                    expectedStatus: 'draft',
+                    expectedVersion: 1,
+                    document,
+                    documentHash: await documentHash(document),
+                    schemaVersion: SCHEMA_VERSION,
+                    changeSummary: summarizeChanges(diffConfig(previous, document), previous, document),
+                    projections: projectConfig(document),
+                    project: document.project,
+                    publishedBy: 'reviewer',
+                    now
+                })
+            ).toMatchObject({ published: true })
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await commit()).toBe(false)
+            const policy = await rejectionStore().getRunDecisionRevision(
+                { ...scope, projectId },
+                policyRevisionId
+            )
+            if (!policy) throw new Error('test policy revision must be published')
+            expect(
+                await commit({
+                    policyRevisionId,
+                    policyHash: policy.documentHash,
+                    policyDocument: policy.document
+                })
+            ).toBe(true)
+        })
+
         it('records the fresh session and decision time without moving the run clock back', async () => {
-            const stepUpUntil = input.session.createdAt.getTime() + 120_000
+            const stepUpUntil = input.expiresAt.getTime() - 1_000
             const future = new Date(stepUpUntil + 1000).toISOString()
-            await sqlite().run(sql`UPDATE run SET updated_at = ${future} WHERE id = ${pending.id}`)
+            await execute(sql`UPDATE run SET updated_at = ${future} WHERE id = ${pending.id}`)
             expect(await commit({ stepUpUntil, session: { ...input.session, validUntil: Infinity } })).toBe(
                 false
             )
             expect(await commit({ stepUpUntil })).toBe(true)
-            const [vote] = await sqlite().all<{ step_up_at: string; created_at: string }>(sql`
+            const [vote] = await rows<{ step_up_at: string | Date; created_at: string | Date }>(sql`
                 SELECT step_up_at, created_at FROM approval WHERE subject_id = ${pending.id}`)
-            expect(vote?.step_up_at).toBe(input.session.createdAt.toISOString())
-            expect(Date.parse(vote?.created_at ?? '')).toBeLessThan(stepUpUntil)
+            expect(new Date(vote?.step_up_at ?? '').toISOString()).toBe(input.session.createdAt.toISOString())
+            expect(new Date(vote?.created_at ?? '').getTime()).toBeLessThan(stepUpUntil)
             expect((await store.getRunDetail(pending.id))?.finishedAt?.toISOString()).toBe(future)
         })
 
         it('refuses stale scope, identity, release, revision and eligibility evidence', async () => {
             expect(await commit({}, { orgId: ids.next() })).toBe(false)
             expect(await commit({ runVersion: 2 })).toBe(false)
+            expect(await commit({ runVersion: 2_147_483_648 })).toBe(false)
+            expect(await commit({ releaseRevision: 2_147_483_648 })).toBe(false)
+            expect(await commit({ actionId: 'ship\u0000' })).toBe(false)
+            expect(
+                await commit({
+                    observed: [
+                        {
+                            userId,
+                            membership: { orgRole: 'owner\u0000', verifiedEmail: null, projectRoles: [] }
+                        }
+                    ]
+                })
+            ).toBe(false)
             expect(await commit({ approvalsRequired: 2 })).toBe(false)
             expect(await commit({ expiresAt: new Date(input.expiresAt.getTime() + 1) })).toBe(false)
             expect(await commit({ releaseRowVersion: 2 })).toBe(false)
             expect(await commit({ admittedHash: '0'.repeat(64) })).toBe(false)
             expect(await commit({ policyHash: '0'.repeat(64) })).toBe(false)
+            expect(await commit({ policyDocument: ` ${input.policyDocument}` })).toBe(false)
+            expect(await commit({ admittedDocument: ` ${input.admittedDocument}` })).toBe(false)
+            expect(
+                await rejectionStore().getRunDecisionRevision(
+                    { ...scope, projectId: ids.next() },
+                    configRevisionId
+                )
+            ).toBeUndefined()
             expect(await commit({ policyRevisionId: ids.next() })).toBe(false)
             expect(
                 await commit({
                     session: { ...input.session, validUntil: input.session.createdAt.getTime() + 1 }
                 })
             ).toBe(false)
-            await sqlite().run(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+            await execute(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
             expect(await commit()).toBe(false)
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
             expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+            await execute(sql`UPDATE auth_member SET role = 'owner' WHERE id = ${memberId}`)
+            await execute(sql`DELETE FROM auth_session WHERE id = ${input.session.sessionId}`)
+            expect(await commit()).toBe(false)
         })
 
         it('refuses an expired run or step-up and changes to a revision without a new hash', async () => {
             const previousDeadline = input.expiresAt.toISOString()
             expect(await commit({ stepUpUntil: input.session.createdAt.getTime() + 1 })).toBe(false)
             const pastDeadline = new Date('2000-01-01T00:00:00.000Z')
-            await sqlite().run(
+            await execute(
                 sql`UPDATE run SET expires_at = ${pastDeadline.toISOString()} WHERE id = ${pending.id}`
             )
             expect(await commit({ expiresAt: pastDeadline })).toBe(false)
             const futureCreation = new Date(input.expiresAt.getTime() - 1_000).toISOString()
-            await sqlite().run(sql`UPDATE run SET expires_at = ${previousDeadline}, created_at = ${futureCreation}
+            await execute(sql`UPDATE run SET expires_at = ${previousDeadline}, created_at = ${futureCreation}
                 WHERE id = ${pending.id}`)
             expect(await commit()).toBe(false)
-            await sqlite().run(
+            await execute(
                 sql`UPDATE run SET created_at = ${pending.now.toISOString()} WHERE id = ${pending.id}`
             )
-            await sqlite().run(sql`UPDATE config_revision SET document = '{}' WHERE id = ${configRevisionId}`)
+            await execute(sql`UPDATE config_revision SET document = '{}' WHERE id = ${configRevisionId}`)
             expect(await commit()).toBe(false)
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
@@ -663,27 +747,119 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         })
 
         it('refuses changed targets and an existing veto from another voter', async () => {
-            await sqlite().run(sql`UPDATE run SET actor_id = ${`user:${userId}`} WHERE id = ${pending.id}`)
+            await execute(sql`UPDATE run SET actor_id = ${`user:${userId}`} WHERE id = ${pending.id}`)
             expect(await commit()).toBe(false)
-            await sqlite().run(sql`UPDATE run SET actor_id = ${pending.actorId}, action_id = 'another'
+            await execute(sql`UPDATE run SET actor_id = ${pending.actorId}, action_id = 'another'
                 WHERE id = ${pending.id}`)
             expect(await commit()).toBe(false)
-            await sqlite().run(sql`UPDATE run SET action_id = ${pending.actionId}, environment_id = 'other'
+            await execute(sql`UPDATE run SET action_id = ${pending.actionId}, environment_id = 'other'
                 WHERE id = ${pending.id}`)
             expect(await commit()).toBe(false)
-            await sqlite().run(
+            await execute(
                 sql`UPDATE run SET environment_id = ${pending.environmentId} WHERE id = ${pending.id}`
             )
-            await sqlite().run(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+            await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
                 VALUES (${ids.next()}, ${orgId}, 'run', ${pending.id}, 'rejected', ${ids.next()}, 'web', ${input.session.createdAt.toISOString()})`)
             expect(await commit()).toBe(false)
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.listRunEvents(pending.id)).toHaveLength(1)
         })
 
+        it('checks historical votes even when a previous approver account is gone', async () => {
+            const previous = ids.next()
+            await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+                VALUES (${ids.next()}, ${orgId}, 'run', ${pending.id}, 'approved', ${previous}, 'web', ${input.session.createdAt.toISOString()})`)
+            expect(await commit()).toBe(false)
+            const evidence = {
+                approvedBy: [previous],
+                observed: [...input.observed, { userId: previous, membership: null }]
+            }
+            expect(await commit(evidence)).toBe(true)
+            expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual([previous])
+        })
+
+        it.runIf(dialect === 'postgres')('refuses a concurrent historical account creation', async () => {
+            const previous = ids.next()
+            const at = input.session.createdAt.toISOString()
+            await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+                VALUES (${ids.next()}, ${orgId}, 'run', ${pending.id}, 'approved', ${previous}, 'web', ${at})`)
+            const evidence = {
+                approvedBy: [previous],
+                observed: [...input.observed, { userId: previous, membership: null }]
+            }
+            await pg().transaction(async (tx) => {
+                await tx.execute(sql`INSERT INTO auth_user (id, name, email, created_at, updated_at)
+                    VALUES (${previous}, 'Other', ${`${previous}@acme.test`}, ${at}, ${at})`)
+                expect(await commit(evidence)).toBe(false)
+                await tx.execute(sql`INSERT INTO auth_member (id, organization_id, user_id, role, created_at)
+                    VALUES (${ids.next()}, ${orgId}, ${previous}, 'member', ${at})`)
+            })
+            expect(await commit(evidence)).toBe(false)
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(
+                await commit({
+                    ...evidence,
+                    observed: [
+                        ...input.observed,
+                        {
+                            userId: previous,
+                            membership: { orgRole: 'member', verifiedEmail: null, projectRoles: [] }
+                        }
+                    ]
+                })
+            ).toBe(true)
+        })
+
+        it.runIf(dialect === 'postgres')(
+            'rolls back all writes when the session is no longer live after insertion',
+            async () => {
+                await execute(sql`CREATE FUNCTION expire_decision_session() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    UPDATE auth_session SET expires_at = created_at WHERE user_id = NEW.approver_id;
+                    RETURN NEW;
+                END;
+            $$`)
+                try {
+                    await execute(sql`CREATE TRIGGER expire_decision_session AFTER INSERT ON approval
+                    FOR EACH ROW EXECUTE FUNCTION expire_decision_session()`)
+                    expect(await commit()).toBe(false)
+                    expect(await store.getRun(pending.id)).toMatchObject({
+                        status: 'awaiting_approval',
+                        version: 1
+                    })
+                    expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+                    expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+                } finally {
+                    await execute(sql`DROP TRIGGER IF EXISTS expire_decision_session ON approval`)
+                    await execute(sql`DROP FUNCTION expire_decision_session()`)
+                }
+                expect(await commit()).toBe(true)
+            }
+        )
+
+        it.runIf(dialect === 'postgres')('does not commit when a write did not create its row', async () => {
+            await execute(sql`CREATE FUNCTION skip_decision_insert() RETURNS trigger LANGUAGE plpgsql
+                AS $$ BEGIN RETURN NULL; END; $$`)
+            try {
+                await execute(sql`CREATE TRIGGER skip_decision_insert BEFORE INSERT ON approval
+                    FOR EACH ROW EXECUTE FUNCTION skip_decision_insert()`)
+                expect(await commit()).toBe(false)
+                expect(await store.getRun(pending.id)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 1
+                })
+                expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+                expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+            } finally {
+                await execute(sql`DROP TRIGGER IF EXISTS skip_decision_insert ON approval`)
+                await execute(sql`DROP FUNCTION skip_decision_insert()`)
+            }
+            expect(await commit()).toBe(true)
+        })
+
         it('rolls back the run update if the vote insert fails', async () => {
             const at = input.session.createdAt.toISOString()
-            await sqlite().run(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+            await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
                 VALUES (${input.voteId}, ${orgId}, 'run', ${ids.next()}, 'approved', ${userId}, 'web', ${at})`)
             await expect(commit()).rejects.toThrow()
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })

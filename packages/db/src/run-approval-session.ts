@@ -99,14 +99,17 @@ export async function lockPgApprovalSession(
  * Use in the transaction holding the preceding locks. Recheck after the last write.
  * Require synchronized clocks: wait and retry if the DB has not reached the observed creation time.
  */
-export const pgApprovalSessionCurrent = (evidence: SessionParameters) => sql`
+export const pgApprovalSessionCurrent = (
+    evidence: SessionParameters,
+    instant = sql`clock_timestamp()`
+) => sql`
     (SELECT EXISTS (
         SELECT 1 FROM auth_session
         WHERE ${matchingPgSession(evidence)}
           AND ${workingScope(sql`${evidence.orgId}::uuid`, sql`auth_session.active_organization_id`)}
           AND created_at <= instant AND expires_at > instant
           AND instant < ${evidence.until}::timestamptz AND isfinite(expires_at)
-    ) FROM (SELECT clock_timestamp() AS instant OFFSET 0) AS sampled)`
+    ) FROM (SELECT ${instant} AS instant OFFSET 0) AS sampled)`
 
 /**
  * Use inside the guarded mutation. SQLite/D1 serialize writers, so the session and memberships

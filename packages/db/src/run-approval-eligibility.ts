@@ -20,7 +20,8 @@ export interface ObservedApprover {
 export function approvalEligibilityParameters(
     history: HistoryParameters,
     projectId: string,
-    observed: readonly ObservedApprover[]
+    observed: readonly ObservedApprover[],
+    acceptsText: (value: string) => boolean = () => true
 ) {
     if (typeof projectId !== 'string' || !isUuid(projectId) || !Array.isArray(observed)) return undefined
     const { orgId, runId, approverId, approvedBy } = history
@@ -35,7 +36,9 @@ export function approvalEligibilityParameters(
         if (
             !membership ||
             typeof membership.orgRole !== 'string' ||
-            (membership.verifiedEmail !== null && typeof membership.verifiedEmail !== 'string') ||
+            !acceptsText(membership.orgRole) ||
+            (membership.verifiedEmail !== null &&
+                (typeof membership.verifiedEmail !== 'string' || !acceptsText(membership.verifiedEmail))) ||
             !Array.isArray(membership.projectRoles) ||
             !membership.projectRoles.every((role) => PROJECT_ROLES.includes(role))
         )
@@ -128,7 +131,10 @@ export const sqliteApprovalEligibilityMatches = (snapshot: EligibilityParameters
  * alone cannot stabilize an absent account. Use a single lock order or bounded acquisition with
  * rollback and retry; recheck after the last write.
  */
-export const pgApprovalEligibilityMatches = (snapshot: EligibilityParameters) =>
+export const pgApprovalEligibilityMatches = (
+    snapshot: EligibilityParameters,
+    instant = sql`clock_timestamp()`
+) =>
     eligibilityMatches({
         org: sql`${snapshot.orgId}::uuid`,
         project: sql`${snapshot.projectId}::uuid`,
@@ -139,7 +145,7 @@ export const pgApprovalEligibilityMatches = (snapshot: EligibilityParameters) =>
         expectedRoles: sql`SELECT value->>'userId', value->>'role' FROM jsonb_array_elements(${snapshot.roles}::jsonb)`,
         userKey: sql`member.user_id::text`,
         verified: sql`account.email_verified`,
-        timeQuery: sql`SELECT clock_timestamp() OFFSET 0`,
+        timeQuery: sql`SELECT ${instant} OFFSET 0`,
         live: sql`binding.expires_at IS NULL OR (binding.expires_at > sampled.instant
             AND binding.expires_at <= timestamptz '275760-09-13 00:00:00+00')`
     })

@@ -3,14 +3,15 @@
 // two is how a group of statements is made atomic: a transaction on better-sqlite3, batch() on D1.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type { OrgScope, RunPatch } from '@grantgate/core'
+import type { RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
+import type { RunRejectionStore } from './run-rejection.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
-import { commitSqliteRunRejection, type EvaluatedRejection } from './sqlite-run-rejection.ts'
+import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
 import {
     type CreateRunResult,
     isAdmissionInputMap,
@@ -240,14 +241,7 @@ export function expireApprovals(
     ]
 }
 
-export interface SqliteRunRejectionStore {
-    /** Internal revision evidence; never include this in a decision response. */
-    getRunDecisionRevision(
-        scope: OrgScope & { projectId: string },
-        revisionId: string
-    ): Promise<{ document: string; documentHash: string } | undefined>
-    commitRunRejection(scope: OrgScope, input: EvaluatedRejection): Promise<boolean>
-}
+export type SqliteRunRejectionStore = RunRejectionStore
 
 export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRejectionStore {
     const { db } = driver
