@@ -6,7 +6,7 @@ import { isUuid } from './config-store.ts'
 import type { Tx } from './pg-store.ts'
 
 /** Server-observed session evidence, never fields taken from a vote request. */
-export interface RunApprovalSession {
+export interface RunWriteSession {
     readonly sessionId: string
     readonly userId: string
     readonly createdAt: Date
@@ -14,8 +14,11 @@ export interface RunApprovalSession {
     readonly validUntil: number
 }
 
+/** Approval decisions use the same session evidence as guarded admission. */
+export type RunApprovalSession = RunWriteSession
+
 /** Copy the evidence into immutable scalar parameters before a write can wait. */
-export function approvalSessionParameters(scope: OrgScope, evidence: RunApprovalSession) {
+export function approvalSessionParameters(scope: OrgScope, evidence: RunWriteSession) {
     const { orgId } = scope
     const { sessionId, userId, createdAt, validUntil } = evidence
     if (
@@ -36,7 +39,7 @@ export function approvalSessionParameters(scope: OrgScope, evidence: RunApproval
     return Object.freeze({ orgId, sessionId, userId, created, until })
 }
 
-type SessionParameters = NonNullable<ReturnType<typeof approvalSessionParameters>>
+export type SessionParameters = NonNullable<ReturnType<typeof approvalSessionParameters>>
 
 // While the active organization is still a membership it wins. Otherwise only a sole membership can win.
 // Compare stored keys without case folding on SQLite/D1.

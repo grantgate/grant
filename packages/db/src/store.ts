@@ -30,6 +30,7 @@ import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
+import type { RunWriteSession } from './run-approval-session.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
 
@@ -70,6 +71,10 @@ export interface RunAdmission {
     releaseRowVersion: number
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
     projectAccess: ProjectAccessSnapshot
+    /** Internal web session evidence, with the auth deadline including step-up if required.
+     * Guarded writes leave overdue approval cleanup to the sweep.
+     */
+    session?: RunWriteSession
     /** Read again at the write so a binding that expires after evaluation grants nothing. */
     clock: Clock
     inputs: Record<string, string | number | boolean | string[] | null>
@@ -92,6 +97,7 @@ export type RunAdmissionSnapshot = Omit<
     | 'configDocumentHash'
     | 'releaseRowVersion'
     | 'projectAccess'
+    | 'session'
     | 'clock'
     | 'timeWindow'
     | 'requestHash'
@@ -178,10 +184,21 @@ export type CreateRunResult =
     | { created: false; reason: 'locked'; holder: RunRow }
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
+    /** A run ID or request key collided with a row this guarded caller cannot read. */
+    | { created: false; reason: 'key_conflict' }
+    /** A lock held outside the scope in which this guarded caller may see its holder. */
+    | { created: false; reason: 'lock_conflict' }
     /** Stale, or the caller lost access, or the database clock left the admission's time window. */
     | {
           created: false
-          reason: 'stale' | 'access_changed' | 'outside_window' | 'rerun' | 'revision_busy' | 'access_busy'
+          reason:
+              | 'stale'
+              | 'access_changed'
+              | 'outside_window'
+              | 'rerun'
+              | 'revision_busy'
+              | 'access_busy'
+              | 'session_changed'
       }
 
 /** A conditional status change, optionally bounded by the database's clock. */

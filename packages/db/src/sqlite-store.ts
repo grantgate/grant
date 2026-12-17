@@ -7,6 +7,12 @@ import type { RunPatch } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
+import {
+    admissionSessionParameters,
+    captureSessionAdmission,
+    captureSessionJobs
+} from './run-admission-session.ts'
+import { type SessionParameters, sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import type { RunRejectionStore } from './run-rejection.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, run, runEvent } from './schema/sqlite.ts'
@@ -196,6 +202,7 @@ const conflictingRunLock = (input: NewRun) => sql`
 
 /** The database's own clock, in epoch milliseconds: the admission is written only while it is in the window. */
 const databaseClock = sql`CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)`
+const databaseInstant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
 const withinTimeWindow = (window: { from: number; until: number }) => sql`
     (${databaseClock}) >= ${window.from} AND (${databaseClock}) < ${window.until}`
 
@@ -250,26 +257,101 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
         (await db.select(runColumns).from(run).where(eq(run.id, id)).limit(1))[0] as RunRow | undefined
 
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
-    async function explain(input: NewRun): Promise<CreateRunResult | undefined> {
-        if (input.admission) {
-            const [state] = await db.all<{ current: number }>(sql`
-                SELECT (${currentProjectAccess(input, input.admission.projectAccess, input.admission.clock.now())}) AS current`)
-            if (!state?.current) return { created: false, reason: 'access_changed' }
-        }
-        // A replay still holds its own lock, and must get its run back before any conflict is reported.
-        const sameId = await getRun(input.id)
-        const existing =
-            input.idempotencyKey && (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
-        if (sameId && (!existing || existing.run.id !== sameId.id)) {
-            return { created: false, reason: 'duplicate', existing: sameId }
-        }
+    async function explain(input: NewRun, session?: SessionParameters): Promise<CreateRunResult | undefined> {
+        const a = input.admission
+        const access = a
+            ? currentProjectAccess(input, a.projectAccess, session ? databaseInstant : a.clock.now())
+            : sql`true`
+        const owner = sql`EXISTS (SELECT 1 FROM project WHERE id = ${input.projectId}
+            AND org_id = ${input.orgId})`
+        const guarded = session
+            ? sql`${sqliteApprovalSessionCurrent(session)} AND ${access} AND ${owner}`
+            : sql`true`
+        if (session && a) {
+            // Prefer a same-scope replay over a lock holder in the same statement snapshot.
+            const [row] = await db.all<
+                RunRow & { requestHash: string | null; matchesKey: number; replay: number }
+            >(sql`
+                WITH scoped AS (
+                    SELECT id, number, status, lock_key AS lockKey, actor_id AS actorId, version,
+                        request_hash AS requestHash, idempotency_key IS ${input.idempotencyKey ?? null} AS matchesKey,
+                        (actor_id = ${input.actorId} AND (id = ${input.id}
+                            OR idempotency_key IS ${input.idempotencyKey ?? null} AND idempotency_key IS NOT NULL)) AS replay,
+                        (status IN (${lockHoldingList}) AND (${conflictingRunLock(input)})) AS holds
+                    FROM run WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
+                )
+                SELECT id, number, status, lockKey, actorId, version, requestHash, matchesKey, replay
+                FROM scoped WHERE ${guarded} AND (replay OR (holds AND ${currentSnapshot(input, a)}
+                    AND NOT EXISTS (SELECT 1 FROM run WHERE id = ${input.id}
+                        OR (org_id = ${input.orgId} AND idempotency_key = ${input.idempotencyKey ?? null}))))
+                ORDER BY replay DESC, CASE WHEN id = ${input.id} THEN 0 ELSE 1 END LIMIT 1`)
+            if (row) {
+                const { requestHash, matchesKey, replay, ...existing } = row
+                if (!replay) return { created: false, reason: 'locked', holder: existing }
+                return {
+                    created: false,
+                    reason: 'duplicate',
+                    existing,
+                    ...(input.idempotencyKey != null && matchesKey ? { requestHash } : {})
+                }
+            }
+            // Diagnose every remaining reason against one snapshot without returning a run row.
+            const [state] = await db.all<{
+                live: number
+                access: number
+                snapshot: number
+                owned: number
+                collision: number
+                scoped: number
+                blocked: number
+                scoped_holder: number
+                rerun: number
+                window_open: number
+            }>(sql`
+                SELECT (${sqliteApprovalSessionCurrent(session)}) AS live, (${access}) AS access,
+                    (${currentSnapshot(input, a)}) AS snapshot, (${owner}) AS owned,
+                    EXISTS (SELECT 1 FROM run WHERE id = ${input.id}
+                        OR (org_id = ${input.orgId} AND idempotency_key = ${input.idempotencyKey ?? null})) AS collision,
+                    EXISTS (SELECT 1 FROM run WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
+                        AND actor_id = ${input.actorId}
+                        AND (id = ${input.id} OR idempotency_key = ${input.idempotencyKey ?? null})) AS scoped,
+                    EXISTS (SELECT 1 FROM run WHERE status IN (${lockHoldingList})
+                        AND (${conflictingRunLock(input)})) AS blocked,
+                    EXISTS (SELECT 1 FROM run WHERE status IN (${lockHoldingList})
+                        AND (${conflictingRunLock(input)}) AND org_id = ${input.orgId}
+                        AND project_id = ${input.projectId}) AS scoped_holder,
+                    (${rerunAllowed(input, a)}) AS rerun,
+                    (${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}) AS window_open`)
+            if (!state?.live) return { created: false, reason: 'session_changed' }
+            if (!state.access) return { created: false, reason: 'access_changed' }
+            if (state.scoped && state.owned) return undefined
+            if (!state.snapshot) return { created: false, reason: 'stale' }
+            if (state.collision) return { created: false, reason: 'key_conflict' }
+            if (state.scoped_holder) return undefined
+            if (state.blocked) return { created: false, reason: 'lock_conflict' }
+            if (!state.rerun) return { created: false, reason: 'rerun' }
+            if (!state.window_open) return { created: false, reason: 'outside_window' }
+            return undefined
+        } else {
+            if (a) {
+                const [state] = await db.all<{ current: number }>(sql`SELECT (${access}) AS current`)
+                if (!state?.current) return { created: false, reason: 'access_changed' }
+            }
+            // A replay still holds its own lock, and must get its run back before any conflict is reported.
+            const sameId = await getRun(input.id)
+            const existing =
+                input.idempotencyKey && (await findRunRequest({ orgId: input.orgId }, input.idempotencyKey))
+            if (sameId && (!existing || existing.run.id !== sameId.id)) {
+                return { created: false, reason: 'duplicate', existing: sameId }
+            }
 
-        if (existing) {
-            return {
-                created: false,
-                reason: 'duplicate',
-                existing: existing.run,
-                requestHash: existing.requestHash
+            if (existing) {
+                return {
+                    created: false,
+                    reason: 'duplicate',
+                    existing: existing.run,
+                    requestHash: existing.requestHash
+                }
             }
         }
 
@@ -435,14 +517,18 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                 .orderBy(asc(approval.approverId))
             return votes.map(({ approverId }) => approverId)
         },
-        async createRun(input: NewRun, jobs: readonly NewJob[] = []): Promise<CreateRunResult> {
+        async createRun(proposed: NewRun, proposedJobs: readonly NewJob[] = []): Promise<CreateRunResult> {
+            const input = captureSessionAdmission(proposed)
             const now = iso(input.now)
             const a = input.admission
             if (!isTimeWindow(a?.timeWindow)) throw new Error(TIME_WINDOW_ERROR)
+            const session = admissionSessionParameters(input)
+            if (session === null) return { created: false, reason: 'session_changed' }
+            const jobs = session ? captureSessionJobs(proposedJobs) : proposedJobs
 
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const token = crypto.randomUUID()
-                const checkedAt = a?.clock.now() ?? input.now
+                const checkedAt = session ? input.now : (a?.clock.now() ?? input.now)
                 const insertRun: Statement = (db) =>
                     db.run(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
@@ -459,7 +545,8 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                                ${isoOrNull(a?.expiresAt ?? null)}, ${isoOrNull(a?.queuedAt ?? null)},
                                ${isoOrNull(a?.dispatchAt ?? null)}, ${now}, ${now}
                         WHERE ${a ? currentSnapshot(input, a) : sql`1 = 1`}
-                          AND ${a ? currentProjectAccess(input, a.projectAccess, checkedAt) : sql`1 = 1`}
+                          AND ${session ? sqliteApprovalSessionCurrent(session) : sql`1 = 1`}
+                          AND ${a ? currentProjectAccess(input, a.projectAccess, session ? databaseInstant : checkedAt) : sql`1 = 1`}
                           AND ${a ? rerunAllowed(input, a) : sql`1 = 1`}
                           AND ${a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}
                           AND (${input.envKey} IS NULL OR NOT EXISTS (
@@ -468,7 +555,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                         ON CONFLICT DO NOTHING`)
 
                 const expiry =
-                    a && !a.timeWindow
+                    a && !a.timeWindow && !session
                         ? expireApprovals(
                               checkedAt,
                               sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
@@ -496,7 +583,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                     return { created: true, run: (await getRun(input.id)) as RunRow }
                 }
 
-                const conflict = await explain(input)
+                const conflict = await explain(input, session)
 
                 if (conflict) {
                     return conflict
