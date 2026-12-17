@@ -259,11 +259,32 @@ export interface RunStore extends RunRepository {
      * A writer must read or recheck this history inside its own atomic decision boundary.
      */
     listRunStandardApprovers(scope: OrgScope, runId: string): Promise<string[]>
-    /** A validated request may be replayed by the same actor without creating another run. */
+    /**
+     * Look up a stored request by its actor-specific key. With a target, require the stored run,
+     * release and current project owner to match. Optional access evidence is checked in the same
+     * read snapshot. The caller must authenticate and authorize the supplied evidence.
+     */
     findRunRequest(
         scope: OrgScope,
-        key: string
-    ): Promise<{ run: RunRow; requestHash: string | null } | undefined>
+        key: string,
+        target?: {
+            projectId: string
+            releaseId: string
+            access?: ProjectAccessSnapshot & {
+                at: Date
+                session?: RunWriteSession
+                roleExpiries?: Partial<Record<ProjectRole, Date | null>>
+            }
+        }
+    ): Promise<
+        | {
+              run: RunRow
+              requestHash: string | null
+              /** Targeted reads only. Compare PostgreSQL epoch milliseconds or SQLite/D1 stored text to the cutoff. */
+              approvalDueAt?: number | string | null
+          }
+        | undefined
+    >
     /**
      * Conditional status change. True only for the caller whose update changed the row; only that
      * caller's patch, run events and jobs are written.

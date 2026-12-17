@@ -104,13 +104,14 @@ export async function lockPgApprovalSession(
  */
 export const pgApprovalSessionCurrent = (
     evidence: SessionParameters,
-    instant = sql`clock_timestamp()`
+    instant = sql`clock_timestamp()`,
+    requireStarted = true
 ) => sql`
     (SELECT EXISTS (
         SELECT 1 FROM auth_session
         WHERE ${matchingPgSession(evidence)}
           AND ${workingScope(sql`${evidence.orgId}::uuid`, sql`auth_session.active_organization_id`)}
-          AND created_at <= instant AND expires_at > instant
+          ${requireStarted ? sql`AND created_at <= instant` : sql``} AND expires_at > instant
           AND instant < ${evidence.until}::timestamptz AND isfinite(expires_at)
     ) FROM (SELECT ${instant} AS instant OFFSET 0) AS sampled)`
 
@@ -118,18 +119,15 @@ export const pgApprovalSessionCurrent = (
  * Use inside the guarded mutation. SQLite/D1 serialize writers, so the session and memberships
  * cannot change until the batch finishes. The clock check bounds the mutation, not commit visibility.
  */
-export const sqliteApprovalSessionCurrent = ({
-    orgId,
-    sessionId,
-    userId,
-    created,
-    until
-}: SessionParameters) => {
-    const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+export const sqliteApprovalSessionCurrent = (
+    { orgId, sessionId, userId, created, until }: SessionParameters,
+    instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+    requireStarted = true
+) => {
     return sql`EXISTS (
         SELECT 1 FROM auth_session
         WHERE id = ${sessionId} AND user_id = ${userId} AND created_at = ${created}
-          AND created_at <= ${instant}
+          ${requireStarted ? sql`AND created_at <= ${instant}` : sql``}
           AND ${workingScope(sql`${orgId}`, sql`lower(auth_session.active_organization_id)`)}
           AND expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', expires_at, '+0 seconds')
           AND expires_at > ${instant} AND ${instant} < ${until}

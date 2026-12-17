@@ -100,7 +100,7 @@ export async function orgAccess(
                 status: 409,
                 code: 'auth.organization_changed',
                 title: 'Working in another organization',
-                detail: 'This session no longer works in the organization the request was made for, so nothing was done.',
+                detail: 'This session no longer works in the organization the request was made for.',
                 hint: 'Choose that organization on the home page again, or open the page anew.',
                 organizationId: orgId
             })
