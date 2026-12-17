@@ -7,13 +7,37 @@ import type { Tx } from './pg-store.ts'
 import { roleBinding } from './schema/pg.ts'
 import type { ProjectAccessSnapshot } from './store.ts'
 
-/** Hold the membership row through the write. Auth may modify it without the project writer lock. */
-export async function lockMatchingProjectMember(tx: Tx, orgId: string, access: ProjectAccessSnapshot) {
-    if (!isUuid(access.userId)) return false
-    const membership = await tx.execute<{ role: string }>(sql`
-        SELECT role FROM auth_member WHERE organization_id = ${orgId}::uuid
-        AND user_id = ${access.userId}::uuid FOR SHARE`)
-    return membership.rows[0]?.role === access.orgRole
+/** Lock the account before membership, as approval writers do. Compare exact policy evidence. */
+export async function lockMatchingProjectMember(
+    tx: Tx,
+    orgId: string,
+    access: ProjectAccessSnapshot
+): Promise<'matching' | 'changed' | 'busy'> {
+    if (!isUuid(access.userId)) return 'changed'
+    try {
+        return await tx.transaction(async (lock) => {
+            const previous = await lock.execute<{ timeout: string }>(sql`
+                SELECT current_setting('lock_timeout') AS timeout`)
+            const timeout = previous.rows[0]?.timeout ?? '0'
+            // Avoid waiting on row or planner locks while holding the project lock.
+            await lock.execute(sql`SET LOCAL lock_timeout = '1ms'`)
+            const account = await lock.execute<{ verified_email: string | null }>(sql`
+                SELECT CASE WHEN email_verified THEN email ELSE NULL END AS verified_email
+                FROM auth_user WHERE id = ${access.userId}::uuid FOR SHARE NOWAIT`)
+            const matchingAccount = account.rows[0] && account.rows[0].verified_email === access.verifiedEmail
+            const membership = matchingAccount
+                ? await lock.execute<{ role: string }>(sql`
+                SELECT role FROM auth_member WHERE organization_id = ${orgId}::uuid
+                AND user_id = ${access.userId}::uuid FOR SHARE NOWAIT`)
+                : undefined
+            await lock.execute(sql`SELECT set_config('lock_timeout', ${timeout}, true)`)
+            return matchingAccount && membership?.rows[0]?.role === access.orgRole ? 'matching' : 'changed'
+        })
+    } catch (error) {
+        if (error instanceof Error && (error.cause as { code?: string } | undefined)?.code === '55P03')
+            return 'busy'
+        throw error
+    }
 }
 
 /** Call in READ COMMITTED, after taking the project row lock shared with project role writers. */

@@ -160,7 +160,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 releaseRevision: 1,
                 releaseRowVersion: 1,
                 clock,
-                projectAccess: { userId, orgRole: 'owner', roles: [] },
+                projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: [] },
                 inputs: { version: 'v1' },
                 reason: 'Release window',
                 approvalsRequired: 0,
@@ -1277,7 +1277,9 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await store.listApprovalCandidates(scope, projectId, now, userId)).toMatchObject([
                 { userId, projectRoles: [], roleExpiries: {} }
             ])
-            const stale = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+            const stale = press({
+                projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] }
+            })
             expect(await store.createRun(stale, [jobFor(stale)])).toEqual({
                 created: false,
                 reason: 'access_changed'
@@ -1293,7 +1295,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         const binding = { projectId, userId, expiresAt: null, by: 'admin', now: clock.now() }
         const grantDeployer = () =>
             store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
-        const check = () => press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+        const check = () =>
+            press({ projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] } })
         await grantDeployer()
         const revoked = check()
         await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
@@ -1358,7 +1361,9 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
                 const pid = rows[0]?.pid
                 if (!pid) throw new Error('test writer has no backend pid')
-                const request = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+                const request = press({
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] }
+                })
                 admission = createPgStore(drizzle({ client }) as unknown as PgDb).createRun(request, [
                     jobFor(request)
                 ])
@@ -1585,13 +1590,17 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             by: 'admin',
             now: clock.now()
         })
-        const run = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+        const run = press({
+            projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] }
+        })
         await authDb().update(membership).set({ role: 'member' }).where(eq(membership.id, memberId))
         expect(await store.createRun(run, [jobFor(run)])).toEqual({
             created: false,
             reason: 'access_changed'
         })
-        const removed = press({ projectAccess: { userId, orgRole: 'member', roles: ['deployer'] } })
+        const removed = press({
+            projectAccess: { userId, orgRole: 'member', verifiedEmail: null, roles: ['deployer'] }
+        })
         await authDb().delete(membership).where(eq(membership.id, memberId))
         expect(await store.createRun(removed, [jobFor(removed)])).toEqual({
             created: false,
@@ -1600,6 +1609,95 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await jobsOf(run.id)).toEqual([])
         expect(await jobsOf(removed.id)).toEqual([])
     })
+
+    it('refuses replaced or unverified email evidence without writing a run, event or job', async () => {
+        const users = store.authDatabase.schema.auth_user as { id: Parameters<typeof eq>[0] } & object
+        const update = (email: string, emailVerified: boolean) =>
+            authDb().update(users).set({ email, emailVerified }).where(eq(users.id, userId))
+        const before = `${userId}@acme.test`
+        const after = `changed-${userId}@acme.test`
+        const request = (verifiedEmail: string | null) =>
+            press({ projectAccess: { userId, orgRole: 'owner', verifiedEmail, roles: [] }, rerun: 'always' })
+        const refuses = async (input: NewRun) => {
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+            expect(await store.getRun(input.id)).toBeUndefined()
+            expect(await store.listRunEvents(input.id)).toEqual([])
+            expect(await jobsOf(input.id)).toEqual([])
+        }
+        await update(before, true)
+        const replaced = request(before)
+        await update(after, true)
+        await refuses(replaced)
+        await refuses(request(null))
+        await refuses(request(undefined as never))
+        expect(await store.createRun(request(after))).toMatchObject({ created: true })
+        const unverified = request(after)
+        await update(after, false)
+        await refuses(unverified)
+        expect(await store.createRun(request(null))).toMatchObject({ created: true })
+    })
+
+    it.runIf(dialect === 'postgres')(
+        'does not wait for a locked account or admit stale email after retry',
+        async () => {
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let reader: PoolClient | undefined
+            const original = `${userId}@acme.test`
+            const request = press({
+                projectAccess: { userId, orgRole: 'owner', verifiedEmail: original, roles: [] }
+            })
+            const job = jobFor(request)
+            try {
+                reader = await pool.connect()
+                await reader.query("SET statement_timeout = '2s'")
+                const guarded = createPgStore(drizzle({ client: reader }) as unknown as PgDb)
+                const admission = request.admission
+                if (!admission) throw new Error('test request must carry admission evidence')
+                const attempt = (verifiedEmail: string | null = original) =>
+                    guarded.createRun(
+                        {
+                            ...request,
+                            admission: {
+                                ...admission,
+                                projectAccess: { userId, orgRole: 'owner', verifiedEmail, roles: [] }
+                            }
+                        },
+                        [job]
+                    )
+                await writer.query('UPDATE auth_user SET email_verified = true WHERE id = $1', [userId])
+                await writer.query('BEGIN')
+                await writer.query('UPDATE auth_user SET email_verified = false WHERE id = $1', [userId])
+                expect(await attempt()).toEqual({
+                    created: false,
+                    reason: 'access_busy'
+                })
+                await writer.query('COMMIT')
+                expect(await attempt()).toEqual({
+                    created: false,
+                    reason: 'access_changed'
+                })
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM auth_member WHERE id = $1 FOR UPDATE', [memberId])
+                expect(await attempt()).toEqual({ created: false, reason: 'access_changed' })
+                expect(await attempt(null)).toEqual({ created: false, reason: 'access_busy' })
+                await writer.query('COMMIT')
+                expect(await store.getRun(request.id)).toBeUndefined()
+                expect(await store.listRunEvents(request.id)).toEqual([])
+                expect(await jobsOf(request.id)).toEqual([])
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                } finally {
+                    writer.release()
+                    reader?.release(true)
+                }
+            }
+        }
+    )
 
     it('refuses stale config and release rows without leaving any side effect', async () => {
         for (const overrides of [
@@ -2071,7 +2169,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             let at = due
             const attempt: NewRun = {
                 ...press({
-                    projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] },
                     clock: { now: () => at }
                 }),
                 now: due,
@@ -2145,7 +2243,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             })
             const attempt: NewRun = {
                 ...press({
-                    projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] },
                     clock: { now: vi.fn(() => deadline).mockReturnValueOnce(due) }
                 }),
                 idempotencyKey: holder.idempotencyKey,
@@ -2193,7 +2291,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         const pool = (store.authDatabase.db as PgDb).$client
         const attemptAt = (at: Date) =>
             press({
-                projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] },
+                projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] },
                 clock: { now: () => at },
                 rerun: 'always'
             })
