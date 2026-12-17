@@ -34,7 +34,14 @@ import {
     runLocks,
     validateRunInputs
 } from '@grantgate/core'
-import type { ConfigStore, ProjectRoleStore, ReleaseStore, RunRow, RunStore } from '@grantgate/db'
+import type {
+    ConfigStore,
+    EvaluatedReplayExpiry,
+    ProjectRoleStore,
+    ReleaseStore,
+    RunRow,
+    RunStore
+} from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -51,7 +58,7 @@ export interface RunStartOptions {
     store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
-        Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
+        Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest'>
     clock: Clock
     ids: IdGenerator
     log?: { error(message: string): void }
@@ -327,22 +334,26 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const readAuthorizedRun = async () => {
                     const checked = await checkReplayAccess()
                     if (!checked.ok) return { response: checked.response }
+                    const sessionEvidence = (evidence: typeof checked) => ({
+                        sessionId: evidence.next.session.id,
+                        userId: user.id,
+                        createdAt: new Date(evidence.next.session.createdAt),
+                        validUntil: evidence.until
+                    })
+                    const accessEvidence = (evidence: typeof checked, at: Date) => ({
+                        userId: user.id,
+                        orgRole: evidence.current.orgRole,
+                        verifiedEmail: evidence.current.verifiedEmail,
+                        roles: liveRoles(evidence.current, at)
+                    })
                     const readScoped = (evidence: typeof checked, at: Date) =>
                         store.findRunRequest(scope, requestKey, {
                             ...target,
                             access: {
-                                userId: user.id,
-                                orgRole: evidence.current.orgRole,
-                                verifiedEmail: evidence.current.verifiedEmail,
-                                roles: liveRoles(evidence.current, at),
+                                ...accessEvidence(evidence, at),
                                 roleExpiries: evidence.current.roleExpiries,
                                 at,
-                                session: {
-                                    sessionId: evidence.next.session.id,
-                                    userId: user.id,
-                                    createdAt: evidence.next.session.createdAt,
-                                    validUntil: evidence.until
-                                }
+                                session: sessionEvidence(evidence)
                             }
                         })
                     const matches = (stored: Awaited<ReturnType<typeof readScoped>>) =>
@@ -361,10 +372,13 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     if (!stored || !matches(stored)) return { response: replayUnavailable() }
                     const now = clock.now()
                     if (!(now.getTime() < latest.until)) return { response: sessionChanged() }
-                    if (
-                        !latest.permissions.has('action.run') &&
-                        !permissionsOfProjectRoles(liveRoles(latest.current, now)).has('action.run')
-                    )
+                    const observedAccess = accessEvidence(latest, now)
+                    const qualifyingRoles = latest.permissions.has('action.run')
+                        ? null
+                        : observedAccess.roles.filter((role) =>
+                              permissionsOfProjectRoles([role]).has('action.run')
+                          )
+                    if (qualifyingRoles?.length === 0)
                         return {
                             response: forbidden(
                                 c,
@@ -372,18 +386,27 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                                 'Ask a project admin for a role that can run actions in this project.'
                             )
                         }
-                    return { run: stored.run, now, approvalDueAt: stored.approvalDueAt }
+                    const expiry: EvaluatedReplayExpiry = {
+                        ...target,
+                        runId: stored.run.id,
+                        runVersion: stored.run.version,
+                        requestKey,
+                        requestHash: hash,
+                        session: sessionEvidence(latest),
+                        qualifyingRoles,
+                        access: observedAccess
+                    }
+                    return { run: stored.run, now, approvalDueAt: stored.approvalDueAt, expiry }
                 }
                 try {
-                    // A deadline may pass while checking access or waiting for the first expiry write.
-                    // Retry at most once, then return a retryable error instead of serving a due approval.
+                    // Preserve the clock used to create the approval deadline. The writer validates live
+                    // session and project access against its own clock, then we recheck the run to reply.
                     for (let attempt = 0; attempt < 3; attempt++) {
                         const existing = await readAuthorizedRun()
                         if (!existing.run) return existing.response
                         const { approvalDueAt, now } = existing
                         if (existing.run.status !== 'awaiting_approval' || approvalDueAt === null)
                             return c.json({ run: runView(existing.run) })
-                        // Match the database's native expiry ordering, including legacy imports.
                         if (approvalDueAt === undefined || Number.isNaN(approvalDueAt)) break
                         const due =
                             typeof approvalDueAt === 'string'
@@ -391,10 +414,25 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                                 : approvalDueAt <= now.getTime()
                         if (!due) return c.json({ run: runView(existing.run) })
                         if (attempt === 2) break
-                        await store.expireRunApproval(scope, existing.run.id, now)
+                        try {
+                            await store.expireRunApprovalForReplay(scope, existing.expiry, now)
+                        } catch {
+                            log?.error('could not confirm replay approval expiry')
+                            const refreshed = await readAuthorizedRun()
+                            if (!refreshed.run) return refreshed.response
+                            return refreshed.run.status !== 'awaiting_approval'
+                                ? c.json({ run: runView(refreshed.run) })
+                                : replayUnavailable()
+                        }
                     }
-                    return replayUnavailable()
+                    return problem(c, {
+                        status: 503,
+                        code: 'run.replay_unavailable',
+                        title: 'Could not refresh the pending approval',
+                        detail: 'Retry the same request. If the approval remains pending, check that the approval sweep is running.'
+                    })
                 } catch {
+                    log?.error('authorized run replay read failed')
                     return replayUnavailable()
                 }
             }

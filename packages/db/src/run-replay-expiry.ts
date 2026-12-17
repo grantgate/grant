@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { PROJECT_ROLES } from '@grantgate/config-model'
+import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { isUuid } from './config-store.ts'
 import { approvalSessionParameters, type RunWriteSession } from './run-approval-session.ts'
@@ -16,12 +16,25 @@ export interface EvaluatedReplayExpiry {
     requestHash: string
     access: ProjectAccessSnapshot
     session: RunWriteSession
+    /** Verified by the caller: null means the observed organization role is sufficient. */
+    qualifyingRoles?: readonly ProjectRole[] | null
 }
 
 export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpiry) {
-    const { runId, runVersion, projectId, releaseId, requestKey, requestHash, access, session } = input
+    const {
+        runId,
+        runVersion,
+        projectId,
+        releaseId,
+        requestKey,
+        requestHash,
+        access,
+        session,
+        qualifyingRoles: offeredRoles
+    } = input
     const observed = session && approvalSessionParameters(scope, session)
     const roles = Array.isArray(access?.roles) ? [...access.roles] : undefined
+    const qualifyingRoles = Array.isArray(offeredRoles) ? [...offeredRoles] : offeredRoles
     if (
         !observed ||
         !access ||
@@ -34,6 +47,11 @@ export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpir
         (access.verifiedEmail !== null && typeof access.verifiedEmail !== 'string') ||
         !roles ||
         !roles.every((role) => PROJECT_ROLES.includes(role)) ||
+        (qualifyingRoles !== undefined &&
+            qualifyingRoles !== null &&
+            (!Array.isArray(qualifyingRoles) ||
+                !qualifyingRoles.length ||
+                !qualifyingRoles.every((role) => roles.includes(role)))) ||
         typeof requestKey !== 'string' ||
         !requestKey.startsWith(`user:${observed.userId}:`) ||
         !isUuid(requestKey.slice(`user:${observed.userId}:`.length)) ||
@@ -51,6 +69,19 @@ export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpir
         requestHash,
         actorId: `user:${observed.userId}`,
         access: { ...access, roles },
+        qualifyingRoles,
         session: observed
+    }
+}
+
+/** Keep explicit cutoffs inside the shared canonical timestamp range. */
+export function replayExpiryCutoff(cutoff: Date | null) {
+    if (cutoff === null) return null
+    try {
+        const date = new Date(Date.prototype.getTime.call(cutoff))
+        const year = date.getUTCFullYear()
+        return year >= 1 && year <= 9999 ? date : undefined
+    } catch {
+        return undefined
     }
 }

@@ -24,7 +24,7 @@ import {
     lockPgApprovalSession,
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
-import { prepareReplayExpiry } from './run-replay-expiry.ts'
+import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
@@ -205,7 +205,7 @@ export async function expireApprovals(
         now === null
             ? sql`sampled AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS at),`
             : sql``
-    const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now}::timestamptz`
+    const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now.toISOString()}::timestamptz`
     // Keep the event and terminal timestamps at or after creation even across clock skew.
     const finished = sql`GREATEST(${at}, run.created_at${guardedRun ? sql`, run.updated_at` : sql``})`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
@@ -469,7 +469,9 @@ export function createPgStore(db: PgDb): RunStore {
                 )) === 1
             )
         },
-        async expireRunApprovalForReplay(scope, evidence) {
+        async expireRunApprovalForReplay(scope, evidence, cutoff = null) {
+            const dueAt = replayExpiryCutoff(cutoff)
+            if (dueAt === undefined) return false
             const input = prepareReplayExpiry(scope, evidence)
             if (!input) return false
             const {
@@ -516,13 +518,13 @@ export function createPgStore(db: PgDb): RunStore {
                         if ((await lockMatchingProjectMember(tx, orgId, access)) !== 'matching') return false
                         const instant = sql`sampled.instant`
                         const valid = sql`${pgApprovalSessionCurrent(session, instant)}
-                        AND ${pgProjectRolesCurrent(input, access, instant)}
+                        AND ${pgProjectRolesCurrent(input, access, instant, input.qualifyingRoles)}
                         AND ${pgProjectMemberCurrent(orgId, access)}`
                         const current = sql`(SELECT ${valid} FROM
                         (SELECT pg_catalog.clock_timestamp() AS instant OFFSET 0) AS sampled)`
                         const expired = await expireApprovals(
                             tx,
-                            null,
+                            dueAt,
                             sql`${identity} AND ${current}`,
                             'approval_expired',
                             undefined,

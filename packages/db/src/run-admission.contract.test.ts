@@ -2425,6 +2425,64 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await store.listRunEvents(live.runId)).toHaveLength(1)
         })
 
+        it('uses the supplied approval cutoff without using it to authorize the session', async () => {
+            const due = await pending(true)
+            const live = await pending(false)
+            const early = new Date(due.session.createdAt)
+            expect(await store.expireRunApprovalForReplay(scope, due, early)).toBe(false)
+            expect(await store.expireRunApprovalForReplay(scope, due, new Date(NaN))).toBe(false)
+            expect(await store.expireRunApprovalForReplay(scope, due, '9999-01-01' as unknown as Date)).toBe(
+                false
+            )
+            expect(
+                await store.expireRunApprovalForReplay(scope, due, new Date('+010000-01-01T00:00:00.000Z'))
+            ).toBe(false)
+            expect(await store.getRun(due.runId)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            // Beyond the observed session deadline, but the live database time still authorizes the write.
+            const late = new Date(live.session.validUntil + 60_000)
+            expect(await store.expireRunApprovalForReplay(scope, live, late)).toBe(true)
+            expect(await store.getRunDetail(live.runId)).toMatchObject({
+                finishedAt: late,
+                status: 'expired'
+            })
+            expect(await store.listRunEvents(live.runId)).toHaveLength(2)
+            expect(await jobsOf(live.runId)).toEqual([])
+            expect(await store.expireRunApprovalForReplay(scope, due)).toBe(true)
+        })
+
+        it('checks a qualifying role without requiring unrelated bindings to stay live', async () => {
+            const due = await pending(true)
+            const orgRole = await pending(true)
+            const at = new Date(await databaseNow())
+            const roles = ['deployer'] as const
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles,
+                ids: [ids.next()],
+                by: userId,
+                expiresAt: null,
+                now: at
+            })
+            const allowed = {
+                ...due,
+                qualifyingRoles: ['deployer', 'project_admin'] as const,
+                access: { ...due.access, roles: ['deployer', 'project_admin', 'viewer'] as const }
+            }
+            expect(
+                await store.expireRunApprovalForReplay(scope, {
+                    ...allowed,
+                    qualifyingRoles: ['project_admin']
+                })
+            ).toBe(false)
+            expect(await store.expireRunApprovalForReplay(scope, allowed)).toBe(true)
+            expect(await store.expireRunApprovalForReplay(scope, { ...orgRole, qualifyingRoles: null })).toBe(
+                true
+            )
+            expect(await store.listRunEvents(due.runId)).toHaveLength(2)
+            expect(await store.listRunEvents(orgRole.runId)).toHaveLength(2)
+        })
+
         it('refuses stale versions and refuses to copy unusable imported timestamps into the event', async () => {
             const input = await pending(true)
             expect(await store.expireRunApprovalForReplay(scope, { ...input, runVersion: 2 })).toBe(false)

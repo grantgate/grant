@@ -45,6 +45,7 @@ let dir: string
 let store: Store
 let app: ReturnType<typeof createApp>
 let people: Map<string, Person>
+let sessionIds: Map<string, string>
 let projectId: string
 let releaseId: string
 let rev: string
@@ -58,9 +59,21 @@ function authTable(name: string) {
 // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
 const authDb = () => store.authDatabase.db as any
 
+// Anchor only replay-expiry fixtures to the DB clock. Advancing the route clock never advances SQLite.
+function pastApprovalDeadline() {
+    const dbNow = Date.parse(
+        authDb().$client.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at").get().at
+    )
+    requestTime = new Date(dbNow - 120_000)
+    sessionAt = requestTime
+    sessionExpiry = new Date(dbNow + 3_600_000)
+    return new Date(requestTime.getTime() + 60_000)
+}
+
 function person(role: string, org = orgId) {
     const id = ids.next()
     const db = authDb()
+    const sessionId = ids.next()
     db.insert(authTable('auth_organization'))
         .values({ id: org, name: 'Acme', slug: org, createdAt: now })
         .onConflictDoNothing()
@@ -73,15 +86,16 @@ function person(role: string, org = orgId) {
         .run()
     db.insert(authTable('auth_session'))
         .values({
-            id,
+            id: sessionId,
             userId: id,
-            token: `session-${id}`,
+            token: `session-${sessionId}`,
             activeOrganizationId: org,
             createdAt: sessionAt,
             updatedAt: sessionAt,
             expiresAt: sessionExpiry
         })
         .run()
+    sessionIds.set(id, sessionId)
     people.set(id, { id, active: org, roles: { [org]: role } })
     return id
 }
@@ -100,7 +114,8 @@ function build(overrides: Partial<Store> = {}, log?: { error(message: string): v
                 ...auth,
                 async getSession(headers) {
                     const read = await auth.getSession(headers)
-                    if (read.session) read.session.session.id = read.session.user.id
+                    if (read.session)
+                        read.session.session.id = sessionIds.get(read.session.user.id) ?? 'unknown'
                     return read
                 }
             },
@@ -211,6 +226,7 @@ beforeEach(async () => {
     sessionAt = now
     sessionExpiry = new Date(now.getTime() + 86_400_000)
     people = new Map()
+    sessionIds = new Map()
     app = build()
     projectId = ids.next()
     rev = ''
@@ -1105,18 +1121,62 @@ describe('POST /api/v1/runs', () => {
         expect(lookups).toBe(0)
     })
 
+    it.each(['session', 'role', 'release'] as const)(
+        'does not expire a replay if the %s changes after the authorized read',
+        async (change) => {
+            await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const due = pastApprovalDeadline()
+            const requester = person('member')
+            person('admin')
+            const binding = { projectId, userId: requester, expiresAt: null, by: requester, now: sessionAt }
+            await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+            const headers = { 'idempotency-key': ids.next() }
+            const admitted = await start(requester, {}, headers)
+            expect(admitted.status).toBe(201)
+            const { run } = await json(admitted)
+            requestTime = due
+            let writes = 0
+            app = build({
+                expireRunApprovalForReplay: async (...args) => {
+                    writes++
+                    if (change === 'session') authDb().delete(authTable('auth_session')).run()
+                    if (change === 'role')
+                        await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+                    if (change === 'release') {
+                        const other = ids.next()
+                        person('owner', other)
+                        authDb()
+                            .$client.prepare('UPDATE release SET org_id = ? WHERE id = ?')
+                            .run(other, releaseId)
+                    }
+                    return store.expireRunApprovalForReplay(...args)
+                }
+            })
+            const denied = await start(requester, {}, headers)
+            expect(denied.status).toBe(change === 'role' ? 403 : 503)
+            expect(await json(denied)).not.toHaveProperty('run')
+            expect(writes).toBe(1)
+            expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
     it('does not disclose the refreshed run status if access was revoked during expiry', async () => {
         await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const due = pastApprovalDeadline()
         const requester = person('member')
         person('admin')
         const binding = { projectId, userId: requester, expiresAt: null, by: requester, now }
         await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
         const headers = { 'idempotency-key': ids.next() }
-        expect((await start(requester, {}, headers)).status).toBe(201)
-        requestTime = new Date(now.getTime() + 60_000)
+        const accepted = await start(requester, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run } = await json(accepted)
+        requestTime = due
         app = build({
-            expireRunApproval: async (...args) => {
-                const expired = await store.expireRunApproval(...args)
+            expireRunApprovalForReplay: async (...args) => {
+                const expired = await store.expireRunApprovalForReplay(...args)
                 await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
                 return expired
             }
@@ -1124,6 +1184,8 @@ describe('POST /api/v1/runs', () => {
         const denied = await start(requester, {}, headers)
         expect(denied.status).toBe(403)
         expect(await json(denied)).not.toHaveProperty('run')
+        expect(await store.getRun(run.id)).toMatchObject({ status: 'expired', version: 2 })
+        expect(await store.listRunEvents(run.id)).toHaveLength(2)
     })
 
     it.each(['revoked', 'switched', 'expired', 'replaced'] as const)(
@@ -1167,13 +1229,14 @@ describe('POST /api/v1/runs', () => {
         'does not fall back to the original row if the post-expiry read is %s',
         async (change) => {
             await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const due = pastApprovalDeadline()
             const owner = person('owner')
             person('admin')
             const headers = { 'idempotency-key': ids.next() }
             const accepted = await start(owner, {}, headers)
             expect(accepted.status).toBe(201)
             const { run } = await json(accepted)
-            requestTime = new Date(now.getTime() + 60_000)
+            requestTime = due
             let refreshedScope: Parameters<Store['findRunRequest']>[2]
             app = build({
                 findRunRequest: async (...args) => {
@@ -1271,49 +1334,141 @@ describe('POST /api/v1/runs', () => {
         }
     )
 
-    it.each(['clock crosses', 'write cannot confirm'] as const)(
+    it.each(['clock crosses', 'write cannot confirm', 'write throws'] as const)(
         'does not serve a due approval as awaiting approval (%s)',
         async (race) => {
             await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const due = pastApprovalDeadline()
             const owner = person('owner')
             person('admin')
             const headers = { 'idempotency-key': ids.next() }
             const accepted = await start(owner, {}, headers)
             expect(accepted.status).toBe(201)
             const { run } = await json(accepted)
-            const due = new Date(now.getTime() + 60_000)
             requestTime = new Date(due.getTime() - 1)
-            const cutoffs: (Date | null)[] = []
-            app = build({
-                findRunRequest: async (...args) => {
-                    const stored = await store.findRunRequest(...args)
-                    if (args[2] && stored?.run.status === 'awaiting_approval') requestTime = due
-                    return stored
+            const writes: Parameters<Store['expireRunApprovalForReplay']>[1][] = []
+            const cutoffs: (Date | null | undefined)[] = []
+            let reads = 0
+            let finalReadAt: Date | undefined
+            const errors: string[] = []
+            app = build(
+                {
+                    findRunRequest: async (...args) => {
+                        const stored = await store.findRunRequest(...args)
+                        if (args[2]?.access && ++reads === 2) {
+                            finalReadAt = args[2].access.at
+                            requestTime = due
+                        }
+                        return stored
+                    },
+                    expireRunApprovalForReplay: (...args) => {
+                        writes.push(args[1])
+                        cutoffs.push(args[2])
+                        if (race === 'write throws') throw new Error('test expiry write failure')
+                        return race === 'clock crosses'
+                            ? store.expireRunApprovalForReplay(...args)
+                            : Promise.resolve(false)
+                    }
                 },
-                expireRunApproval: (...args) => {
-                    cutoffs.push(args[2])
-                    return race === 'clock crosses'
-                        ? store.expireRunApproval(...args)
-                        : Promise.resolve(false)
-                }
-            })
+                { error: (message) => errors.push(message) }
+            )
             const response = await start(owner, {}, headers)
             const body = await json(response)
+            expect(finalReadAt).toEqual(new Date(due.getTime() - 1))
             if (race === 'clock crosses') {
                 expect(response.status).toBe(200)
                 expect(body).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })
+                expect(writes).toMatchObject([
+                    {
+                        runId: run.id,
+                        runVersion: 1,
+                        projectId,
+                        releaseId,
+                        requestKey: `user:${owner}:${headers['idempotency-key']}`,
+                        session: {
+                            sessionId: sessionIds.get(owner),
+                            userId: owner,
+                            createdAt: sessionAt,
+                            validUntil: sessionExpiry.getTime()
+                        },
+                        qualifyingRoles: null,
+                        access: { userId: owner, orgRole: 'owner', roles: [], verifiedEmail: null }
+                    }
+                ])
                 expect(cutoffs).toEqual([due])
+                expect(writes[0]?.requestHash).toMatch(/^[a-f0-9]{64}$/)
                 expect(await store.listRunEvents(run.id)).toHaveLength(2)
             } else {
                 expect(response.status).toBe(503)
                 expect(body).toMatchObject({ code: 'run.replay_unavailable' })
                 expect(body).not.toHaveProperty('run')
-                expect(cutoffs).toEqual([due, due])
+                const threw = race === 'write throws'
+                expect(writes).toHaveLength(threw ? 1 : 2)
+                expect(cutoffs).toEqual(threw ? [due] : [due, due])
+                if (!threw) expect(writes[0]).toEqual(writes[1])
+                expect(errors).toEqual(threw ? ['could not confirm replay approval expiry'] : [])
                 expect(await store.listRunEvents(run.id)).toHaveLength(1)
+                app = build()
+                const retry = await start(owner, {}, headers)
+                expect(retry.status).toBe(200)
+                expect(await json(retry)).toMatchObject({
+                    run: { id: run.id, status: 'expired', version: 2 }
+                })
             }
             expect(await store.listJobs()).toEqual([])
         }
     )
+
+    it('returns a confirmed expiry if another writer won before the guarded write failed', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const due = pastApprovalDeadline()
+        const owner = person('owner')
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        const admitted = await start(owner, {}, headers)
+        expect(admitted.status).toBe(201)
+        const { run } = await json(admitted)
+        requestTime = due
+        let writes = 0
+        app = build({
+            expireRunApprovalForReplay: async () => {
+                writes++
+                await store.expireDueApprovals(due, 10)
+                throw new Error('test expiry write failure')
+            }
+        })
+        const replayed = await start(owner, {}, headers)
+        expect(replayed.status).toBe(200)
+        expect(await json(replayed)).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })
+        expect(writes).toBe(1)
+        expect(await store.listRunEvents(run.id)).toHaveLength(2)
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('leaves a due approval with a legacy timestamp to the background sweep', async () => {
+        await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const due = pastApprovalDeadline()
+        const owner = person('owner')
+        person('admin')
+        const headers = { 'idempotency-key': ids.next() }
+        const admitted = await start(owner, {}, headers)
+        expect(admitted.status).toBe(201)
+        const { run } = await json(admitted)
+        authDb()
+            .$client.prepare('UPDATE run SET updated_at = ? WHERE id = ?')
+            .run(sessionAt.toISOString().replace(/Z$/, '+00:00'), run.id)
+        requestTime = due
+        const unavailable = await start(owner, {}, headers)
+        expect(unavailable.status).toBe(503)
+        expect(await json(unavailable)).toMatchObject({ code: 'run.replay_unavailable' })
+        expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+        expect(await store.listRunEvents(run.id)).toHaveLength(1)
+        expect(await store.expireDueApprovals(null, 10)).toBe(1)
+        const replayed = await start(owner, {}, headers)
+        expect(replayed.status).toBe(200)
+        expect(await json(replayed)).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })
+        expect(await store.listRunEvents(run.id)).toHaveLength(2)
+    })
 
     it('does not disclose a queued run if the stored session disappears before the final query', async () => {
         const owner = person('owner')
@@ -1722,12 +1877,13 @@ describe('POST /api/v1/runs', () => {
     })
 
     it('returns an expired approval on a replay even before a sweep or another press', async () => {
-        person('admin')
         await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+        const due = pastApprovalDeadline()
+        person('admin')
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }
         const { run } = await json(await start(owner, {}, headers))
-        requestTime = new Date(now.getTime() + 60_000)
+        requestTime = due
         const wrongBody = await start(owner, { reason: 'Different request' }, headers)
         expect(wrongBody.status).toBe(422)
         expect(await json(wrongBody)).toMatchObject({ code: 'idempotency.mismatch' })
