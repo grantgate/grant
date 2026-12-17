@@ -242,11 +242,16 @@ export interface RunStore extends RunRepository {
      */
     expireRunApproval(scope: OrgScope, id: string, now: Date | null): Promise<boolean>
     /**
-     * Expire a due, matching replay with live session and project access, using database time.
+     * Expire a due, matching replay with live session and project access. Session and roles use database time.
+     * An explicit cutoff preserves the caller's approval clock; null uses database time for the deadline too.
      * Requires usable run timestamps (canonical UTC on SQLite/D1); incompatible imports are left to the sweep.
      * Returns false if no transition is eligible. Rolls back and throws if a tentative write cannot be confirmed.
      */
-    expireRunApprovalForReplay(scope: OrgScope, evidence: EvaluatedReplayExpiry): Promise<boolean>
+    expireRunApprovalForReplay(
+        scope: OrgScope,
+        evidence: EvaluatedReplayExpiry,
+        cutoff?: Date | null
+    ): Promise<boolean>
     /** The immutable admission data of a run whose project is still in this organization; older runs have no snapshot. */
     getRunAdmission(scope: OrgScope, id: string): Promise<RunAdmissionSnapshot | undefined>
     /**

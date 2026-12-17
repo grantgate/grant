@@ -18,7 +18,7 @@ import {
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
 import type { RunRejectionStore } from './run-rejection.ts'
-import { prepareReplayExpiry } from './run-replay-expiry.ts'
+import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
@@ -499,7 +499,9 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
             )
             return expired === 1
         },
-        async expireRunApprovalForReplay(scope, evidence) {
+        async expireRunApprovalForReplay(scope, evidence, cutoff = null) {
+            const dueAt = replayExpiryCutoff(cutoff)
+            if (dueAt === undefined) return false
             const input = prepareReplayExpiry(scope, evidence)
             if (!input) return false
             const { orgId, runId, runVersion, projectId, releaseId, requestKey, requestHash, actorId } = input
@@ -513,12 +515,12 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                     WHERE owner.id = run.project_id AND owner.org_id = run.org_id AND target.id = run.release_id)
                 AND created_at >= '0001-' AND created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+0 seconds')
                 AND updated_at >= '0001-' AND updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0 seconds')
-                AND ${currentProjectAccess(input, input.access, databaseInstant)}
+                AND ${currentProjectAccess(input, input.access, databaseInstant, input.qualifyingRoles)}
                 AND ${sqliteApprovalSessionCurrent(input.session)}`
             try {
                 return await driver.atomicResult(
                     expireApprovals(
-                        null,
+                        dueAt,
                         sql`${valid} AND version = ${runVersion}`,
                         'approval_expired',
                         undefined,

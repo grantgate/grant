@@ -75,12 +75,19 @@ export async function readProjectRoleCheck(
 export function pgProjectRolesCurrent(
     scope: { orgId: string; projectId: string },
     access: ProjectAccessSnapshot,
-    instant: SQL
+    instant: SQL,
+    qualifyingRoles?: ProjectAccessSnapshot['roles'] | null
 ) {
+    if (qualifyingRoles === null) return sql`true`
     const expected = [...new Set(access.roles)]
     const live = sql`FROM role_binding WHERE org_id = ${scope.orgId}::uuid AND project_id = ${scope.projectId}::uuid
         AND subject_type = 'user' AND subject_id = ${access.userId}
         AND ${pgRoleInForce(sql`expires_at`, instant)}`
+    if (qualifyingRoles !== undefined)
+        return sql`EXISTS (SELECT 1 ${live} AND role IN (${sql.join(
+            qualifyingRoles.map((role) => sql`${role}`),
+            sql`, `
+        )}))`
     if (!expected.length) return sql`NOT EXISTS (SELECT 1 ${live})`
     return sql`(SELECT count(*) ${live}) = ${expected.length}
         AND NOT EXISTS (SELECT 1 ${live} AND role NOT IN (${sql.join(

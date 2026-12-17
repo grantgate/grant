@@ -8,7 +8,8 @@ import type { ProjectAccessSnapshot } from './store.ts'
 export const currentProjectAccess = (
     input: { orgId: string; projectId: string },
     projectAccess: ProjectAccessSnapshot,
-    checkedAt: Date | SQL
+    checkedAt: Date | SQL,
+    qualifyingRoles?: ProjectAccessSnapshot['roles'] | null
 ) => {
     const { verifiedEmail } = projectAccess
     if (verifiedEmail !== null && typeof verifiedEmail !== 'string') return sql`false`
@@ -22,6 +23,12 @@ export const currentProjectAccess = (
             AND member.user_id = ${projectAccess.userId} AND member.role = ${projectAccess.orgRole}
             AND (CASE WHEN account.email_verified = 1 THEN account.email ELSE NULL END)
                 IS ${verifiedEmail})`
+    if (qualifyingRoles === null) return member
+    if (qualifyingRoles !== undefined)
+        return sql`${member} AND EXISTS (SELECT 1 ${liveBindings} AND role IN (${sql.join(
+            qualifyingRoles.map((role) => sql`${role}`),
+            sql`, `
+        )}))`
     if (!expected.length) return sql`${member} AND NOT EXISTS (SELECT 1 ${liveBindings})`
     return sql`${member} AND (SELECT count(*) ${liveBindings}) = ${expected.length}
         AND NOT EXISTS (SELECT 1 ${liveBindings} AND role NOT IN (${sql.join(
