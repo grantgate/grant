@@ -30,6 +30,7 @@ export interface ApprovalCandidateRow {
     userId: string
     orgRole: string
     projectRoles: ProjectRole[]
+    /** First application-clock millisecond when each listed binding is no longer live. */
     roleExpiries: Partial<Record<ProjectRole, Date | null>>
     verifiedEmail: string | null
 }
@@ -38,7 +39,7 @@ export interface ApprovalCandidateRow {
 export function groupApprovalCandidates(
     rows: readonly (Omit<ApprovalCandidateRow, 'projectRoles' | 'roleExpiries'> & {
         projectRole: string | null
-        expiresAt: Date | string | null
+        expiresAt: number | string | null
     })[]
 ): ApprovalCandidateRow[] {
     const candidates = new Map<string, ApprovalCandidateRow>()
@@ -51,7 +52,7 @@ export function groupApprovalCandidates(
         if (projectRole !== null) {
             const role = projectRole as ProjectRole
             candidate.projectRoles.push(role)
-            candidate.roleExpiries[role] = typeof expiresAt === 'string' ? new Date(expiresAt) : expiresAt
+            candidate.roleExpiries[role] = expiresAt === null ? null : new Date(expiresAt)
         }
     }
     return [...candidates.values()]

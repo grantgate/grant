@@ -13,6 +13,7 @@ import {
 } from './project-role-store.ts'
 import { project, roleBinding } from './schema/sqlite.ts'
 import { authMember, authUser } from './schema/sqlite-auth.ts'
+import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 import { iso, type SqliteDb, type SqliteDriver } from './sqlite-store.ts'
 
 export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleStore {
@@ -46,7 +47,7 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
                     and(
                         eq(roleBinding.orgId, project.orgId),
                         eq(roleBinding.projectId, project.id),
-                        or(isNull(roleBinding.expiresAt), gt(roleBinding.expiresAt, iso(now))),
+                        sqliteRoleInForce(roleBinding.expiresAt, sql`${iso(now)}`),
                         eq(roleBinding.subjectType, 'user'),
                         eq(roleBinding.subjectId, authMember.userId)
                     )

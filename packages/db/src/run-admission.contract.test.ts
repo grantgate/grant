@@ -1258,6 +1258,37 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await jobsOf(run.id)).toHaveLength(1)
     })
 
+    it.runIf(dialect !== 'postgres')(
+        'does not count a noncanonical stored role in candidate reads or admission',
+        async () => {
+            const now = clock.now()
+            const id = ids.next()
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles: ['deployer'],
+                ids: [id],
+                expiresAt: null,
+                by: 'admin',
+                now
+            })
+            await (store.authDatabase.db as SqliteDb).run(sql`
+            UPDATE role_binding SET expires_at = '2099-01-01T00:00:00+00:00' WHERE id = ${id}`)
+            expect(await store.listApprovalCandidates(scope, projectId, now, userId)).toMatchObject([
+                { userId, projectRoles: [], roleExpiries: {} }
+            ])
+            const stale = press({ projectAccess: { userId, orgRole: 'owner', roles: ['deployer'] } })
+            expect(await store.createRun(stale, [jobFor(stale)])).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+            expect(await store.listRunEvents(stale.id)).toEqual([])
+            expect(await jobsOf(stale.id)).toEqual([])
+            const current = press()
+            expect(await store.createRun(current)).toMatchObject({ created: true })
+        }
+    )
+
     it('requires the exact live user-role set that was used to evaluate admission', async () => {
         const binding = { projectId, userId, expiresAt: null, by: 'admin', now: clock.now() }
         const grantDeployer = () =>
@@ -2171,10 +2202,36 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             "UPDATE role_binding SET expires_at = expires_at + interval '1 microsecond' WHERE project_id = $1 AND subject_id = $2",
             [projectId, userId]
         )
+        expect(await store.listApprovalCandidates(scope, projectId, now, userId)).toMatchObject([
+            { projectRoles: ['deployer'], roleExpiries: { deployer: new Date(now.getTime() + 1) } }
+        ])
         expect(await store.createRun(attemptAt(now))).toMatchObject({ created: true })
         expect(await store.createRun(attemptAt(new Date(now.getTime() + 1)))).toEqual({
             created: false,
             reason: 'access_changed'
+        })
+        const setExpiry = (at: string) =>
+            pool.query(
+                'UPDATE role_binding SET expires_at = $3::timestamptz WHERE project_id = $1 AND subject_id = $2',
+                [projectId, userId, at]
+            )
+        await setExpiry('275760-09-13 00:00:00+00')
+        expect(await store.listApprovalCandidates(scope, projectId, now, userId)).toMatchObject([
+            { projectRoles: ['deployer'], roleExpiries: { deployer: new Date(8_640_000_000_000_000) } }
+        ])
+        expect(await store.createRun(attemptAt(now))).toMatchObject({ created: true })
+        for (const invalid of ['infinity', '275760-09-13 00:00:00.000001+00']) {
+            await setExpiry(invalid)
+            expect(await store.listApprovalCandidates(scope, projectId, now, userId)).toMatchObject([
+                { projectRoles: [], roleExpiries: {} }
+            ])
+            expect(await store.createRun(attemptAt(now))).toEqual({
+                created: false,
+                reason: 'access_changed'
+            })
+        }
+        expect(await store.createRun(press({ clock: { now: () => now }, rerun: 'always' }))).toMatchObject({
+            created: true
         })
     })
 
