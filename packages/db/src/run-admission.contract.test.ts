@@ -2295,6 +2295,171 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         return Math.floor(row.ms)
     }
 
+    it('does not return a scoped run when the observed replay access no longer matches', async () => {
+        const input = press()
+        const created = await store.createRun(input)
+        if (!created.created || !input.idempotencyKey || !input.admission) {
+            throw new Error('test expected an admitted run with access evidence')
+        }
+        const key = input.idempotencyKey
+        const access = { ...input.admission.projectAccess, at: input.now }
+        const target = { projectId, releaseId, access }
+        expect(await store.findRunRequest(scope, key, target)).toMatchObject({ run: created.run })
+        expect(
+            await store.findRunRequest(scope, key, { ...target, access: { ...access, orgRole: 'member' } })
+        ).toBeUndefined()
+        const binding = { projectId, userId, roles: ['deployer'] as const, by: userId, now: input.now }
+        const expiresAt = new Date(access.at.getTime() + 1000)
+        await store.setProjectRoles(scope, { ...binding, ids: [ids.next()], expiresAt })
+        expect(await store.findRunRequest(scope, key, target)).toBeUndefined()
+        const withRole = {
+            ...target,
+            access: { ...access, roles: binding.roles, roleExpiries: { deployer: expiresAt } }
+        }
+        expect(
+            await store.findRunRequest(scope, key, {
+                ...target,
+                access: { ...withRole.access, roleExpiries: { deployer: null } }
+            })
+        ).toBeUndefined()
+        expect(await store.findRunRequest(scope, key, withRole)).toMatchObject({ run: created.run })
+        expect(
+            await store.findRunRequest(scope, key, {
+                ...withRole,
+                access: { ...withRole.access, at: expiresAt }
+            })
+        ).toBeUndefined()
+        await store.setProjectRoles(scope, { ...binding, roles: [], ids: [], expiresAt: null })
+        expect(await store.findRunRequest(scope, key, withRole)).toBeUndefined()
+        const email = `${userId}@acme.test`
+        const statement = (verified: boolean) =>
+            sql`UPDATE auth_user SET email_verified = ${dialect === 'postgres' ? verified : Number(verified)} WHERE id = ${userId}`
+        if (dialect === 'postgres') await authDb().execute(statement(true))
+        else await authDb().run(statement(true))
+        const verified = { ...target, access: { ...access, verifiedEmail: email } }
+        expect(await store.findRunRequest(scope, key, verified)).toMatchObject({ run: created.run })
+        expect(await store.findRunRequest(scope, key, target)).toBeUndefined()
+        if (dialect === 'postgres') await authDb().execute(statement(false))
+        else await authDb().run(statement(false))
+        expect(await store.findRunRequest(scope, key, verified)).toBeUndefined()
+    })
+
+    it('checks the stored session and working organization in the scoped replay snapshot', async () => {
+        const input = press()
+        const created = await store.createRun(input)
+        if (!created.created || !input.idempotencyKey || !input.admission) {
+            throw new Error('test expected an admitted run with access evidence')
+        }
+        const sessionId = ids.next()
+        const other = ids.next()
+        const at = input.now
+        const expiresAt = new Date(at.getTime() + 60_000)
+        await authDb()
+            .insert(table('auth_organization'))
+            .values({ id: other, name: 'Other', slug: other, createdAt: at })
+        await authDb()
+            .insert(table('auth_member'))
+            .values({ id: ids.next(), organizationId: other, userId, role: 'member', createdAt: at })
+        await authDb().insert(table('auth_session')).values({
+            id: sessionId,
+            token: sessionId,
+            userId,
+            activeOrganizationId: orgId,
+            createdAt: at,
+            updatedAt: at,
+            expiresAt
+        })
+        const access = {
+            ...input.admission.projectAccess,
+            at,
+            session: { sessionId, userId, createdAt: at, validUntil: expiresAt.getTime() }
+        }
+        const read = (evidence = access) =>
+            store.findRunRequest(scope, input.idempotencyKey as string, {
+                projectId,
+                releaseId,
+                access: evidence
+            })
+        const write = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? authDb().execute(statement) : authDb().run(statement)
+        expect(await read()).toMatchObject({ run: created.run })
+        expect(await read({ ...access, at: expiresAt })).toBeUndefined()
+        expect(
+            await read({ ...access, session: { ...access.session, createdAt: new Date(at.getTime() - 1) } })
+        ).toBeUndefined()
+        await write(sql`UPDATE auth_session SET active_organization_id = ${other} WHERE id = ${sessionId}`)
+        expect(await read()).toBeUndefined()
+        await write(sql`UPDATE auth_session SET active_organization_id = ${orgId} WHERE id = ${sessionId}`)
+        expect(await read()).toMatchObject({ run: created.run })
+        await write(sql`DELETE FROM auth_session WHERE id = ${sessionId}`)
+        expect(await read()).toBeUndefined()
+    })
+
+    it('uses the same deadline ordering for replay and expiry of imported timestamps', async () => {
+        const due = new Date('2000-01-01T10:00:00.000Z')
+        const input: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            status: 'awaiting_approval'
+        }
+        expect(await store.createRun(input)).toMatchObject({ created: true })
+        const key = input.idempotencyKey as string
+        const target = { projectId, releaseId }
+        const read = () => store.findRunRequest(scope, key, target)
+        if (dialect === 'postgres') {
+            await authDb().execute(
+                sql`UPDATE run SET expires_at = '2000-01-01T10:00:00.000001Z' WHERE id = ${input.id}`
+            )
+            expect(await read()).toMatchObject({ approvalDueAt: due.getTime() + 1 })
+            expect(await store.expireRunApproval(scope, input.id, due)).toBe(false)
+            await authDb().execute(sql`UPDATE run SET expires_at = 'infinity' WHERE id = ${input.id}`)
+            expect(await read()).toMatchObject({ approvalDueAt: Number.POSITIVE_INFINITY })
+            expect(await store.expireRunApproval(scope, input.id, due)).toBe(false)
+            await authDb().execute(sql`UPDATE run SET expires_at = '-infinity' WHERE id = ${input.id}`)
+            expect(await read()).toMatchObject({ approvalDueAt: Number.NEGATIVE_INFINITY })
+            expect(await store.expireRunApproval(scope, input.id, due)).toBe(true)
+        } else {
+            await authDb().run(sql`UPDATE run SET expires_at = X'30' WHERE id = ${input.id}`)
+            expect(await read()).toMatchObject({ approvalDueAt: Number.POSITIVE_INFINITY })
+            expect(await store.expireRunApproval(scope, input.id, due)).toBe(false)
+            const written = '2000-01-01T12:00:00+02:00'
+            await authDb().run(sql`UPDATE run SET expires_at = ${written} WHERE id = ${input.id}`)
+            expect(await read()).toMatchObject({ approvalDueAt: written })
+            expect(await store.expireRunApproval(scope, input.id, due)).toBe(false)
+            expect(await store.expireRunApproval(scope, input.id, new Date('2000-01-01T12:00:01.000Z'))).toBe(
+                true
+            )
+        }
+        expect(await store.listRunEvents(input.id)).toHaveLength(2)
+        expect(await jobsOf(input.id)).toEqual([])
+    })
+
+    it.each(['project', 'release'] as const)('scopes replay reads to the current %s owner', async (owner) => {
+        const input = press()
+        const created = await store.createRun(input)
+        if (!created.created || !input.idempotencyKey) throw new Error('test expected an admitted run')
+        const key = input.idempotencyKey
+        const target = { projectId, releaseId }
+        const expected = { run: created.run, requestHash: 'fingerprint' }
+        expect(await store.findRunRequest(scope, key, target)).toEqual({ ...expected, approvalDueAt: null })
+        expect(await store.findRunRequest(scope, key, { ...target, projectId: ids.next() })).toBeUndefined()
+        expect(await store.findRunRequest(scope, key, { ...target, releaseId: ids.next() })).toBeUndefined()
+        if (dialect !== 'postgres') {
+            expect(await store.findRunRequest({ orgId: orgId.toUpperCase() }, key, target)).toBeUndefined()
+        }
+        const other = ids.next()
+        await authDb()
+            .insert(table('auth_organization'))
+            .values({ id: other, name: 'Other', slug: other, createdAt: clock.now() })
+        const statement =
+            owner === 'project'
+                ? sql`UPDATE project SET org_id = ${other} WHERE id = ${projectId}`
+                : sql`UPDATE release SET org_id = ${other} WHERE id = ${releaseId}`
+        if (dialect === 'postgres') await authDb().execute(statement)
+        else await authDb().run(statement)
+        expect(await store.findRunRequest(scope, key, target)).toBeUndefined()
+        expect(await store.findRunRequest(scope, key)).toEqual(expected)
+    })
+
     it.each(['moved', 'missing'] as const)(
         'leaves approval expiry for a %s project to the sweep',
         async (owner) => {

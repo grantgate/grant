@@ -12,10 +12,14 @@ import {
     captureSessionAdmission,
     captureSessionJobs
 } from './run-admission-session.ts'
-import { type SessionParameters, sqliteApprovalSessionCurrent } from './run-approval-session.ts'
+import {
+    approvalSessionParameters,
+    type SessionParameters,
+    sqliteApprovalSessionCurrent
+} from './run-approval-session.ts'
 import type { RunRejectionStore } from './run-rejection.ts'
 import { lockHoldingList } from './schema/shared.ts'
-import { approval, configRevision, project, run, runEvent } from './schema/sqlite.ts'
+import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
 import {
@@ -384,15 +388,62 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
         return undefined
     }
 
-    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key) => {
+    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
+        const access = target?.access
+        if (access && !Number.isFinite(access.at.getTime())) return undefined
+        const session = access?.session && approvalSessionParameters({ orgId }, access.session)
+        if (access?.session && (!session || session.userId !== access.userId)) return undefined
+        const expiries = access?.roleExpiries
+        const matchingExpiries =
+            target && access && expiries
+                ? access.roles.map((role) => {
+                      const expiry = expiries[role]
+                      if (expiry === undefined || (expiry !== null && !Number.isFinite(expiry.getTime())))
+                          return sql`false`
+                      return sql`EXISTS (SELECT 1 FROM ${roleBinding}
+                    WHERE ${roleBinding.orgId} = ${orgId} AND ${roleBinding.projectId} = ${target.projectId}
+                        AND ${roleBinding.subjectId} = ${access.userId} AND ${roleBinding.subjectType} = 'user'
+                        AND ${roleBinding.role} = ${role}
+                        AND ${roleBinding.expiresAt} IS ${expiry?.toISOString() ?? null})`
+                  })
+                : []
         const [row] = await db
-            .select({ ...runColumns, requestHash: run.requestHash })
+            .select({
+                ...runColumns,
+                requestHash: run.requestHash,
+                approvalDueAt: run.expiresAt,
+                deadlineIsBlob: sql<number>`typeof(${run.expiresAt}) = 'blob'`
+            })
             .from(run)
-            .where(and(eq(run.orgId, orgId), eq(run.idempotencyKey, key)))
+            .where(
+                and(
+                    eq(run.orgId, orgId),
+                    eq(run.idempotencyKey, key),
+                    target && eq(run.projectId, target.projectId),
+                    target && eq(run.releaseId, target.releaseId),
+                    target &&
+                        sql`EXISTS (
+                        SELECT 1 FROM ${project} JOIN ${release}
+                            ON ${release.projectId} = ${project.id} AND ${release.orgId} = ${project.orgId}
+                        WHERE ${project.id} = ${run.projectId} AND ${project.orgId} = ${run.orgId}
+                            AND ${release.id} = ${run.releaseId}
+                    )`,
+                    target &&
+                        access &&
+                        currentProjectAccess({ orgId, projectId: target.projectId }, access, access.at),
+                    ...matchingExpiries,
+                    session && access && sqliteApprovalSessionCurrent(session, sql`${iso(access.at)}`, false)
+                )
+            )
             .limit(1)
         if (!row) return undefined
-        const { requestHash, ...existing } = row
-        return { requestHash, run: existing as RunRow }
+        const { requestHash, approvalDueAt, deadlineIsBlob, ...existing } = row
+        // SQLite orders BLOB values after any TEXT cutoff, regardless of their bytes.
+        return {
+            requestHash,
+            run: existing as RunRow,
+            ...(target && { approvalDueAt: deadlineIsBlob ? Number.POSITIVE_INFINITY : approvalDueAt })
+        }
     }
 
     return {

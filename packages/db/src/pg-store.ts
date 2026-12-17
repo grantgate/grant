@@ -12,13 +12,18 @@ import {
     pgProjectRolesCurrent,
     readProjectRoleCheck
 } from './pg-project-access.ts'
+import { pgApprovalDueAt, pgRoleExpiryMillis } from './pg-role-expiry.ts'
 import {
     admissionSessionParameters,
     captureSessionAdmission,
     captureSessionJobs
 } from './run-admission-session.ts'
-import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
-import { approval, project, run, runEvent } from './schema/pg.ts'
+import {
+    approvalSessionParameters,
+    lockPgApprovalSession,
+    pgApprovalSessionCurrent
+} from './run-approval-session.ts'
+import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
@@ -334,16 +339,72 @@ export function createPgStore(db: PgDb): RunStore {
         return undefined
     }
 
-    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key) => {
-        if (!isUuid(orgId)) return undefined
+    const findRunRequest: RunStore['findRunRequest'] = async ({ orgId }, key, target) => {
+        if (!isUuid(orgId) || (target && ![target.projectId, target.releaseId].every(isUuid)))
+            return undefined
+        const access = target?.access
+        if (access && (!isUuid(access.userId) || !Number.isFinite(access.at.getTime()))) return undefined
+        const session = access?.session && approvalSessionParameters({ orgId }, access.session)
+        if (access?.session && (!session || session.userId !== access.userId)) return undefined
+        const expiries = access?.roleExpiries
+        const matchingExpiries =
+            target && access && expiries
+                ? access.roles.map((role) => {
+                      const expiry = expiries[role]
+                      if (expiry === undefined || (expiry !== null && !Number.isFinite(expiry.getTime())))
+                          return sql`false`
+                      return sql`EXISTS (SELECT 1 FROM ${roleBinding}
+                    WHERE ${roleBinding.orgId} = ${orgId} AND ${roleBinding.projectId} = ${target.projectId}
+                        AND ${roleBinding.subjectId} = ${access.userId} AND ${roleBinding.subjectType} = 'user'
+                        AND ${roleBinding.role} = ${role}
+                        AND ${pgRoleExpiryMillis(roleBinding.expiresAt)} IS NOT DISTINCT FROM ${expiry?.getTime() ?? null})`
+                  })
+                : []
         const [row] = await db
-            .select({ ...runColumns, requestHash: run.requestHash })
+            .select({
+                ...runColumns,
+                requestHash: run.requestHash,
+                approvalDueAt: pgApprovalDueAt(run.expiresAt)
+            })
             .from(run)
-            .where(and(eq(run.orgId, orgId), eq(run.idempotencyKey, key)))
+            .where(
+                and(
+                    eq(run.orgId, orgId),
+                    eq(run.idempotencyKey, key),
+                    target && eq(run.projectId, target.projectId),
+                    target && eq(run.releaseId, target.releaseId),
+                    target &&
+                        sql`EXISTS (
+                        SELECT 1 FROM ${project} JOIN ${release}
+                            ON ${release.projectId} = ${project.id} AND ${release.orgId} = ${project.orgId}
+                        WHERE ${project.id} = ${run.projectId} AND ${project.orgId} = ${run.orgId}
+                            AND ${release.id} = ${run.releaseId}
+                    )`,
+                    target &&
+                        access &&
+                        sql`EXISTS (
+                        SELECT 1 FROM auth_member AS member JOIN auth_user AS account ON account.id = member.user_id
+                        WHERE member.organization_id = ${orgId}::uuid AND member.user_id = ${access.userId}::uuid
+                            AND member.role = ${access.orgRole}
+                            AND (CASE WHEN account.email_verified THEN account.email ELSE NULL END)
+                                IS NOT DISTINCT FROM ${access.verifiedEmail}
+                    )`,
+                    access &&
+                        pgProjectRolesCurrent(
+                            { orgId, projectId: target.projectId },
+                            access,
+                            sql`${access.at.toISOString()}::timestamptz`
+                        ),
+                    ...matchingExpiries,
+                    session &&
+                        access &&
+                        pgApprovalSessionCurrent(session, sql`${access.at.toISOString()}::timestamptz`, false)
+                )
+            )
             .limit(1)
         if (!row) return undefined
-        const { requestHash, ...existing } = row
-        return { requestHash, run: existing as RunRow }
+        const { requestHash, approvalDueAt, ...existing } = row
+        return { requestHash, run: existing as RunRow, ...(target && { approvalDueAt }) }
     }
 
     return {

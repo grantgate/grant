@@ -7,7 +7,8 @@ import {
     isRunApproverEligible,
     ORG_ROLES,
     permissionsOfOrgRole,
-    permissionsOfProjectRoles
+    permissionsOfProjectRoles,
+    sessionValidUntil
 } from '@grantgate/auth'
 import {
     type Action,
@@ -211,7 +212,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     status: 503,
                     code: 'run.replay_unavailable',
                     title: 'Could not check the existing run',
-                    detail: 'Try again with the same idempotency key and request body.'
+                    detail: 'Try again with the same idempotency key and request body.',
+                    hint: 'If this persists, sign in again and reopen the original release before retrying.'
                 })
             let repeated: Awaited<ReturnType<RunStore['findRunRequest']>>
             try {
@@ -294,35 +296,109 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             if (!requester.ok) return requester.response
             const { current, held, permissions } = requester
             const roles = projectRoles(held, permissions.has('org.manage'))
-            const checkLiveAccess = async () => {
+            const sessionChanged = () =>
+                problem(c, {
+                    status: 409,
+                    code: 'auth.session_changed',
+                    title: 'The current session changed',
+                    detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
+                })
+            const checkReplayAccess = async () => {
+                const renewed = await orgAccess(c, auth)
+                if (!renewed.ok) return renewed
+                const next = renewed.access.session
+                const from = next.session.createdAt.getTime()
+                const until = sessionValidUntil(next, false)
+                if (
+                    renewed.access.orgId !== scope.orgId ||
+                    next.user.id !== user.id ||
+                    next.session.id !== access.session.session.id ||
+                    from !== access.session.session.createdAt.getTime() ||
+                    until === undefined ||
+                    !(clock.now().getTime() < until)
+                )
+                    return { ok: false as const, response: sessionChanged() }
                 const read = await readRequester()
-                if (!read.ok) return read.response
-            }
-            const replyToExisting = async (run: RunRow, requestHash: string | null | undefined) => {
-                // Return the current status even before the next background sweep. Only a matching,
-                // authorized replay gets here, and an expired key never creates a replacement run.
-                if (requestHash === hash && run.status === 'awaiting_approval') {
-                    try {
-                        await store.expireRunApproval(scope, run.id, clock.now())
-                        run = (await store.findRunRequest(scope, requestKey))?.run ?? run
-                    } catch {
-                        return replayUnavailable()
-                    }
-                }
-                return (await checkLiveAccess()) ?? replay(c, run, requestHash, hash)
+                return read.ok ? { ...read, next, until } : read
             }
             const checkReplay = async (run: RunRow, requestHash: string | null | undefined) => {
                 if (requestHash !== hash) return replay(c, run, requestHash, hash)
-                const denied = await checkLiveAccess()
-                if (denied) return denied
-                return run.status === 'awaiting_approval'
-                    ? replyToExisting(run, requestHash)
-                    : replay(c, run, requestHash, hash)
+                const target = { projectId: project.id, releaseId: release.id }
+                const readAuthorizedRun = async () => {
+                    const checked = await checkReplayAccess()
+                    if (!checked.ok) return { response: checked.response }
+                    const readScoped = (evidence: typeof checked, at: Date) =>
+                        store.findRunRequest(scope, requestKey, {
+                            ...target,
+                            access: {
+                                userId: user.id,
+                                orgRole: evidence.current.orgRole,
+                                verifiedEmail: evidence.current.verifiedEmail,
+                                roles: liveRoles(evidence.current, at),
+                                roleExpiries: evidence.current.roleExpiries,
+                                at,
+                                session: {
+                                    sessionId: evidence.next.session.id,
+                                    userId: user.id,
+                                    createdAt: evidence.next.session.createdAt,
+                                    validUntil: evidence.until
+                                }
+                            }
+                        })
+                    const matches = (stored: Awaited<ReturnType<typeof readScoped>>) =>
+                        stored?.run.id === run.id &&
+                        stored.run.actorId === actorId &&
+                        stored.requestHash === hash
+                    const initial = await readScoped(checked, clock.now())
+                    if (!matches(initial)) return { response: replayUnavailable() }
+                    // Recheck authentication after the initial I/O, then bind the response to a single
+                    // snapshot of the session, permissions, ownership and current run state.
+                    const latest = await checkReplayAccess()
+                    if (!latest.ok) return { response: latest.response }
+                    const checkedAt = clock.now()
+                    if (!(checkedAt.getTime() < latest.until)) return { response: sessionChanged() }
+                    const stored = await readScoped(latest, checkedAt)
+                    if (!stored || !matches(stored)) return { response: replayUnavailable() }
+                    const now = clock.now()
+                    if (!(now.getTime() < latest.until)) return { response: sessionChanged() }
+                    if (
+                        !latest.permissions.has('action.run') &&
+                        !permissionsOfProjectRoles(liveRoles(latest.current, now)).has('action.run')
+                    )
+                        return {
+                            response: forbidden(
+                                c,
+                                'action.run',
+                                'Ask a project admin for a role that can run actions in this project.'
+                            )
+                        }
+                    return { run: stored.run, now, approvalDueAt: stored.approvalDueAt }
+                }
+                try {
+                    // A deadline may pass while checking access or waiting for the first expiry write.
+                    // Retry at most once, then return a retryable error instead of serving a due approval.
+                    for (let attempt = 0; attempt < 3; attempt++) {
+                        const existing = await readAuthorizedRun()
+                        if (!existing.run) return existing.response
+                        const { approvalDueAt, now } = existing
+                        if (existing.run.status !== 'awaiting_approval' || approvalDueAt === null)
+                            return c.json({ run: runView(existing.run) })
+                        // Match the database's native expiry ordering, including legacy imports.
+                        if (approvalDueAt === undefined || Number.isNaN(approvalDueAt)) break
+                        const due =
+                            typeof approvalDueAt === 'string'
+                                ? approvalDueAt <= now.toISOString()
+                                : approvalDueAt <= now.getTime()
+                        if (!due) return c.json({ run: runView(existing.run) })
+                        if (attempt === 2) break
+                        await store.expireRunApproval(scope, existing.run.id, now)
+                    }
+                    return replayUnavailable()
+                } catch {
+                    return replayUnavailable()
+                }
             }
-            if (repeated)
-                return repeated.run.status === 'awaiting_approval'
-                    ? replyToExisting(repeated.run, repeated.requestHash)
-                    : replay(c, repeated.run, repeated.requestHash, hash)
+            if (repeated) return checkReplay(repeated.run, repeated.requestHash)
 
             // The first lookup can miss a concurrent winner.
             const refuseUnlessReplayed = async (refuse: () => Response | Promise<Response>) => {
@@ -614,8 +690,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         } catch {
                             candidates = null
                         }
-                        const denied = await checkLiveAccess()
-                        if (denied) return denied
+                        const live = await readRequester()
+                        if (!live.ok) return live.response
                         try {
                             const current = await store.getProject(project.id)
                             if (current?.orgId !== scope.orgId || current.publishedRevisionId !== revisionId)

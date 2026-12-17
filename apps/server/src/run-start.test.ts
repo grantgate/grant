@@ -71,20 +71,39 @@ function person(role: string, org = orgId) {
     db.insert(authTable('auth_member'))
         .values({ id: ids.next(), organizationId: org, userId: id, role, createdAt: now })
         .run()
+    db.insert(authTable('auth_session'))
+        .values({
+            id,
+            userId: id,
+            token: `session-${id}`,
+            activeOrganizationId: org,
+            createdAt: sessionAt,
+            updatedAt: sessionAt,
+            expiresAt: sessionExpiry
+        })
+        .run()
     people.set(id, { id, active: org, roles: { [org]: role } })
     return id
 }
 
 function build(overrides: Partial<Store> = {}, log?: { error(message: string): void }) {
+    const auth = fakeAuth(
+        people,
+        () => sessionAt,
+        () => sessionExpiry
+    )
     return createApp({
         version: 'test',
         baseUrl: BASE,
         identity: {
-            auth: fakeAuth(
-                people,
-                () => sessionAt,
-                () => sessionExpiry
-            ),
+            auth: {
+                ...auth,
+                async getSession(headers) {
+                    const read = await auth.getSession(headers)
+                    if (read.session) read.session.session.id = read.session.user.id
+                    return read
+                }
+            },
             providers: [],
             passkey: false,
             setup: {
@@ -850,9 +869,11 @@ describe('POST /api/v1/runs', () => {
         const key = ids.next()
         const headers = { 'idempotency-key': key }
         let original: Awaited<ReturnType<typeof json>> | undefined
+        let replayScope: Parameters<Store['findRunRequest']>[2]
         app = build({
-            findRunRequest: async (scope, key) => {
-                const before = await store.findRunRequest(scope, key)
+            findRunRequest: async (...args) => {
+                const before = await store.findRunRequest(...args)
+                if (args[2]) replayScope = args[2]
                 if (!original) {
                     app = build()
                     const winner = await start(owner, {}, headers)
@@ -866,6 +887,7 @@ describe('POST /api/v1/runs', () => {
         const replay = await start(owner, {}, headers)
         expect(replay.status).toBe(200)
         expect(await json(replay)).toEqual(original)
+        expect(replayScope).toMatchObject({ projectId, releaseId, access: { userId: owner } })
         expect(await json(await start(owner))).toMatchObject({ code: 'run.rule_blocked' })
         expect(await store.listJobs()).toHaveLength(1)
     })
@@ -1102,6 +1124,248 @@ describe('POST /api/v1/runs', () => {
         const denied = await start(requester, {}, headers)
         expect(denied.status).toBe(403)
         expect(await json(denied)).not.toHaveProperty('run')
+    })
+
+    it.each(['revoked', 'switched', 'expired', 'replaced'] as const)(
+        'refuses a replay if the session is %s while reading the request',
+        async (change) => {
+            await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const owner = person('owner')
+            person('admin')
+            const headers = { 'idempotency-key': ids.next() }
+            const admitted = await start(owner, {}, headers)
+            expect(admitted.status).toBe(201)
+            const { run } = await json(admitted)
+            requestTime = new Date(now.getTime() + 60_000)
+            app = build({
+                findRunRequest: async (...args) => {
+                    const stored = await store.findRunRequest(...args)
+                    if (change === 'revoked') people.delete(owner)
+                    else if (change === 'expired') sessionExpiry = requestTime
+                    else if (change === 'replaced') sessionAt = requestTime
+                    else {
+                        const other = ids.next()
+                        people.set(owner, {
+                            id: owner,
+                            active: other,
+                            roles: { [orgId]: 'owner', [other]: 'owner' }
+                        })
+                    }
+                    return stored
+                }
+            })
+            const denied = await start(owner, {}, headers)
+            expect(denied.status).toBe(change === 'revoked' ? 401 : 409)
+            expect(await json(denied)).not.toHaveProperty('run')
+            expect(await store.getRun(run.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
+    it.each(['missing', 'different run', 'different hash'] as const)(
+        'does not fall back to the original row if the post-expiry read is %s',
+        async (change) => {
+            await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const owner = person('owner')
+            person('admin')
+            const headers = { 'idempotency-key': ids.next() }
+            const accepted = await start(owner, {}, headers)
+            expect(accepted.status).toBe(201)
+            const { run } = await json(accepted)
+            requestTime = new Date(now.getTime() + 60_000)
+            let refreshedScope: Parameters<Store['findRunRequest']>[2]
+            app = build({
+                findRunRequest: async (...args) => {
+                    const stored = await store.findRunRequest(...args)
+                    if (stored?.run.status !== 'expired') return stored
+                    refreshedScope = args[2]
+                    if (change === 'missing') return undefined
+                    if (change === 'different run')
+                        return { ...stored, run: { ...stored.run, id: ids.next() } }
+                    return { ...stored, requestHash: '0'.repeat(64) }
+                }
+            })
+            const unavailable = await start(owner, {}, headers)
+            expect(unavailable.status).toBe(503)
+            expect(refreshedScope).toMatchObject({ projectId, releaseId })
+            const body = await json(unavailable)
+            expect(body).toMatchObject({ code: 'run.replay_unavailable' })
+            expect(body).not.toHaveProperty('run')
+            expect(await store.getRun(run.id)).toMatchObject({ status: 'expired', version: 2 })
+            expect(await store.listRunEvents(run.id)).toHaveLength(2)
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
+    it('does not disclose a replay when the role is removed before the scoped row read', async () => {
+        const requester = person('member')
+        const binding = { projectId, userId: requester, expiresAt: null, by: requester, now }
+        await store.setProjectRoles(scope, { ...binding, roles: ['deployer'], ids: [ids.next()] })
+        const headers = { 'idempotency-key': ids.next() }
+        const accepted = await start(requester, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run } = await json(accepted)
+        app = build({
+            findRunRequest: async (...args) => {
+                if (args[2]?.access) await store.setProjectRoles(scope, { ...binding, roles: [], ids: [] })
+                return store.findRunRequest(...args)
+            }
+        })
+        const denied = await start(requester, {}, headers)
+        expect(denied.status).toBe(503)
+        const body = await json(denied)
+        expect(body).toMatchObject({ code: 'run.replay_unavailable' })
+        expect(body).not.toHaveProperty('run')
+        expect(await store.listRunEvents(run.id)).toHaveLength(1)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it.each(['removed', 'renewed'] as const)(
+        'uses the current binding if it was %s during a replay read',
+        async (change) => {
+            const requester = person('member')
+            const deadline = new Date(now.getTime() + 1_000)
+            const binding = { projectId, userId: requester, by: requester, now }
+            await store.setProjectRoles(scope, {
+                ...binding,
+                expiresAt: deadline,
+                roles: ['deployer'],
+                ids: [ids.next()]
+            })
+            const headers = { 'idempotency-key': ids.next() }
+            const accepted = await start(requester, {}, headers)
+            expect(accepted.status).toBe(201)
+            const original = await json(accepted)
+            app = build({
+                findRunRequest: async (...args) => {
+                    const result = await store.findRunRequest(...args)
+                    if (args[2]?.access) {
+                        await store.setProjectRoles(
+                            scope,
+                            change === 'removed'
+                                ? { ...binding, expiresAt: null, roles: [], ids: [] }
+                                : {
+                                      ...binding,
+                                      expiresAt: new Date(deadline.getTime() + 60_000),
+                                      roles: ['deployer'],
+                                      ids: [ids.next()]
+                                  }
+                        )
+                        requestTime = deadline
+                    }
+                    return result
+                }
+            })
+            const response = await start(requester, {}, headers)
+            const body = await json(response)
+            if (change === 'removed') {
+                expect(response.status).toBe(403)
+                expect(body).not.toHaveProperty('run')
+            } else {
+                expect(response.status).toBe(200)
+                expect(body).toEqual(original)
+            }
+            expect(await store.listRunEvents(original.run.id)).toHaveLength(1)
+            expect(await store.listJobs()).toHaveLength(1)
+        }
+    )
+
+    it.each(['clock crosses', 'write cannot confirm'] as const)(
+        'does not serve a due approval as awaiting approval (%s)',
+        async (race) => {
+            await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
+            const owner = person('owner')
+            person('admin')
+            const headers = { 'idempotency-key': ids.next() }
+            const accepted = await start(owner, {}, headers)
+            expect(accepted.status).toBe(201)
+            const { run } = await json(accepted)
+            const due = new Date(now.getTime() + 60_000)
+            requestTime = new Date(due.getTime() - 1)
+            const cutoffs: (Date | null)[] = []
+            app = build({
+                findRunRequest: async (...args) => {
+                    const stored = await store.findRunRequest(...args)
+                    if (args[2] && stored?.run.status === 'awaiting_approval') requestTime = due
+                    return stored
+                },
+                expireRunApproval: (...args) => {
+                    cutoffs.push(args[2])
+                    return race === 'clock crosses'
+                        ? store.expireRunApproval(...args)
+                        : Promise.resolve(false)
+                }
+            })
+            const response = await start(owner, {}, headers)
+            const body = await json(response)
+            if (race === 'clock crosses') {
+                expect(response.status).toBe(200)
+                expect(body).toMatchObject({ run: { id: run.id, status: 'expired', version: 2 } })
+                expect(cutoffs).toEqual([due])
+                expect(await store.listRunEvents(run.id)).toHaveLength(2)
+            } else {
+                expect(response.status).toBe(503)
+                expect(body).toMatchObject({ code: 'run.replay_unavailable' })
+                expect(body).not.toHaveProperty('run')
+                expect(cutoffs).toEqual([due, due])
+                expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            }
+            expect(await store.listJobs()).toEqual([])
+        }
+    )
+
+    it('does not disclose a queued run if the stored session disappears before the final query', async () => {
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        let reads = 0
+        app = build({
+            findRunRequest: async (...args) => {
+                if (args[2]?.access && ++reads === 2) authDb().delete(authTable('auth_session')).run()
+                return store.findRunRequest(...args)
+            }
+        })
+        const response = await start(owner, {}, headers)
+        expect(response.status).toBe(503)
+        expect(await json(response)).not.toHaveProperty('run')
+        expect(reads).toBe(2)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('can replay a queued run when the local clock is slightly behind the session clock', async () => {
+        sessionAt = new Date(now.getTime() + 1_000)
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const replayed = await start(owner, {}, headers)
+        expect(replayed.status).toBe(200)
+        expect(await json(replayed)).toEqual(await json(accepted))
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
+    it('does not disclose a queued replay when session expiry passes during the final read', async () => {
+        const owner = person('owner')
+        const headers = { 'idempotency-key': ids.next() }
+        const accepted = await start(owner, {}, headers)
+        expect(accepted.status).toBe(201)
+        const { run } = await json(accepted)
+        app = build({
+            findRunRequest: async (...args) => {
+                const result = await store.findRunRequest(...args)
+                if (args[2]) requestTime = sessionExpiry
+                return result
+            }
+        })
+        const denied = await start(owner, {}, headers)
+        expect(denied.status).toBe(409)
+        const body = await json(denied)
+        expect(body).toMatchObject({ code: 'auth.session_changed' })
+        expect(body).not.toHaveProperty('run')
+        expect(await store.listRunEvents(run.id)).toHaveLength(1)
+        expect(await store.listJobs()).toHaveLength(1)
     })
 
     it.each([
