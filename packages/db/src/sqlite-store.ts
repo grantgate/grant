@@ -424,7 +424,15 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
             return expired ?? 0
         },
         async expireRunApproval({ orgId }, id, now) {
-            const [expired] = await driver.atomic(expireApprovals(now, sql`org_id = ${orgId} AND id = ${id}`))
+            const [expired] = await driver.atomic(
+                expireApprovals(
+                    now,
+                    sql`
+                org_id = ${orgId} AND id = ${id} AND EXISTS (
+                    SELECT 1 FROM project AS owner WHERE owner.id = run.project_id AND owner.org_id = run.org_id
+                )`
+                )
+            )
             return expired === 1
         },
         findRunRequest,

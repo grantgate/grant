@@ -2295,6 +2295,187 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         return Math.floor(row.ms)
     }
 
+    it.each(['moved', 'missing'] as const)(
+        'leaves approval expiry for a %s project to the sweep',
+        async (owner) => {
+            const due = new Date('2000-01-01T00:00:00.000Z')
+            const waiting: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                status: 'awaiting_approval'
+            }
+            expect(await store.createRun(waiting)).toMatchObject({ created: true })
+            const other = `b${ids.next().slice(1)}`
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id: other, name: 'Other', slug: other, createdAt: due })
+            const statement =
+                owner === 'moved'
+                    ? sql`UPDATE project SET org_id = ${other} WHERE id = ${projectId}`
+                    : sql`DELETE FROM project WHERE id = ${projectId}`
+            if (dialect === 'postgres') await authDb().execute(statement)
+            else await authDb().run(statement)
+
+            for (const cut of [due, null]) {
+                expect(await store.expireRunApproval(scope, waiting.id, cut)).toBe(false)
+                expect(await store.expireRunApproval({ orgId: other }, waiting.id, cut)).toBe(false)
+            }
+            expect(await store.getRun(waiting.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(waiting.id)).toHaveLength(1)
+            expect(await store.expireDueApprovals(due, 10)).toBe(1)
+            expect(await store.getRun(waiting.id)).toMatchObject({ status: 'expired', version: 2 })
+            expect(await store.listRunEvents(waiting.id)).toHaveLength(2)
+            expect(await jobsOf(waiting.id)).toEqual([])
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'does not expire an approval after a concurrent project transfer',
+        async () => {
+            const due = new Date('2000-01-01T00:00:00.000Z')
+            const waiting: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                status: 'awaiting_approval'
+            }
+            expect(await store.createRun(waiting)).toMatchObject({ created: true })
+            const pool = (store.authDatabase.db as PgDb).$client
+            const other = ids.next()
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id: other, name: 'Other', slug: other, createdAt: due })
+            const writer = await pool.connect()
+            let reader: PoolClient | undefined
+            try {
+                reader = await pool.connect()
+                await reader.query("SET statement_timeout = '2s'")
+                const expirer = createPgStore(drizzle({ client: reader }) as unknown as PgDb)
+                await writer.query('BEGIN')
+                await writer.query('UPDATE project SET org_id = $1 WHERE id = $2', [other, projectId])
+                // Busy must fail rather than report that expiry was checked. The transaction is rolled back.
+                await expect(expirer.expireRunApproval(scope, waiting.id, due)).rejects.toMatchObject({
+                    cause: { code: '55P03' }
+                })
+                await writer.query('COMMIT')
+                expect(await expirer.expireRunApproval(scope, waiting.id, due)).toBe(false)
+                expect(await store.getRun(waiting.id)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 1
+                })
+                expect(await store.listRunEvents(waiting.id)).toHaveLength(1)
+                expect(await store.expireDueApprovals(due, 10)).toBe(1)
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                } finally {
+                    writer.release()
+                    reader?.release(true)
+                }
+            }
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'holds project ownership and the original cutoff until expiry commits',
+        async () => {
+            const due = clock.now()
+            const cutoff = new Date(due)
+            const waiting: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+                status: 'awaiting_approval'
+            }
+            expect(await store.createRun(waiting)).toMatchObject({ created: true })
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let expiry: Promise<boolean> | undefined
+            try {
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM run WHERE id = $1 FOR UPDATE', [waiting.id])
+                const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const pid = rows[0]?.pid
+                if (!pid) throw new Error('test writer has no backend pid')
+                expiry = store.expireRunApproval(scope, waiting.id, cutoff)
+                await Promise.race([
+                    vi.waitFor(
+                        async () => {
+                            const blocked = await pool.query(
+                                'SELECT 1 FROM pg_stat_activity WHERE $1::integer = ANY(pg_blocking_pids(pid))',
+                                [pid]
+                            )
+                            expect(blocked.rowCount).toBeGreaterThan(0)
+                        },
+                        { timeout: 2000 }
+                    ),
+                    expiry.then(() => {
+                        throw new Error('expiry did not wait for the run lock')
+                    })
+                ])
+                // Ownership cannot change after expiry has locked the project, even before expiry can write.
+                await expect(
+                    pool.query('SELECT id FROM project WHERE id = $1 FOR UPDATE NOWAIT', [projectId])
+                ).rejects.toMatchObject({ code: '55P03' })
+                cutoff.setTime(due.getTime() + 60_000)
+                await writer.query('COMMIT')
+                expect(await expiry).toBe(true)
+                expect(await store.getRunDetail(waiting.id)).toMatchObject({
+                    status: 'expired',
+                    finishedAt: due
+                })
+                expect(await store.listRunEvents(waiting.id)).toHaveLength(2)
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                    await expiry?.catch(() => undefined)
+                } finally {
+                    writer.release()
+                }
+            }
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'does not wait on project ownership for approvals with no expiry work',
+        async () => {
+            const due = clock.now()
+            const live: NewRun = {
+                ...press({
+                    approvalsRequired: 1,
+                    expiresAt: new Date(due.getTime() + 60_000),
+                    rerun: 'always'
+                }),
+                status: 'awaiting_approval'
+            }
+            const noDeadline: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt: null, rerun: 'always' }),
+                status: 'awaiting_approval'
+            }
+            expect(await store.createRun(live)).toMatchObject({ created: true })
+            expect(await store.createRun(noDeadline)).toMatchObject({ created: true })
+            const pool = (store.authDatabase.db as PgDb).$client
+            const writer = await pool.connect()
+            let reader: PoolClient | undefined
+            try {
+                reader = await pool.connect()
+                await reader.query("SET statement_timeout = '2s'")
+                const expirer = createPgStore(drizzle({ client: reader }) as unknown as PgDb)
+                await writer.query('BEGIN')
+                await writer.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [projectId])
+                expect(await expirer.expireRunApproval(scope, live.id, due)).toBe(false)
+                expect(await expirer.expireRunApproval(scope, noDeadline.id, null)).toBe(false)
+                await writer.query('COMMIT')
+                expect(await store.expireRunApproval(scope, live.id, live.admission?.expiresAt ?? null)).toBe(
+                    true
+                )
+                expect(await store.listRunEvents(noDeadline.id)).toHaveLength(1)
+            } finally {
+                try {
+                    await writer.query('ROLLBACK')
+                } finally {
+                    writer.release()
+                    reader?.release(true)
+                }
+            }
+        }
+    )
+
     it.each(['sweep', 'scoped'] as const)(
         'uses the database clock for %s expiry and its timestamps',
         async (mode) => {
