@@ -48,7 +48,7 @@ import { UNSTORABLE } from './unstorable.ts'
 export interface RunStartOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
-        Pick<ProjectRoleStore, 'projectRolesOf' | 'listApprovalCandidates'> &
+        Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
         Pick<RunStore, 'createRun' | 'expireRunApproval' | 'findRunRequest'>
     clock: Clock
@@ -244,57 +244,57 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Release not found',
                     detail: 'Choose a release in your current organization.'
                 })
-            const evaluatedAt = clock.now()
-            let held: Awaited<ReturnType<ProjectRoleStore['projectRolesOf']>>
-            try {
-                held = await store.projectRolesOf(scope, project.id, user.id, evaluatedAt)
-            } catch {
-                log?.error('initial project access read for run admission failed')
-                return problem(c, {
-                    status: 503,
-                    code: 'run.access_unavailable',
-                    title: 'Could not check project access',
-                    detail: 'Try again with the same idempotency key and request body.'
-                })
-            }
-            const orgCanRun = access.permissions.has('action.run')
-            if (!orgCanRun && !permissionsOfProjectRoles(held).has('action.run'))
-                return forbidden(
-                    c,
-                    'action.run',
-                    'Ask a project admin for a role that can run actions in this project.'
-                )
-            const roles = projectRoles(held, access.permissions.has('org.manage'))
             type Candidate = Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>>[number]
             const liveRoles = (candidate: Candidate, at: Date) =>
                 candidate.projectRoles.filter((role) => {
                     const expires = candidate.roleExpiries[role]
                     return expires === null || (expires !== undefined && expires > at)
                 })
-            const checkLiveAccess = async () => {
-                let current: Candidate | undefined
+            const readRequester = async () => {
                 try {
-                    const rows = await store.listApprovalCandidates(scope, project.id, clock.now(), user.id)
-                    current = rows[0]
+                    const [current] = await store.listApprovalCandidates(
+                        scope,
+                        project.id,
+                        clock.now(),
+                        user.id
+                    )
+                    if (current?.userId === user.id) {
+                        const held = liveRoles(current, clock.now())
+                        const permissions = permissionsOfOrgRole(current.orgRole)
+                        if (
+                            permissions.has('action.run') ||
+                            permissionsOfProjectRoles(held).has('action.run')
+                        )
+                            return { ok: true as const, current, held, permissions }
+                    }
                 } catch {
-                    return problem(c, {
-                        status: 503,
-                        code: 'run.access_unavailable',
-                        title: 'Could not check project access',
-                        detail: 'Try again with the same idempotency key and request body.'
-                    })
+                    log?.error('live project access read for run admission failed')
+                    return {
+                        ok: false as const,
+                        response: problem(c, {
+                            status: 503,
+                            code: 'run.access_unavailable',
+                            title: 'Could not check project access',
+                            detail: 'Try again with the same idempotency key and request body.'
+                        })
+                    }
                 }
-                if (
-                    !current ||
-                    (!permissionsOfOrgRole(current.orgRole).has('action.run') &&
-                        !permissionsOfProjectRoles(liveRoles(current, clock.now())).has('action.run'))
-                ) {
-                    return forbidden(
+                return {
+                    ok: false as const,
+                    response: forbidden(
                         c,
                         'action.run',
                         'Ask a project admin for a role that can run actions in this project.'
                     )
                 }
+            }
+            const requester = await readRequester()
+            if (!requester.ok) return requester.response
+            const { current, held, permissions } = requester
+            const roles = projectRoles(held, permissions.has('org.manage'))
+            const checkLiveAccess = async () => {
+                const read = await readRequester()
+                if (!read.ok) return read.response
             }
             const replyToExisting = async (run: RunRow, requestHash: string | null | undefined) => {
                 // Return the current status even before the next background sweep. Only a matching,
@@ -317,7 +317,10 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     ? replyToExisting(run, requestHash)
                     : replay(c, run, requestHash, hash)
             }
-            if (repeated) return checkReplay(repeated.run, repeated.requestHash)
+            if (repeated)
+                return repeated.run.status === 'awaiting_approval'
+                    ? replyToExisting(repeated.run, repeated.requestHash)
+                    : replay(c, repeated.run, repeated.requestHash, hash)
 
             // The first lookup can miss a concurrent winner.
             const refuseUnlessReplayed = async (refuse: () => Response | Promise<Response>) => {
@@ -579,7 +582,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         name: user.name,
                         orgRole:
                             ORG_ROLES.find((role) =>
-                                access.orgRole.split(',').some((held) => held.trim() === role)
+                                current.orgRole.split(',').some((held) => held.trim() === role)
                             ) ?? null,
                         roles,
                         groups: [],
@@ -716,7 +719,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         configDocumentHash,
                         releaseRevision: release.revision,
                         releaseRowVersion: release.rowVersion,
-                        projectAccess: { userId: user.id, orgRole: access.orgRole, roles: held },
+                        projectAccess: { userId: user.id, orgRole: current.orgRole, roles: held },
                         clock,
                         inputs: inputs.inputs,
                         reason: request.reason || null,

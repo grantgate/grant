@@ -2,6 +2,7 @@
 
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { pgRoleExpiryMillis } from './pg-role-expiry.ts'
 import type { Tx } from './pg-store.ts'
 import { roleBinding } from './schema/pg.ts'
 import type { ProjectAccessSnapshot } from './store.ts'
@@ -24,14 +25,7 @@ export async function readProjectRoleCheck(
     const bindings = await tx
         .select({
             role: roleBinding.role,
-            // Floor in timestamp space before converting, then preserve any fractional millisecond.
-            expiresAt: sql<number | null>`CASE
-                WHEN ${roleBinding.expiresAt} = 'infinity'::timestamptz THEN 'Infinity'::float8
-                WHEN ${roleBinding.expiresAt} = '-infinity'::timestamptz THEN '-Infinity'::float8
-                ELSE round(extract(epoch FROM date_trunc('milliseconds', ${roleBinding.expiresAt})) * 1000)
-                    + CASE WHEN ${roleBinding.expiresAt} > date_trunc('milliseconds', ${roleBinding.expiresAt})
-                        THEN 1 ELSE 0 END
-                END::float8`
+            expiresAt: pgRoleExpiryMillis(roleBinding.expiresAt)
         })
         .from(roleBinding)
         .where(sql`org_id = ${scope.orgId}::uuid AND project_id = ${scope.projectId}::uuid

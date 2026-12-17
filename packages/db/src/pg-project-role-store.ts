@@ -6,6 +6,7 @@ import type { ProjectRole } from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { pgRoleExpiryMillis, pgRoleInForce } from './pg-role-expiry.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     groupApprovalCandidates,
@@ -35,7 +36,7 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                         string | null
                     >`CASE WHEN ${authUser.emailVerified} THEN ${authUser.email} END`,
                     projectRole: roleBinding.role,
-                    expiresAt: roleBinding.expiresAt
+                    expiresAt: pgRoleExpiryMillis(roleBinding.expiresAt)
                 })
                 .from(project)
                 .innerJoin(authMember, eq(authMember.organizationId, project.orgId))
@@ -43,7 +44,9 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                 .leftJoin(
                     roleBinding,
                     and(
-                        inForce(scope, projectId, now),
+                        eq(roleBinding.orgId, project.orgId),
+                        eq(roleBinding.projectId, project.id),
+                        pgRoleInForce(roleBinding.expiresAt, sql`${now.toISOString()}::timestamptz`),
                         eq(roleBinding.subjectType, 'user'),
                         eq(roleBinding.subjectId, sql`${authMember.userId}::text`)
                     )

@@ -3,6 +3,7 @@
 import { PROJECT_ROLES, type ProjectRole } from '@grantgate/config-model'
 import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { pgRoleInForce } from './pg-role-expiry.ts'
 import type { HistoryParameters } from './run-approval-history.ts'
 import { sqliteRoleInForce } from './sqlite-role-expiry.ts'
 
@@ -146,6 +147,5 @@ export const pgApprovalEligibilityMatches = (
         userKey: sql`member.user_id::text`,
         verified: sql`account.email_verified`,
         timeQuery: sql`SELECT ${instant} OFFSET 0`,
-        live: sql`binding.expires_at IS NULL OR (binding.expires_at > sampled.instant
-            AND binding.expires_at <= timestamptz '275760-09-13 00:00:00+00')`
+        live: pgRoleInForce(sql`binding.expires_at`, sql`sampled.instant`)
     })

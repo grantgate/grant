@@ -610,6 +610,45 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    it('uses the scoped live membership instead of an earlier organization role', async () => {
+        await publish({
+            action: {
+                inputs: [
+                    {
+                        key: 'ticket',
+                        label: 'Ticket',
+                        type: 'text',
+                        required: true,
+                        visibleWhen: 'actor.orgRole == "owner"'
+                    }
+                ]
+            }
+        })
+        const userId = person('member')
+        const personInAuth = people.get(userId)
+        if (!personInAuth) throw new Error('test user must have a session')
+        personInAuth.roles[orgId] = 'owner'
+        const key = ids.next()
+        const headers = { 'idempotency-key': key }
+        const denied = await start(userId, {}, headers)
+        expect(denied.status).toBe(403)
+        expect(await denied.json()).toMatchObject({ permission: 'action.run' })
+        expect(await store.findRunRequest(scope, `user:${userId}:${key}`)).toBeUndefined()
+        expect(await store.listJobs()).toEqual([])
+
+        await store.setProjectRoles(scope, {
+            projectId,
+            userId,
+            roles: ['deployer'],
+            expiresAt: null,
+            ids: [ids.next()],
+            by: 'admin',
+            now
+        })
+        expect((await start(userId, {}, headers)).status).toBe(201)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
     it('queues a project deployer’s run with an event and one delayed job; concurrent presses share a lock', async () => {
         const user = person('member')
         await store.setProjectRoles(scope, {
@@ -1003,7 +1042,7 @@ describe('POST /api/v1/runs', () => {
     it.each([
         ['getRelease', 'run.snapshot_unavailable'],
         ['getProject', 'run.snapshot_unavailable'],
-        ['projectRolesOf', 'run.access_unavailable']
+        ['listApprovalCandidates', 'run.access_unavailable']
     ] as const)('does not disclose a stored run when %s fails', async (method, code) => {
         await publish()
         const owner = person('owner')
@@ -1036,8 +1075,8 @@ describe('POST /api/v1/runs', () => {
             expect(body).not.toHaveProperty('run')
         }
         const message =
-            method === 'projectRolesOf'
-                ? 'initial project access read for run admission failed'
+            method === 'listApprovalCandidates'
+                ? 'live project access read for run admission failed'
                 : 'initial release or project read for run admission failed'
         expect(errors).toEqual([message, message])
         expect(await store.findRunRequest(scope, `user:${owner}:${newKey}`)).toBeUndefined()
