@@ -3,16 +3,18 @@
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
 import type { RunPatch } from '@grantgate/core'
-import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
+import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
+import { commitPgCallbackResult } from './pg-callback-result.ts'
 import {
     lockMatchingProjectMember,
     pgProjectMemberCurrent,
     pgProjectRolesCurrent,
     readProjectRoleCheck
 } from './pg-project-access.ts'
+import { lockProjectRuns } from './pg-project-run-lock.ts'
 import { pgApprovalDueAt, pgRoleExpiryMillis } from './pg-role-expiry.ts'
 import {
     admissionSessionParameters,
@@ -29,6 +31,7 @@ import { approval, project, release, roleBinding, run, runEvent } from './schema
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
+    type GuardedCallbackResultStore,
     isAdmissionInputMap,
     isTimeWindow,
     type JobClaim,
@@ -43,10 +46,13 @@ import {
     type RunEventRow,
     type RunRow,
     type RunStore,
+    type StoredRunDetail,
     TIME_WINDOW_ERROR,
     TRANSITION_TIME_WINDOW_ERROR,
     type Transition
 } from './store.ts'
+
+export { lockProjectRuns } from './pg-project-run-lock.ts'
 
 export type PgDb = NodePgDatabase & { $client: Pool }
 export type Tx = Parameters<Parameters<PgDb['transaction']>[0]>[0]
@@ -153,11 +159,6 @@ async function insertEvent(tx: Tx, runId: string, event: NewRunEvent, now: Date)
     return result.rowCount ?? 0
 }
 
-/** Release writers take this first too: admission must not hold a release row while waiting for an
- * approval row that a concurrent release write holds while updating related releases. */
-export const lockProjectRuns = (tx: Tx, projectId: string) =>
-    tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('run:' || ${projectId}::uuid::text, 0))`)
-
 const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
     sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
         AND release_id = ${input.releaseId}::uuid AND release_revision = ${admission.releaseRevision}
@@ -246,7 +247,7 @@ export async function expireApprovals(
     return recorded
 }
 
-export function createPgStore(db: PgDb): RunStore {
+export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
     // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
     const getRun = async (id: string) =>
         isUuid(id)
@@ -423,6 +424,7 @@ export function createPgStore(db: PgDb): RunStore {
     }
 
     return {
+        commitCallbackResult: (input) => commitPgCallbackResult(db, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             // A concurrent sweep can commit after this statement takes its snapshot but before it
@@ -991,17 +993,30 @@ export function createPgStore(db: PgDb): RunStore {
 
         getRun,
 
-        async getRunDetail(id: string): Promise<RunDetail | undefined> {
+        async getRunDetail(id: string): Promise<StoredRunDetail | undefined> {
             if (!isUuid(id)) {
                 return undefined
             }
 
-            const [row] = await db.select().from(run).where(eq(run.id, id)).limit(1)
+            const expiry = run.callbackTokenExpiresAt
+            const [row] = await db
+                .select({
+                    ...getColumns(run),
+                    guardedDeadline: sql<boolean>`isfinite(${expiry})
+                    AND ${expiry} = date_trunc('milliseconds', ${expiry})
+                    AND ${expiry} >= timestamptz '0001-01-01 00:00:00+00'
+                    AND ${expiry} < timestamptz '10000-01-01 00:00:00+00'`
+                })
+                .from(run)
+                .where(eq(run.id, id))
+                .limit(1)
 
             return (
                 row && {
                     id: row.id,
                     orgId: row.orgId,
+                    projectId: row.projectId,
+                    releaseId: row.releaseId,
                     number: row.number,
                     status: row.status as RunDetail['status'],
                     actorId: row.actorId,
@@ -1011,6 +1026,7 @@ export function createPgStore(db: PgDb): RunStore {
                     dispatchUncertain: row.dispatchUncertain,
                     callbackTokenHash: row.callbackTokenHash,
                     callbackTokenExpiresAt: row.callbackTokenExpiresAt,
+                    guardedCallbackDeadline: row.guardedDeadline ? row.callbackTokenExpiresAt : null,
                     result: row.result as RunDetail['result'],
                     startedAt: row.startedAt,
                     finishedAt: row.finishedAt,

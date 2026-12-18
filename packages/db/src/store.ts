@@ -31,6 +31,7 @@ import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
+import type { EvaluatedCallbackResult } from './run-callback-result.ts'
 import type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
@@ -228,6 +229,28 @@ export interface RunEventRow {
 }
 
 export type { NewJob, NewRunEvent, RunDetail }
+
+/** Store-owned identity and run state read together, without widening the core repository port. */
+export type StoredRunDetail = RunDetail & {
+    projectId: string
+    releaseId: string
+    /** Null when the exact deadline cannot be represented in the guarded writer's storage format. */
+    guardedCallbackDeadline: Date | null
+}
+
+/** PostgreSQL's guarded callback writer; other adapters retain the existing run repository. */
+export interface GuardedCallbackResultStore {
+    getRunDetail(id: string): Promise<StoredRunDetail | undefined>
+    /**
+     * Commit trusted callback evidence against the current run, project/release ownership and database clock.
+     * False means the evidence did not match or the deadline passed. Known lock contention or cancelled statements throw
+     * CallbackResultBusyError; other failures propagate without SQL details. The clock guard bounds
+     * the samples within the transaction, not commit visibility. Use guardedCallbackDeadline and
+     * validated, redacted result content. Does not authenticate the token or enqueue jobs.
+     * Before using this with HTTP callbacks, enforce event grace from the actual completion sample.
+     */
+    commitCallbackResult(input: EvaluatedCallbackResult): Promise<boolean>
+}
 
 export interface RunStore extends RunRepository {
     /**
