@@ -43,7 +43,7 @@ export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
 const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
 
 /** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
-export function openSqlite(path: string): Store & SqliteRunRejectionStore {
+export function openSqlite(path: string): GuardedCallbackResultStore & Store & SqliteRunRejectionStore {
     const client = new Database(path)
 
     try {

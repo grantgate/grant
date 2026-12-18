@@ -18,7 +18,7 @@ import {
     type SqliteDriver,
     type SqliteRunRejectionStore
 } from './sqlite-store.ts'
-import type { Store } from './store.ts'
+import type { GuardedCallbackResultStore, Store } from './store.ts'
 
 const changesOf = (result: unknown) =>
     (result as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0
@@ -26,12 +26,20 @@ const changesOf = (result: unknown) =>
 export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
+export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
 export type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type { SqliteRunRejectionStore } from './sqlite-store.ts'
-export type { AuthDatabase, ReleaseStore, RunStore, Store } from './store.ts'
+export type {
+    AuthDatabase,
+    GuardedCallbackResultStore,
+    ReleaseStore,
+    RunStore,
+    Store,
+    StoredRunDetail
+} from './store.ts'
 
-export function openD1(binding: D1Database): Store & SqliteRunRejectionStore {
+export function openD1(binding: D1Database): GuardedCallbackResultStore & Store & SqliteRunRejectionStore {
     const db = drizzle(binding)
 
     const driver: SqliteDriver = {
