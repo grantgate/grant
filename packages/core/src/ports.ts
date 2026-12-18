@@ -115,6 +115,8 @@ export interface RunTokens {
     issue(): Promise<{ token: string; hash: string }>
     /** Constant-time check of a presented token against a stored hash. */
     verify(token: string, hash: string): Promise<boolean>
+    /** Pure credential comparison key, equal only for equivalent hashes; null for an unusable hash. */
+    normalizeHash?(hash: string): string | null
 }
 
 // ── Jobs ──────────────────────────────────────────────────────────────────────────────────────────────

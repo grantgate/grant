@@ -60,6 +60,11 @@ const timestamp = (value: unknown): number => {
     }
 }
 
+const credentialKey = (tokens: RunTokens, hash: unknown): string | null => {
+    if (typeof hash !== 'string' || hash.length === 0) return null
+    return tokens.normalizeHash ? tokens.normalizeHash(hash) : hash
+}
+
 const tokenIsLive = (expiresAt: Date | null | undefined, now: () => Date): boolean => {
     const deadline = timestamp(expiresAt)
     return Number.isFinite(deadline) && timestamp(now()) < deadline
@@ -75,12 +80,21 @@ export async function authenticateRunToken(
     token: string
 ): Promise<{ ok: true; run: AuthenticatedRun } | CallbackError> {
     const run = await ports.runs.getRunDetail(runId)
-    const matches = await ports.tokens.verify(token, run?.callbackTokenHash ?? NO_HASH)
+    // Bind verification to the actual stored identity and hash, even if an adapter shares its row.
+    const id = run?.id
+    const orgId = run?.orgId
+    const storedHash = run?.callbackTokenHash
+    const hash = credentialKey(ports.tokens, storedHash)
+    const matches = await ports.tokens.verify(token, hash !== null && storedHash ? storedHash : NO_HASH)
 
     if (
-        !run?.callbackTokenHash ||
+        !run ||
+        hash === null ||
         !matches ||
-        !tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now())
+        !tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now()) ||
+        run.id !== id ||
+        run.orgId !== orgId ||
+        credentialKey(ports.tokens, run.callbackTokenHash) !== hash
     ) {
         return unauthenticated
     }
@@ -126,13 +140,14 @@ export async function finishRunByCallback(
         ...(input.note !== undefined && { note: input.note }),
         ...(input.links !== undefined && { links: input.links })
     }
-    const authenticatedHash = authenticatedRun.callbackTokenHash
+    const { id, orgId } = authenticatedRun
+    const authenticatedHash = credentialKey(ports.tokens, authenticatedRun.callbackTokenHash)
     const credentialValid = (run: RunDetail, now: Date) =>
-        Boolean(
-            authenticatedHash &&
-                run.callbackTokenHash === authenticatedHash &&
-                tokenIsLive(run.callbackTokenExpiresAt, () => now)
-        )
+        authenticatedHash !== null &&
+        run.id === id &&
+        run.orgId === orgId &&
+        credentialKey(ports.tokens, run.callbackTokenHash) === authenticatedHash &&
+        tokenIsLive(run.callbackTokenExpiresAt, () => now)
     let run: RunDetail = authenticatedRun
 
     for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
@@ -190,7 +205,7 @@ export async function finishRunByCallback(
             }
         }
 
-        const current = await ports.runs.getRunDetail(run.id)
+        const current = await ports.runs.getRunDetail(id)
 
         if (!current || !credentialValid(current, ports.clock.now())) {
             // The run disappeared or moved on to another dispatch attempt.

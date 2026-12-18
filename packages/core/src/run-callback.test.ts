@@ -30,6 +30,82 @@ beforeEach(() => {
 
 const unauthenticated = { ok: false, status: 401, code: 'auth.unauthenticated' }
 
+it.each(['hash', 'run', 'org'] as const)(
+    'rejects authentication when the shared repository %s changes during verification',
+    async (field) => {
+        const stored = runs.runs.get('r1')
+        if (!stored?.callbackTokenExpiresAt) throw new Error('test run has no credential')
+        runs.getRunDetail = async () => stored
+        const verify = ports.tokens.verify
+        ports.tokens.verify = async (token, hash) => {
+            switch (field) {
+                case 'hash':
+                    stored.callbackTokenHash = 'hash(tok-2)'
+                    break
+                case 'run':
+                    stored.id = 'r2'
+                    break
+                case 'org':
+                    stored.orgId = 'other-org'
+                    break
+            }
+            return verify(token, hash)
+        }
+        expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject(unauthenticated)
+    }
+)
+
+it('accepts a lifecycle update during verification when the credential is unchanged', async () => {
+    const stored = runs.runs.get('r1')
+    if (!stored) throw new Error('test run not found')
+    stored.status = 'queued'
+    runs.getRunDetail = async () => stored
+    const verify = ports.tokens.verify
+    ports.tokens.verify = async (token, hash) => {
+        stored.status = 'running'
+        stored.version++
+        return verify(token, hash)
+    }
+    expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject({
+        ok: true,
+        run: { status: 'running', version: 2 }
+    })
+})
+
+it('allows a case normalization only when supported by the token adapter', async () => {
+    const stored = runs.runs.get('r1')
+    if (!stored) throw new Error('test run not found')
+    runs.getRunDetail = async () => stored
+    stored.callbackTokenHash = 'HASH(TOK-1)'
+    const verify = ports.tokens.verify
+    ports.tokens.verify = async (token, hash) => {
+        expect(hash).toBe('HASH(TOK-1)')
+        stored.callbackTokenHash = 'hash(tok-1)'
+        return verify(token, hash.toLowerCase())
+    }
+    expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject(unauthenticated)
+    stored.callbackTokenHash = 'HASH(TOK-1)'
+    ports.tokens.normalizeHash = (hash) => hash.toLowerCase()
+    expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject({ ok: true })
+})
+
+it('uses the missing-run verifier input for unusable stored token hashes', async () => {
+    const inputs: string[] = []
+    const verify = ports.tokens.verify
+    ports.tokens.verify = async (token, hash) => {
+        inputs.push(hash.toLowerCase())
+        return verify(token, hash)
+    }
+    expect(await authenticateRunToken(ports, 'missing', 'tok-1')).toMatchObject(unauthenticated)
+    const run = runs.runs.get('r1')
+    if (!run) throw new Error('test run not found')
+    for (const hash of ['', new Uint8Array([0]) as unknown as string]) {
+        run.callbackTokenHash = hash
+        expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject(unauthenticated)
+    }
+    expect(inputs).toEqual(Array(3).fill(inputs[0]))
+})
+
 it('rejects unusable expiry and clock values before authenticating a callback', async () => {
     const run = runs.runs.get('r1')
     if (!run) throw new Error('test run not found')

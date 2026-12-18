@@ -24,7 +24,14 @@ export function createRunToken(random?: Uint8Array): string {
 /** Lowercase hex SHA-256, as stored in run.callback_token_hash. */
 export const hashRunToken = hashToken
 
-export const verifyRunToken = (token: string, hash: string) => format.verify(token, hash)
+const normalizeHash = (hash: string): string | null =>
+    typeof hash === 'string' && hash.length === 64 && /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : null
+
+export async function verifyRunToken(token: string, hash: string): Promise<boolean> {
+    const normalized = normalizeHash(hash)
+    const matches = await format.verify(token, normalized ?? '0'.repeat(64))
+    return normalized !== null && matches
+}
 
 export function createRunTokens(random?: () => Uint8Array): RunTokens {
     return {
@@ -33,6 +40,7 @@ export function createRunTokens(random?: () => Uint8Array): RunTokens {
 
             return { token, hash: await hashRunToken(token) }
         },
-        verify: verifyRunToken
+        verify: verifyRunToken,
+        normalizeHash
     }
 }
