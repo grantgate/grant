@@ -54,6 +54,10 @@ describe('run tokens', () => {
         expect(await tokens.verify(token, hash.toUpperCase())).toBe(true)
         expect(await tokens.verify(createRunToken(), hash)).toBe(false)
         expect(await tokens.verify(token, hash.slice(0, -1))).toBe(false)
+        expect(await tokens.verify(token, new Uint8Array([0]) as unknown as string)).toBe(false)
+        expect(tokens.normalizeHash?.(hash.toUpperCase())).toBe(hash)
+        expect(tokens.normalizeHash?.('z'.repeat(64))).toBeNull()
+        expect(tokens.normalizeHash?.(`${hash}\n`)).toBeNull()
     })
 
     it('refuses a malformed token even when its hash matches', async () => {
