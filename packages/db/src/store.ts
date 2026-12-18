@@ -238,16 +238,19 @@ export type StoredRunDetail = RunDetail & {
     guardedCallbackDeadline: Date | null
 }
 
-/** PostgreSQL's guarded callback writer; other adapters retain the existing run repository. */
+/** Internal guarded callback writer on the supported database schema. */
 export interface GuardedCallbackResultStore {
     getRunDetail(id: string): Promise<StoredRunDetail | undefined>
     /**
      * Commit trusted callback evidence against the current run, project/release ownership and database clock.
-     * False means the evidence did not match or the deadline passed. Known lock contention or cancelled statements throw
-     * CallbackResultBusyError; other failures propagate without SQL details. The clock guard bounds
-     * the samples within the transaction, not commit visibility. Use guardedCallbackDeadline and
-     * validated, redacted result content. Does not authenticate the token or enqueue jobs.
-     * Before using this with HTTP callbacks, enforce event grace from the actual completion sample.
+     * False means no write won. PostgreSQL lock contention or cancellation throws
+     * CallbackResultBusyError. SQLite/D1 require canonical UTC run timestamps and no custom triggers on
+     * run or run_event: an unsupported trigger throws an error that names the cause, and so does a
+     * tentative write that reaches its deadline. Transport failures may leave the outcome unknown:
+     * read the current run before retrying. The clock guard bounds the samples within the transaction,
+     * not commit visibility. Use guardedCallbackDeadline and validated, redacted result content. Does
+     * not authenticate the token or enqueue jobs. Before using this with HTTP callbacks, enforce event
+     * grace from the actual completion sample.
      */
     commitCallbackResult(input: EvaluatedCallbackResult): Promise<boolean>
 }

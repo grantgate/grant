@@ -21,10 +21,12 @@ import type { RunRejectionStore } from './run-rejection.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
+import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
 import {
     type CreateRunResult,
+    type GuardedCallbackResultStore,
     isAdmissionInputMap,
     isTimeWindow,
     type JobClaim,
@@ -39,6 +41,7 @@ import {
     type RunEventRow,
     type RunRow,
     type RunStore,
+    type StoredRunDetail,
     TIME_WINDOW_ERROR,
     TRANSITION_TIME_WINDOW_ERROR,
     type Transition
@@ -290,7 +293,9 @@ export function expireApprovals(
 
 export type SqliteRunRejectionStore = RunRejectionStore
 
-export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRejectionStore {
+export function createSqliteStore(
+    driver: SqliteDriver
+): GuardedCallbackResultStore & RunStore & SqliteRunRejectionStore {
     const { db } = driver
 
     const getRun = async (id: string) =>
@@ -483,6 +488,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
     }
 
     return {
+        commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {
             if (![orgId, projectId, revisionId].every(isUuid)) return undefined
             const [row] = await db
@@ -767,13 +773,17 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
             return changes[0] === 1
         },
 
-        async getRunDetail(id: string): Promise<RunDetail | undefined> {
+        async getRunDetail(id: string): Promise<StoredRunDetail | undefined> {
             const [row] = await db.select().from(run).where(eq(run.id, id)).limit(1)
+
+            const deadline = tokenExpiry(row?.callbackTokenExpiresAt ?? null)
 
             return (
                 row && {
                     id: row.id,
                     orgId: row.orgId,
+                    projectId: row.projectId,
+                    releaseId: row.releaseId,
                     number: row.number,
                     status: row.status as RunDetail['status'],
                     actorId: row.actorId,
@@ -782,7 +792,14 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                     executorState: parse(row.executorState),
                     dispatchUncertain: row.dispatchUncertain,
                     callbackTokenHash: row.callbackTokenHash,
-                    callbackTokenExpiresAt: tokenExpiry(row.callbackTokenExpiresAt),
+                    callbackTokenExpiresAt: deadline,
+                    guardedCallbackDeadline:
+                        deadline &&
+                        row.callbackTokenExpiresAt === iso(deadline) &&
+                        row.callbackTokenExpiresAt.length === 24 &&
+                        !row.callbackTokenExpiresAt.startsWith('0000-')
+                            ? deadline
+                            : null,
                     result: parse(row.result),
                     startedAt: date(row.startedAt),
                     finishedAt: date(row.finishedAt),
