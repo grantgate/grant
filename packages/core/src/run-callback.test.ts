@@ -30,6 +30,87 @@ beforeEach(() => {
 
 const unauthenticated = { ok: false, status: 401, code: 'auth.unauthenticated' }
 
+it('rejects unusable expiry and clock values before authenticating a callback', async () => {
+    const run = runs.runs.get('r1')
+    if (!run) throw new Error('test run not found')
+    for (const expiry of [null, new Date(Number.NaN), Infinity as unknown as Date]) {
+        run.callbackTokenExpiresAt = expiry
+        expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject(unauthenticated)
+    }
+    const noClock = {
+        ...ports,
+        clock: {
+            now: () => {
+                throw new Error('Clock unavailable')
+            }
+        }
+    }
+    run.callbackTokenExpiresAt = null
+    await expect(authenticateRunToken(noClock, 'r1', 'tok-1')).resolves.toMatchObject(unauthenticated)
+    run.callbackTokenExpiresAt = expiresAt()
+    await expect(authenticateRunToken(noClock, 'r1', 'tok-1')).rejects.toThrow('Clock unavailable')
+    for (const now of [new Date(Number.NaN), Infinity as unknown as Date]) {
+        expect(
+            await authenticateRunToken({ ...ports, clock: { now: () => now } }, 'r1', 'tok-1')
+        ).toMatchObject(unauthenticated)
+    }
+    // Date's internal timestamp is independent of its prototype (including Dates from another realm).
+    Object.setPrototypeOf(run.callbackTokenExpiresAt, null)
+    expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject({ ok: true })
+})
+
+it('writes the same clock instant that it uses to check the callback deadline', async () => {
+    class OverriddenDate extends Date {
+        override toISOString() {
+            return '2099-01-01T00:00:00.000Z'
+        }
+    }
+    const expected = clock.now()
+    const currentPorts = { ...ports, clock: { now: () => new OverriddenDate(expected) } }
+    const auth = await authenticateRunToken(currentPorts, 'r1', 'tok-1')
+    if (!auth.ok) throw new Error('test token should authenticate')
+    expect(await appendRunEventByCallback(currentPorts, auth.run, { note: 'Started' })).toMatchObject({
+        ok: true
+    })
+    expect(await finishRunByCallback(currentPorts, auth.run, { status: 'succeeded' })).toMatchObject({
+        ok: true
+    })
+    expect(runs.runs.get('r1')?.finishedAt?.toISOString()).toBe(expected.toISOString())
+    expect(runs.events.map((event) => event.at.toISOString())).toEqual([
+        expected.toISOString(),
+        expected.toISOString()
+    ])
+})
+
+it('refuses events with invalid or expired clock evidence after authentication', async () => {
+    const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+    if (!auth.ok) throw new Error('test token should authenticate')
+    expect(
+        await appendRunEventByCallback({ ...ports, clock: { now: () => new Date(NaN) } }, auth.run, {
+            note: 'Invalid clock'
+        })
+    ).toMatchObject(unauthenticated)
+    clock.advance(3 * 3600_000)
+    expect(await appendRunEventByCallback(ports, auth.run, { note: 'Expired token' })).toMatchObject(
+        unauthenticated
+    )
+    expect(runs.events).toHaveLength(0)
+})
+
+it('refuses events when the terminal grace period cannot be established', async () => {
+    const run = runs.runs.get('r1')
+    if (!run) throw new Error('test run not found')
+    run.status = 'succeeded'
+    run.finishedAt = new Date(NaN)
+    const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+    if (!auth.ok) throw new Error('test token should authenticate')
+    expect(await appendRunEventByCallback(ports, auth.run, { note: 'Invalid finish time' })).toMatchObject({
+        ok: false,
+        status: 409
+    })
+    expect(runs.events).toHaveLength(0)
+})
+
 /** What the API does: the token first, then the request. */
 async function finish(input: { runId: string; token: string } & FinishInput) {
     const { runId, token, ...rest } = input

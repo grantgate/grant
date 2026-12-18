@@ -1558,6 +1558,84 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.getRunAdmission({ orgId: owner }, run.id)).toBeUndefined()
     })
 
+    it('stores the actual callback deadline and reads valid legacy SQLite timestamps without coercion', async () => {
+        const input = press()
+        expect(await store.createRun(input)).toMatchObject({ created: true })
+        class OverriddenDate extends Date {
+            override toISOString() {
+                return '2030-01-01T10:00:00.000-02:00'
+            }
+        }
+        const expiresAt = new Date(input.now.getTime() + 3_600_000)
+        expect(
+            await store.transition({
+                id: input.id,
+                from: ['queued'],
+                to: 'running',
+                now: input.now,
+                patch: {
+                    callbackTokenHash: 'test-hash',
+                    callbackTokenExpiresAt: new OverriddenDate(expiresAt)
+                }
+            })
+        ).toBe(true)
+        expect(await store.getRunDetail(input.id)).toMatchObject({ callbackTokenExpiresAt: expiresAt })
+
+        if (dialect === 'postgres') return
+        const db = store.authDatabase.db as SqliteDb
+        for (const legacy of [
+            '2030-01-01T10:00:00.000-02:00',
+            '2030-01-01T10:00:00.000-0200',
+            '2030-01-01T10:00:00-02:00',
+            '2030-01-01T12:00Z',
+            '2030-01-01 10:00:00.000-02:00',
+            '2030-01-01  12:00:00  +00:00',
+            '2030-01-01 12:00:00+00',
+            '+002030-01-01T12:00:00Z',
+            '2029-12-31T24:00:00-12:00',
+            '2030-01-01T12:00:00Z',
+            '2030-01-01T12:00:00.000000Z'
+        ]) {
+            await db.run(sql`UPDATE run SET callback_token_expires_at = ${legacy} WHERE id = ${input.id}`)
+            expect(await store.getRunDetail(input.id)).toMatchObject({
+                callbackTokenExpiresAt: new Date('2030-01-01T12:00:00.000Z')
+            })
+        }
+        for (const [legacy, canonical] of [
+            ['0049-01-01 12:00Z', '0049-01-01T12:00:00.000Z'],
+            ['2000-02-29T00:00Z', '2000-02-29T00:00:00.000Z'],
+            ['-271821-04-19T23:30:00.000-01:00', '-271821-04-20T00:30:00.000Z'],
+            ['+275760-09-13T00:30:00.000+01:00', '+275760-09-12T23:30:00.000Z']
+        ] as const) {
+            await db.run(sql`UPDATE run SET callback_token_expires_at = ${legacy} WHERE id = ${input.id}`)
+            expect(await store.getRunDetail(input.id)).toMatchObject({
+                callbackTokenExpiresAt: new Date(canonical)
+            })
+        }
+        for (const malformed of [
+            '9999',
+            '1900-02-29T00:00Z',
+            '2030-04-31T12:00:00Z',
+            '+275760-09-13T00:00:00.001Z',
+            '+275760-09-13T00:00:00.0001Z',
+            'Tue, 01 Jan 2030 12:00:00 GMT',
+            '2030-01-01 24:00:00.0001Z',
+            '2030-01-01T12:00:00 +00:00',
+            '2030-01-01T12:00:00+00',
+            '2030-02-31T12:00:00.000Z',
+            '2030-02-31T10:00:00.000-02:00',
+            '2030-01-01T10:00:00.000'
+        ]) {
+            await db.run(sql`UPDATE run SET callback_token_expires_at = ${malformed} WHERE id = ${input.id}`)
+            expect(await store.getRunDetail(input.id)).toMatchObject({
+                callbackTokenExpiresAt: null,
+                status: 'running'
+            })
+        }
+        await db.run(sql`UPDATE run SET callback_token_expires_at = X'32303330' WHERE id = ${input.id}`)
+        expect(await store.getRunDetail(input.id)).toMatchObject({ callbackTokenExpiresAt: null })
+    })
+
     it('refuses malformed stored input maps', async () => {
         const malformed: unknown[] = [null, [], { notes: { nested: true } }, { items: ['valid', 2] }]
         for (const inputs of malformed) {
