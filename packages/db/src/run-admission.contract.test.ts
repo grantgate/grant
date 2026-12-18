@@ -15,7 +15,7 @@ import type { PoolClient } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
-import { createPgStore, type PgDb } from './pg-store.ts'
+import { createPgStore, lockProjectRuns, type PgDb } from './pg-store.ts'
 import {
     approvalEligibilityParameters,
     type ObservedApprover,
@@ -2244,6 +2244,47 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
         expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
     })
+
+    it.runIf(dialect === 'postgres')(
+        'uses the same project run lock for alternate UUID spellings',
+        async () => {
+            const pool = (store.authDatabase.db as PgDb).$client
+            const canonical = `a${projectId.slice(1)}`
+            const owner = await pool.connect()
+            let contender: PoolClient | undefined
+            try {
+                contender = await pool.connect()
+                const tx = drizzle({ client: contender }) as unknown as PgDb
+                await owner.query('BEGIN')
+                // Preserve the key used by existing writers for canonical IDs during a rolling upgrade.
+                await owner.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+                    `run:${canonical}`
+                ])
+                await contender.query("SET lock_timeout = '100ms'")
+                for (const alternate of [
+                    canonical.toUpperCase(),
+                    `{${canonical}}`,
+                    canonical.replaceAll('-', '')
+                ]) {
+                    await expect(
+                        tx.transaction((write) => lockProjectRuns(write, alternate))
+                    ).rejects.toMatchObject({
+                        cause: { code: '55P03' }
+                    })
+                }
+                await tx.transaction((write) => lockProjectRuns(write, ids.next()))
+                await owner.query('ROLLBACK')
+                await tx.transaction((write) => lockProjectRuns(write, canonical.toUpperCase()))
+            } finally {
+                try {
+                    await owner.query('ROLLBACK')
+                } finally {
+                    contender?.release(true)
+                    owner.release()
+                }
+            }
+        }
+    )
 
     it.runIf(dialect === 'postgres')(
         'expires approvals with read committed even under a repeatable-read default',
