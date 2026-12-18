@@ -52,6 +52,19 @@ const unauthenticated: CallbackError = {
     detail: 'The run token is missing, wrong or expired. Use the GRANT_CONTEXT of this run.'
 }
 
+const timestamp = (value: unknown): number => {
+    try {
+        return Date.prototype.getTime.call(value)
+    } catch {
+        return NaN
+    }
+}
+
+const tokenIsLive = (expiresAt: Date | null | undefined, now: () => Date): boolean => {
+    const deadline = timestamp(expiresAt)
+    return Number.isFinite(deadline) && timestamp(now()) < deadline
+}
+
 /**
  * Checks the token before anything reads the request body. One answer for a wrong token, another run's
  * token, a missing run and an expired token, so a caller learns nothing about runs it has no token for.
@@ -63,9 +76,12 @@ export async function authenticateRunToken(
 ): Promise<{ ok: true; run: AuthenticatedRun } | CallbackError> {
     const run = await ports.runs.getRunDetail(runId)
     const matches = await ports.tokens.verify(token, run?.callbackTokenHash ?? NO_HASH)
-    const expiresAt = run?.callbackTokenExpiresAt
 
-    if (!run?.callbackTokenHash || !matches || !expiresAt || ports.clock.now() >= expiresAt) {
+    if (
+        !run?.callbackTokenHash ||
+        !matches ||
+        !tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now())
+    ) {
         return unauthenticated
     }
 
@@ -115,13 +131,12 @@ export async function finishRunByCallback(
         Boolean(
             authenticatedHash &&
                 run.callbackTokenHash === authenticatedHash &&
-                run.callbackTokenExpiresAt &&
-                now < run.callbackTokenExpiresAt
+                tokenIsLive(run.callbackTokenExpiresAt, () => now)
         )
     let run: RunDetail = authenticatedRun
 
     for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
-        const now = ports.clock.now()
+        const now = new Date(timestamp(ports.clock.now()))
         if (!credentialValid(run, now)) return unauthenticated
         const allowed = finishable(run, input.status)
 
@@ -198,12 +213,19 @@ export async function appendRunEventByCallback(
     run: AuthenticatedRun,
     input: EventInput
 ): Promise<CallbackResult> {
-    const now = ports.clock.now()
-    const active = run.status === 'queued' || run.status === 'running'
-    const finishedAt = run.finishedAt ?? run.updatedAt
+    const now = new Date(timestamp(ports.clock.now()))
+    // Recheck the observed deadline after reading the body. The store append is not yet conditional.
+    if (!tokenIsLive(run.callbackTokenExpiresAt, () => now)) return unauthenticated
 
-    if (!active && now.getTime() > finishedAt.getTime() + EVENTS_GRACE_MS) {
-        return conflict(run, 'It finished more than 15 minutes ago and takes no more events.')
+    const active = run.status === 'queued' || run.status === 'running'
+    if (!active) {
+        const finishedAt = timestamp(run.finishedAt ?? run.updatedAt)
+        if (!Number.isFinite(finishedAt)) {
+            return conflict(run, 'Its finish time is invalid. Ask an administrator to check the run record.')
+        }
+        if (now.getTime() > finishedAt + EVENTS_GRACE_MS) {
+            return conflict(run, 'It finished more than 15 minutes ago and takes no more events.')
+        }
     }
 
     const added = await ports.runs.appendRunEvent(

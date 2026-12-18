@@ -68,6 +68,33 @@ export const isoOrNull = (date: Date | null) => (date ? iso(date) : null)
 const jsonOrNull = (value: unknown) => (value === null ? null : JSON.stringify(value))
 const parse = <T>(text: string | null): T | null => (text === null ? null : (JSON.parse(text) as T))
 const date = (text: string | null) => (text === null ? null : new Date(text))
+// Keep valid explicit-offset deadlines from older writers, without allowing Date to repair bad dates.
+const zonedDeadline =
+    /^(?<year>\d{4}|[+-]\d{6})-(?<month>0[1-9]|1[0-2])-(?<day>\d{2})(?:T| +)(?<hour>[01]\d|2[0-4]):(?<minute>[0-5]\d)(?::(?<second>[0-5]\d)(?:\.(?<fraction>\d+))?)? *(?<zone>Z|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)$/i
+const tokenExpiry = (text: string | null) => {
+    if (typeof text !== 'string') return null
+    const parts = zonedDeadline.exec(text)
+    if (!parts?.groups || parts[0] !== text) return null
+    const { year, month, day, hour, minute, second = '00', fraction = '', zone } = parts.groups
+    if (!year || !month || !day || !hour || !minute || !zone || year === '-000000') return null
+    if (hour === '24' && (minute !== '00' || second !== '00' || /[1-9]/.test(fraction))) return null
+    const numericYear = Number(year)
+    // Validate the calendar separately: a local day outside Date's range may be in range after its offset.
+    const leap = numericYear % 4 === 0 && (numericYear % 100 !== 0 || numericYear % 400 === 0)
+    const monthDays = month === '02' ? (leap ? 29 : 28) : ['04', '06', '09', '11'].includes(month) ? 30 : 31
+    if (Number(day) < 1 || Number(day) > monthDays) return null
+    const canonicalYear =
+        numericYear >= 0 && numericYear <= 9999 ? String(numericYear).padStart(4, '0') : year
+    const datePart = `${canonicalYear}-${month}-${day}`
+    // Use standard ISO parsing for the actual deadline. The old parser is only a ceiling:
+    // normalization must neither revive an unreadable deadline nor extend the credential lifetime.
+    const offset = zone.length === 3 ? `${zone}:00` : zone.toUpperCase()
+    const millis = fraction.slice(0, 3).padEnd(3, '0')
+    const parsed = new Date(`${datePart}T${hour}:${minute}:${second}.${millis}${offset}`)
+    const time = parsed.getTime()
+    if (time === 8_640_000_000_000_000 && /[1-9]/.test(fraction.slice(3))) return null
+    return time <= Date.parse(text) ? parsed : null
+}
 
 /** The run columns a patch sets; undefined fields are left alone. */
 function patchColumns(patch: RunPatch = {}): Partial<typeof run.$inferInsert> {
@@ -82,15 +109,11 @@ function patchColumns(patch: RunPatch = {}): Partial<typeof run.$inferInsert> {
     set('executorState', patch.executorState === undefined ? undefined : jsonOrNull(patch.executorState))
     set('dispatchUncertain', patch.dispatchUncertain)
     set('callbackTokenHash', patch.callbackTokenHash)
+    const expiresAt = patch.callbackTokenExpiresAt
+    set('callbackTokenExpiresAt', expiresAt == null ? expiresAt : Date.prototype.toISOString.call(expiresAt))
     set('result', patch.result === undefined ? undefined : jsonOrNull(patch.result))
 
-    for (const key of [
-        'callbackTokenExpiresAt',
-        'startedAt',
-        'finishedAt',
-        'timeoutAt',
-        'nextReconcileAt'
-    ] as const) {
+    for (const key of ['startedAt', 'finishedAt', 'timeoutAt', 'nextReconcileAt'] as const) {
         set(key, patch[key] === undefined ? undefined : isoOrNull(patch[key]))
     }
 
@@ -759,7 +782,7 @@ export function createSqliteStore(driver: SqliteDriver): RunStore & SqliteRunRej
                     executorState: parse(row.executorState),
                     dispatchUncertain: row.dispatchUncertain,
                     callbackTokenHash: row.callbackTokenHash,
-                    callbackTokenExpiresAt: date(row.callbackTokenExpiresAt),
+                    callbackTokenExpiresAt: tokenExpiry(row.callbackTokenExpiresAt),
                     result: parse(row.result),
                     startedAt: date(row.startedAt),
                     finishedAt: date(row.finishedAt),

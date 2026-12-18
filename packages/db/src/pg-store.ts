@@ -124,13 +124,15 @@ export async function insertJob(tx: Tx, item: NewJob): Promise<number> {
 
 /** The run columns a patch sets; undefined fields are left alone. */
 function patchColumns(patch: RunPatch = {}): Partial<typeof run.$inferInsert> {
+    const expiresAt = patch.callbackTokenExpiresAt
     return Object.fromEntries(
         Object.entries({
             externalRef: patch.externalRef,
             executorState: patch.executorState,
             dispatchUncertain: patch.dispatchUncertain,
             callbackTokenHash: patch.callbackTokenHash,
-            callbackTokenExpiresAt: patch.callbackTokenExpiresAt,
+            callbackTokenExpiresAt:
+                expiresAt == null ? expiresAt : new Date(Date.prototype.getTime.call(expiresAt)),
             result: patch.result,
             startedAt: patch.startedAt,
             finishedAt: patch.finishedAt,
