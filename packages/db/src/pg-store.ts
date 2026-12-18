@@ -154,7 +154,7 @@ async function insertEvent(tx: Tx, runId: string, event: NewRunEvent, now: Date)
 /** Release writers take this first too: admission must not hold a release row while waiting for an
  * approval row that a concurrent release write holds while updating related releases. */
 export const lockProjectRuns = (tx: Tx, projectId: string) =>
-    tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`run:${projectId}`}, 0))`)
+    tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('run:' || ${projectId}::uuid::text, 0))`)
 
 const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
     sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
