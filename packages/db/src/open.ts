@@ -34,7 +34,7 @@ import {
     type SqliteDriver,
     type SqliteRunRejectionStore
 } from './sqlite-store.ts'
-import type { Store } from './store.ts'
+import type { GuardedCallbackResultStore, Store } from './store.ts'
 
 /** Absolute path of a migrations folder; fileURLToPath copes with spaces, non-ASCII and Windows drives. */
 export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
@@ -109,7 +109,7 @@ export interface PgOptions {
 export async function openPg(
     url: string,
     { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
-): Promise<Store & RunRejectionStore> {
+): Promise<GuardedCallbackResultStore & Store & RunRejectionStore> {
     const pool = new Pool({ connectionString: url, max: 10 })
 
     // Without a listener, an error on an idle client is an unhandled 'error' event and kills the process.
