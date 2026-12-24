@@ -267,6 +267,7 @@ export type { NewJob, NewRunEvent, RunDetail }
 export type StoredRunDetail = RunDetail & {
     projectId: string
     releaseId: string
+    createdAt: Date
     /** Null when the exact deadline cannot be represented in the guarded writer's storage format. */
     guardedCallbackDeadline: Date | null
 }
