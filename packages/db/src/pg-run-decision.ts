@@ -3,23 +3,35 @@
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { limitWriteWaits } from './pg-callback-result.ts'
-import { lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
+import { clockMillis, lockProjectRuns, type PgDb, sameRunTarget, type Tx, windowAt } from './pg-store.ts'
 import { pgApprovalEligibilityMatches } from './run-approval-eligibility.ts'
 import { pgApprovalHistoryMatches } from './run-approval-history.ts'
 import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
 import { isPgWriteBusy, sqlState } from './run-callback-result.ts'
 import {
-    decisionColumns,
     type PreparedDecision,
     prepareRunApproval,
+    prepareRunCompletion,
     prepareRunRejection,
+    type RunCompletion,
     RunDecisionBusyError,
     type RunDecisionStore,
+    rerunStillAllows,
     runDecisionFailure
 } from './run-decision.ts'
 
 const acceptsPgText = (value: string) => !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value)
 const stale = new Error('Run decision evidence changed')
+const rerunRefused = new Error('Run rerun rule refused the completing approval')
+
+/** The job admission queues (apps/server run-start), here due at the queued run's dispatch time. */
+const insertDispatchJob = (tx: Tx, jobId: string, runId: string) =>
+    tx.execute<never>(sql`
+        INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key,
+                         created_at, updated_at)
+        SELECT ${jobId}::uuid, org_id, 'run.dispatch', jsonb_build_object('runId', id), 'pending', 10,
+               dispatch_at, 5, 'run:' || id::text || ':dispatch', dispatch_at, dispatch_at
+        FROM run WHERE id = ${runId}::uuid`)
 
 async function lockHistoricalVoters(tx: Tx, ids: readonly string[]) {
     if (!ids.length) return
@@ -40,8 +52,8 @@ async function lockHistoricalVoters(tx: Tx, ids: readonly string[]) {
 }
 
 /** One evaluated vote and what it changes, in one transaction. */
-async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise<boolean> {
-    if (!evidence) return false
+async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise<RunCompletion> {
+    if (!evidence) return 'stale'
     const {
         voteId,
         runId,
@@ -68,18 +80,20 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
         eligibility,
         sent,
         decision,
+        effect,
+        completion,
         payload
     } = evidence
     const { orgId, approverId } = history
     // Validate native column limits before binding trusted but potentially stale evidence.
     if (runVersion >= 2_147_483_647 || Math.max(releaseRevision, releaseRowVersion) > 2_147_483_647)
-        return false
+        return 'stale'
     if (
         [requesterActorId, actionId, environmentId, admittedDocument, policyDocument].some(
             (value) => value !== null && !acceptsPgText(value)
         )
     )
-        return false
+        return 'stale'
     try {
         return await db.transaction(
             async (tx) => {
@@ -94,7 +108,7 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                         SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
                             AND archived_at IS NULL AND published_revision_id = ${policyRevisionId}::uuid
                         FOR SHARE NOWAIT`)
-                if (!owner.rows.length) return false
+                if (!owner.rows.length) return 'stale'
                 const target = await tx.execute<{ id: string }>(sql`
                         SELECT id FROM run WHERE id = ${runId}::uuid AND org_id = ${orgId}::uuid
                             AND project_id = ${projectId}::uuid AND status = 'awaiting_approval'
@@ -104,7 +118,7 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                             AND release_id = ${releaseId}::uuid AND release_revision = ${releaseRevision}
                             AND approvals_required = ${approvalsRequired} AND expires_at = ${deadline}::timestamptz
                         FOR UPDATE NOWAIT`)
-                if (!target.rows.length) return false
+                if (!target.rows.length) return 'stale'
                 const revisions = await tx.execute<{ current: boolean }>(sql`
                         SELECT EXISTS (SELECT 1 FROM config_revision WHERE id = ${admittedRevisionId}::uuid
                             AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
@@ -114,25 +128,29 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                             AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
                             AND status = 'published' AND document_hash = ${policyHash}
                             AND document::text COLLATE "C" = ${policyDocument} FOR SHARE NOWAIT) AS current`)
-                if (!revisions.rows[0]?.current) return false
+                if (!revisions.rows[0]?.current) return 'stale'
                 const release = await tx.execute<{ id: string }>(sql`
                         SELECT id FROM release WHERE id = ${releaseId}::uuid AND org_id = ${orgId}::uuid
                             AND project_id = ${projectId}::uuid AND revision = ${releaseRevision}
                             AND row_version = ${releaseRowVersion} FOR SHARE NOWAIT`)
-                if (!release.rows.length) return false
+                if (!release.rows.length) return 'stale'
                 const session = await lockPgApprovalSession(tx, boundSession)
                 if (session === 'busy') throw new RunDecisionBusyError(sent)
-                if (session !== 'locked') return false
+                if (session !== 'locked') return 'stale'
                 await lockHistoricalVoters(tx, history.approvedBy)
 
+                const inWindow = completion
+                    ? windowAt(completion.window, clockMillis(sql`decision_clock.instant`))
+                    : sql`TRUE`
                 const current = sql`decision_clock.instant < ${deadline}::timestamptz
                         AND ${pgApprovalSessionCurrent(boundSession, sql`decision_clock.instant`)}
-                        AND ${pgApprovalEligibilityMatches(eligibility, sql`decision_clock.instant`)}`
+                        AND ${pgApprovalEligibilityMatches(eligibility, sql`decision_clock.instant`)}
+                        AND ${inWindow}`
                 const sampled = sql`SELECT clock_timestamp() AS instant OFFSET 0`
                 const changedAt = sql`GREATEST(date_trunc('milliseconds', decision_clock.instant), created_at, updated_at)`
-                const columns = decisionColumns(decision, changedAt)
+                const change = effect(changedAt)
                 const update = await tx.execute<{ decision_at: Date }>(sql`
-                        UPDATE run SET ${columns.run} updated_at = ${changedAt}, version = version + 1
+                        UPDATE run SET ${change.run} updated_at = ${changedAt}, version = version + 1
                         FROM (${sampled}) AS decision_clock
                         WHERE id = ${runId}::uuid AND created_at <= decision_clock.instant
                             AND created_at >= timestamptz '0001-01-01 00:00:00+00'
@@ -144,7 +162,19 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                             AND ${pgApprovalHistoryMatches(history)} AND ${current}
                         RETURNING date_trunc('milliseconds', decision_clock.instant) AS decision_at`)
                 const accepted = update.rows[0]
-                if (!accepted) return false
+                if (!accepted) return 'stale'
+                if (completion) {
+                    // The project run lock keeps a success from committing meanwhile. Asked only now, when
+                    // all the other evidence has matched.
+                    const target = { orgId, projectId, releaseId, actionId, environmentId }
+                    const rerun = await tx.execute<{ allowed: boolean }>(sql`
+                        SELECT ${rerunStillAllows(
+                            completion.rerun,
+                            sql`${runId}::uuid`,
+                            sameRunTarget(target, { releaseRevision })
+                        )} AS allowed`)
+                    if (rerun.rows[0]?.allowed !== true) throw rerunRefused
+                }
                 const vote = await tx.execute<never>(sql`
                         INSERT INTO approval (id, org_id, subject_type, subject_id, kind, decision, approver_id,
                             comment, source, step_up_at, created_at)
@@ -153,19 +183,24 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                             ${accepted.decision_at}::timestamptz)`)
                 const event = await tx.execute<never>(sql`
                         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                        SELECT org_id, id, ${columns.event}, ${payload}::jsonb, ${`user:${approverId}`},
+                        SELECT org_id, id, ${change.event}, ${payload}::jsonb, ${`user:${approverId}`},
                             updated_at FROM run WHERE id = ${runId}::uuid`)
                 if (vote.rowCount !== 1 || event.rowCount !== 1) throw runDecisionFailure(sent)
-                // A role, the session or the run deadline can expire while the inserts execute.
+                if (completion) {
+                    const job = await insertDispatchJob(tx, completion.dispatchJobId, runId)
+                    if (job.rowCount !== 1) throw runDecisionFailure(sent)
+                }
+                // A role, the session, the run deadline or the time window can lapse while the inserts execute.
                 const checked = await tx.execute<{ current: boolean }>(sql`
                         SELECT ${current} AS current FROM (${sampled}) AS decision_clock`)
                 if (checked.rows[0]?.current !== true) throw stale
-                return true
+                return 'recorded'
             },
             { isolationLevel: 'read committed' }
         )
     } catch (error) {
-        if (error === stale) return false
+        if (error === stale) return 'stale'
+        if (error === rerunRefused) return 'rerun'
         if (error instanceof RunDecisionBusyError || isPgWriteBusy(error))
             throw new RunDecisionBusyError(sent)
         // Driver errors can include the bound config documents, eligibility and vote comment.
@@ -188,7 +223,10 @@ export function createPgRunDecisionStore(db: PgDb): RunDecisionStore {
             return result.rows[0]
         },
         commitRunRejection: async (scope, input) =>
-            commit(db, prepareRunRejection(scope, input, acceptsPgText)),
-        commitRunApproval: async (scope, input) => commit(db, prepareRunApproval(scope, input, acceptsPgText))
+            (await commit(db, prepareRunRejection(scope, input, acceptsPgText))) === 'recorded',
+        commitRunApproval: async (scope, input) =>
+            (await commit(db, prepareRunApproval(scope, input, acceptsPgText))) === 'recorded',
+        completeRunApproval: async (scope, input) =>
+            commit(db, prepareRunCompletion(scope, input, acceptsPgText))
     }
 }

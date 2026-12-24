@@ -27,7 +27,13 @@ export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
-export type { EvaluatedApproval, EvaluatedRejection, RunDecisionStore } from './run-decision.ts'
+export type {
+    EvaluatedApproval,
+    EvaluatedCompletion,
+    EvaluatedRejection,
+    RunCompletion,
+    RunDecisionStore
+} from './run-decision.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export type {
@@ -60,8 +66,8 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
                 db.all(result)
             ]
             const results = await db.batch(queries as unknown as Parameters<typeof db.batch>[0])
-            const rows = results.at(-1) as readonly { changed: number }[] | undefined
-            return rows?.[0]?.changed === 1
+            const rows = results.at(-1) as readonly { changed: unknown }[] | undefined
+            return rows?.[0]?.changed
         },
         async close() {}
     }

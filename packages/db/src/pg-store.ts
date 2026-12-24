@@ -44,6 +44,7 @@ import {
     type NewJob,
     type NewRun,
     type NewRunEvent,
+    type RunAdmission,
     type RunDetail,
     type RunEventRow,
     type RunRow,
@@ -161,7 +162,10 @@ async function insertEvent(tx: Tx, runId: string, event: NewRunEvent, now: Date)
     return result.rowCount ?? 0
 }
 
-const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
+export const sameRunTarget = (
+    input: Pick<NewRun, 'orgId' | 'projectId' | 'releaseId' | 'actionId' | 'environmentId'>,
+    admission: Pick<RunAdmission, 'releaseRevision'>
+) =>
     sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
         AND release_id = ${input.releaseId}::uuid AND release_revision = ${admission.releaseRevision}
         AND action_id = ${input.actionId} AND environment_id IS NOT DISTINCT FROM ${input.environmentId}::text`
@@ -171,9 +175,10 @@ const conflictingRunLock = (input: NewRun) => sql`
     OR (${input.envKey}::text IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive OR ${input.envExclusive}))`
 
 // A single database-clock sample for both bounds. Flooring preserves exact integer millisecond bounds.
-const clockMillis = (instant: SQL) => sql`floor(extract(epoch FROM ${instant}) * 1000)::double precision`
+export const clockMillis = (instant: SQL) =>
+    sql`floor(extract(epoch FROM ${instant}) * 1000)::double precision`
 const databaseClock = clockMillis(sql`pg_catalog.clock_timestamp()`)
-const windowAt = (window: { from: number; until: number }, millis: SQL) =>
+export const windowAt = (window: { from: number; until: number }, millis: SQL) =>
     sql`${millis} >= ${window.from} AND ${millis} < ${window.until}`
 const withinTimeWindow = (window: { from: number; until: number }) => sql`
     (SELECT ${windowAt(window, sql`instant`)}

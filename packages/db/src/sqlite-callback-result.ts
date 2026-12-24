@@ -62,7 +62,7 @@ export async function commitSqliteCallbackResult(
     const supportedSchema = sql`NOT EXISTS (${triggers('sqlite_schema')})
         AND NOT EXISTS (${triggers('sqlite_temp_schema')})`
     try {
-        return await driver.atomicResult(
+        const changed = await driver.atomicResult(
             [
                 (db) =>
                     db.run(sql`SELECT CASE WHEN NOT (${supportedSchema})
@@ -96,6 +96,7 @@ export async function commitSqliteCallbackResult(
                 WHEN (${at} < ${deadline}) IS TRUE THEN 1
                 ELSE json('callback deadline passed before the write was confirmed') END AS changed`
         )
+        return changed === 1
     } catch (error) {
         const code = sqliteCode(error)
         if (isSqliteBusy(code)) throw new CallbackResultBusyError()

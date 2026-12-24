@@ -75,7 +75,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
                         const query = statement(db as unknown as SqliteDb) as { run?: () => unknown }
                         query?.run?.()
                     }
-                    return db.get<{ changed: number }>(result)?.changed === 1
+                    return db.get<{ changed: unknown }>(result)?.changed
                 })
             },
             async close() {
