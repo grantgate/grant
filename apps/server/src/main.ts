@@ -7,7 +7,13 @@ import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
 import { RELEASE_CARD_JOB, startSetup, uuidv7Generator } from '@grantgate/core'
-import { openPg, openSqlite, type Store } from '@grantgate/db'
+import {
+    type GuardedCallbackResultStore,
+    openPg,
+    openSqlite,
+    type RunDecisionStore,
+    type Store
+} from '@grantgate/db'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { pino } from 'pino'
@@ -56,8 +62,10 @@ if (privateAccess.length > 0) {
     log.warn({ allowPrivate: privateAccess }, 'egress to these private destinations is allowed')
 }
 
+type ServerStore = Store & GuardedCallbackResultStore & RunDecisionStore
+
 /** `file:/data/grant.db` is SQLite; `postgres://…` is Postgres (09 §16.1). */
-async function openStore(url: string): Promise<Store> {
+async function openStore(url: string): Promise<ServerStore> {
     if (url.startsWith('file:')) {
         const path = url.slice('file:'.length)
 
@@ -72,7 +80,7 @@ async function openStore(url: string): Promise<Store> {
     throw new Error('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
 }
 
-let store: Store
+let store: ServerStore
 
 try {
     store = await openStore(config.GRANT_DATABASE_URL)
@@ -189,6 +197,7 @@ async function webApp() {
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             runStart: { store, clock, ids, log },
+            runDecisions: { store, clock, ids, log },
             tokens: {
                 ports: {
                     apiTokens: store,
