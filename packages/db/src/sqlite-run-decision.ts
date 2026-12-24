@@ -1,30 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { OrgScope } from '@grantgate/core'
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import { sqliteApprovalEligibilityMatches } from './run-approval-eligibility.ts'
 import { sqliteApprovalHistoryMatches } from './run-approval-history.ts'
 import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import {
-    decisionColumns,
     type EvaluatedApproval,
+    type EvaluatedCompletion,
     type EvaluatedRejection,
     type PreparedDecision,
     prepareRunApproval,
+    prepareRunCompletion,
     prepareRunRejection,
+    type RunCompletion,
     RunDecisionBusyError,
+    rerunStillAllows,
     runDecisionFailure
 } from './run-decision.ts'
-import type { SqliteDriver } from './sqlite-store.ts'
+import { sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
+import type { SqliteDriver, Statement } from './sqlite-store.ts'
+
+/** The job admission queues (apps/server run-start), here due at the queued run's dispatch time. */
+const dispatchJob = (jobId: string, won: SQL) => sql`
+    INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key,
+                     created_at, updated_at)
+    SELECT ${jobId}, org_id, 'run.dispatch', json_object('runId', id), 'pending', 10, dispatch_at, 5,
+           'run:' || id || ':dispatch', dispatch_at, dispatch_at
+    FROM run WHERE ${won}`
 
 /**
- * Commit an evaluated vote, without enqueuing jobs. Not an authorization API: a trusted caller
- * must verify the selected revision documents, evaluate eligibility and enforce policy/step-up
+ * Commit an evaluated vote; only the completing one enqueues a job. Not an authorization API: a trusted
+ * caller must verify the selected revision documents, evaluate eligibility and enforce policy/step-up
  * before assembling the input. The mutation checks the evaluated facts again as one DB write.
  */
-async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefined): Promise<boolean> {
-    if (!prepared) return false
+async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefined): Promise<RunCompletion> {
+    if (!prepared) return 'stale'
     const {
         voteId,
         runId,
@@ -51,22 +63,19 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
         eligibility,
         sent,
         decision,
+        effect,
+        completion,
         payload
     } = prepared
     const { orgId, approverId } = history
     const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const changedAt = sql`MAX(${instant}, created_at, updated_at)`
-    const columns = decisionColumns(decision, changedAt)
+    const change = effect(changedAt)
     // Carry the winning statement's clock sample to the vote insert, separately from run timestamps.
     const token = `${crypto.randomUUID()}:`
     const won = sql`id = ${runId} AND substr(op_token, 1, ${token.length}) = ${token}`
-    try {
-        const [claimed] = await driver.atomic([
-            (db) =>
-                db.run(sql`
-                UPDATE run SET ${columns.run} updated_at = ${changedAt},
-                               version = version + 1, op_token = ${token} || ${instant}
-                WHERE id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
+    // Everything the caller evaluated, as it is stored now.
+    const evidence = sql`id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
                     AND status = 'awaiting_approval' AND version = ${runVersion}
                     AND actor_id = ${requesterActorId} AND action_id = ${actionId} AND environment_id IS ${environmentId}
                     AND config_revision_id = ${admittedRevisionId}
@@ -91,21 +100,54 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
                         AND org_id = ${orgId} AND kind = 'standard' AND decision = 'rejected')
                     AND ${sqliteApprovalSessionCurrent(boundSession)}
                     AND ${sqliteApprovalHistoryMatches(history)}
-                    AND ${sqliteApprovalEligibilityMatches(eligibility)}`),
-            (db) =>
-                db.run(sql`
+                    AND ${sqliteApprovalEligibilityMatches(eligibility)}
+                    AND ${completion ? withinTimeWindow(completion.window) : sql`TRUE`}`
+    const rerun = completion
+        ? rerunStillAllows(
+              completion.rerun,
+              sql`${runId}`,
+              sameRunTarget({ orgId, projectId, releaseId, actionId, environmentId }, { releaseRevision })
+          )
+        : sql`TRUE`
+    // An ignored insert raises nothing: fail the whole group unless each one wrote the winner's row.
+    const inserted = (insert: SQL): Statement[] => [
+        (db) => db.run(insert),
+        (db) =>
+            db.run(sql`
+                SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${won})
+                THEN json('run decision row was not recorded') END`)
+    ]
+    const statements: Statement[] = [
+        (db) =>
+            db.run(sql`
+                UPDATE run SET ${change.run} updated_at = ${changedAt},
+                               version = version + 1, op_token = ${token} || ${instant}
+                WHERE ${evidence} AND ${rerun}`),
+        ...inserted(sql`
                 INSERT INTO approval (id, org_id, subject_type, subject_id, kind, decision, approver_id,
                                       comment, source, step_up_at, created_at)
                 SELECT ${voteId}, org_id, 'run', id, 'standard', ${decision}, ${approverId}, ${comment}, 'web',
                        ${stepUpAt}, substr(op_token, ${token.length + 1})
                 FROM run WHERE ${won}`),
-            (db) =>
-                db.run(sql`
+        ...inserted(sql`
                 INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                SELECT org_id, id, ${columns.event}, ${payload}, ${`user:${approverId}`}, updated_at
-                FROM run WHERE ${won}`)
-        ])
-        return claimed === 1
+                SELECT org_id, id, ${change.event}, ${payload}, ${`user:${approverId}`}, updated_at
+                FROM run WHERE ${won}`),
+        ...(completion ? inserted(dispatchJob(completion.dispatchJobId, won)) : [])
+    ]
+    try {
+        if (!completion) {
+            const [claimed] = await driver.atomic(statements)
+            return claimed === 1 ? 'recorded' : 'stale'
+        }
+        // Read in the same atomic group as the write, so why nothing was written is not guessed from a
+        // later state. A refused write changed nothing: the same evidence is read as it was.
+        return (await driver.atomicResult(
+            statements,
+            sql`SELECT CASE WHEN EXISTS (SELECT 1 FROM run WHERE ${won}) THEN 'recorded'
+                WHEN EXISTS (SELECT 1 FROM run WHERE ${evidence} AND NOT (${rerun})) THEN 'rerun'
+                ELSE 'stale' END AS changed`
+        )) as RunCompletion
     } catch (error) {
         const code = sqliteCode(error)
         if (isSqliteBusy(code)) throw new RunDecisionBusyError(sent)
@@ -119,7 +161,7 @@ export async function commitSqliteRunRejection(
     scope: OrgScope,
     input: EvaluatedRejection
 ): Promise<boolean> {
-    return commit(driver, prepareRunRejection(scope, input))
+    return (await commit(driver, prepareRunRejection(scope, input))) === 'recorded'
 }
 
 export async function commitSqliteRunApproval(
@@ -127,5 +169,13 @@ export async function commitSqliteRunApproval(
     scope: OrgScope,
     input: EvaluatedApproval
 ): Promise<boolean> {
-    return commit(driver, prepareRunApproval(scope, input))
+    return (await commit(driver, prepareRunApproval(scope, input))) === 'recorded'
+}
+
+export async function completeSqliteRunApproval(
+    driver: SqliteDriver,
+    scope: OrgScope,
+    input: EvaluatedCompletion
+): Promise<RunCompletion> {
+    return commit(driver, prepareRunCompletion(scope, input))
 }

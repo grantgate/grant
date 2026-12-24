@@ -8,11 +8,16 @@ import { createPgRunDecisionStore } from './pg-run-decision.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     type EvaluatedApproval,
+    type EvaluatedCompletion,
     type EvaluatedRejection,
     RunDecisionBusyError,
     type RunDecisionStore
 } from './run-decision.ts'
-import { commitSqliteRunApproval, commitSqliteRunRejection } from './sqlite-run-decision.ts'
+import {
+    commitSqliteRunApproval,
+    commitSqliteRunRejection,
+    completeSqliteRunApproval
+} from './sqlite-run-decision.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
 
 const id = '0193d1f2-7a00-7000-8000-0000000000c1'
@@ -50,15 +55,31 @@ const input: EvaluatedRejection = {
 
 const approval: EvaluatedApproval = { ...input, approvalsRequired: 2, approvals: 1 }
 
+const completion: EvaluatedCompletion = {
+    ...input,
+    approvals: 1,
+    timeWindow: { from: 0, until: Date.parse('2026-12-07T11:00:00Z') },
+    rerun: 'after_failure',
+    dispatchJobId: id
+}
+
 const sqliteWriter = (driver: SqliteDriver): Omit<RunDecisionStore, 'getRunDecisionRevision'> => ({
     commitRunRejection: (org, evidence) => commitSqliteRunRejection(driver, org, evidence),
-    commitRunApproval: (org, evidence) => commitSqliteRunApproval(driver, org, evidence)
+    commitRunApproval: (org, evidence) => commitSqliteRunApproval(driver, org, evidence),
+    completeRunApproval: (org, evidence) => completeSqliteRunApproval(driver, org, evidence)
 })
 
-/** Each decision, by the word its messages use for it. */
+type Writer = ReturnType<typeof sqliteWriter>
+
+/** Each write, the word its messages use for it, and whether it recorded anything. */
 const decisions = [
-    ['rejection', (writer: ReturnType<typeof sqliteWriter>) => writer.commitRunRejection(scope, input)],
-    ['approval', (writer: ReturnType<typeof sqliteWriter>) => writer.commitRunApproval(scope, approval)]
+    ['rejection', 'rejection', (writer: Writer) => writer.commitRunRejection(scope, input)],
+    ['approval', 'approval', (writer: Writer) => writer.commitRunApproval(scope, approval)],
+    [
+        'completing approval',
+        'approval',
+        async (writer: Writer) => (await writer.completeRunApproval(scope, completion)) === 'recorded'
+    ]
 ] as const
 
 /** A driver error as Drizzle wraps it: its message quotes the bound values. */
@@ -76,14 +97,17 @@ function expectOnly(thrown: unknown, expected: Error) {
     expect((thrown as Error).cause).toBeUndefined()
 }
 
-it.each(decisions)('names the busy %s error run.busy and says what to do', (sent) => {
-    expect(new RunDecisionBusyError(sent)).toMatchObject({
-        code: 'run.busy',
-        message: `Nothing was recorded because the database is busy. Send the ${sent} again.`
-    })
-})
+it.each(['rejection', 'approval'] as const)(
+    'names the busy %s error run.busy and says what to do',
+    (sent) => {
+        expect(new RunDecisionBusyError(sent)).toMatchObject({
+            code: 'run.busy',
+            message: `Nothing was recorded because the database is busy. Send the ${sent} again.`
+        })
+    }
+)
 
-describe.each(decisions)('committing a %s on PostgreSQL', (sent, send) => {
+describe.each(decisions)('committing a %s on PostgreSQL', (_write, sent, send) => {
     const busy = new RunDecisionBusyError(sent)
 
     /** Every row is found until the session lock, whose savepoint ends as `sessionLock` does. */
@@ -134,10 +158,11 @@ describe.each(decisions)('committing a %s on PostgreSQL', (sent, send) => {
     })
 })
 
-describe.each(decisions)('committing a %s on SQLite and D1', (sent, send) => {
+describe.each(decisions)('committing a %s on SQLite and D1', (_write, sent, send) => {
     const busy = new RunDecisionBusyError(sent)
     const failing = (error: Error) => {
-        const driver = { atomic: () => Promise.reject(error) } as unknown as SqliteDriver
+        const atomic = () => Promise.reject(error)
+        const driver = { atomic, atomicResult: atomic } as unknown as SqliteDriver
         return caught(send(sqliteWriter(driver)))
     }
 
@@ -162,7 +187,8 @@ describe.each([
     ],
     [
         'SQLite and D1',
-        (reached: () => Promise<never>) => sqliteWriter({ atomic: reached } as unknown as SqliteDriver)
+        (reached: () => Promise<never>) =>
+            sqliteWriter({ atomic: reached, atomicResult: reached } as unknown as SqliteDriver)
     ]
 ])('the approval count on %s', (_dialect, make) => {
     const other = '0193d1f2-7a00-7000-8000-0000000000c2'
@@ -203,6 +229,56 @@ describe.each([
 
     it('sends a count of the history and this vote to the database', async () => {
         const { reached, answer } = commit({ ...withOther, approvals: 2 })
+
+        await expect(answer).rejects.toThrow('Could not commit the run approval.')
+        expect(reached).toHaveBeenCalledOnce()
+    })
+
+    function complete(patch: Partial<EvaluatedCompletion>) {
+        const reached = vi.fn(() => Promise.reject(failure()))
+        const evidence = { ...completion, approvalsRequired: 2, ...withOther, approvals: 2, ...patch }
+        return { reached, answer: make(reached).completeRunApproval(scope, evidence) }
+    }
+
+    it('throws for a completing vote below the quorum, before reaching the database', async () => {
+        for (const approvals of [1, 2]) {
+            const { reached, answer } = complete({ approvalsRequired: 3, approvals })
+            await expect(answer).rejects.toThrow('this approval is short of the quorum')
+            expect(reached).not.toHaveBeenCalled()
+        }
+    })
+
+    it.each([
+        ['no count', { approvals: 0 }],
+        ['a fraction', { approvals: 2.5 }],
+        ['a count of text', { approvals: '2' as unknown as number }],
+        ['more than the history and this vote', { approvals: 3 }],
+        ['a repeated approver counted twice', { approvedBy: [other, other], approvals: 3 }],
+        ['a malformed job id', { dispatchJobId: 'job' }],
+        ['a job id that is not lowercase', { dispatchJobId: id.toUpperCase() }]
+    ])('answers stale for %s of a completing vote, before reaching the database', async (_case, patch) => {
+        const { reached, answer } = complete(patch)
+
+        expect(await answer).toBe('stale')
+        expect(reached).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['no time window', { timeWindow: undefined }, 'needs a time window'],
+        ['a null time window', { timeWindow: null }, 'needs a time window'],
+        ['an empty time window', { timeWindow: { from: 1, until: 1 } }, 'needs a time window'],
+        ['a fractional bound', { timeWindow: { from: 0.5, until: 1 } }, 'needs a time window'],
+        ['no rerun policy', { rerun: undefined }, "needs the action's rerun policy"],
+        ['an unknown rerun policy', { rerun: 'never' }, "needs the action's rerun policy"]
+    ])('throws for %s, before reaching the database', async (_case, patch, message) => {
+        const { reached, answer } = complete(patch as unknown as Partial<EvaluatedCompletion>)
+
+        await expect(answer).rejects.toThrow(message)
+        expect(reached).not.toHaveBeenCalled()
+    })
+
+    it('sends a completing vote whose count reaches the quorum to the database', async () => {
+        const { reached, answer } = complete({})
 
         await expect(answer).rejects.toThrow('Could not commit the run approval.')
         expect(reached).toHaveBeenCalledOnce()

@@ -24,7 +24,12 @@ import { approval, configRevision, project, release, roleBinding, run, runEvent 
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
-import { commitSqliteRunApproval, commitSqliteRunRejection } from './sqlite-run-decision.ts'
+import {
+    commitSqliteRunApproval,
+    commitSqliteRunRejection,
+    completeSqliteRunApproval
+} from './sqlite-run-decision.ts'
+import { databaseClock, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -62,8 +67,8 @@ export interface SqliteDriver {
     db: SqliteDb
     /** Runs every statement or none of them, and returns how many rows each one changed. */
     atomic(statements: Statement[]): Promise<number[]>
-    /** Run mutations, verify them, and obtain a final scalar from the same atomic group. */
-    atomicResult(statements: Statement[], result: SQL): Promise<boolean>
+    /** Run mutations, verify them, and obtain `result`'s `changed` column from the same atomic group. */
+    atomicResult(statements: Statement[], result: SQL): Promise<unknown>
     close(): Promise<void>
 }
 
@@ -226,20 +231,11 @@ const currentSnapshot = (input: NewRun, admission: NonNullable<NewRun['admission
                 AND project_id = ${input.projectId} AND revision = ${admission.releaseRevision}
                 AND row_version = ${admission.releaseRowVersion})`
 
-const sameRunTarget = (input: NewRun, admission: NonNullable<NewRun['admission']>) =>
-    sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
-        AND release_id = ${input.releaseId} AND release_revision = ${admission.releaseRevision}
-        AND action_id = ${input.actionId} AND environment_id IS ${input.environmentId}`
-
 const conflictingRunLock = (input: NewRun) => sql`
     (${input.lockKey} IS NOT NULL AND lock_key = ${input.lockKey})
     OR (${input.envKey} IS NOT NULL AND env_key = ${input.envKey} AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1))`
 
-/** The database's own clock, in epoch milliseconds: the admission is written only while it is in the window. */
-const databaseClock = sql`CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER)`
 const databaseInstant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
-const withinTimeWindow = (window: { from: number; until: number }) => sql`
-    (${databaseClock}) >= ${window.from} AND (${databaseClock}) < ${window.until}`
 
 const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>) => {
     const sameTarget = sameRunTarget(input, admission)
@@ -532,6 +528,7 @@ export function createSqliteStore(
         },
         commitRunRejection: (scope, input) => commitSqliteRunRejection(driver, scope, input),
         commitRunApproval: (scope, input) => commitSqliteRunApproval(driver, scope, input),
+        completeRunApproval: (scope, input) => completeSqliteRunApproval(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))
@@ -568,7 +565,7 @@ export function createSqliteStore(
                 AND ${currentProjectAccess(input, input.access, databaseInstant, input.qualifyingRoles)}
                 AND ${sqliteApprovalSessionCurrent(input.session)}`
             try {
-                return await driver.atomicResult(
+                const changed = await driver.atomicResult(
                     expireApprovals(
                         dueAt,
                         sql`${valid} AND version = ${runVersion}`,
@@ -587,6 +584,7 @@ export function createSqliteStore(
                             AND event.created_at = run.finished_at AND run.finished_at = run.updated_at)))
                         THEN json('approval expiry event was not recorded') ELSE changes() END AS changed`
                 )
+                return changed === 1
             } catch {
                 throw new Error('Could not confirm replay approval expiry. Retry the original request.')
             }

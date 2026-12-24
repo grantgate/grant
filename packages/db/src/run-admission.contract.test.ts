@@ -27,9 +27,11 @@ import {
 } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
 import {
-    type EvaluatedApproval,
+    type EvaluatedCompletion,
     prepareRunApproval,
+    prepareRunCompletion,
     prepareRunRejection,
+    type RunCompletion,
     type RunDecisionStore
 } from './run-decision.ts'
 import type { SqliteDb } from './sqlite-store.ts'
@@ -662,27 +664,34 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await matches([owner, observer(null)])).toBe(false)
     })
 
-    describe.each(['rejection', 'approval'] as const)('committing evaluated run %ss', (sent) => {
+    const votes = ['rejection', 'approval', 'completion'] as const
+    describe.each(votes)('committing evaluated run %ss', (sent) => {
         const approving = sent === 'approval'
+        const completing = sent === 'completion'
+        // What messages call the vote.
+        const word = sent === 'rejection' ? 'rejection' : 'approval'
         // An approval is short of the quorum only when the run requires more than one.
         const required = approving ? 3 : 1
         // The run once the vote is recorded.
-        const recorded = { status: approving ? 'awaiting_approval' : 'rejected', version: 2 }
+        const status = { rejection: 'rejected', approval: 'awaiting_approval', completion: 'queued' }[sent]
+        const recorded = { status, version: 2 }
         let pending: NewRun
-        let input: EvaluatedApproval
+        let input: EvaluatedCompletion
         const decisionStore = () => store as Store & RunDecisionStore
         /** Sends evidence as it is. Only for attempts that are meant to be refused on its shape. */
-        const send = (
-            patch: Partial<EvaluatedApproval> = {},
+        const send = async (
+            patch: Partial<EvaluatedCompletion> = {},
             org = scope,
             writer?: RunDecisionStore,
             as = sent
-        ) => {
+        ): Promise<boolean | RunCompletion> => {
             const target = writer ?? decisionStore()
             const evidence = { ...input, ...patch }
-            return as === 'approval'
-                ? target.commitRunApproval(org, evidence)
-                : target.commitRunRejection(org, evidence)
+            if (as === 'rejection') return target.commitRunRejection(org, evidence)
+            if (as === 'approval') return target.commitRunApproval(org, evidence)
+            // As the boolean the other two answer with; a rerun refusal stays visible.
+            const answer = await target.completeRunApproval(org, evidence)
+            return answer === 'rerun' ? answer : answer === 'recorded'
         }
         /**
          * For every other attempt. The evidence must pass the shared validation, so that a refusal on its
@@ -690,12 +699,16 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
          * any SQL, integers and text that its columns cannot hold.
          */
         const commit = (
-            patch: Partial<EvaluatedApproval> = {},
+            patch: Partial<EvaluatedCompletion> = {},
             org = scope,
             writer?: RunDecisionStore,
             as = sent
         ) => {
-            const prepare = as === 'approval' ? prepareRunApproval : prepareRunRejection
+            const prepare = {
+                rejection: prepareRunRejection,
+                approval: prepareRunApproval,
+                completion: prepareRunCompletion
+            }[as]
             expect(prepare(org, { ...input, ...patch })).toBeDefined()
             return send(patch, org, writer, as)
         }
@@ -772,12 +785,15 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 releaseRevision: 1,
                 releaseRowVersion: 1,
                 stepUpUntil: null,
-                comment: 'Wait for the verification results.'
+                comment: 'Wait for the verification results.',
+                timeWindow: { from: createdAt.getTime(), until: expiresAt.getTime() },
+                rerun: 'after_failure',
+                dispatchJobId: ids.next()
             }
         })
 
         // Only a veto closes the run; approvals racing each other are covered below.
-        const veto = it.runIf(!approving)
+        const veto = it.runIf(sent === 'rejection')
         veto('commits only one veto and one event across concurrent attempts without dispatch', async () => {
             const results = await Promise.all(
                 [commit(), commit({ voteId: ids.next() })].map((write) =>
@@ -869,8 +885,12 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 SELECT step_up_at, created_at FROM approval WHERE subject_id = ${pending.id}`)
             expect(new Date(vote?.step_up_at ?? '').toISOString()).toBe(input.session.createdAt.toISOString())
             expect(new Date(vote?.created_at ?? '').getTime()).toBeLessThan(stepUpUntil)
-            const stamped = approving ? 'updatedAt' : 'finishedAt'
+            const stamped = sent === 'rejection' ? 'finishedAt' : 'updatedAt'
             expect((await store.getRunDetail(pending.id))?.[stamped]?.toISOString()).toBe(future)
+            if (!completing) return
+            const admission = await store.getRunAdmission(scope, pending.id)
+            const due = [admission?.queuedAt, admission?.dispatchAt, (await jobsOf(pending.id))[0]?.runAt]
+            expect(due).toEqual([new Date(future), new Date(future), new Date(future)])
         })
 
         it('refuses stale scope, identity, release, revision and eligibility evidence', async () => {
@@ -889,7 +909,12 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     ]
                 })
             ).toBe(false)
-            expect(await commit({ approvalsRequired: 2 })).toBe(false)
+            // A higher quorum is not evidence for a completing vote at all: change the stored one.
+            if (completing) {
+                await execute(sql`UPDATE run SET approvals_required = 2 WHERE id = ${pending.id}`)
+                expect(await commit()).toBe(false)
+                await execute(sql`UPDATE run SET approvals_required = 1 WHERE id = ${pending.id}`)
+            } else expect(await commit({ approvalsRequired: 2 })).toBe(false)
             expect(await commit({ expiresAt: new Date(input.expiresAt.getTime() + 1) })).toBe(false)
             expect(await commit({ releaseRevision: 2 })).toBe(false)
             expect(await commit({ releaseRowVersion: 2 })).toBe(false)
@@ -980,7 +1005,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 break
             }
             expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual(
-                approving ? expect.arrayContaining([previous, userId]) : [previous]
+                sent === 'rejection' ? [previous] : expect.arrayContaining([previous, userId])
             )
         })
 
@@ -1049,7 +1074,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             try {
                 await execute(sql`CREATE TRIGGER skip_decision_insert BEFORE INSERT ON approval
                     FOR EACH ROW EXECUTE FUNCTION skip_decision_insert()`)
-                await expect(commit()).rejects.toThrow(`Could not commit the run ${sent}.`)
+                await expect(commit()).rejects.toThrow(`Could not commit the run ${word}.`)
                 expect(await store.getRun(pending.id)).toMatchObject({
                     status: 'awaiting_approval',
                     version: 1
@@ -1077,7 +1102,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                       : ''
             // The whole message: no comment, document or id from the failed statement.
             expect(thrown.message).toBe(
-                `Could not commit the run ${sent}${named}. Read the current run before retrying.`
+                `Could not commit the run ${word}${named}. Read the current run before retrying.`
             )
             expect(thrown.cause).toBeUndefined()
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
@@ -1107,7 +1132,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 )
                 const thrown = (await commit().catch((error: Error) => error)) as Error
                 expect(thrown.message).toBe(
-                    `Could not commit the run ${sent}${named}. Read the current run before retrying.`
+                    `Could not commit the run ${word}${named}. Read the current run before retrying.`
                 )
                 expect(thrown.cause).toBeUndefined()
                 await expectUnwritten()
@@ -1119,9 +1144,100 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await commit()).toBe(true)
         })
 
-        describe.runIf(approving)('an approval short of the quorum', () => {
-            const code = (error: { code?: string }) => error.code
-            const databaseTime = () => (store as Store & GuardedCallbackResultStore).databaseTime()
+        // A trigger can drop a row without an error, which each insert of a vote must notice.
+        it.each(
+            [
+                ['approval', 'is ignored'],
+                ['run_event', 'is ignored'],
+                ['job', 'is ignored'],
+                ['job', 'fails']
+            ].filter(([table]) => completing || table !== 'job')
+        )('rolls back every write when the %s insert %s', async (table, how) => {
+            const fails = how === 'fails'
+            const named = {
+                postgres: fails ? ' (SQLSTATE P0001)' : '',
+                sqlite: fails ? ' (SQLITE_CONSTRAINT_TRIGGER)' : ' (SQLITE_ERROR)',
+                d1: ''
+            }[dialect as 'postgres' | 'sqlite' | 'd1']
+            const target = sql.raw(table as string)
+            if (dialect === 'postgres') {
+                const body = sql.raw(fails ? "RAISE EXCEPTION 'refused';" : 'RETURN NULL;')
+                await execute(sql`CREATE FUNCTION break_insert() RETURNS trigger
+                    LANGUAGE plpgsql AS $$ BEGIN ${body} END; $$`)
+            }
+            try {
+                const action = sql.raw(fails ? "RAISE(ABORT, 'refused')" : 'RAISE(IGNORE)')
+                await execute(
+                    dialect === 'postgres'
+                        ? sql`CREATE TRIGGER break_insert BEFORE INSERT ON ${target}
+                            FOR EACH ROW EXECUTE FUNCTION break_insert()`
+                        : sql`CREATE TRIGGER break_insert BEFORE INSERT ON ${target}
+                            BEGIN SELECT ${action}; END`
+                )
+                await expect(commit()).rejects.toThrow(`Could not commit the run ${word}${named}.`)
+                await expectUnwritten()
+            } finally {
+                const on = dialect === 'postgres' ? sql`ON ${target}` : sql``
+                await execute(sql`DROP TRIGGER IF EXISTS break_insert ${on}`)
+                if (dialect === 'postgres') await execute(sql`DROP FUNCTION break_insert()`)
+            }
+            expect(await commit()).toBe(true)
+        })
+
+        const complete = (
+            patch: Partial<EvaluatedCompletion> = {},
+            writer: RunDecisionStore = decisionStore()
+        ) => {
+            const evidence = { ...input, ...patch }
+            expect(prepareRunCompletion(scope, evidence)).toBeDefined()
+            return writer.completeRunApproval(scope, evidence)
+        }
+
+        /** Another run of the pending one's target, numbered after it or before it. */
+        async function otherRun(
+            status: 'queued' | 'running' | 'failed' | 'succeeded',
+            admitted: 'before' | 'after' = 'after'
+        ) {
+            const other = press({ rerun: 'always' })
+            expect(await store.createRun(other)).toMatchObject({ created: true })
+            if (status !== 'queued') {
+                const change = { id: other.id, from: ['queued' as const], to: status, now: other.now }
+                expect(await store.transition(change)).toBe(true)
+            }
+            // Before it by number: the pending run moves past every other, which keep their order.
+            if (admitted === 'before') {
+                const next = sql`(SELECT MAX(number) + 1 FROM run WHERE project_id = ${projectId})`
+                await execute(sql`UPDATE run SET number = ${next} WHERE id = ${pending.id}`)
+            }
+            return other
+        }
+
+        /** Ends the pending run, lets another one time out, and asks again: the vote is then for that. */
+        async function askAfterTimedOutRun() {
+            const { id, now } = pending
+            const cancel = { id, from: ['awaiting_approval' as const], to: 'cancelled' as const, now }
+            expect(await store.transition(cancel)).toBe(true)
+            const earlier = await otherRun('queued')
+            const timedOut = { id: earlier.id, from: ['queued' as const], to: 'timed_out' as const, now }
+            expect(await store.transition(timedOut)).toBe(true)
+            pending = { ...pending, id: ids.next(), idempotencyKey: ids.next() }
+            expect(await store.createRun(pending)).toMatchObject({ created: true })
+            input = { ...input, runId: pending.id }
+            const lateSuccess = {
+                id: earlier.id,
+                from: ['timed_out' as const],
+                to: 'succeeded' as const,
+                now
+            }
+            return { earlier, lateSuccess }
+        }
+
+        const code = (error: { code?: string }) => error.code
+        const databaseTime = () => (store as Store & GuardedCallbackResultStore).databaseTime()
+
+        describe.runIf(sent !== 'rejection')('an approval', () => {
+            const short = it.runIf(approving)
+            const final = it.runIf(completing)
             const runRow = async () => {
                 const [row] = await rows(sql`SELECT * FROM run WHERE id = ${pending.id}`)
                 if (!row) throw new Error('test run must exist')
@@ -1131,10 +1247,10 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             }
 
             /** A veto while the run waits for approvals, its evidence checked like every other attempt. */
-            const reject = (patch: Partial<EvaluatedApproval> = {}) =>
+            const reject = (patch: Partial<EvaluatedCompletion> = {}) =>
                 commit(patch, scope, undefined, 'rejection')
 
-            type Voter = Pick<EvaluatedApproval, 'session' | 'observed'>
+            type Voter = Pick<EvaluatedCompletion, 'session' | 'observed'>
             /** What `voter` sends on reading the run again, after `approver`'s approval. */
             const reread = (voter: Voter, approver: Voter) => ({
                 ...voter,
@@ -1146,8 +1262,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
 
             /** Starts two writes in either order, and answers in the order they are given. */
             async function race(
-                first: () => Promise<boolean>,
-                second: () => Promise<boolean>,
+                first: () => Promise<unknown>,
+                second: () => Promise<unknown>,
                 swap: boolean
             ) {
                 const started = swap ? [second(), first()] : [first(), second()]
@@ -1181,11 +1297,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     session: { ...input.session, sessionId, userId: id },
                     // Only Bob: evidence names the voter and the people in approvedBy, nobody else.
                     observed: [{ userId: id, membership }],
-                    comment: null
+                    comment: null,
+                    dispatchJobId: ids.next()
                 }
             }
 
-            it('records the vote, version, update time and event, and leaves the run waiting', async () => {
+            const time = (value: unknown) => new Date(value as string).toISOString()
+
+            it('records the vote, version, update time, event and, when final, the dispatch job', async () => {
                 const before = await runRow()
                 const from = await databaseTime()
                 expect(await commit()).toBe(true)
@@ -1195,9 +1314,13 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 const at = detail?.updatedAt as Date
                 expect(at.getTime()).toBeGreaterThanOrEqual(from.getTime())
                 expect(at.getTime()).toBeLessThanOrEqual(to.getTime())
-                expect(detail).toMatchObject({ status: 'awaiting_approval', version: 2, finishedAt: null })
-                // Deadline, lock key and every other column are as they were.
-                expect(await runRow()).toEqual({ version: 2, kept: before.kept })
+                expect(detail).toMatchObject({ status, version: 2, finishedAt: null })
+                // Deadline, lock key, finish time and every other column are as they were.
+                const { kept } = await runRow()
+                const queued = { status, queued_at: kept.queued_at, dispatch_at: kept.dispatch_at }
+                expect(kept).toEqual({ ...before.kept, ...(completing && queued) })
+                if (completing)
+                    expect([kept.queued_at, kept.dispatch_at].map(time)).toEqual([time(at), time(at)])
 
                 const votes = await rows<{ created_at: string | Date }>(
                     sql`SELECT * FROM approval WHERE subject_id = ${pending.id}`
@@ -1223,25 +1346,47 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(events[1]).toEqual({
                     id: expect.any(Number),
                     runId: pending.id,
-                    type: 'approval',
-                    fromStatus: null,
-                    toStatus: null,
-                    payload: { decision: 'approved', approvalId: input.voteId, approvals: 1, required: 3 },
+                    type: completing ? 'status_changed' : 'approval',
+                    fromStatus: completing ? 'awaiting_approval' : null,
+                    toStatus: completing ? 'queued' : null,
+                    payload: { decision: 'approved', approvalId: input.voteId, approvals: 1, required },
                     actor: `user:${userId}`,
                     createdAt: at
                 })
-                expect(await jobsOf(pending.id)).toEqual([])
+                const job = {
+                    id: input.dispatchJobId,
+                    orgId,
+                    type: 'run.dispatch',
+                    status: 'pending',
+                    attempts: 0,
+                    maxAttempts: 5,
+                    payload: { runId: pending.id },
+                    dedupeKey: `run:${pending.id}:dispatch`,
+                    runAt: at,
+                    createdAt: at,
+                    lastError: null
+                }
+                expect(await jobsOf(pending.id)).toEqual(completing ? [job] : [])
+                const stored = await rows(
+                    sql`SELECT priority, updated_at FROM job WHERE id = ${input.dispatchJobId}`
+                )
+                expect(stored.map((row) => [row.priority, time(row.updated_at)])).toEqual(
+                    completing ? [[10, time(at)]] : []
+                )
             })
 
-            it('never records an expiry before the approval, though the caller clock is behind', async () => {
-                expect(await commit()).toBe(true)
-                const approved = (await store.getRunDetail(pending.id))?.updatedAt as Date
-                await failRelease(pending.now)
-                expect(await store.getRun(pending.id)).toMatchObject({ status: 'expired', version: 3 })
-                await expectRecorded(pending.id, approved.toISOString())
-            })
+            short(
+                'never records an expiry before the approval, though the caller clock is behind',
+                async () => {
+                    expect(await commit()).toBe(true)
+                    const approved = (await store.getRunDetail(pending.id))?.updatedAt as Date
+                    await failRelease(pending.now)
+                    expect(await store.getRun(pending.id)).toMatchObject({ status: 'expired', version: 3 })
+                    await expectRecorded(pending.id, approved.toISOString())
+                }
+            )
 
-            it('takes the second approval only with the new version and history', async () => {
+            short('takes the second approval only with the new version and history', async () => {
                 const bob = await secondApprover()
                 expect(await commit()).toBe(true)
                 const fresh = reread(bob, input)
@@ -1284,6 +1429,9 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                         winner.session.userId
                     ])
                     expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+                    expect(await jobsOf(pending.id)).toHaveLength(completing ? 1 : 0)
+                    // A queued run takes no more votes.
+                    if (completing) return
 
                     // Read again, the other vote counts.
                     expect(await commit({ ...reread(loser, winner), voteId: loser.voteId })).toBe(true)
@@ -1305,9 +1453,10 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     const approved = answers[0] === true
                     if (dialect === 'sqlite') expect(approved).toBe(first === 'approval')
                     expect(await store.getRun(pending.id)).toMatchObject({
-                        status: approved ? 'awaiting_approval' : 'rejected',
+                        status: approved ? status : 'rejected',
                         version: 2
                     })
+                    expect(await jobsOf(pending.id)).toHaveLength(approved && completing ? 1 : 0)
                     expect(
                         await rows(sql`SELECT decision FROM approval WHERE subject_id = ${pending.id}`)
                     ).toEqual([{ decision: approved ? 'approved' : 'rejected' }])
@@ -1315,7 +1464,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 }
             )
 
-            it('refuses a second vote by the same person, with old or fresh evidence', async () => {
+            short('refuses a second vote by the same person, with old or fresh evidence', async () => {
                 expect(await commit()).toBe(true)
                 const voteId = ids.next()
                 for (const again of [{ voteId }, { voteId, runVersion: 2 }]) {
@@ -1329,7 +1478,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(await store.listRunEvents(pending.id)).toHaveLength(2)
             })
 
-            it('refuses an approval after the same person rejected', async () => {
+            short('refuses an approval after the same person rejected', async () => {
                 expect(await reject()).toBe(true)
                 expect(await commit({ voteId: ids.next(), runVersion: 2 })).toBe(false)
                 // Also while the run waits: the recorded veto alone refuses it.
@@ -1341,22 +1490,202 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(await store.listRunEvents(pending.id)).toHaveLength(2)
             })
 
-            it('throws for a count that completes the quorum and refuses any other impossible one', async () => {
-                for (const approvals of [3, 4]) {
-                    await expect(send({ approvals })).rejects.toThrow('would complete the quorum')
+            short(
+                'throws for a count that completes the quorum and refuses any other impossible one',
+                async () => {
+                    for (const approvals of [3, 4]) {
+                        await expect(send({ approvals })).rejects.toThrow('would complete the quorum')
+                    }
+                    for (const approvals of [0, -1, 1.5, Number.NaN, 2]) {
+                        expect(await send({ approvals })).toBe(false)
+                    }
+                    await expectUnwritten()
+                    expect(await commit()).toBe(true)
                 }
-                for (const approvals of [0, -1, 1.5, Number.NaN, 2]) {
-                    expect(await send({ approvals })).toBe(false)
+            )
+
+            final('queues after the first of two required approvals', async () => {
+                await execute(sql`UPDATE run SET approvals_required = 2 WHERE id = ${pending.id}`)
+                input = { ...input, approvalsRequired: 2 }
+                const bob = await secondApprover()
+                expect(await commit({}, scope, undefined, 'approval')).toBe(true)
+                expect(await complete(reread(bob, input))).toBe('recorded')
+                expect(await store.getRun(pending.id)).toMatchObject({ status: 'queued', version: 3 })
+                expect(await store.listRunStandardApprovers(scope, pending.id)).toHaveLength(2)
+                expect((await store.listRunEvents(pending.id))[2]).toMatchObject({
+                    type: 'status_changed',
+                    payload: { approvals: 2, required: 2 },
+                    actor: `user:${bob.session.userId}`
+                })
+                expect(await jobsOf(pending.id)).toHaveLength(1)
+            })
+
+            it.runIf(completing).each(['completion', 'approval'])(
+                'lets exactly one of a completion and a short approval win, the %s writing first',
+                async (first) => {
+                    await execute(sql`UPDATE run SET approvals_required = 2 WHERE id = ${pending.id}`)
+                    input = { ...input, approvalsRequired: 2 }
+                    expect(await commit({}, scope, undefined, 'approval')).toBe(true)
+                    const bob = reread(await secondApprover(), input)
+                    // Carol's evaluation no longer counted the first approval, so hers stays short.
+                    const carol = { ...reread(await secondApprover(), input), approvals: 1 }
+                    const answers = await race(
+                        () => commit(bob),
+                        () => commit(carol, scope, undefined, 'approval'),
+                        first === 'approval'
+                    )
+                    expect(answers.filter((answer) => answer === true)).toHaveLength(1)
+                    expect([false, 'run.busy']).toContain(answers.find((answer) => answer !== true))
+                    const queued = answers[0] === true
+                    if (dialect === 'sqlite') expect(queued).toBe(first === 'completion')
+                    expect(await store.getRun(pending.id)).toMatchObject({
+                        status: queued ? 'queued' : 'awaiting_approval',
+                        version: 3
+                    })
+                    expect(await store.listRunStandardApprovers(scope, pending.id)).toHaveLength(2)
+                    expect(await jobsOf(pending.id)).toHaveLength(queued ? 1 : 0)
+                }
+            )
+
+            /** The database's clock now, with a window from and until these offsets of it. */
+            const windowAround = async (from: number, until: number) => {
+                const now = (await databaseTime()).getTime()
+                return { from: now + from, until: now + until }
+            }
+
+            final('writes nothing while the database clock is outside the time window', async () => {
+                for (const [from, until] of [
+                    [60_000, 120_000],
+                    [-60_000, 0],
+                    [-60_000, -1]
+                ] as const) {
+                    expect(await complete({ timeWindow: await windowAround(from, until) })).toBe('stale')
                 }
                 await expectUnwritten()
-                expect(await commit()).toBe(true)
+                expect(await complete({ timeWindow: await windowAround(0, 60_000) })).toBe('recorded')
             })
+
+            // The other runs of the target, in number order, all before or all after the waiting one.
+            it.runIf(completing).each([
+                ['always', ['succeeded'], 'before', 'recorded'],
+                ['always', ['queued'], 'after', 'recorded'],
+                ['never_after_success', ['succeeded'], 'before', 'rerun'],
+                ['never_after_success', ['succeeded'], 'after', 'rerun'],
+                ['never_after_success', ['queued'], 'after', 'recorded'],
+                ['never_after_success', ['failed'], 'before', 'recorded'],
+                ['never_after_success', ['succeeded', 'failed'], 'before', 'rerun'],
+                ['after_failure', ['succeeded'], 'before', 'rerun'],
+                ['after_failure', ['running'], 'before', 'rerun'],
+                ['after_failure', ['failed'], 'before', 'recorded'],
+                ['after_failure', ['succeeded', 'failed'], 'before', 'recorded'],
+                ['after_failure', ['succeeded'], 'after', 'rerun'],
+                ['after_failure', ['queued'], 'after', 'rerun'],
+                ['after_failure', ['failed'], 'after', 'recorded']
+            ] as const)('under %s, with %s admitted %s it, answers %s', async (rerun, others, at, answer) => {
+                for (const other of others) await otherRun(other, at)
+                expect(await complete({ rerun })).toBe(answer)
+                if (answer === 'rerun') await expectUnwritten()
+                else expect(await jobsOf(pending.id)).toHaveLength(1)
+            })
+
+            it.runIf(completing).each(['after_failure', 'never_after_success'] as const)(
+                'under %s, refuses once the run it was admitted after succeeds late',
+                async (rerun) => {
+                    const { lateSuccess } = await askAfterTimedOutRun()
+                    expect(await store.transition(lateSuccess)).toBe(true)
+                    expect(await complete({ rerun })).toBe('rerun')
+                    await expectUnwritten()
+                    expect(await complete({ rerun: 'always' })).toBe('recorded')
+                }
+            )
+
+            final('refuses that late success even when a later run has failed since', async () => {
+                const { lateSuccess } = await askAfterTimedOutRun()
+                await otherRun('failed')
+                expect(await store.transition(lateSuccess)).toBe(true)
+                expect(await complete()).toBe('rerun')
+                await expectUnwritten()
+            })
+
+            it.runIf(completing).each(['environment_id', 'release_revision', 'action_id', 'release_id'])(
+                'does not count a success with another %s',
+                async (column) => {
+                    const other = await otherRun('succeeded')
+                    const value = column === 'release_revision' ? 2 : ids.next()
+                    await execute(
+                        sql`UPDATE run SET ${sql.identifier(column)} = ${value} WHERE id = ${other.id}`
+                    )
+                    expect(await complete({ rerun: 'never_after_success' })).toBe('recorded')
+                }
+            )
+
+            final('reports changed evidence before the rerun rule', async () => {
+                await otherRun('succeeded')
+                expect(await complete({ runVersion: 2 })).toBe('stale')
+                expect(await complete({ releaseRowVersion: 2 })).toBe('stale')
+                expect(await complete({ timeWindow: await windowAround(-60_000, 0) })).toBe('stale')
+                await execute(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+                expect(await complete()).toBe('stale')
+                await execute(sql`UPDATE auth_member SET role = 'owner' WHERE id = ${memberId}`)
+                await expectUnwritten()
+                expect(await complete()).toBe('rerun')
+            })
+
+            final('rolls back every write when a dispatch job for the run is already open', async () => {
+                const open = { ...jobFor(pending), dedupeKey: `run:${pending.id}:dispatch` }
+                expect(await store.enqueue(open)).toBe(true)
+                const named = { postgres: ' (SQLSTATE 23505)', sqlite: ' (SQLITE_CONSTRAINT_UNIQUE)', d1: '' }
+                await expect(complete()).rejects.toThrow(
+                    `Could not commit the run approval${named[dialect as keyof typeof named]}.`
+                )
+                await expectUnwritten([open.id])
+                await execute(sql`DELETE FROM job WHERE id = ${open.id}`)
+                expect(await complete()).toBe('recorded')
+            })
+
+            // The window is open at the run's UPDATE and closed once the last insert has run.
+            it.runIf(completing && dialect === 'postgres')(
+                'rolls back when the time window closes while the inserts run',
+                async () => {
+                    await execute(sql`CREATE SEQUENCE reached_dispatch_job`)
+                    try {
+                        await execute(sql`CREATE FUNCTION outlast_window() RETURNS trigger
+                            LANGUAGE plpgsql AS $$ BEGIN
+                                PERFORM nextval('reached_dispatch_job');
+                                PERFORM pg_sleep(GREATEST(0,
+                                    TG_ARGV[0]::float8 / 1000 - extract(epoch FROM clock_timestamp())));
+                                RETURN NEW;
+                            END; $$`)
+                        // A stalled runner can reach the job insert too late, or find a row busy.
+                        for (let attempt = 1; ; attempt++) {
+                            await execute(sql`ALTER SEQUENCE reached_dispatch_job RESTART`)
+                            const timeWindow = await windowAround(-60_000, 1000)
+                            const until = sql.raw(`'${timeWindow.until + 10}'`)
+                            await execute(sql`CREATE OR REPLACE TRIGGER outlast_window BEFORE INSERT ON job
+                                FOR EACH ROW EXECUTE FUNCTION outlast_window(${until})`)
+                            const outcome = await complete({ timeWindow }).catch(code)
+                            // A sequence keeps its value through the rollback.
+                            const [sequence] = await rows(sql`SELECT is_called FROM reached_dispatch_job`)
+                            const reached = sequence?.is_called
+                            if ((outcome === 'run.busy' || !reached) && attempt < 5) continue
+                            expect([reached, outcome]).toEqual([true, 'stale'])
+                            break
+                        }
+                        await expectUnwritten()
+                    } finally {
+                        await execute(sql`DROP TRIGGER IF EXISTS outlast_window ON job`)
+                        await execute(sql`DROP FUNCTION IF EXISTS outlast_window()`)
+                        await execute(sql`DROP SEQUENCE reached_dispatch_job`)
+                    }
+                }
+            )
         })
 
-        async function expectUnwritten() {
+        async function expectUnwritten(jobs: string[] = []) {
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
             expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+            expect((await jobsOf(pending.id)).map((job) => job.id)).toEqual(jobs)
         }
 
         // In WAL another writer stops the first write. Under a rollback journal a reader stops COMMIT.
@@ -1386,6 +1715,74 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
 
         describe.runIf(dialect === 'postgres')('contention', () => {
             const locks = lockWaits(() => pg().$client)
+
+            /** Waits until `write` ends, or `waiter` is seen waiting for `holder`: true for the latter. */
+            async function seenWaiting(write: Promise<unknown>, waiter: number, holder: number) {
+                let ended = false
+                const end = () => {
+                    ended = true
+                }
+                void write.then(end, end)
+                while (!ended) {
+                    const [seen] = await rows<{ waits: boolean }>(
+                        sql`SELECT ${holder}::integer = ANY(pg_blocking_pids(${waiter}::integer)) AS waits`
+                    )
+                    if (seen?.waits) return true
+                    await new Promise((resolve) => setTimeout(resolve, 5))
+                }
+                return false
+            }
+
+            // The vote waits at most 250 ms for the lock: a stalled runner's attempt is repeated.
+            it.runIf(completing)('writes nothing when the window closes during its lock wait', async () => {
+                const holder = await locks.connect()
+                const writer = await locks.connect()
+                for (let attempt = 1; ; attempt++) {
+                    await locks.holdRunLock(holder, projectId)
+                    const until = (await databaseTime()).getTime() + 100
+                    const timeWindow = { from: until - 60_000, until }
+                    const voting = locks.start(
+                        complete({ timeWindow }, createPgRunDecisionStore(writer.db)).catch(code)
+                    )
+                    const waited = await seenWaiting(voting, writer.pid, holder.pid)
+                    const open = (await databaseTime()).getTime() < until
+                    while ((await databaseTime()).getTime() < until) {
+                        await new Promise((resolve) => setTimeout(resolve, 5))
+                    }
+                    await holder.client.query('ROLLBACK')
+                    const outcome = await voting
+                    if ((outcome === 'run.busy' || !open) && attempt < 5) continue
+                    expect([waited, open, outcome]).toEqual([true, true, 'stale'])
+                    break
+                }
+                await expectUnwritten()
+            })
+
+            it.runIf(completing)('waits for a late success under way, then refuses the rerun', async () => {
+                const { earlier, lateSuccess } = await askAfterTimedOutRun()
+                const holder = await locks.connect()
+                const finisher = await locks.connect()
+                const voter = await locks.connect()
+                for (let attempt = 1; ; attempt++) {
+                    // The success takes the project lock, then waits for its run's row.
+                    await holder.client.query('BEGIN')
+                    await holder.client.query('SELECT id FROM run WHERE id = $1 FOR UPDATE', [earlier.id])
+                    const finishing = locks.start(createPgStore(finisher.db).transition(lateSuccess))
+                    expect(await seenWaiting(finishing, finisher.pid, holder.pid)).toBe(true)
+                    const voting = locks.start(complete({}, createPgRunDecisionStore(voter.db)).catch(code))
+                    const waited = await seenWaiting(voting, voter.pid, finisher.pid)
+                    await holder.client.query('ROLLBACK')
+                    expect(await finishing).toBe(true)
+                    const outcome = await voting
+                    if (outcome === 'run.busy' && attempt < 5) {
+                        await execute(sql`UPDATE run SET status = 'timed_out' WHERE id = ${earlier.id}`)
+                        continue
+                    }
+                    expect([waited, outcome]).toEqual([true, 'rerun'])
+                    break
+                }
+                await expectUnwritten()
+            })
 
             it('gives up on a held project lock with nothing written', async () => {
                 const holder = await locks.connect()
