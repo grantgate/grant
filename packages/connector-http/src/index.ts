@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// HTTP request connector (.plan/11).
+// HTTP request connector (.plan/11 §18).
 
 import { type ConnectorManifest, SDK_VERSION } from '@grantgate/connector-sdk'
+
+export { validateHttpRequest } from './config.ts'
 
 export const manifest: ConnectorManifest = {
     id: 'http',
