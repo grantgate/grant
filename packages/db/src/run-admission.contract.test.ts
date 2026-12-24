@@ -12,7 +12,7 @@ import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgStore, lockProjectRuns, type PgDb } from './pg-store.ts'
@@ -25,7 +25,7 @@ import {
 import { approvalHistoryParameters } from './run-approval-history.ts'
 import type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
 import type { SqliteDb } from './sqlite-store.ts'
-import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR } from './store.ts'
+import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR, type Transition } from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
 const scope = { orgId }
@@ -2413,6 +2413,209 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         if (typeof row?.ms !== 'number') throw new Error('Database did not return a clock sample')
         return Math.floor(row.ms)
     }
+
+    it.each(['after_failure', 'never_after_success'] as const)(
+        'refuses a rerun under %s after a late success recorded by transition',
+        async (rerun) => {
+            const first = await timedOutRun()
+            expect(await store.transition(success(first, 'timed_out'))).toBe(true)
+            const retry = press({ rerun })
+            expect(await store.createRun(retry, [jobFor(retry)])).toEqual({ created: false, reason: 'rerun' })
+            expect(await store.getRun(retry.id)).toBeUndefined()
+            expect(await jobsOf(retry.id)).toEqual([])
+        }
+    )
+
+    async function timedOutRun() {
+        const first = press()
+        expect((await store.createRun(first)).created).toBe(true)
+        expect(
+            await store.transition({ id: first.id, from: ['queued'], to: 'timed_out', now: first.now })
+        ).toBe(true)
+        return first
+    }
+
+    const success = ({ id, now }: NewRun, from: 'queued' | 'timed_out' = 'queued'): Transition => ({
+        id,
+        from: [from],
+        to: 'succeeded',
+        now,
+        events: [{ type: 'status_changed', fromStatus: from, toStatus: 'succeeded', actor: 'system' }]
+    })
+
+    describe.runIf(dialect === 'postgres')('serializing a new success with admission', () => {
+        const pool = () => (store.authDatabase.db as PgDb).$client
+        const clients: PoolClient[] = []
+        const writes: Promise<unknown>[] = []
+
+        /** A connection of its own, on which no statement waits forever, and a store that writes on it. */
+        async function connect() {
+            const client = await pool().connect()
+            try {
+                await client.query("SET statement_timeout = '10s'")
+                const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                const own = createPgStore(drizzle({ client }) as unknown as PgDb)
+                clients.push(client)
+                return { client, pid: rows[0]?.pid ?? 0, store: own }
+            } catch (error) {
+                client.release(true)
+                throw error
+            }
+        }
+
+        // The first connection of a test holds the lock: roll it back first, so what it blocked can end.
+        afterEach(async function cleanUp() {
+            const opened = clients.splice(0)
+            const pending = writes.splice(0)
+            try {
+                await opened[0]?.query('ROLLBACK')
+                await Promise.allSettled(pending)
+            } finally {
+                for (const client of opened) client.release(true)
+            }
+        })
+
+        /** A write that is to wait: `waitsFor` watches it, and cleanup lets it end. */
+        function start<T>(write: Promise<T>) {
+            writes.push(write)
+            return write
+        }
+
+        /** Returns once `waiter` waits for `holder`. Fails at once if a started write ends instead. */
+        async function waitsFor(waiter: number, holder: number) {
+            let ended = false
+            const early = writes.map((write) =>
+                write
+                    .finally(() => {
+                        ended = true
+                    })
+                    .then((answer) => {
+                        throw new Error(`A write ended instead of waiting: ${JSON.stringify(answer)}`)
+                    })
+            )
+            const blocked = vi.waitFor(
+                async () => {
+                    if (ended) return
+                    const { rows } = await pool().query<{ waits: boolean }>(
+                        'SELECT $2::integer = ANY(pg_blocking_pids($1::integer)) AS waits',
+                        [waiter, holder]
+                    )
+                    expect(rows[0]?.waits).toBe(true)
+                },
+                { timeout: 10_000, interval: 10 }
+            )
+            await Promise.race([...early, blocked])
+        }
+
+        /** Holds the project's run lock in an open transaction, by the key the writers use. */
+        async function holdRunLock({ client }: Awaited<ReturnType<typeof connect>>) {
+            await client.query('BEGIN')
+            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`run:${projectId}`])
+        }
+
+        async function expectUnwritten({ id }: NewRun) {
+            expect(await store.getRun(id)).toMatchObject({ status: 'queued', version: 1 })
+            expect(await store.listRunEvents(id)).toHaveLength(1)
+            expect(await jobsOf(id)).toEqual([])
+        }
+
+        it.each(['after_failure', 'never_after_success'] as const)(
+            'refuses a rerun under %s that waited for a late success',
+            async (rerun) => {
+                const first = await timedOutRun()
+                const holder = await connect()
+                const writer = await connect()
+                const admitter = await connect()
+                // The success takes the project lock, then waits for the run's row.
+                await holder.client.query('BEGIN')
+                await holder.client.query('SELECT id FROM run WHERE id = $1 FOR UPDATE', [first.id])
+                const finishing = start(writer.store.transition(success(first, 'timed_out')))
+                await waitsFor(writer.pid, holder.pid)
+                const retry = press({ rerun })
+                const admitting = start(admitter.store.createRun(retry, [jobFor(retry)]))
+                await waitsFor(admitter.pid, writer.pid)
+                await holder.client.query('ROLLBACK')
+                expect(await finishing).toBe(true)
+                expect(await admitting).toEqual({ created: false, reason: 'rerun' })
+                expect(await store.getRun(retry.id)).toBeUndefined()
+                expect(await store.listRunEvents(retry.id)).toEqual([])
+                expect(await jobsOf(retry.id)).toEqual([])
+            }
+        )
+
+        it('holds a success until an earlier admission commits, and keeps both', async () => {
+            const first = await timedOutRun()
+            const holder = await connect()
+            const admitter = await connect()
+            const writer = await connect()
+            // The admission takes the project lock, then waits for the project row.
+            await holder.client.query('BEGIN')
+            await holder.client.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [projectId])
+            const retry = press()
+            const admitting = start(admitter.store.createRun(retry, [jobFor(retry)]))
+            await waitsFor(admitter.pid, holder.pid)
+            const finishing = start(writer.store.transition(success(first, 'timed_out')))
+            await waitsFor(writer.pid, admitter.pid)
+            await holder.client.query('ROLLBACK')
+            expect(await admitting).toMatchObject({ created: true })
+            expect(await finishing).toBe(true)
+            expect(await store.getRun(first.id)).toMatchObject({ status: 'succeeded' })
+            expect(await jobsOf(retry.id)).toHaveLength(1)
+        })
+
+        it('does not write a run that moved to another project while the success waited', async () => {
+            const first = press()
+            expect((await store.createRun(first)).created).toBe(true)
+            const holder = await connect()
+            const writer = await connect()
+            await holdRunLock(holder)
+            const finishing = start(writer.store.transition(success(first), [jobFor(first)]))
+            await waitsFor(writer.pid, holder.pid)
+            await holder.client.query('UPDATE run SET project_id = $1 WHERE id = $2', [ids.next(), first.id])
+            await holder.client.query('COMMIT')
+            expect(await finishing).toBe(false)
+            await expectUnwritten(first)
+        })
+
+        it('does not wait for the project lock to keep a success or to record another status', async () => {
+            const done = press()
+            expect((await store.createRun(done)).created).toBe(true)
+            expect(await store.transition(success(done))).toBe(true)
+            const open = press({ rerun: 'always' })
+            expect((await store.createRun(open)).created).toBe(true)
+            const holder = await connect()
+            const writer = await connect()
+            await holdRunLock(holder)
+            // Each would end at the statement timeout if it waited for the holder.
+            for (const [id, from, to] of [
+                [done.id, 'succeeded', 'succeeded'],
+                [open.id, 'queued', 'running'],
+                [open.id, 'running', 'failed']
+            ] as const) {
+                expect(await writer.store.transition({ id, from: [from], to, now: open.now })).toBe(true)
+            }
+        })
+
+        it('writes nothing when the time window closes while the success waits', async () => {
+            const first = press()
+            expect((await store.createRun(first)).created).toBe(true)
+            const holder = await connect()
+            const writer = await connect()
+            await holdRunLock(holder)
+            const until = (await databaseNow()) + 1000
+            const timeWindow = { from: until - 60_000, until }
+            const finishing = start(
+                writer.store.transition({ ...success(first), timeWindow }, [jobFor(first)])
+            )
+            await waitsFor(writer.pid, holder.pid)
+            await vi.waitFor(async () => expect(await databaseNow()).toBeGreaterThanOrEqual(until), {
+                timeout: 5000
+            })
+            await holder.client.query('ROLLBACK')
+            expect(await finishing).toBe(false)
+            await expectUnwritten(first)
+        })
+    })
 
     it('does not return a scoped run when the observed replay access no longer matches', async () => {
         const input = press()
