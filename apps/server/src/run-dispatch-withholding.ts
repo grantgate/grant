@@ -12,21 +12,37 @@ const MIN_KEPT_CREDENTIAL = 16
 /** A word that may be base64 or base64url. */
 const ENCODED = /[A-Za-z0-9+/_-]{8,}/g
 
+/** Each place `part` starts in `text`. */
+function placesOf(text: string, part: string) {
+    const places: number[] = []
+    for (let at = text.indexOf(part); at >= 0; at = text.indexOf(part, at + 1)) places.push(at)
+    return places
+}
+
 /**
  * Everything a connector must not say back: the run token, the grant_context around it, the secrets it reads
  * and the credentials it keeps in `ctx.kv`, as they are or in base64 (a Basic pair). What it derives some
  * other way (a signature, a token it does not cache) or encodes otherwise is the connector's own to keep out
- * of what it says.
+ * of what it says. A host name its settings give is in most of what is said of it, and a short credential,
+ * such as a user name, is often part of one: what stands wholly inside such a name is taken for the name.
  */
 export function watch() {
     const held = new Set<string>()
+    const hosts = new Set<string>()
     const add = (value: string) => {
         // Also line by line: a key is quoted in parts. A few characters would be found in any sentence.
         for (const part of [value, ...value.split('\n')]) {
             if (part.trim().length >= 4) held.add(part.trim())
         }
     }
-    const holds = (text: string) => [...held].some((each) => text.includes(each))
+    const holds = (text: string) => {
+        const named = [...hosts].flatMap((host) => placesOf(text, host).map((at) => [at, at + host.length]))
+        // One that runs past the name, however it starts, is not the name.
+        const inName = (at: number, end: number) =>
+            named.some(([from = 0, to = 0]) => from <= at && end <= to)
+
+        return [...held].some((each) => placesOf(text, each).some((at) => !inName(at, at + each.length)))
+    }
     const inText = (text: string) =>
         holds(text) ||
         // Read from each of the four places a group of base64 may start: after `/`, `-` or `_` it is one word
@@ -45,6 +61,17 @@ export function watch() {
 
     return {
         add,
+        /** Take the hosts of the addresses among a connection's settings, which are no secret, for names. */
+        own(settings: unknown) {
+            for (const value of Object.values(settings ?? {})) {
+                if (typeof value !== 'string' || !/^https?:\/\//i.test(value) || !URL.canParse(value))
+                    continue
+                const { host, hostname } = new URL(value)
+                // With its port and without, as a transport names it. A bare word such as `jenkins` is left
+                // to the check: it would be excused wherever it stands.
+                for (const name of [host, hostname]) if (/[.:]/.test(name)) hosts.add(name)
+            }
+        },
         /** Whether a value quotes a credential, or cannot be looked through to say that it does not. */
         quoted(value: unknown): boolean {
             try {
@@ -98,6 +125,7 @@ export function watched(ctx: ConnectorContext, seen: Watch, runId: string): Conn
         remember(seen, value)
         return value
     }
+    seen.own(ctx.connection.config)
 
     return {
         ...ctx,

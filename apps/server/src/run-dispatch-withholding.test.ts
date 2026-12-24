@@ -70,6 +70,49 @@ describe('what counts as quoting a credential', () => {
     })
 })
 
+describe('a credential that is part of the connection’s own host name', () => {
+    const watching = () => {
+        const seen = holding('acme', 'acme.example:8443-9f8e')
+        watched(context().ctx, seen, RUN)
+        return seen
+    }
+
+    it.each([
+        'deploy.acme.example:8443 answered HTTP 500.',
+        'deploy.acme.example could not be reached.',
+        'GET https://deploy.acme.example:8443/b/7 found nothing at deploy.acme.example:8443'
+    ])('is taken for the name: %s', (said) => {
+        expect(watching().quoted(said)).toBe(false)
+    })
+
+    it.each([
+        ['beside the name', 'deploy.acme.example:8443 refused the user acme'],
+        ['in the path of an address there', 'https://deploy.acme.example:8443/acme'],
+        ['in the name of another host', 'https://acme.example/b/7'],
+        ['in a longer credential that runs past the name', 'deploy.acme.example:8443-9f8e'],
+        ['in a Basic pair', base64('acme:another-password')]
+    ])('is still found %s', (_case, said) => {
+        expect(watching().quoted(said)).toBe(true)
+    })
+})
+
+describe('a host name of one word', () => {
+    const watching = (baseUrl: string) => {
+        const seen = holding('jenkins')
+        seen.own({ baseUrl })
+        return seen
+    }
+
+    it('excuses the word nowhere, being one that may stand in any sentence', () => {
+        expect(watching('http://jenkins').quoted('http://jenkins/job/7')).toBe(true)
+        expect(watching('http://jenkins:8080').quoted('jenkins could not be reached')).toBe(true)
+    })
+
+    it('excuses it beside its port', () => {
+        expect(watching('http://jenkins:8080').quoted('jenkins:8080 answered HTTP 500.')).toBe(false)
+    })
+})
+
 /** A connector context that records what it is told to log. */
 function context(log?: () => void) {
     const lines: [string, object | undefined][] = []
@@ -80,7 +123,8 @@ function context(log?: () => void) {
     const ctx = {
         secrets: { get: async () => SECRET, getOptional: async () => undefined },
         kv: memoryKv({ now: () => new Date() }),
-        log: { debug: said, info: said, warn: said, error: said }
+        log: { debug: said, info: said, warn: said, error: said },
+        connection: { config: { baseUrl: 'https://deploy.acme.example:8443/api', region: 'acme' } }
     } as unknown as ConnectorContext
 
     return { ctx, lines }

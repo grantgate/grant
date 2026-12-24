@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The write of an accepted run is not given up at its first failure.
+// What records where a send led is not given up at its first failure.
 
 import type { RunRepository } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
@@ -15,25 +15,33 @@ const change = (to: Change['to']): Change => ({
     patch: { externalRef: { id: 'build-7' } }
 })
 
-/** Runs whose first `fails` writes throw, with what was tried, waited and logged. */
-function failing(fails: number) {
+/**
+ * Runs whose first `fails` writes after the claim throw, with what was tried, waited and logged. `time` is
+ * how long there is to try in, which the waits use up.
+ */
+function failing(fails: number, time = 0) {
     const tried: Change[] = []
     const waited: number[] = []
     const logged: object[] = []
+    let failed = 0
+    let left = time
     const runs = recording(
         {
             getRunDetail: async () => undefined,
             appendRunEvent: async () => true,
             transition: async (each) => {
                 tried.push(each)
-                if (tried.length <= fails) throw new Error('database is locked: token=abc123')
+                if (!each.patch?.callbackTokenHash && failed++ < fails)
+                    throw new Error('database is locked: token=abc123')
                 return true
             }
         },
         {
             log: { error: (fields) => logged.push(fields) },
+            left: () => left,
             pause: async (ms) => {
                 waited.push(ms)
+                left -= ms
             }
         }
     )
@@ -41,8 +49,21 @@ function failing(fails: number) {
     return { runs, tried, waited, logged }
 }
 
+const claim: Change = {
+    ...change('queued'),
+    expectedVersion: 4,
+    patch: { dispatchUncertain: true, callbackTokenHash: 'hash' }
+}
+/** The writes that say nothing was started, as dispatchRun makes them. */
+const unstarted = (to: Change['to']): Change => ({
+    ...change(to),
+    expectedVersion: undefined,
+    patch: { dispatchUncertain: false }
+})
+
 describe('the write that records an accepted run', () => {
-    it.each(['running', 'succeeded'] as const)('to %s is tried until it takes', async (to) => {
+    // `failed`: where it ran, written after its result, which keeps the status.
+    it.each(['running', 'succeeded', 'failed'] as const)('to %s is tried until it takes', async (to) => {
         const { runs, tried, waited, logged } = failing(2)
 
         expect(await runs.transition(change(to))).toBe(true)
@@ -62,10 +83,54 @@ describe('the write that records an accepted run', () => {
         expect(JSON.stringify(logged)).not.toContain('abc123')
     })
 
-    it.each(['queued', 'dispatch_failed'] as const)('is the only kind tried again, not %s', async (to) => {
-        const { runs, tried, waited } = failing(1)
+    it('goes on with longer waits while there is time, and starts no try after it', async () => {
+        const { runs, tried, waited } = failing(100, 30_000)
 
-        await expect(runs.transition(change(to))).rejects.toThrow('database is locked')
+        await expect(runs.transition(change('running'))).rejects.toThrow('database is locked')
+
+        expect(waited).toEqual([200, 400, 800, 1600, 3200, 5000, 5000, 5000, 5000])
+        expect(tried).toHaveLength(10)
+    })
+
+    it('is not held to a version, which a report of the run may have moved', async () => {
+        const { runs, tried } = failing(1)
+
+        await runs.transition(claim)
+        await runs.transition(change('running'))
+
+        expect(tried.map((each) => each.expectedVersion)).toEqual([4, undefined, undefined])
+    })
+})
+
+describe('the write that records that nothing was started', () => {
+    it.each(['queued', 'dispatch_failed'] as const)(
+        'to %s is tried again, held to the version the claim left',
+        async (to) => {
+            const { runs, tried } = failing(2)
+
+            await runs.transition(claim)
+            expect(await runs.transition(unstarted(to))).toBe(true)
+
+            expect(tried.map((each) => each.expectedVersion)).toEqual([4, undefined, 5, 5])
+        }
+    )
+
+    it('keeps to the version it names where there was no claim', async () => {
+        const { runs, tried } = failing(1)
+
+        await runs.transition({ ...unstarted('dispatch_failed'), expectedVersion: 2 })
+
+        expect(tried.map((each) => each.expectedVersion)).toEqual([2, 2])
+    })
+})
+
+describe('any other write', () => {
+    it('is tried once', async () => {
+        const { runs, tried, waited } = failing(1, 30_000)
+
+        await expect(
+            runs.transition({ ...change('queued'), patch: { dispatchUncertain: true } })
+        ).rejects.toThrow('database is locked')
 
         expect(tried).toHaveLength(1)
         expect(waited).toEqual([])

@@ -71,8 +71,8 @@ export interface JobRunnerOptions {
  */
 export const JOB_TIMEOUT_MS = (LOCK_SECONDS - 15) * 1000
 /** Recording that a job finished is tried this many times before its claim is left to lapse. */
-export const COMPLETE_ATTEMPTS = 3
-export const COMPLETE_RETRY_MS = 200
+const COMPLETE_ATTEMPTS = 3
+const COMPLETE_RETRY_MS = 200
 /** The longest wait before a retry (09 §8.3). */
 export const MAX_BACKOFF_MS = 5 * 60_000
 

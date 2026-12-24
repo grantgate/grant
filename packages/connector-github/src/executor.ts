@@ -18,7 +18,15 @@ import {
     textAround,
     type ValidationIssue
 } from '@grantgate/connector-sdk'
-import { GitHubClient, INCOMPLETE, jsonOf, type Permissions, splitRepo, unusableAnswer } from './client.ts'
+import {
+    GitHubClient,
+    githubError,
+    INCOMPLETE,
+    jsonOf,
+    type Permissions,
+    splitRepo,
+    unusableAnswer
+} from './client.ts'
 import { GRANT_CONTEXT_INPUT, inputNameProblems, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
@@ -265,7 +273,7 @@ async function dispatchError(
     now: Date
 ): Promise<ConnectorError> {
     const operation = `Starting ${config.workflow} in ${config.repo}`
-    const error = await ConnectorError.fromResponse(response, operation, { now, rateLimitOnRetryAfter: true })
+    const error = await githubError(response, operation, { now })
     const said = error.options.providerMessage ?? ''
     const refine = (message: string, hint: string) => error.amended({ hint }, message)
     const sent = (name: string) => Object.hasOwn(inputs, name)
@@ -458,10 +466,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
     /** What GitHub's refusal of a call made with an installation token means. */
     async function refusal(response: Response, operation: string, tokenHint?: string) {
-        const error = await ConnectorError.fromResponse(response, operation, {
-            now: ctx.clock.now(),
-            rateLimitOnRetryAfter: true
-        })
+        const error = await githubError(response, operation, { now: ctx.clock.now() })
 
         return error.code === 'auth_failed' ? tokenRefused(error, tokenHint) : error
     }

@@ -25,11 +25,11 @@ import {
     type RunTokens,
     spentDispatchAttempts
 } from '@grantgate/core'
-import type { RunStore } from '@grantgate/db'
+import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
 import { MODULES, registryOf } from './connectors.ts'
 import { errorFields, logFields } from './error-text.ts'
-import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
+import { DeferJob, type JobHandler, PermanentJobError, wait } from './jobs.ts'
 import {
     type DispatchPreflight,
     type DispatchPreflightReads,
@@ -50,6 +50,8 @@ const JUDGINGS = 3
 const MIN_WAIT_MS = 5_000
 const MAX_WAIT_MS = 5 * 60_000
 const STORE_DOWN_WAIT_MS = 60_000
+/** Of the job's claim, what no retry of a write starts in: a try under way and the job's end need it. */
+const CLAIM_MARGIN_MS = 10_000
 
 export interface RunDispatchJobOptions {
     store: DispatchPreflightReads &
@@ -61,7 +63,7 @@ export interface RunDispatchJobOptions {
     /** The queue's clock. */
     clock: Clock
     modules?: ReadonlyMap<string, ConnectorModule>
-    /** The wait between tries of a write that records an accepted run. */
+    /** The wait between tries of a write that records what a send led to. */
     pause?: (ms: number) => Promise<void>
     log: { warn(fields: object, message: string): void; error(fields: object, message: string): void }
 }
@@ -136,19 +138,29 @@ export function runDispatchHandler({
     tokens,
     clock,
     modules = MODULES,
-    pause,
+    pause = wait,
     log
 }: RunDispatchJobOptions): JobHandler {
     const registry = registryOf([...modules.values()].map((module) => module.manifest))
 
     return async (job, { signal }) => {
         const { runId, scope } = delivered(job)
+        /** The job was claimed just now, for LOCK_SECONDS by the queue's clock. */
+        const retryUntil = clock.now().getTime() + LOCK_SECONDS * 1000 - CLAIM_MARGIN_MS
         const report = { error: (message: string) => log.error({ runId }, message) }
         const later = (ms: number, reason: string) =>
             new DeferJob(new Date(clock.now().getTime() + ms), reason)
         /** Whether Grant is shutting down, rather than this job out of its time. */
         const stopping = () =>
             signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+        /**
+         * Ends a wait between tries when Grant starts to stop: what is left to record goes at once. A job
+         * already out of its time is not told of the stop: it tries on to the end of its claim, and the stop
+         * does not wait for it.
+         */
+        const halted = new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => stopping() && resolve(), { once: true })
+        )
         /**
          * Before the claim, stopping leaves the run as it is. A server that stops costs the job no attempt; a
          * job out of time does, so that one which never fits its time comes to its last claim.
@@ -286,7 +298,11 @@ export function runDispatchHandler({
 
             const outcome = await dispatchRun(
                 {
-                    runs: recording(store, { log, pause }),
+                    runs: recording(store, {
+                        log,
+                        left: () => (stopping() ? 0 : retryUntil - clock.now().getTime()),
+                        pause: (ms) => Promise.race([pause(ms), halted])
+                    }),
                     clock: { now: () => store.databaseTime() },
                     tokens: {
                         ...tokens,
