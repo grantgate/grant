@@ -34,9 +34,11 @@ import type {
     ConfigStore,
     ConnectionRow,
     ConnectionStore,
+    JobFailure,
     JobRow,
     ReleaseStore
 } from '@grantgate/db'
+import { errorFields, logFields, withCode } from './error-text.ts'
 import { DeferJob, failureOf, type JobHandler, PermanentJobError } from './jobs.ts'
 
 /** How long a card job holds a card: longer than a job's time (JOB_TIMEOUT_MS), so it never lapses mid-post. */
@@ -130,7 +132,7 @@ class RepeatableUpdate extends Error {
     readonly error: unknown
 
     constructor(error: unknown) {
-        super(error instanceof Error ? error.message : String(error))
+        super('A release card could not be updated, and is tried again.')
         this.name = 'RepeatableUpdate'
         this.error = error
     }
@@ -208,8 +210,14 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         for (const failed of routed.failed) {
             log.warn(
-                { project: project.slug, route: failed.routeId, reason: failed.message },
-                'a route of a release card could not be evaluated and was left out'
+                // The code or class only: the engine's message can quote the values the condition read.
+                {
+                    project: project.slug,
+                    route: failed.routeId,
+                    code: failed.code,
+                    errorName: failed.errorName
+                },
+                'a route of a release card could not be evaluated and was left out; check its condition'
             )
         }
 
@@ -238,18 +246,34 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         // Stopped (shutdown, out of time): what failed was cut short, not refused, so the job is stopped as
         // told and tried again, not failed for good.
-        const cutShort = outcomes.some(
-            (outcome) =>
-                outcome.kind === 'failed' &&
-                (outcome.error === signal.reason ||
-                    (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
-        )
+        const wasCutShort = (outcome: Outcome) =>
+            outcome.kind === 'failed' &&
+            (outcome.error === signal.reason ||
+                (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
 
-        if (signal.aborted && cutShort && !outcomes.some((outcome) => outcome.kind === 'unrecorded')) {
+        if (
+            signal.aborted &&
+            outcomes.some(wasCutShort) &&
+            !outcomes.some((outcome) => outcome.kind === 'unrecorded')
+        ) {
+            // `settle` is not reached: what failed for reasons of its own is said here.
+            for (const outcome of outcomes) {
+                if (outcome.kind === 'failed' && !wasCutShort(outcome)) {
+                    logFailure(job, outcome.channel, failureOf(outcome.error), outcome.error)
+                }
+            }
+
             throw signal.reason
         }
 
         settle(job, outcomes)
+    }
+
+    function logFailure(job: JobRow, channel: string, failure: JobFailure, error: unknown) {
+        log.warn(
+            { jobId: job.id, channel, ...failure, thrown: errorFields(error) },
+            'a release card could not be sent to a channel'
+        )
     }
 
     /**
@@ -264,8 +288,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         )
         const failures = failed.map((outcome) => ({ ...outcome, failure: failureOf(outcome.error) }))
 
-        for (const { channel, failure } of failures) {
-            log.warn({ jobId: job.id, channel, ...failure }, 'a release card could not be sent to a channel')
+        for (const { channel, failure, error } of failures) {
+            logFailure(job, channel, failure, error)
         }
 
         const said = failures.map(({ channel, failure }) => `${channel}: ${failure.message}`).join('; ')
@@ -288,7 +312,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             throw new ConnectorError(
                 first instanceof ConnectorError ? first.code : 'unknown',
                 `The card could not be sent to ${retryable.length} channel(s) yet: ${said}`,
-                { retryable: true, sentToProvider: 'no', ...(retryAfterMs > 0 && { retryAfterMs }) }
+                { retryable: true, sentToProvider: 'no', ...(retryAfterMs > 0 && { retryAfterMs }) },
+                first
             )
         }
 
@@ -435,8 +460,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         // What was cut or left out, so a card that looks short says why (08 §12).
         for (const warning of [...document.warnings, ...message.warnings]) {
+            // CARD-208 can quote what the template engine said, and so the value it was given.
+            const { message: text, ...where } = warning
+
             log.warn(
-                { project: context.project.slug, channel: channel.id, ...warning },
+                {
+                    project: context.project.slug,
+                    channel: channel.id,
+                    ...where,
+                    ...(warning.code !== 'CARD-208' && { message: text })
+                },
                 'a release card was rendered with a warning'
             )
         }
@@ -492,7 +525,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
                 // It may be there: record the event without a reference, so no retry posts it again.
                 log.warn(
-                    { channel: channel.id, code: (error as ConnectorError).code },
+                    {
+                        channel: channel.id,
+                        ...logFields(error),
+                        ...(error instanceof ConnectorError && { code: error.code })
+                    },
                     'a release card may have been posted without the platform saying where; it is not posted again'
                 )
                 return record(null)
@@ -566,7 +603,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                     // Not a retry: the card went out, and a retry would post it again.
                     throw new PermanentJobError(
                         'card_not_recorded',
-                        `The card was sent but could not be recorded (${error instanceof Error ? error.message : String(error)}); the next event posts a new card.`
+                        withCode(
+                            'The card was sent but could not be recorded; the next event posts a new card. Check the database.',
+                            error
+                        ),
+                        error
                     )
                 }
 
@@ -579,7 +620,10 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         try {
             await store.releaseCardMessage(scope, id, holder)
         } catch (error) {
-            log.warn({ cardId: id, err: error }, 'could not give a card back; its lease lapses on its own')
+            log.warn(
+                { cardId: id, ...logFields(error) },
+                'could not give a card back; its lease lapses on its own'
+            )
         }
     }
 }
