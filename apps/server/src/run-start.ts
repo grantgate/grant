@@ -2,6 +2,7 @@
 // Admit a session's run against the current published configuration and release (09 §7.2, 12 §13).
 
 import { createHash } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
     isFresh,
     isRunApproverEligible,
@@ -55,6 +56,7 @@ import { matchesRevisionHash } from './revision-hash.ts'
 import {
     calendarHold,
     calendarUnreadable,
+    clockSkewAnswer,
     freezeRefusal,
     needsStepUp,
     recheckAccess,
@@ -105,6 +107,8 @@ const MIN_REASON = 10
 const MAX_ADMISSIONS = 3
 /** A judgement whose calendar window closed before its write, so that nothing was stored. */
 const WINDOW_CLOSED = 'window_closed'
+/** How often one judged run is written, in all, while the store finds something busy. */
+const MAX_BUSY_WRITES = 3
 type RunContext = Context<{ Variables: { access: OrgAccess } }>
 const unavailableReleaseFacts = new Set([
     'deployments',
@@ -118,15 +122,33 @@ const unavailableReleaseFacts = new Set([
     'commit.message'
 ])
 
+const keyUsed: Problem = {
+    status: 422,
+    code: 'idempotency.mismatch',
+    title: 'Idempotency key already used',
+    detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
+}
+
 function replay(c: Context, existing: RunRow, expected: string | null | undefined, hash: string) {
-    return expected === hash
-        ? c.json({ run: runView(existing) })
-        : problem(c, {
-              status: 422,
-              code: 'idempotency.mismatch',
-              title: 'Idempotency key already used',
-              detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
-          })
+    return expected === hash ? c.json({ run: runView(existing) }) : problem(c, keyUsed)
+}
+
+/**
+ * `access_busy` means that neither the run, its event nor its jobs were committed, so the very same write
+ * is sent again after a short, uneven pause: a lock can be refused at once, and writes that met should not
+ * meet again. The write itself checks what was judged. One that throws may have committed, and is not sent
+ * again. Stops when the request is aborted.
+ */
+async function writeUnlessBusy(write: () => ReturnType<RunStore['createRun']>, signal: AbortSignal) {
+    for (let attempt = 1; ; attempt++) {
+        const result = await write()
+        if (attempt === MAX_BUSY_WRITES || result.created || result.reason !== 'access_busy') return result
+        try {
+            await sleep(50 + Math.random() * 100, undefined, { signal })
+        } catch {
+            return result
+        }
+    }
 }
 
 const sessionChanged: Problem = {
@@ -596,23 +618,24 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
             let refreshedCandidates = false
             const governed = hasCalendarPolicy(environment)
+            const stepUp = needsStepUp(action, environment)
             // Re-evaluate time-sensitive validation after the candidate query, without an unbounded retry.
             for (;;) {
-                // The store holds the write to the calendar's window by the database's own clock, so that
-                // clock judges the calendar. Everything else here stays on the app's clock.
-                let calendarTime: Date
+                // The store holds the write to the calendar's window, and to the end of step-up freshness, by
+                // the database's own clock, so that clock judges both. All else stays on the app's clock.
+                let storeTime: Date
                 try {
-                    calendarTime = governed ? await store.databaseTime() : clock.now()
+                    storeTime = governed || stepUp ? await store.databaseTime() : clock.now()
                 } catch {
                     log?.error('database time read for run admission failed')
                     return refuse({
                         status: 503,
                         code: 'run.snapshot_unavailable',
-                        title: 'Could not check the calendar',
+                        title: 'Could not read the database time',
                         detail: 'Try again with the same idempotency key and request body.'
                     })
                 }
-                const calendar = calendarAt(environment, calendarTime, config.project.timezone)
+                const calendar = calendarAt(environment, storeTime, config.project.timezone)
                 // visibleWhen and rules would have no facts to read, so this comes before them.
                 if (calendar.kind === 'unavailable')
                     return refuse(
@@ -701,7 +724,11 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         })
                     })
                 }
-                if (needsStepUp(action, environment) && !isFresh(access.session, now)) {
+                const freshUntil = stepUp ? (sessionValidUntil(access.session, true) as number) : null
+                if (
+                    freshUntil !== null &&
+                    !(isFresh(access.session, now) && storeTime.getTime() < freshUntil)
+                ) {
                     return refuse({
                         status: 403,
                         code: 'auth.step_up_required',
@@ -834,6 +861,11 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         })
                     }
                 }
+                // The write finds this session live again, by the database's clock and before this bound: for
+                // a run that needed step-up, the end of its freshness.
+                const validUntil = sessionValidUntil(access.session, stepUp)
+                if (validUntil === undefined || !(storeTime.getTime() < validUntil))
+                    return problem(c, sessionChanged)
                 const id = ids.next()
                 const runAt = approvalsRequired
                     ? null
@@ -878,6 +910,12 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                             verifiedEmail: current.verifiedEmail,
                             roles: held
                         },
+                        session: {
+                            sessionId: access.session.session.id,
+                            userId: user.id,
+                            createdAt: access.session.session.createdAt,
+                            validUntil
+                        },
                         clock,
                         inputs: inputs.inputs,
                         reason: request.reason || null,
@@ -893,7 +931,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 }
                 let created: Awaited<ReturnType<RunStore['createRun']>>
                 try {
-                    created = await store.createRun(newRun, jobs)
+                    created = await writeUnlessBusy(() => store.createRun(newRun, jobs), c.req.raw.signal)
                 } catch {
                     log?.error('could not confirm run admission write outcome')
                     return problem(c, {
@@ -906,19 +944,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
 
                 if (created.created) return c.json({ run: runView(created.run) }, 201)
                 if (created.reason === 'session_changed')
-                    return problem(c, {
-                        status: 409,
-                        code: 'auth.session_changed',
-                        title: 'The current session changed',
-                        detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
-                    })
-                if (created.reason === 'key_conflict')
-                    return problem(c, {
-                        status: 422,
-                        code: 'idempotency.mismatch',
-                        title: 'Run identifier already used',
-                        detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
-                    })
+                    return (await clockSkewAnswer(c, store, access.session)) ?? problem(c, sessionChanged)
+                if (created.reason === 'key_conflict') return problem(c, keyUsed)
                 if (created.reason === 'stale') return refuseUnlessReplayed(() => stale(c))
                 if (created.reason === 'revision_busy')
                     return refuse({
@@ -927,13 +954,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         title: 'The published configuration is busy',
                         detail: 'Try again with the same idempotency key and request body.'
                     })
+                // The write waits only briefly for a lock, another writer of this project's runs included.
                 if (created.reason === 'access_busy')
-                    return refuse({
-                        status: 503,
-                        code: 'run.access_unavailable',
-                        title: 'The current account or membership is busy',
-                        detail: 'Try again with the same idempotency key and request body.'
-                    })
+                    return refuseUnlessReplayed(() =>
+                        problem(
+                            c,
+                            {
+                                status: 503,
+                                code: 'run.access_unavailable',
+                                title: 'Could not save the run just now',
+                                detail: 'This attempt created no run, because the project, your account or the database was busy. Wait a moment, then send the same request with the same idempotency key again.'
+                            },
+                            { 'retry-after': '1' }
+                        )
+                    )
                 if (created.reason === 'access_changed')
                     return refuse({
                         status: 403,

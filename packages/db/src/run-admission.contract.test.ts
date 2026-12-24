@@ -1871,6 +1871,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
 
     describe('session-guarded run admission', () => {
         let session: NonNullable<NonNullable<NewRun['admission']>['session']>
+        /** The database's time when the session was made, in epoch milliseconds. */
+        let dbNow: number
         const pg = () => store.authDatabase.db as PgDb
         const sqlite = () => store.authDatabase.db as SqliteDb
         const write = (statement: ReturnType<typeof sql>) =>
@@ -1905,6 +1907,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                       )
             if (!time) throw new Error('test database must provide its clock')
             const at = new Date(time.instant).getTime()
+            dbNow = at
             const createdAt = new Date(at - 60_000)
             const expiresAt = new Date(at + 3_600_000)
             const sessionId = ids.next()
@@ -2134,25 +2137,218 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await store.createRun(next)).toMatchObject({ reason: 'duplicate' })
         })
 
-        it('leaves overdue holders to the sweep instead of performing unguarded cleanup', async () => {
-            const holder: NewRun = {
-                ...press({ approvalsRequired: 1, expiresAt: clock.now(), queuedAt: null, dispatchAt: null }),
+        /** A run holding the release, whose approval deadline is `offset` ms from the database's time. */
+        async function holder(offset: number) {
+            const expiresAt = new Date(dbNow + offset)
+            const held: NewRun = {
+                ...press({ approvalsRequired: 1, expiresAt, queuedAt: null, dispatchAt: null }),
                 status: 'awaiting_approval',
                 lockKey: `run:${releaseId}`
             }
-            expect(await store.createRun(holder)).toMatchObject({ created: true })
-            const input = { ...request(), lockKey: holder.lockKey }
-            expect(await store.createRun(input, [jobFor(input)])).toMatchObject({
-                created: false,
-                reason: 'locked',
-                holder: { id: holder.id }
-            })
-            expect(await store.getRun(holder.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
-            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
-            await noWrites(input)
-            expect(await store.expireRunApproval(scope, holder.id, clock.now())).toBe(true)
+            expect(await store.createRun(held)).toMatchObject({ created: true })
+            return held
+        }
+        const untouched = async (held: NewRun) => {
+            expect(await store.getRun(held.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.listRunEvents(held.id)).toHaveLength(1)
+        }
+
+        it.each([
+            ['lock', false],
+            ['rerun policy', false],
+            ['lock', true]
+        ] as const)('expires an overdue holder of the %s (window: %s)', async (held, windowed) => {
+            const overdue = await holder(-60_000)
+            const input = {
+                ...press({
+                    session,
+                    rerun: held === 'lock' ? 'always' : 'after_failure',
+                    timeWindow: windowed ? openWindow() : undefined,
+                    // Behind the deadline: the caller's clock does not decide it.
+                    clock: { now: () => new Date(dbNow - 3_600_000) }
+                }),
+                actorId: `user:${userId}`,
+                ...(held === 'lock' && { lockKey: overdue.lockKey })
+            }
             expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+            expect(await store.getRun(overdue.id)).toMatchObject({ status: 'expired', version: 2 })
+            expect((await store.listRunEvents(overdue.id)).slice(1)).toMatchObject([
+                {
+                    type: 'status_changed',
+                    fromStatus: 'awaiting_approval',
+                    toStatus: 'expired',
+                    actor: 'system',
+                    payload: { reason: 'approval_expired' }
+                }
+            ])
+            expect(await jobsOf(overdue.id)).toEqual([])
         })
+
+        it('keeps a holder that is not due by the database clock, whatever the caller’s says', async () => {
+            const held = await holder(3_600_000)
+            const input = {
+                ...press({ session, rerun: 'always' }),
+                now: new Date(dbNow + 7_200_000),
+                actorId: `user:${userId}`,
+                lockKey: held.lockKey
+            }
+            expect(await store.createRun(input)).toMatchObject({ reason: 'locked', holder: { id: held.id } })
+            await untouched(held)
+        })
+
+        type Change = () => Promise<Partial<NonNullable<NewRun['admission']>>>
+        const changes: [string, string, Change][] = [
+            [
+                'a revoked session',
+                'session_changed',
+                async () => {
+                    await write(sql`DELETE FROM auth_session WHERE id = ${session.sessionId}`)
+                    return {}
+                }
+            ],
+            [
+                'a bound already past',
+                'session_changed',
+                async () => ({ session: { ...session, validUntil: dbNow - 1 } })
+            ],
+            [
+                'a changed organization role',
+                'access_changed',
+                async () => ({
+                    projectAccess: { userId, orgRole: 'member', verifiedEmail: null, roles: [] }
+                })
+            ],
+            [
+                'a project role it no longer has',
+                'access_changed',
+                async () => ({
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles: ['deployer'] }
+                })
+            ],
+            [
+                'a project role that ran out by the database clock',
+                'access_changed',
+                async () => {
+                    const roles = ['deployer'] as const
+                    const expiresAt = new Date(dbNow - 1)
+                    const ran = { projectId, userId, roles, expiresAt, ids: [ids.next()] }
+                    await store.setProjectRoles(scope, { ...ran, by: 'admin', now: clock.now() })
+                    return { projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles } }
+                }
+            ],
+            ['a changed release', 'stale', async () => ({ releaseRowVersion: 2 })],
+            ['a new published revision', 'stale', async () => ({ configRevisionId: ids.next() })],
+            ['a closed window', 'outside_window', async () => ({ timeWindow: { from: 0, until: 1 } })]
+        ]
+
+        it.each(changes)('expires nothing and writes nothing with %s', async (_what, reason, change) => {
+            const held = await holder(-60_000)
+            const base = request()
+            const admission = { ...base.admission, ...(await change()) } as NonNullable<NewRun['admission']>
+            const input = { ...base, admission, lockKey: held.lockKey }
+            expect(await store.createRun(input, [jobFor(input)])).toEqual({ created: false, reason })
+            await untouched(held)
+            await noWrites(input)
+            // It was due all along.
+            expect(await store.expireRunApproval(scope, held.id, null)).toBe(true)
+        })
+
+        it.runIf(dialect === 'postgres').each([
+            [
+                'the session ends as the approval expires',
+                'run_event',
+                'UPDATE auth_session SET expires_at = created_at',
+                'session_changed'
+            ],
+            [
+                'the session ends once the run is in',
+                'run',
+                'UPDATE auth_session SET expires_at = created_at',
+                'session_changed'
+            ],
+            ['a project role goes once the run is in', 'run', 'DELETE FROM role_binding', 'access_changed'],
+            [
+                'the window closes as the approval expires',
+                'run_event',
+                'PERFORM pg_sleep(1)',
+                'outside_window'
+            ]
+        ])('rolls the expiry back when %s', async (_when, table, breaks, reason) => {
+            const roles = ['deployer'] as const
+            await store.setProjectRoles(scope, {
+                projectId,
+                userId,
+                roles,
+                ids: [ids.next()],
+                expiresAt: null,
+                by: 'admin',
+                now: clock.now()
+            })
+            const held = await holder(-60_000)
+            const until = (await databaseNow()) + 500
+            const input = {
+                ...press({
+                    session,
+                    rerun: 'always',
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles },
+                    timeWindow: reason === 'outside_window' ? { from: 0, until } : undefined
+                }),
+                actorId: `user:${userId}`,
+                lockKey: held.lockKey
+            }
+            const when = table === 'run_event' ? "WHEN (NEW.to_status = 'expired')" : ''
+            await write(
+                sql.raw(`CREATE FUNCTION break_admission() RETURNS trigger LANGUAGE plpgsql
+                    AS $$ BEGIN ${breaks}; RETURN NEW; END; $$`)
+            )
+            try {
+                await write(
+                    sql.raw(`CREATE TRIGGER break_admission AFTER INSERT ON ${table}
+                        FOR EACH ROW ${when} EXECUTE FUNCTION break_admission()`)
+                )
+                expect(await store.createRun(input, [jobFor(input)])).toEqual({ created: false, reason })
+            } finally {
+                await write(sql.raw(`DROP TRIGGER IF EXISTS break_admission ON ${table}`))
+                await write(sql`DROP FUNCTION break_admission()`)
+            }
+            await untouched(held)
+            await noWrites(input)
+            expect(await store.expireRunApproval(scope, held.id, null)).toBe(true)
+        })
+
+        it.runIf(dialect === 'postgres')(
+            'answers access_busy rather than wait past its limit for another writer',
+            async () => {
+                const held = await holder(-60_000)
+                const input = { ...request(), lockKey: held.lockKey }
+                const other = await pg().$client.connect()
+                try {
+                    // The row of the overdue approval, then the project's run lock.
+                    for (const [lock, value] of [
+                        ['SELECT id FROM run WHERE id = $1 FOR UPDATE', held.id],
+                        ['SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', `run:${projectId}`]
+                    ] as const) {
+                        await other.query('BEGIN')
+                        await other.query(lock, [value])
+                        expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                            created: false,
+                            reason: 'access_busy'
+                        })
+                        await other.query('ROLLBACK')
+                        await untouched(held)
+                        await noWrites(input)
+                    }
+                    expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
+                    expect((await store.getRun(held.id))?.status).toBe('expired')
+                } finally {
+                    try {
+                        await other.query('ROLLBACK')
+                    } finally {
+                        other.release()
+                    }
+                }
+            }
+        )
 
         it.runIf(dialect === 'postgres')(
             'does not wait on a locked session and retries only with live evidence',

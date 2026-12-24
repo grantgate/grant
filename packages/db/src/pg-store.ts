@@ -776,16 +776,17 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                 if (revisionBusy) return 'revision_busy' as const
                                 if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
                                     return 'stale' as const
-                                // Overdue approvals in the way expire with the write. A windowed one judges
-                                // their deadline by the database's clock, and only while its window is open.
-                                if (checkedAt)
-                                    await expireApprovals(
-                                        tx,
-                                        a.timeWindow ? null : checkedAt,
-                                        sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
+                                // Overdue approvals in the way expire with the write. A session or windowed one
+                                // judges their deadline by the database's clock, and only while its window is
+                                // open. Whatever ends in session_changed, access_changed or a session write's
+                                // outside_window throws, which rolls this back.
+                                await expireApprovals(
+                                    tx,
+                                    a.timeWindow ? null : (checkedAt ?? null),
+                                    sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
                                 AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
                                 AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}`
-                                    )
+                                )
                             }
 
                             const inserted = await tx.execute<RunRow>(sql`
@@ -817,6 +818,9 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                     const read = await readAdmissionClock(tx)
                                     if (!read.session_ok) throw sessionChanged
                                     if (!read.roles_ok) throw accessChanged
+                                    // The window closed since the expiry above: undo that too.
+                                    if (conflict?.created === false && conflict.reason === 'outside_window')
+                                        throw windowClosed
                                     return conflict ?? false
                                 }
                                 if (a && rolesCurrent && !rolesCurrent(a.clock.now())) throw accessChanged

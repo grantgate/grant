@@ -414,6 +414,17 @@ describe('POST /api/v1/runs/{runId}/approve', () => {
         expect(await reject(approver, second)).toMatchObject({ run: { status: 'rejected' } })
     })
 
+    it.each(['approve', 'reject'])('says the clocks differ, not to sign in again, on %s', async (verb) => {
+        const runId = await waiting()
+        // Signed in a minute ahead of the database's clock.
+        const voter = person('admin', { at: since(-60_000) })
+        const body = verb === 'reject' ? { comment: 'No' } : {}
+        const response = await post(app, voter, `/${runId}/${verb}`, body)
+        expect(response.headers.get('retry-after')).toBe('5')
+        expect(await answer(response)).toMatchObject({ http: 503, code: 'auth.clock_skew' })
+        expect([await statusOf(runId), votes().length]).toEqual(['awaiting_approval', 0])
+    })
+
     it('counts approvals and rejections against one limit', async () => {
         const runId = await waiting()
         const decide = (i: number) =>

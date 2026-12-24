@@ -60,9 +60,14 @@ For new runs, Grant reads the published revision within the run's organization a
 hash to verify the stored document before admission. At the write, it compares the stored hash to the value
 already verified. This write-time comparison cannot detect changes made after verification if the stored hash
 stays the same.
-For protected environments and actions or environments configured to require step-up, Grant checks session
-freshness before, not during, the write. If Grant finds an authorized replay before checking a new request,
-it returns the existing run without repeating these checks.
+A new run is saved only while the session that was checked is still live and working in the organization and,
+for protected environments and actions or environments configured to require step-up, still fresh. A session
+that ends or changes organization during the request gets `409 auth.session_changed` and no run. If something
+the save needs stays busy, Grant tries three times and then returns `503 run.access_unavailable` without
+creating a run; send the same request with the same idempotency key again. If the database's clock is behind
+the server's and has not reached the start of a new sign-in, starting, approving or rejecting a run returns
+`503 auth.clock_skew`: try again in a few seconds, and synchronise the two clocks. If Grant finds an authorized
+replay before checking a new request, it returns the existing run without repeating these checks.
 
 For `409 run.stale_revision`, reload both the release and published configuration. Use the current release
 revision in `releaseRevision` and the current published revision ID in `rev`, with a new idempotency key

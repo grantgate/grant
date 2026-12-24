@@ -717,18 +717,19 @@ export function createSqliteStore(
                               AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
                         ON CONFLICT DO NOTHING`)
 
-                // Overdue approvals in the way expire with the write. A windowed one judges their deadline by
-                // the database's clock, as it does itself, and only while its window is open.
-                const expiry =
-                    a && !session
-                        ? expireApprovals(
-                              a.timeWindow ? null : checkedAt,
-                              sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
+                // Overdue approvals in the way expire with the write. A session or windowed one judges their
+                // deadline by the database's clock, and only while its window is open. The insert's guards are
+                // repeated here, each on its own reading of the clock: see RunAdmission.timeWindow.
+                const expiry = a
+                    ? expireApprovals(
+                          session || a.timeWindow ? null : checkedAt,
+                          sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
-                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a.projectAccess, checkedAt)})
+                        AND (${currentSnapshot(input, a)}) AND ${session ? sqliteApprovalSessionCurrent(session) : sql`1 = 1`}
+                        AND (${currentProjectAccess(input, a.projectAccess, session ? databaseInstant : checkedAt)})
                         AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}`
-                          )
-                        : []
+                      )
+                    : []
                 const changes = await driver.atomic([
                     ...expiry,
                     insertRun,

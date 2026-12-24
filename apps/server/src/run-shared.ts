@@ -3,7 +3,7 @@
 
 import type { Action, Environment } from '@grantgate/config-model'
 import type { CalendarState } from '@grantgate/core'
-import type { RunRow } from '@grantgate/db'
+import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
 import type { Context } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
@@ -29,6 +29,30 @@ export async function recheckAccess(c: Context, auth: OrgAuth, first: OrgAccess,
         session.session.createdAt.getTime() === first.session.session.createdAt.getTime()
         ? renewed
         : { ok: false as const, response: problem(c, changed) }
+}
+
+/**
+ * The answer to a write that did not find the session, when the database's clock has not reached that
+ * session's start: the server's clock runs ahead, and signing in again would only repeat the refusal.
+ * Undefined otherwise, or when the database time cannot be read, for the caller's usual answer.
+ */
+export async function clockSkewAnswer(
+    c: Context,
+    store: Pick<GuardedCallbackResultStore, 'databaseTime'>,
+    { session }: OrgAccess['session']
+) {
+    const databaseNow = await store.databaseTime().catch(() => undefined)
+    if (!databaseNow || !(session.createdAt.getTime() > databaseNow.getTime())) return undefined
+    return problem(
+        c,
+        {
+            status: 503,
+            code: 'auth.clock_skew',
+            title: 'The server and database clocks differ',
+            detail: 'Nothing was saved: the database’s clock is behind the server’s, so it has not reached the start of your sign-in. Send the same request again in a few seconds, without signing in again. If this keeps happening, ask an administrator to synchronise the server and database clocks.'
+        },
+        { 'retry-after': '5' }
+    )
 }
 
 /**

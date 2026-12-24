@@ -75,11 +75,16 @@ export interface RunAdmission {
     releaseRowVersion: number
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
     projectAccess: ProjectAccessSnapshot
-    /** Internal web session evidence, with the auth deadline including step-up if required.
-     * A write with session evidence leaves overdue approvals to the background sweep.
+    /**
+     * Internal web session evidence, with the auth deadline including step-up if required. The write is
+     * refused unless the database's clock finds that session live, inside that bound and working in the
+     * organization.
      */
     session?: RunWriteSession
-    /** Read again at the write so a binding that expires after evaluation grants nothing. */
+    /**
+     * Read again at a write without session evidence, so a binding that expires after evaluation grants
+     * nothing. With that evidence the database's clock does it.
+     */
     clock: Clock
     inputs: Record<string, string | number | boolean | string[] | null>
     reason: string | null
@@ -91,8 +96,13 @@ export interface RunAdmission {
     rerun: RerunPolicy
     /**
      * Epoch milliseconds, from inclusive to exclusive, in which the database's own clock must fall for
-     * what was evaluated to still hold. Without session evidence, the write also expires the overdue
-     * approvals in its way, judging their deadline by that clock and only while the window is open.
+     * what was evaluated to still hold.
+     *
+     * The write also expires the overdue approvals in its way. With session evidence or a window it judges
+     * their deadline by the database's clock, and only while what it was given holds; with neither, by
+     * `clock`. PostgreSQL rolls that expiry back when a session write then finds the session, access or
+     * window ended. SQLite and D1 read the clock once for the expiry and again for the insert, so a bound
+     * that passes between the two leaves the overdue approval expired and the run refused.
      */
     timeWindow?: { from: number; until: number }
 }
