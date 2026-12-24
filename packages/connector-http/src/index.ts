@@ -4,6 +4,7 @@
 import { type ConnectorManifest, SDK_VERSION } from '@grantgate/connector-sdk'
 
 export { validateHttpRequest } from './config.ts'
+export { httpExecutor } from './executor.ts'
 
 export const manifest: ConnectorManifest = {
     id: 'http',
