@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import {
     diffConfig,
     documentHash,
+    type ProjectRole,
     parseConfig,
     projectConfig,
     SCHEMA_VERSION,
@@ -82,7 +83,7 @@ export function person(role: string, { org = orgId, at = requestTime } = {}) {
     return id
 }
 
-export const grant = (userId: string, roles: ('approver' | 'deployer')[], expiresAt: Date | null = null) =>
+export const grant = (userId: string, roles: ProjectRole[], expiresAt: Date | null = null) =>
     store.setProjectRoles(scope, {
         projectId,
         userId,
@@ -197,17 +198,17 @@ export const answer = async (response: Response | Promise<Response>) => {
     return { http: read.status, ...((await read.json()) as { code?: string; run?: { id: string } }) }
 }
 
-export const start = () =>
+export const start = (by = requester, body: object = {}) =>
     post(
         starter,
-        requester,
+        by,
         '',
-        { releaseId, releaseRevision: 1, rev, actionId: 'ship', environmentId: 'staging' },
+        { releaseId, releaseRevision: 1, rev, actionId: 'ship', environmentId: 'staging', ...body },
         { 'idempotency-key': ids.next(), 'x-grant-confirm': 'yes' }
     )
 
-export async function waiting() {
-    const started = await answer(start())
+export async function waiting(by = requester) {
+    const started = await answer(start(by))
     expect(started).toMatchObject({ http: 201, run: { status: 'awaiting_approval' } })
     return started.run?.id as string
 }

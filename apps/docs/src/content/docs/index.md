@@ -37,8 +37,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   and no run. If something the save needs stays busy, Grant tries three times and then returns
   `503 run.access_unavailable` without creating a run; send the same request with the same idempotency key again.
   If the database's clock is behind the server's and has not reached the start of a new sign-in, starting,
-  approving or rejecting a run returns `503 auth.clock_skew`: try again in a few seconds, and synchronise the
-  two clocks.
+  approving, rejecting or cancelling a run returns `503 auth.clock_skew`: try again in a few seconds, and
+  synchronise the two clocks.
   If Grant finds an authorized replay before checking a new request, it returns the existing run without
   repeating these checks.
   Freeze windows, freeze dates and business hours are enforced when a run is requested, by the database's clock.
@@ -54,7 +54,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 ## What isn't wired in yet
 
 Accepted requests are queued or await approval. Approval requests expire; queued runs do not dispatch to CI and
-can hold their configured lock indefinitely. There is no cancellation API. Run event and result callbacks, run
+hold their configured lock until someone cancels them. A run that has not been sent to a
+provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the person who asked for it, a project
+admin or an organization owner or admin. Run event and result callbacks, run
 action buttons in the dashboard and chat, break-glass, and a project role management page are not available.
 Project configuration approval is already available; it is separate from approving a run.
 

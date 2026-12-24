@@ -53,6 +53,14 @@ const BY_PROJECT_ROLE: Record<ProjectRole, readonly Permission[]> = {
     viewer: []
 }
 
+/**
+ * Of the roles a member holds in a project, those that cancel a run someone else started. A deployer's
+ * `run.cancel` covers only their own runs (P4 in 12 §12.3), which a set of permissions cannot say.
+ */
+export function rolesCancellingOthers(held: readonly ProjectRole[]): ProjectRole[] {
+    return held.filter((role) => role !== 'deployer' && permissionsOfProjectRoles([role]).has('run.cancel'))
+}
+
 /** The permissions of project roles, together (a user may hold several, 12 §12.2). Unknown roles grant nothing. */
 export function permissionsOfProjectRoles(roles: readonly string[]): ReadonlySet<Permission> {
     return new Set(

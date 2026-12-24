@@ -60,7 +60,7 @@ const rejecting = {
     verb: 'reject',
     noun: 'rejection',
     other: 'approved',
-    stands: 'ask another eligible approver'
+    stands: 'organization owner or admin can cancel it.'
 } as const
 const approving = {
     verb: 'approve',
@@ -279,9 +279,9 @@ describe('POST /api/v1/runs/{runId}/reject, beside other decisions', () => {
 
     it.each([
         ['created', 'Send your decision again in a moment.'],
-        ['blocked', 'Grant cannot cancel it yet.'],
-        ['queued', 'Grant cannot cancel it yet.'],
-        ['running', 'Grant cannot cancel it yet.'],
+        ['blocked', 'an organization owner or admin can cancel it.'],
+        ['queued', 'If it has not been sent to your provider yet,'],
+        ['running', 'Stop it in your CI or provider if it must not go ahead.'],
         ['succeeded', 'nothing more to do.'],
         ['rejected', 'start a new run.'],
         ['expired', 'start a new run.'],

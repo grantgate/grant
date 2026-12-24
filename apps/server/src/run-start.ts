@@ -58,6 +58,7 @@ import {
     calendarUnreadable,
     clockSkewAnswer,
     freezeRefusal,
+    mayCancel,
     needsStepUp,
     recheckAccess,
     runView,
@@ -1005,7 +1006,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         status: 409,
                         code: 'run.lock_conflict',
                         title: 'The run request encountered a lock conflict',
-                        detail: 'Check the other run’s current status. Retry with the same idempotency key and request body after the lock is free.',
+                        detail: `Check the other run’s current status. If it has not been sent to your provider, ${mayCancel}. Retry with the same idempotency key and request body after the lock is free.`,
                         holder: runView(created.holder)
                     })
                 return refuse({

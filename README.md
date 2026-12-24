@@ -65,9 +65,9 @@ for protected environments and actions or environments configured to require ste
 that ends or changes organization during the request gets `409 auth.session_changed` and no run. If something
 the save needs stays busy, Grant tries three times and then returns `503 run.access_unavailable` without
 creating a run; send the same request with the same idempotency key again. If the database's clock is behind
-the server's and has not reached the start of a new sign-in, starting, approving or rejecting a run returns
-`503 auth.clock_skew`: try again in a few seconds, and synchronise the two clocks. If Grant finds an authorized
-replay before checking a new request, it returns the existing run without repeating these checks.
+the server's and has not reached the start of a new sign-in, starting, approving, rejecting or cancelling a run
+returns `503 auth.clock_skew`: try again in a few seconds, and synchronise the two clocks. If Grant finds an
+authorized replay before checking a new request, it returns the existing run without repeating these checks.
 
 For `409 run.stale_revision`, reload both the release and published configuration. Use the current release
 revision in `releaseRevision` and the current published revision ID in `rev`, with a new idempotency key
@@ -81,8 +81,8 @@ for example `inputs.amount / 2.0`.
 An accepted request is queued or awaits approval. New requests that require approval are refused if there are
 not enough eligible approvers at the time of the check. An authorized replay returns the current run status
 without rechecking quorum. Approval requests expire; queued runs do not dispatch yet
-and can hold their configured lock indefinitely, blocking other requests for the same lock. There is no
-cancellation API. Run event and result callbacks, run action buttons in the dashboard and chat, break-glass,
+and hold their configured lock, blocking other requests for the same lock, until someone cancels them.
+Run event and result callbacks, run action buttons in the dashboard and chat, break-glass,
 a project role management page, and the Action Builder are not available yet. Configuration approval is
 separate and already works.
 
@@ -93,6 +93,15 @@ run. It is refused if the action is not available for the release's current stat
 no longer allows the run, during a freeze, and outside business hours unless their policy is `require_approval`;
 approvals short of the quorum and rejections are still recorded. One rejection closes the run and releases its
 lock. Protected environments and step-up guards require a recent sign-in.
+
+`POST /api/v1/runs/{runId}/cancel` cancels a run that has not been sent to your provider: one that awaits
+approval, is blocked, or is queued and not yet claimed for dispatch. It releases the run's lock. The person who
+asked for the run can cancel it, as can project admins and organization owners and admins; a deployer cancels
+only their own runs. It takes a signed-in session and a matching `Origin`, and an optional `{"comment": "…"}`.
+It works even when the release or the configuration has changed or the environment is frozen, and needs no
+recent sign-in. A run past its approval deadline that has not expired yet ends as cancelled. Sending it again
+returns the cancelled run. A run that was sent, or may have been, returns `409 run.invalid_transition`: check
+your CI or provider and stop it there.
 
 ## Development
 

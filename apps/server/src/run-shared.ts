@@ -8,6 +8,9 @@ import type { Context } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
 
+/** Who to ask when a run holds its lock and has not been sent to a provider (12 §12.3). */
+export const mayCancel = 'its requester, a project admin or an organization owner or admin can cancel it'
+
 export function runView(run: Pick<RunRow, 'id' | 'number' | 'status' | 'version'>) {
     return { id: run.id, number: run.number, status: run.status, version: run.version }
 }
