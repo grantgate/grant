@@ -39,10 +39,10 @@ export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export type { ProjectRoleStore, ProjectRolesWrite, RoleBindingRow } from './project-role-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
-export type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
+export type { EvaluatedApproval, EvaluatedRejection, RunDecisionStore } from './run-decision.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export { REVISION_STATUSES, type RevisionStatus } from './schema/shared.ts'
-export type { SqliteRunRejectionStore } from './sqlite-store.ts'
+export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export {
     type AuthDatabase,
     type CreateRunResult,

@@ -17,7 +17,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
-import { createPgRunRejectionStore } from './pg-run-rejection.ts'
+import { createPgRunDecisionStore } from './pg-run-decision.ts'
 import { createPgStore, lockProjectRuns, type PgDb } from './pg-store.ts'
 import {
     approvalEligibilityParameters,
@@ -26,9 +26,21 @@ import {
     sqliteApprovalEligibilityMatches
 } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
-import type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
+import {
+    type EvaluatedApproval,
+    prepareRunApproval,
+    prepareRunRejection,
+    type RunDecisionStore
+} from './run-decision.ts'
 import type { SqliteDb } from './sqlite-store.ts'
-import { type NewJob, type NewRun, type Store, TIME_WINDOW_ERROR, type Transition } from './store.ts'
+import {
+    type GuardedCallbackResultStore,
+    type NewJob,
+    type NewRun,
+    type Store,
+    TIME_WINDOW_ERROR,
+    type Transition
+} from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
 const scope = { orgId }
@@ -513,12 +525,43 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await matches([owner, observer(null)])).toBe(false)
     })
 
-    describe('committing evaluated run rejections', () => {
+    describe.each(['rejection', 'approval'] as const)('committing evaluated run %ss', (sent) => {
+        const approving = sent === 'approval'
+        // An approval is short of the quorum only when the run requires more than one.
+        const required = approving ? 3 : 1
+        // The run once the vote is recorded.
+        const recorded = { status: approving ? 'awaiting_approval' : 'rejected', version: 2 }
         let pending: NewRun
-        let input: EvaluatedRejection
-        const rejectionStore = () => store as Store & RunRejectionStore
-        const commit = (patch: Partial<EvaluatedRejection> = {}, org = scope) =>
-            rejectionStore().commitRunRejection(org, { ...input, ...patch })
+        let input: EvaluatedApproval
+        const decisionStore = () => store as Store & RunDecisionStore
+        /** Sends evidence as it is. Only for attempts that are meant to be refused on its shape. */
+        const send = (
+            patch: Partial<EvaluatedApproval> = {},
+            org = scope,
+            writer?: RunDecisionStore,
+            as = sent
+        ) => {
+            const target = writer ?? decisionStore()
+            const evidence = { ...input, ...patch }
+            return as === 'approval'
+                ? target.commitRunApproval(org, evidence)
+                : target.commitRunRejection(org, evidence)
+        }
+        /**
+         * For every other attempt. The evidence must pass the shared validation, so that a refusal on its
+         * shape cannot pass for one by what the database holds. The PostgreSQL writer also refuses, before
+         * any SQL, integers and text that its columns cannot hold.
+         */
+        const commit = (
+            patch: Partial<EvaluatedApproval> = {},
+            org = scope,
+            writer?: RunDecisionStore,
+            as = sent
+        ) => {
+            const prepare = as === 'approval' ? prepareRunApproval : prepareRunRejection
+            expect(prepare(org, { ...input, ...patch })).toBeDefined()
+            return send(patch, org, writer, as)
+        }
         const pg = () => store.authDatabase.db as PgDb
         const sqlite = () => store.authDatabase.db as SqliteDb
         const execute = (statement: ReturnType<typeof sql>) =>
@@ -554,13 +597,13 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     sql`UPDATE config_revision SET document = ' ' || document WHERE id = ${configRevisionId}`
                 )
             }
-            const revision = await rejectionStore().getRunDecisionRevision(
+            const revision = await decisionStore().getRunDecisionRevision(
                 { ...scope, projectId },
                 configRevisionId
             )
             if (!revision?.documentHash) throw new Error('test revision must have a stored hash')
             pending = {
-                ...press({ approvalsRequired: 1, expiresAt, queuedAt: null, dispatchAt: null }),
+                ...press({ approvalsRequired: required, expiresAt, queuedAt: null, dispatchAt: null }),
                 now: createdAt,
                 status: 'awaiting_approval',
                 lockKey: `run:${releaseId}`
@@ -574,7 +617,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 requesterActorId: pending.actorId,
                 actionId: pending.actionId,
                 environmentId: pending.environmentId,
-                approvalsRequired: 1,
+                approvalsRequired: required,
+                approvals: 1,
                 expiresAt,
                 approvedBy: [],
                 observed: [
@@ -595,7 +639,9 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             }
         })
 
-        it('commits only one veto and one event across concurrent attempts without dispatch', async () => {
+        // Only a veto closes the run; approvals racing each other are covered below.
+        const veto = it.runIf(!approving)
+        veto('commits only one veto and one event across concurrent attempts without dispatch', async () => {
             const results = await Promise.all(
                 [commit(), commit({ voteId: ids.next() })].map((write) =>
                     // A stalled PostgreSQL runner can make the loser give up on the run lock.
@@ -660,7 +706,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             ).toMatchObject({ published: true })
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await commit()).toBe(false)
-            const policy = await rejectionStore().getRunDecisionRevision(
+            const policy = await decisionStore().getRunDecisionRevision(
                 { ...scope, projectId },
                 policyRevisionId
             )
@@ -678,7 +724,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             const stepUpUntil = input.expiresAt.getTime() - 1_000
             const future = new Date(stepUpUntil + 1000).toISOString()
             await execute(sql`UPDATE run SET updated_at = ${future} WHERE id = ${pending.id}`)
-            expect(await commit({ stepUpUntil, session: { ...input.session, validUntil: Infinity } })).toBe(
+            expect(await send({ stepUpUntil, session: { ...input.session, validUntil: Infinity } })).toBe(
                 false
             )
             expect(await commit({ stepUpUntil })).toBe(true)
@@ -686,7 +732,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 SELECT step_up_at, created_at FROM approval WHERE subject_id = ${pending.id}`)
             expect(new Date(vote?.step_up_at ?? '').toISOString()).toBe(input.session.createdAt.toISOString())
             expect(new Date(vote?.created_at ?? '').getTime()).toBeLessThan(stepUpUntil)
-            expect((await store.getRunDetail(pending.id))?.finishedAt?.toISOString()).toBe(future)
+            const stamped = approving ? 'updatedAt' : 'finishedAt'
+            expect((await store.getRunDetail(pending.id))?.[stamped]?.toISOString()).toBe(future)
         })
 
         it('refuses stale scope, identity, release, revision and eligibility evidence', async () => {
@@ -707,13 +754,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             ).toBe(false)
             expect(await commit({ approvalsRequired: 2 })).toBe(false)
             expect(await commit({ expiresAt: new Date(input.expiresAt.getTime() + 1) })).toBe(false)
+            expect(await commit({ releaseRevision: 2 })).toBe(false)
             expect(await commit({ releaseRowVersion: 2 })).toBe(false)
             expect(await commit({ admittedHash: '0'.repeat(64) })).toBe(false)
             expect(await commit({ policyHash: '0'.repeat(64) })).toBe(false)
             expect(await commit({ policyDocument: ` ${input.policyDocument}` })).toBe(false)
             expect(await commit({ admittedDocument: ` ${input.admittedDocument}` })).toBe(false)
             expect(
-                await rejectionStore().getRunDecisionRevision(
+                await decisionStore().getRunDecisionRevision(
                     { ...scope, projectId: ids.next() },
                     configRevisionId
                 )
@@ -784,8 +832,19 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 approvedBy: [previous],
                 observed: [...input.observed, { userId: previous, membership: null }]
             }
-            expect(await commit(evidence)).toBe(true)
-            expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual([previous])
+            // The absent account takes a table lock, which PostgreSQL's autovacuum can briefly be holding.
+            for (let attempt = 1; ; attempt++) {
+                const answer = await commit(evidence).catch((error: { code?: string }) => error.code ?? error)
+                if (answer === 'run.busy' && attempt < 5) {
+                    await new Promise((resolve) => setTimeout(resolve, 100))
+                    continue
+                }
+                expect(answer).toBe(true)
+                break
+            }
+            expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual(
+                approving ? expect.arrayContaining([previous, userId]) : [previous]
+            )
         })
 
         it.runIf(dialect === 'postgres')('refuses a concurrent historical account creation', async () => {
@@ -853,7 +912,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             try {
                 await execute(sql`CREATE TRIGGER skip_decision_insert BEFORE INSERT ON approval
                     FOR EACH ROW EXECUTE FUNCTION skip_decision_insert()`)
-                await expect(commit()).rejects.toThrow('Could not commit the run rejection.')
+                await expect(commit()).rejects.toThrow(`Could not commit the run ${sent}.`)
                 expect(await store.getRun(pending.id)).toMatchObject({
                     status: 'awaiting_approval',
                     version: 1
@@ -881,13 +940,272 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                       : ''
             // The whole message: no comment, document or id from the failed statement.
             expect(thrown.message).toBe(
-                `Could not commit the run rejection${named}. Read the current run before retrying.`
+                `Could not commit the run ${sent}${named}. Read the current run before retrying.`
             )
             expect(thrown.cause).toBeUndefined()
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
             expect(await store.listRunEvents(pending.id)).toHaveLength(1)
             expect(await commit({ voteId: ids.next() })).toBe(true)
+        })
+
+        // A trigger is the only way to fail the last insert: no input reaches a run_event constraint.
+        it('rolls back every write if the event insert fails, naming no bound value', async () => {
+            if (dialect === 'postgres') {
+                await execute(sql`CREATE FUNCTION fail_decision_event() RETURNS trigger LANGUAGE plpgsql
+                    AS $$ BEGIN RAISE EXCEPTION 'refused %', NEW.payload; END; $$`)
+            }
+            const named = {
+                postgres: ' (SQLSTATE P0001)',
+                sqlite: ' (SQLITE_CONSTRAINT_TRIGGER)',
+                d1: ''
+            }[dialect]
+            try {
+                await execute(
+                    dialect === 'postgres'
+                        ? sql`CREATE TRIGGER fail_decision_event BEFORE INSERT ON run_event
+                            FOR EACH ROW EXECUTE FUNCTION fail_decision_event()`
+                        : sql`CREATE TRIGGER fail_decision_event BEFORE INSERT ON run_event
+                            BEGIN SELECT RAISE(ABORT, 'refused'); END`
+                )
+                const thrown = (await commit().catch((error: Error) => error)) as Error
+                expect(thrown.message).toBe(
+                    `Could not commit the run ${sent}${named}. Read the current run before retrying.`
+                )
+                expect(thrown.cause).toBeUndefined()
+                await expectUnwritten()
+            } finally {
+                const on = dialect === 'postgres' ? sql`ON run_event` : sql``
+                await execute(sql`DROP TRIGGER IF EXISTS fail_decision_event ${on}`)
+                if (dialect === 'postgres') await execute(sql`DROP FUNCTION fail_decision_event()`)
+            }
+            expect(await commit()).toBe(true)
+        })
+
+        describe.runIf(approving)('an approval short of the quorum', () => {
+            const code = (error: { code?: string }) => error.code
+            const databaseTime = () => (store as Store & GuardedCallbackResultStore).databaseTime()
+            const runRow = async () => {
+                const [row] = await rows(sql`SELECT * FROM run WHERE id = ${pending.id}`)
+                if (!row) throw new Error('test run must exist')
+                // op_token only marks which SQLite write won.
+                const { version, updated_at, op_token, ...kept } = row
+                return { version, kept }
+            }
+
+            /** A veto while the run waits for approvals, its evidence checked like every other attempt. */
+            const reject = (patch: Partial<EvaluatedApproval> = {}) =>
+                commit(patch, scope, undefined, 'rejection')
+
+            type Voter = Pick<EvaluatedApproval, 'session' | 'observed'>
+            /** What `voter` sends on reading the run again, after `approver`'s approval. */
+            const reread = (voter: Voter, approver: Voter) => ({
+                ...voter,
+                runVersion: 2,
+                approvedBy: [approver.session.userId],
+                observed: [...approver.observed, ...voter.observed],
+                approvals: 2
+            })
+
+            /** Starts two writes in either order, and answers in the order they are given. */
+            async function race(
+                first: () => Promise<boolean>,
+                second: () => Promise<boolean>,
+                swap: boolean
+            ) {
+                const started = swap ? [second(), first()] : [first(), second()]
+                const answers = await Promise.all(started.map((write) => write.catch(code)))
+                return swap ? answers.reverse() : answers
+            }
+
+            /** Bob, another owner with a live session, and what his vote sends on reading the run first. */
+            async function secondApprover() {
+                const id = ids.next()
+                const sessionId = ids.next()
+                const { createdAt } = input.session
+                await authDb()
+                    .insert(table('auth_user'))
+                    .values({ id, name: 'Bob', email: `${id}@acme.test`, createdAt, updatedAt: createdAt })
+                await authDb()
+                    .insert(table('auth_member'))
+                    .values({ id: ids.next(), organizationId: orgId, userId: id, role: 'owner', createdAt })
+                await authDb().insert(table('auth_session')).values({
+                    id: sessionId,
+                    token: sessionId,
+                    userId: id,
+                    activeOrganizationId: orgId,
+                    createdAt,
+                    updatedAt: createdAt,
+                    expiresAt: input.expiresAt
+                })
+                const membership = { orgRole: 'owner', verifiedEmail: null, projectRoles: [] }
+                return {
+                    voteId: ids.next(),
+                    session: { ...input.session, sessionId, userId: id },
+                    // Only Bob: evidence names the voter and the people in approvedBy, nobody else.
+                    observed: [{ userId: id, membership }],
+                    comment: null
+                }
+            }
+
+            it('records the vote, version, update time and event, and leaves the run waiting', async () => {
+                const before = await runRow()
+                const from = await databaseTime()
+                expect(await commit()).toBe(true)
+                const to = await databaseTime()
+
+                const detail = await store.getRunDetail(pending.id)
+                const at = detail?.updatedAt as Date
+                expect(at.getTime()).toBeGreaterThanOrEqual(from.getTime())
+                expect(at.getTime()).toBeLessThanOrEqual(to.getTime())
+                expect(detail).toMatchObject({ status: 'awaiting_approval', version: 2, finishedAt: null })
+                // Deadline, lock key and every other column are as they were.
+                expect(await runRow()).toEqual({ version: 2, kept: before.kept })
+
+                const votes = await rows<{ created_at: string | Date }>(
+                    sql`SELECT * FROM approval WHERE subject_id = ${pending.id}`
+                )
+                expect(votes).toEqual([
+                    {
+                        id: input.voteId,
+                        org_id: orgId,
+                        subject_type: 'run',
+                        subject_id: pending.id,
+                        kind: 'standard',
+                        decision: 'approved',
+                        approver_id: userId,
+                        comment: input.comment,
+                        source: 'web',
+                        step_up_at: null,
+                        created_at: expect.anything()
+                    }
+                ])
+                expect(new Date(votes[0]?.created_at ?? '')).toEqual(at)
+                const events = await store.listRunEvents(pending.id)
+                expect(events).toHaveLength(2)
+                expect(events[1]).toEqual({
+                    id: expect.any(Number),
+                    runId: pending.id,
+                    type: 'approval',
+                    fromStatus: null,
+                    toStatus: null,
+                    payload: { decision: 'approved', approvalId: input.voteId, approvals: 1, required: 3 },
+                    actor: `user:${userId}`,
+                    createdAt: at
+                })
+                expect(await jobsOf(pending.id)).toEqual([])
+            })
+
+            it('takes the second approval only with the new version and history', async () => {
+                const bob = await secondApprover()
+                expect(await commit()).toBe(true)
+                const fresh = reread(bob, input)
+                // As Bob first read it, then with only the history new, then with only the version new.
+                expect(await commit(bob)).toBe(false)
+                expect(await commit({ ...fresh, runVersion: 1 })).toBe(false)
+                expect(await commit({ ...bob, runVersion: 2 })).toBe(false)
+                expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual([userId])
+                expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+
+                expect(await commit(fresh)).toBe(true)
+                expect(await store.getRun(pending.id)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 3
+                })
+                expect(await store.listRunStandardApprovers(scope, pending.id)).toHaveLength(2)
+                expect((await store.listRunEvents(pending.id))[2]).toMatchObject({
+                    payload: { approvals: 2, required: 3 },
+                    actor: `user:${bob.session.userId}`
+                })
+                expect(await jobsOf(pending.id)).toEqual([])
+            })
+
+            // SQLite writes in the order asked, so starting either vote first shows both outcomes.
+            it.each(['Alice', 'Bob'])(
+                'records one of two approvers voting from the same evidence, %s writing first',
+                async (first) => {
+                    const bob = await secondApprover()
+                    const answers = await race(
+                        () => commit(),
+                        () => commit(bob),
+                        first === 'Bob'
+                    )
+                    expect(answers.filter((answer) => answer === true)).toHaveLength(1)
+                    expect([false, 'run.busy']).toContain(answers.find((answer) => answer !== true))
+                    const aliceWon = answers[0] === true
+                    if (dialect === 'sqlite') expect(aliceWon).toBe(first === 'Alice')
+                    const [winner, loser] = aliceWon ? [input, bob] : [bob, input]
+                    expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual([
+                        winner.session.userId
+                    ])
+                    expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+
+                    // Read again, the other vote counts.
+                    expect(await commit({ ...reread(loser, winner), voteId: loser.voteId })).toBe(true)
+                    expect(await store.listRunStandardApprovers(scope, pending.id)).toHaveLength(2)
+                }
+            )
+
+            it.each(['approval', 'rejection'])(
+                'lets exactly one of an approval and a rejection from the same evidence win, the %s writing first',
+                async (first) => {
+                    const bob = await secondApprover()
+                    const answers = await race(
+                        () => commit(),
+                        () => reject(bob),
+                        first === 'rejection'
+                    )
+                    expect(answers.filter((answer) => answer === true)).toHaveLength(1)
+                    expect([false, 'run.busy']).toContain(answers.find((answer) => answer !== true))
+                    const approved = answers[0] === true
+                    if (dialect === 'sqlite') expect(approved).toBe(first === 'approval')
+                    expect(await store.getRun(pending.id)).toMatchObject({
+                        status: approved ? 'awaiting_approval' : 'rejected',
+                        version: 2
+                    })
+                    expect(
+                        await rows(sql`SELECT decision FROM approval WHERE subject_id = ${pending.id}`)
+                    ).toEqual([{ decision: approved ? 'approved' : 'rejected' }])
+                    expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+                }
+            )
+
+            it('refuses a second vote by the same person, with old or fresh evidence', async () => {
+                expect(await commit()).toBe(true)
+                const voteId = ids.next()
+                for (const again of [{ voteId }, { voteId, runVersion: 2 }]) {
+                    expect(await commit(again)).toBe(false)
+                    expect(await reject(again)).toBe(false)
+                }
+                // A history that names the voter is not evidence at all, and is refused as it stands.
+                expect(await send({ voteId, runVersion: 2, approvedBy: [userId], approvals: 2 })).toBe(false)
+                expect(await store.getRun(pending.id)).toMatchObject({ version: 2 })
+                expect(await store.listRunStandardApprovers(scope, pending.id)).toEqual([userId])
+                expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+            })
+
+            it('refuses an approval after the same person rejected', async () => {
+                expect(await reject()).toBe(true)
+                expect(await commit({ voteId: ids.next(), runVersion: 2 })).toBe(false)
+                // Also while the run waits: the recorded veto alone refuses it.
+                await execute(
+                    sql`UPDATE run SET status = 'awaiting_approval', finished_at = NULL WHERE id = ${pending.id}`
+                )
+                expect(await commit({ voteId: ids.next(), runVersion: 2 })).toBe(false)
+                expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBe('rejected')
+                expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+            })
+
+            it('throws for a count that completes the quorum and refuses any other impossible one', async () => {
+                for (const approvals of [3, 4]) {
+                    await expect(send({ approvals })).rejects.toThrow('would complete the quorum')
+                }
+                for (const approvals of [0, -1, 1.5, Number.NaN, 2]) {
+                    expect(await send({ approvals })).toBe(false)
+                }
+                await expectUnwritten()
+                expect(await commit()).toBe(true)
+            })
         })
 
         async function expectUnwritten() {
@@ -936,14 +1254,13 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             it('commits when the project lock is released during its wait', async () => {
                 const holder = await locks.connect()
                 const writer = await locks.connect()
-                const rejecting = createPgRunRejectionStore(writer.db)
+                const deciding = createPgRunDecisionStore(writer.db)
                 // A stalled runner can release after the writer's lock_timeout: that attempt is repeated.
                 for (let attempt = 1; ; attempt++) {
                     await locks.holdRunLock(holder, projectId)
                     let settled = false
                     const committing = locks.start(
-                        rejecting
-                            .commitRunRejection(scope, input)
+                        commit({}, scope, deciding)
                             .catch((error: { code?: string }) => error.code)
                             .finally(() => {
                                 settled = true
@@ -966,7 +1283,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     expect(waited).toBe(true)
                     break
                 }
-                expect(await store.getRun(pending.id)).toMatchObject({ status: 'rejected', version: 2 })
+                expect(await store.getRun(pending.id)).toMatchObject(recorded)
             })
 
             // The organization row is first needed by the vote insert's foreign key, after the run UPDATE.

@@ -15,10 +15,10 @@ import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
-import { createPgRunRejectionStore } from './pg-run-rejection.ts'
+import { createPgRunDecisionStore } from './pg-run-decision.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import { createPgStore } from './pg-store.ts'
-import type { RunRejectionStore } from './run-rejection.ts'
+import type { RunDecisionStore } from './run-decision.ts'
 import { pgAuthSchema } from './schema/pg-auth.ts'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
@@ -32,7 +32,7 @@ import {
     createSqliteStore,
     type SqliteDb,
     type SqliteDriver,
-    type SqliteRunRejectionStore
+    type SqliteRunDecisionStore
 } from './sqlite-store.ts'
 import type { GuardedCallbackResultStore, Store } from './store.ts'
 
@@ -43,7 +43,7 @@ export const migrationsFolder = (dialect: 'sqlite' | 'pg') =>
 const changesOf = (result: unknown) => (result as { changes?: number } | undefined)?.changes ?? 0
 
 /** Node edition with SQLite. WAL lets readers proceed while the single writer works (D-16). */
-export function openSqlite(path: string): GuardedCallbackResultStore & Store & SqliteRunRejectionStore {
+export function openSqlite(path: string): GuardedCallbackResultStore & Store & SqliteRunDecisionStore {
     const client = new Database(path)
 
     try {
@@ -109,7 +109,7 @@ export interface PgOptions {
 export async function openPg(
     url: string,
     { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
-): Promise<GuardedCallbackResultStore & Store & RunRejectionStore> {
+): Promise<GuardedCallbackResultStore & Store & RunDecisionStore> {
     const pool = new Pool({ connectionString: url, max: 10 })
 
     // Without a listener, an error on an idle client is an unhandled 'error' event and kills the process.
@@ -121,7 +121,7 @@ export async function openPg(
 
         return {
             ...createPgStore(db),
-            ...createPgRunRejectionStore(db),
+            ...createPgRunDecisionStore(db),
             ...createPgReleaseStore(db),
             ...createPgConfigStore(db),
             ...createPgSetupStore(db),

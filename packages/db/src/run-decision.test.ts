@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the decision writers refuse, and make of database failures, against stub databases without a server.
+
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { describe, expect, it, vi } from 'vitest'
+import { createPgRunDecisionStore } from './pg-run-decision.ts'
+import type { PgDb } from './pg-store.ts'
+import {
+    type EvaluatedApproval,
+    type EvaluatedRejection,
+    RunDecisionBusyError,
+    type RunDecisionStore
+} from './run-decision.ts'
+import { commitSqliteRunApproval, commitSqliteRunRejection } from './sqlite-run-decision.ts'
+import type { SqliteDriver } from './sqlite-store.ts'
+
+const id = '0193d1f2-7a00-7000-8000-0000000000c1'
+const scope = { orgId: id }
+const input: EvaluatedRejection = {
+    voteId: id,
+    runId: id,
+    projectId: id,
+    runVersion: 1,
+    requesterActorId: 'user:alice',
+    actionId: 'ship',
+    environmentId: null,
+    approvalsRequired: 1,
+    expiresAt: new Date('2026-12-07T11:00:00Z'),
+    approvedBy: [],
+    observed: [{ userId: id, membership: { orgRole: 'owner', verifiedEmail: null, projectRoles: [] } }],
+    session: {
+        sessionId: id,
+        userId: id,
+        createdAt: new Date('2026-12-07T09:00:00Z'),
+        validUntil: Date.parse('2026-12-07T11:00:00Z')
+    },
+    admittedRevisionId: id,
+    admittedHash: 'a'.repeat(64),
+    admittedDocument: '{"private":"admitted"}',
+    policyRevisionId: id,
+    policyHash: 'b'.repeat(64),
+    policyDocument: '{"private":"policy"}',
+    releaseId: id,
+    releaseRevision: 1,
+    releaseRowVersion: 1,
+    stepUpUntil: null,
+    comment: 'A private comment'
+}
+
+const approval: EvaluatedApproval = { ...input, approvalsRequired: 2, approvals: 1 }
+
+const sqliteWriter = (driver: SqliteDriver): Omit<RunDecisionStore, 'getRunDecisionRevision'> => ({
+    commitRunRejection: (org, evidence) => commitSqliteRunRejection(driver, org, evidence),
+    commitRunApproval: (org, evidence) => commitSqliteRunApproval(driver, org, evidence)
+})
+
+/** Each decision, by the word its messages use for it. */
+const decisions = [
+    ['rejection', (writer: ReturnType<typeof sqliteWriter>) => writer.commitRunRejection(scope, input)],
+    ['approval', (writer: ReturnType<typeof sqliteWriter>) => writer.commitRunApproval(scope, approval)]
+] as const
+
+/** A driver error as Drizzle wraps it: its message quotes the bound values. */
+const failure = (code?: string) =>
+    new Error(`Failed query, params: ${input.comment},${input.policyDocument},${id}`, {
+        cause: Object.assign(new Error('driver failure'), { code })
+    })
+const caught = (write: Promise<boolean>) => write.catch((error: Error) => error)
+
+const generic = (sent: string, code: string) =>
+    new Error(`Could not commit the run ${sent}${code}. Read the current run before retrying.`)
+
+function expectOnly(thrown: unknown, expected: Error) {
+    expect(thrown).toStrictEqual(expected)
+    expect((thrown as Error).cause).toBeUndefined()
+}
+
+it.each(decisions)('names the busy %s error run.busy and says what to do', (sent) => {
+    expect(new RunDecisionBusyError(sent)).toMatchObject({
+        code: 'run.busy',
+        message: `Nothing was recorded because the database is busy. Send the ${sent} again.`
+    })
+})
+
+describe.each(decisions)('committing a %s on PostgreSQL', (sent, send) => {
+    const busy = new RunDecisionBusyError(sent)
+
+    /** Every row is found until the session lock, whose savepoint ends as `sessionLock` does. */
+    function commit(sessionLock: () => Promise<unknown>) {
+        const dialect = new PgDialect()
+        const statements: string[] = []
+        const tx = {
+            execute: async (query: SQL) => {
+                statements.push(dialect.sqlToQuery(query).sql)
+                return { rows: [{ id, current: true }], rowCount: 1 }
+            },
+            transaction: sessionLock
+        }
+        const db = { transaction: (work: (handle: unknown) => unknown) => work(tx) } as unknown as PgDb
+        return { statements, answer: caught(send(createPgRunDecisionStore(db))) }
+    }
+
+    it('waits for the run lock under the capped timeouts, then drops to 1 ms', async () => {
+        const { statements, answer } = commit(async () => 'missing')
+
+        expect(await answer).toBe(false)
+        expect(statements.slice(0, 3)).toEqual([
+            expect.stringContaining("('lock_timeout', 250), ('statement_timeout', 2000)"),
+            expect.stringContaining('pg_advisory_xact_lock('),
+            "SET LOCAL lock_timeout = '1ms'"
+        ])
+    })
+
+    it('reports a busy session lock as busy, not as changed evidence', async () => {
+        expectOnly(await commit(() => Promise.reject(failure('55P03'))).answer, busy)
+    })
+
+    const failing = (error: Error) => {
+        const db = { transaction: () => Promise.reject(error) } as unknown as PgDb
+        return caught(send(createPgRunDecisionStore(db)))
+    }
+
+    it.each(['55P03', '40P01', '57014'])('reports %s as busy, wrapped or not', async (code) => {
+        expectOnly(await failing(failure(code)), busy)
+        expectOnly(await failing(Object.assign(new Error('driver failure'), { code })), busy)
+    })
+
+    it.each([
+        ['the SQLSTATE', '23505', ' (SQLSTATE 23505)'],
+        ['no code it does not have', undefined, '']
+    ])('names %s and nothing else of any other error', async (_case, code, named) => {
+        expectOnly(await failing(failure(code)), generic(sent, named))
+    })
+})
+
+describe.each(decisions)('committing a %s on SQLite and D1', (sent, send) => {
+    const busy = new RunDecisionBusyError(sent)
+    const failing = (error: Error) => {
+        const driver = { atomic: () => Promise.reject(error) } as unknown as SqliteDriver
+        return caught(send(sqliteWriter(driver)))
+    }
+
+    it.each(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])('reports %s as busy', async (code) => {
+        expectOnly(await failing(failure(code)), busy)
+    })
+
+    it.each([
+        ['the SQLite code', failure('SQLITE_FULL'), ' (SQLITE_FULL)'],
+        // D1 tells contention apart only in its message, which does not prove a rollback.
+        ['nothing for a D1 error', new Error('D1_ERROR: database is locked: SQLITE_BUSY'), '']
+    ])('names %s and nothing else of any other error', async (_case, error, named) => {
+        expectOnly(await failing(error), generic(sent, named))
+    })
+})
+
+describe.each([
+    [
+        'PostgreSQL',
+        (reached: () => Promise<never>) =>
+            createPgRunDecisionStore({ transaction: reached } as unknown as PgDb)
+    ],
+    [
+        'SQLite and D1',
+        (reached: () => Promise<never>) => sqliteWriter({ atomic: reached } as unknown as SqliteDriver)
+    ]
+])('the approval count on %s', (_dialect, make) => {
+    const other = '0193d1f2-7a00-7000-8000-0000000000c2'
+    const withOther = {
+        approvedBy: [other],
+        observed: [...input.observed, { userId: other, membership: null }]
+    }
+    function commit(patch: Partial<EvaluatedApproval>) {
+        const reached = vi.fn(() => Promise.reject(failure()))
+        const writer = make(reached)
+        const answer = writer.commitRunApproval(scope, { ...approval, approvalsRequired: 3, ...patch })
+        return { reached, answer }
+    }
+
+    it.each([3, 4])('throws for %s of 3 before reaching the database', async (approvals) => {
+        const { reached, answer } = commit({ approvals })
+
+        await expect(answer).rejects.toThrow('this approval would complete the quorum')
+        expect(reached).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['none', { approvals: 0 }],
+        ['a negative count', { approvals: -1 }],
+        ['a fraction', { approvals: 1.5 }],
+        ['not a number', { approvals: Number.NaN }],
+        ['text', { approvals: '1' as unknown as number }],
+        ['more than the history and this vote', { approvals: 2 }],
+        ['a repeated approver counted twice', { ...withOther, approvedBy: [other, other], approvals: 3 }],
+        ['a malformed id alone', { voteId: 'vote', approvals: 1 }],
+        ['a malformed id, before looking at a quorum-completing count', { voteId: 'vote', approvals: 5 }]
+    ])('refuses %s as false before reaching the database', async (_case, patch) => {
+        const { reached, answer } = commit({ approvalsRequired: 5, ...patch })
+
+        expect(await answer).toBe(false)
+        expect(reached).not.toHaveBeenCalled()
+    })
+
+    it('sends a count of the history and this vote to the database', async () => {
+        const { reached, answer } = commit({ ...withOther, approvals: 2 })
+
+        await expect(answer).rejects.toThrow('Could not commit the run approval.')
+        expect(reached).toHaveBeenCalledOnce()
+    })
+})
