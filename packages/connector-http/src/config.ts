@@ -2,7 +2,12 @@
 // The `http.request` executor config (.plan/11 §18.2–18.3), read twice: as written, with its templates, when
 // the configuration is checked, and as rendered when a run is dispatched.
 
-import { base64Encode, type ExecutorValidationInput, type ValidationIssue } from '@grantgate/connector-sdk'
+import {
+    base64Encode,
+    type ExecutorValidationInput,
+    templatePieces,
+    type ValidationIssue
+} from '@grantgate/connector-sdk'
 import { type Asked, HIDDEN } from './answer.ts'
 import { joinPath } from './url.ts'
 
@@ -39,60 +44,30 @@ export const isPlain = (value: unknown): value is Record<string, unknown> =>
     value !== null &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value))
 
-/** Where the `}}` that ends an interpolation is: not one inside a quoted filter argument. -1 if none. */
-function closeOf(source: string, from: number): number {
-    let quote = ''
+/** A template as written: every interpolation that reads no secret is a placeholder. */
+const written: Read = (value) =>
+    typeof value === 'string'
+        ? templatePieces(value).map((piece) => {
+              if (typeof piece === 'string') return piece
 
-    for (let at = from; at < source.length; at++) {
-        const char = source[at]
+              return piece.secret ? { secret: '' } : 'x'
+          })
+        : undefined
 
-        if (quote) {
-            if (char === '\\' && source[at + 1] === quote) at++
-            else if (char === quote) quote = ''
-        } else if (char === '"' || char === "'") {
-            quote = char
-        } else if (source.startsWith('}}', at)) {
-            return at
-        }
-    }
-
-    return -1
-}
+const refersToSecret = (parts: Part[] | undefined) => parts?.some((part) => typeof part !== 'string') ?? false
 
 /**
- * A template as written, read in one pass by the rules of the renderer's parser (07; a connector may not
- * import it): `\{{` is text, and any interpolation whose path starts at `secrets` is a reference to one.
- * The name is not needed here; every other interpolation is a placeholder.
+ * What to say of a setting that is written as it is (11 §18.2) and has no usable value: that it takes no
+ * template, or no secret (D-18), when it holds one, and `usual` in any case.
  */
-const written: Read = (value) => {
-    if (typeof value !== 'string') return undefined
+function said(value: unknown, setting: string, usual: string) {
+    const held = (Array.isArray(value) ? value : [value]).flatMap((each) =>
+        typeof each === 'string' ? templatePieces(each).filter((piece) => typeof piece !== 'string') : []
+    )
 
-    const parts: Part[] = []
-    let from = 0
-    let text = ''
+    if (held.some((piece) => piece.secret)) return `A secret cannot be used in ${setting}. ${usual}`
 
-    for (let open = value.indexOf('{{'); open !== -1; open = value.indexOf('{{', from)) {
-        if (open > from && value[open - 1] === '\\') {
-            text += `${value.slice(from, open - 1)}{{`
-            from = open + 2
-            continue
-        }
-
-        const close = closeOf(value, open + 2)
-
-        // Unclosed: the parser refuses the template, so the rest is left as text.
-        if (close === -1) break
-
-        const secret = /^[ \t]*secrets(?![\w-])/.test(value.slice(open + 2, close))
-
-        parts.push(text + value.slice(from, open), secret ? { secret: '' } : 'x')
-        text = ''
-        from = close + 2
-    }
-
-    parts.push(text + value.slice(from))
-
-    return parts
+    return held.length > 0 ? `${setting} must be chosen directly, not written as a template. ${usual}` : usual
 }
 
 /** The text of a setting outside its references. */
@@ -117,18 +92,25 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/
 const RESERVED =
     /^(?:host|content-length|content-type|content-encoding|content-range|transfer-encoding|accept-encoding|range|connection|keep-alive|upgrade|te|trailer|expect|proxy-.*|idempotency-key|user-agent|traceparent|tracestate|x-grant-.*)$/i
 
-/** Which name is wrong, as far as it reads as one: what follows may be a value pasted by mistake. */
-function badName(name: string) {
-    const allowed = "Use letters, digits and !#$%&'*+.^_`|~- only, as in X-Request-Source."
+/** Which header is wrong, by its place: the name itself may be a value pasted where the name belongs. */
+function badName(name: string, place: number) {
+    const problem = name.length > 100 ? 'longer than 100 characters' : 'with a character HTTP does not allow'
 
-    if (name.length > 100) return `A header name is longer than 100 characters. ${allowed}`
-
-    const [head] = /^[A-Za-z0-9-]*/.exec(name) ?? []
-
-    return head
-        ? `The header name beginning "${head.slice(0, 40)}" holds a character HTTP does not allow. ${allowed}`
-        : `A header name starts with a character HTTP does not allow. ${allowed}`
+    return `Header ${place} of headers has a name ${problem}. Use letters, digits and !#$%&'*+.^_\`|~- only, as in X-Request-Source.`
 }
+
+/** The header that auth sets, if it sets one. */
+const headerOf = (auth: Auth) => {
+    if (auth.type === 'none') return undefined
+
+    return auth.type === 'header' ? auth.name : 'authorization'
+}
+
+/** Headers whose value is a credential. */
+const CREDENTIAL = /^(?:authorization|proxy-authorization|cookie)$/i
+const AUTH_KEYS = ['type', 'secret', 'username', 'name']
+const NO_SECRET =
+    'auth.secret must refer to a secret, such as {{ secrets.API_TOKEN }}: the configuration holds none.'
 
 /** RFC 6901, naming something inside the answer. */
 const POINTER = /^(?:\/(?:[^~/]|~[01])*)+$/
@@ -163,15 +145,20 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const flag = (key: 'includeGrantContext' | 'retryOnConnectError') => {
         const value = raw[key] ?? true
 
-        if (typeof value !== 'boolean')
-            error('invalid_flag', `config.${key}`, `${key} must be true or false.`)
+        if (typeof value !== 'boolean') {
+            error('invalid_flag', `config.${key}`, said(value, key, `${key} must be true or false.`))
+        }
 
         return value !== false
     }
 
     const method = METHODS.find((each) => each === (raw.method ?? 'POST'))
 
-    if (!method) error('invalid_method', 'config.method', `method must be one of ${METHODS.join(', ')}.`)
+    if (!method) {
+        const usual = `method must be one of ${METHODS.join(', ')}.`
+
+        error('invalid_method', 'config.method', said(raw.method, 'method', usual))
+    }
 
     if (raw.url !== undefined) {
         error(
@@ -198,11 +185,11 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         error('invalid_header', 'config.headers', 'headers must be a map of names to values.')
     }
 
-    for (const [name, value] of Object.entries(isPlain(raw.headers) ? raw.headers : {})) {
+    for (const [at, [name, value]] of Object.entries(isPlain(raw.headers) ? raw.headers : {}).entries()) {
         const parts = read(value)
 
         if (!HEADER_NAME.test(name)) {
-            error('invalid_header', 'config.headers', badName(name))
+            error('invalid_header', 'config.headers', badName(name, at + 1))
         } else if (RESERVED.test(name)) {
             error('reserved_header', 'config.headers', `${name} is set by Grant. Remove it from headers.`)
         } else if (names.has(name.toLowerCase())) {
@@ -234,12 +221,8 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         const secret = isPlain(given) ? read(given.secret) : undefined
         const user = read(username)
 
-        if (!secret?.some((part) => typeof part !== 'string')) {
-            error(
-                'invalid_auth',
-                'config.auth',
-                'auth.secret must refer to a secret, such as {{ secrets.API_TOKEN }}: the configuration holds none.'
-            )
+        if (!secret || !refersToSecret(secret)) {
+            error('invalid_auth', 'config.auth', NO_SECRET)
         } else if (type === 'basic') {
             if (!user || /[:\p{Cc}]/u.test(literal(user))) {
                 error(
@@ -268,17 +251,21 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         } else if (type === 'bearer') {
             auth = { type, secret }
         } else if (typeof name !== 'string' || !HEADER_NAME.test(name)) {
-            error('invalid_auth', 'config.auth', 'auth.name must name the header that carries the secret.')
+            const usual = 'auth.name must name the header that carries the secret.'
+
+            error('invalid_auth', 'config.auth', said(name, 'auth.name', usual))
         } else if (RESERVED.test(name)) {
             error('reserved_header', 'config.auth', `${name} is set by Grant. Choose another header.`)
         } else {
             auth = { type, name, secret }
         }
     } else if (type !== 'none') {
-        error('invalid_auth', 'config.auth', 'auth.type must be none, bearer, basic or header.')
+        const usual = 'auth.type must be none, bearer, basic or header.'
+
+        error('invalid_auth', 'config.auth', said(type, 'auth.type', usual))
     }
 
-    const authHeader = auth.type === 'header' ? auth.name : auth.type === 'none' ? undefined : 'authorization'
+    const authHeader = headerOf(auth)
 
     if (authHeader && names.has(authHeader.toLowerCase())) {
         error(
@@ -291,7 +278,9 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const contentType = raw.contentType ?? 'json'
 
     if (contentType !== 'json' && contentType !== 'form') {
-        error('invalid_content_type', 'config.contentType', 'contentType must be json or form.')
+        const usual = 'contentType must be json or form.'
+
+        error('invalid_content_type', 'config.contentType', said(contentType, 'contentType', usual))
     }
 
     // Not `Number()`: it throws on an object whose own toString and valueOf are not functions.
@@ -299,17 +288,18 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     const timeoutMs = typeof asked === 'number' && Number.isInteger(asked) ? asked : 0
 
     if (timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
-        error('invalid_timeout', 'config.timeoutMs', `timeoutMs must be from 1 to ${MAX_TIMEOUT_MS}.`)
+        const usual = `timeoutMs must be from 1 to ${MAX_TIMEOUT_MS}.`
+
+        error('invalid_timeout', 'config.timeoutMs', said(asked, 'timeoutMs', usual))
     }
 
     const success = successOf(raw.success)
 
     if (!success) {
-        error(
-            'invalid_success_codes',
-            'config.success',
-            'success.statusCodes must be a list of HTTP statuses or a range such as 200-299.'
-        )
+        const codes = isPlain(raw.success) ? raw.success.statusCodes : undefined
+        const usual = 'success.statusCodes must be a list of HTTP statuses or a range such as 200-299.'
+
+        error('invalid_success_codes', 'config.success', said(codes, 'success.statusCodes', usual))
     }
 
     let runRef: HttpConfig['runRef']
@@ -320,11 +310,11 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         if (isPointer(pointer) && (urlPointer === undefined || isPointer(urlPointer))) {
             runRef = { pointer, ...(urlPointer !== undefined && { urlPointer }) }
         } else {
-            error(
-                'invalid_run_ref',
-                'config.runRef',
+            const wrong = [pointer, urlPointer].filter((each) => !isPointer(each))
+            const usual =
                 'runRef needs a JSON Pointer such as /id in pointer, and may have one in urlPointer.'
-            )
+
+            error('invalid_run_ref', 'config.runRef', said(wrong, 'runRef', usual))
         }
     }
 
@@ -380,6 +370,43 @@ export function validateHttpRequest(input: ExecutorValidationInput): ValidationI
     const { config, issues } = readConfig(input.config, written)
     const error = (code: string, path: string, message: string) => {
         issues.push({ code: `executor.http.${code}`, severity: 'error', message, path })
+    }
+
+    const auth = isPlain(input.config) ? input.config.auth : undefined
+
+    // Asked of what is stored, not of what a run sends: an action published without it still runs.
+    if (isPlain(auth)) {
+        const { type, secret } = auth
+
+        // Not of standard_webhooks, which is refused as a whole and has keys of its own.
+        if (type !== 'standard_webhooks' && Object.keys(auth).some((key) => !AUTH_KEYS.includes(key))) {
+            error(
+                'invalid_auth',
+                'config.auth',
+                'auth takes only type, secret, username and name. Remove the others.'
+            )
+        }
+
+        // `readConfig` has asked this of the types that send one.
+        const sends = type === 'bearer' || type === 'basic' || type === 'header'
+
+        if (!sends && secret !== undefined && !refersToSecret(written(secret))) {
+            error('invalid_auth', 'config.auth', NO_SECRET)
+        }
+    }
+
+    // Only headers that were taken: one already refused is not warned of too.
+    const taken = headerOf(config.auth)?.toLowerCase()
+
+    for (const [name, parts] of config.headers) {
+        if (CREDENTIAL.test(name) && name.toLowerCase() !== taken && !refersToSecret(parts)) {
+            issues.push({
+                code: 'executor.http.header_without_secret',
+                severity: 'warning',
+                message: `${name} refers to no secret, so a credential typed there is stored in the configuration. Use a secret, such as {{ secrets.API_TOKEN }}.`,
+                path: 'config.headers'
+            })
+        }
     }
 
     if (input.resultMode === 'provider_status') {

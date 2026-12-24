@@ -15,6 +15,7 @@ import {
     type Logger,
     MAX_PROVIDER_MESSAGE,
     type StatusReport,
+    textAround,
     type ValidationIssue
 } from '@grantgate/connector-sdk'
 import { GitHubClient, INCOMPLETE, jsonOf, type Permissions, splitRepo, unusableAnswer } from './client.ts'
@@ -59,23 +60,59 @@ const notSent = (message: string, hint?: string) =>
         ...(hint && { hint })
     })
 
-/** Reads the config as the action stores it; problems become validation issues. */
-function readConfig(config: unknown): { config: Partial<WorkflowDispatchConfig>; issues: ValidationIssue[] } {
+/**
+ * A setting's text around its templates, in one piece when it has none; undefined when one reads a secret,
+ * which no GitHub setting may hold. A rendered value has no template left: a `{{` in it is only text.
+ */
+type TextOf = (value: string) => string[] | undefined
+
+const rendered: TextOf = (value) => [value]
+const written: TextOf = textAround
+
+/** Whether there is no text and no template to give any. */
+const isBlank = (text: string[]) => text.length === 1 && text[0]?.trim() === ''
+
+/**
+ * Whether `owner/name` can still come of it. A template may give either side, or both and the `/`, so of a
+ * templated repo only the characters written and the number of `/` are judged.
+ */
+const mayBeRepo = (text: string[]) =>
+    text.length === 1
+        ? splitRepo(text[0] as string) !== undefined
+        : text.every((piece) => /^[A-Za-z0-9._/-]*$/.test(piece)) && text.join('').split('/').length <= 2
+
+/**
+ * Reads the config as the action stores it, or as rendered for a run; problems become validation issues.
+ * What a template will put in is not known before the run, so only the text around it is judged.
+ */
+function readConfig(
+    config: unknown,
+    textOf: TextOf
+): { config: Partial<WorkflowDispatchConfig>; issues: ValidationIssue[] } {
     const raw = (config ?? {}) as Record<string, unknown>
     const issues: ValidationIssue[] = []
     const error = (code: string, message: string, path: string) =>
         issues.push({ code: `executor.github.${code}`, severity: 'error', message, path })
+    const text = (value: unknown) => (typeof value === 'string' ? textOf(value) : undefined)
+    const [repo, workflow, ref] = [text(raw.repo), text(raw.workflow), text(raw.ref)]
+    // Only a secret keeps a string from being read, and then what to do is to take it out.
+    const said = (key: 'repo' | 'workflow' | 'ref', usual: string) =>
+        typeof raw[key] === 'string' && text(raw[key]) === undefined
+            ? `A secret cannot be used in ${key}. ${usual}`
+            : usual
 
-    if (typeof raw.repo !== 'string' || !splitRepo(raw.repo)) {
-        error('invalid_repo', 'Choose the repository as owner/name.', 'config.repo')
+    if (!repo || !mayBeRepo(repo)) {
+        error('invalid_repo', said('repo', 'Choose the repository as owner/name.'), 'config.repo')
     }
 
-    if (typeof raw.workflow !== 'string' || raw.workflow.trim() === '' || raw.workflow.includes('/')) {
-        error('workflow_required', 'Choose the workflow file, such as deploy.yml.', 'config.workflow')
+    if (!workflow || isBlank(workflow) || workflow.some((part) => part.includes('/'))) {
+        const usual = 'Choose the workflow file, such as deploy.yml.'
+
+        error('workflow_required', said('workflow', usual), 'config.workflow')
     }
 
-    if (typeof raw.ref !== 'string' || raw.ref.trim() === '') {
-        error('ref_required', 'Set the branch the workflow runs on.', 'config.ref')
+    if (!ref || isBlank(ref)) {
+        error('ref_required', said('ref', 'Set the branch the workflow runs on.'), 'config.ref')
     }
 
     if (raw.includeGrantContext !== undefined && typeof raw.includeGrantContext !== 'boolean') {
@@ -98,7 +135,7 @@ function readConfig(config: unknown): { config: Partial<WorkflowDispatchConfig>;
 }
 
 export function validateWorkflowDispatch(input: ExecutorValidationInput): ValidationIssue[] {
-    const { config, issues } = readConfig(input.config)
+    const { config, issues } = readConfig(input.config, written)
     const keys = input.mappingKeys
     const count = keys.length + (config.includeGrantContext ? 1 : 0)
 
@@ -169,7 +206,7 @@ const inputBytes = (values: Record<string, string>) =>
     )
 
 function requireConfig(raw: unknown): WorkflowDispatchConfig {
-    const { config, issues } = readConfig(raw)
+    const { config, issues } = readConfig(raw, rendered)
     const [first] = issues
 
     if (first) {

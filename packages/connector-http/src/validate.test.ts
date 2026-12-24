@@ -2,6 +2,7 @@
 import type { ExecutorValidationInput } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
 import { readConfig, validateHttpRequest } from './config.ts'
+import { http } from './index.ts'
 
 const codes = (config: unknown, more: Partial<ExecutorValidationInput> = {}) =>
     validateHttpRequest({ config, mappingKeys: [], resultMode: 'callback', ...more }).map((issue) =>
@@ -147,26 +148,28 @@ describe('validateHttpRequest', () => {
     )
 
     it('leaves the headers a target may need', () => {
-        const names = ['Accept', 'Cookie', 'Prefer', 'If-Match', 'If-None-Match', 'X-HTTP-Method-Override']
+        const names = ['Accept', 'Prefer', 'If-Match', 'If-None-Match', 'X-HTTP-Method-Override']
 
         expect(codes({ headers: Object.fromEntries(names.map((name) => [name, '1'])) })).toEqual([])
     })
 
+    // A token and the header's name can be pasted into each other's place, so the name is never repeated.
     it.each([
-        ['X Env', 'beginning "X"'],
-        ['Authorization: Bearer sentinel', 'beginning "Authorization"'],
-        ['ghp_sentinel token', 'beginning "ghp"'],
-        ['(sentinel)', 'A header name'],
-        ['sentinel'.repeat(20), 'longer than 100']
-    ])('says which header name is wrong: %j', (name, said) => {
+        ['X Env', 'a character HTTP does not allow'],
+        ['Authorization: Bearer sentinel', 'a character HTTP does not allow'],
+        ['ghp_sentinel token', 'a character HTTP does not allow'],
+        ['(sentinel)', 'a character HTTP does not allow'],
+        ['sentinel'.repeat(20), 'longer than 100 characters']
+    ])('says which header name is wrong by its place: %j', (name, said) => {
         const [issue] = validateHttpRequest({
-            config: { headers: { [name]: '1' } },
+            config: { headers: { 'X-Ok': '1', [name]: '1' } },
             mappingKeys: [],
             resultMode: 'manual'
         })
 
+        expect(issue?.message).toContain('Header 2 of headers')
         expect(issue?.message).toContain(said)
-        expect(issue?.message).not.toContain('sentinel')
+        expect(issue?.message).not.toMatch(/sentinel|X Env|Authorization|ghp/)
     })
 
     it('returns issues for any JSON value, in every field', () => {
@@ -250,5 +253,161 @@ describe('validateHttpRequest', () => {
         expect(codes({ includeGrantContext: false })).toEqual(['callback_needs_context'])
         expect(codes({ includeGrantContext: false }, { resultMode: 'manual' })).toEqual([])
         expect(codes({ method: 'GET' }, { mappingKeys: ['tag'] })).toEqual(['get_has_no_body'])
+    })
+})
+
+describe('the check the module offers without a connection (CFG-502)', () => {
+    it('is the one the executor has', () => {
+        expect(http.validators?.['http.request']).toBe(validateHttpRequest)
+    })
+})
+
+const secret = '{{ secrets.API_TOKEN }}'
+const found = (config: unknown) => validateHttpRequest({ config, mappingKeys: [], resultMode: 'manual' })
+
+// `path`, `headers` and the credentials are templates; the choices are written as they are (11 §18.2).
+describe('HTTP settings with templates', () => {
+    it.each<[string, object]>([
+        ['part of a path', { path: '/apps/{{ project.slug }}?by={{ actor.id }}' }],
+        ['a header', { headers: { 'X-Release': '{{ release.tag }}' } }],
+        ['a credential', { auth: { type: 'basic', username: '{{ project.vars.USER }}', secret } }],
+        ['part of a link label', { links: [{ label: '{{ release.tag }} logs', pointer: '/logs' }] }],
+        // A template counts as one character, whatever is written before it.
+        ['a label at its limit', { links: [{ label: `${'x'.repeat(98)}%{{ inputs.x }}`, pointer: '/u' }] }]
+    ])('takes a template for %s', (_, config) => {
+        expect(codes(config)).toEqual([])
+    })
+
+    it.each<[string, object, string]>([
+        ['method', { method: '{{ project.vars.METHOD }}' }, 'invalid_method'],
+        ['method', { method: 'P{{ inputs.x }}' }, 'invalid_method'],
+        ['contentType', { contentType: '{{ project.vars.TYPE }}' }, 'invalid_content_type'],
+        ['auth.type', { auth: { type: '{{ project.vars.AUTH }}' } }, 'invalid_auth'],
+        ['auth.name', { auth: { type: 'header', name: 'X-{{ inputs.x }}', secret } }, 'invalid_auth'],
+        ['success.statusCodes', { success: { statusCodes: '200-{{ inputs.x }}' } }, 'invalid_success_codes'],
+        [
+            'success.statusCodes',
+            { success: { statusCodes: [200, '{{ inputs.x }}'] } },
+            'invalid_success_codes'
+        ],
+        ['timeoutMs', { timeoutMs: '{{ inputs.x }}' }, 'invalid_timeout'],
+        ['includeGrantContext', { includeGrantContext: '{{ inputs.x }}' }, 'invalid_flag'],
+        ['retryOnConnectError', { retryOnConnectError: '{{ inputs.x }}' }, 'invalid_flag']
+    ])('asks for %s to be chosen directly, given %j', (setting, config, code) => {
+        const issues = found(config)
+
+        expect(issues.map((issue) => issue.code)).toEqual([`executor.http.${code}`])
+        expect(issues[0]?.message).toContain(`${setting} must be chosen directly, not written as a template.`)
+    })
+
+    it.each<[string, object]>([
+        ['method', { method: secret }],
+        ['method', { method: '{{ project.vars.METHOD }}{{ secrets.METHOD }}' }],
+        ['contentType', { contentType: secret }],
+        ['auth.type', { auth: { type: secret } }],
+        ['auth.name', { auth: { type: 'header', name: `X-${secret}`, secret } }],
+        ['success.statusCodes', { success: { statusCodes: secret } }],
+        ['timeoutMs', { timeoutMs: secret }],
+        ['includeGrantContext', { includeGrantContext: secret }],
+        ['retryOnConnectError', { retryOnConnectError: secret }],
+        ['runRef', { runRef: { pointer: `/data/${secret}` } }],
+        ['runRef', { runRef: { pointer: '/id', urlPointer: `/${secret}` } }]
+    ])('says a secret cannot be used in %s: %j', (setting, config) => {
+        const issues = found(config)
+
+        expect(issues).toHaveLength(1)
+        expect(issues[0]?.message).toContain(`A secret cannot be used in ${setting}.`)
+    })
+
+    it.each<[object, string]>([
+        [{ path: 'deploys/{{ release.tag }}' }, 'invalid_path'],
+        // The leading `/` of a URL's path is literal (07 §11.6).
+        [{ path: '{{ project.vars.BASE }}/deploys' }, 'invalid_path'],
+        [{ path: '/a b/{{ release.tag }}' }, 'invalid_path'],
+        [{ path: '{{ project.vars.BASE }}/../admin' }, 'invalid_path'],
+        [{ path: `{{ project.vars.BASE }}/${secret}` }, 'invalid_path'],
+        [{ runRef: { pointer: '{{ inputs.id }}' } }, 'invalid_run_ref'],
+        [{ runRef: { pointer: '/a~{{ inputs.x }}' } }, 'invalid_run_ref']
+    ])('refuses %j, whatever its templates give', (config, code) => {
+        expect(codes(config, { resultMode: 'manual' })).toEqual([code])
+    })
+})
+
+describe('what the configuration may hold of a credential', () => {
+    it.each([
+        { type: 'none', secret: 'hardcoded-token' },
+        { type: 'none', secret: '' },
+        { type: 'none', secret: null },
+        { type: 'none', secret: '{{ project.vars.TOKEN }}' },
+        { type: 'bearer', secret: 'hardcoded-token' }
+    ])('asks for a secret wherever auth.secret is written: %j', (auth) => {
+        const issues = found({ auth })
+
+        expect(issues.map((issue) => issue.code)).toEqual(['executor.http.invalid_auth'])
+        expect(issues[0]?.message).toContain('auth.secret must refer to a secret')
+        expect(JSON.stringify(issues)).not.toContain('hardcoded-token')
+    })
+
+    it.each(['oauth', '{{ project.vars.AUTH }}', 'standard_webhooks'])(
+        'asks for it too where the type %j is refused',
+        (type) => {
+            const issues = found({ auth: { type, secret: 'hardcoded-token' } })
+
+            expect(issues).toHaveLength(2)
+            expect(issues[1]?.message).toContain('auth.secret must refer to a secret')
+            expect(JSON.stringify(issues)).not.toContain('hardcoded-token')
+        }
+    )
+
+    it('takes a reference to a secret where none is sent', () => {
+        expect(codes({ auth: { type: 'none', secret } })).toEqual([])
+    })
+
+    it.each([
+        { type: 'none', password: 'hardcoded-token' },
+        { type: 'bearer', secret, token: 'hardcoded-token' },
+        { type: 'none', 'hardcoded-token': 'Authorization' }
+    ])('refuses a key of auth that means nothing: %j', (auth) => {
+        const issues = found({ auth })
+
+        expect(issues.map((issue) => issue.code)).toEqual(['executor.http.invalid_auth'])
+        expect(issues[0]?.message).toContain('auth takes only type, secret, username and name')
+        expect(JSON.stringify(issues)).not.toContain('hardcoded-token')
+    })
+
+    // A published action is sent as before: only storing it is refused.
+    it('lets dispatch send what an earlier publish accepted', () => {
+        const read = () => ['x']
+        const auth = { type: 'none', secret: 'hardcoded-token', extra: 1 }
+
+        expect(readConfig({ auth }, read).issues).toEqual([])
+    })
+
+    it.each([
+        ['Authorization', 'Bearer hardcoded-token'],
+        ['authorization', 'Token {{ inputs.token }}'],
+        ['Cookie', 'session=hardcoded-token']
+    ])('warns of a %s header that refers to no secret', (name, value) => {
+        const issues = found({ headers: { [name]: value } })
+
+        expect(issues.map((issue) => `${issue.severity}:${issue.code}`)).toEqual([
+            'warning:executor.http.header_without_secret'
+        ])
+        expect(issues[0]?.message).toContain(name)
+        expect(JSON.stringify(issues)).not.toContain('hardcoded-token')
+    })
+
+    it.each<[string, object, string[]]>([
+        ['a header that refers to a secret', { headers: { Authorization: `Token ${secret}` } }, []],
+        ['any other header', { headers: { 'X-Api-Key': 'abc' } }, []],
+        ['one Grant keeps for itself', { headers: { 'Proxy-Authorization': 'x' } }, ['reserved_header']],
+        ['one that is not text', { headers: { Cookie: 1 } }, ['invalid_header']],
+        [
+            'one that auth sets too',
+            { headers: { Authorization: 'x' }, auth: { type: 'bearer', secret } },
+            ['auth_header_conflict']
+        ]
+    ])('does not warn of %s', (_, config, said) => {
+        expect(codes(config)).toEqual(said)
     })
 })

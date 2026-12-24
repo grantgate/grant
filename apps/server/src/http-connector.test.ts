@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// The http connector may not import the renderer (07 §12): it reads templates as written with its own
-// scanner, and rendered secrets by shape. Both are checked here, where the two are at hand.
+// The http connector may not import the renderer (07 §12): it reads rendered secrets by their shape, which is
+// checked here, where the two are at hand.
 
-import { validateHttpRequest } from '@grantgate/connector-http'
 import { createTestContext } from '@grantgate/connector-sdk/testing'
-import { parseTemplate, render } from '@grantgate/expression'
+import { render } from '@grantgate/expression'
 import { expect, it } from 'vitest'
 import { MODULES } from './connectors.ts'
 
@@ -98,45 +97,4 @@ it('sends the numbers and timestamps the renderer keeps, to the base URL when no
             body: '{"count":7,"at":"2026-01-02T03:04:05Z","note":"run 7"}'
         })
     ])
-})
-
-it.each([
-    'plain: text',
-    '{{ secrets.T }}',
-    '{{secrets.T}}',
-    '{{\tsecrets.T\t}}',
-    '{{ secrets["T"] }}',
-    "{{ secrets['a}}b'] }}",
-    '{{ secrets }}',
-    'key {{ secrets.T | upper }}!',
-    '\\{{ secrets.T }}',
-    '\\\\{{ secrets.T }}',
-    '\\{{{ secrets.T }}',
-    '{{ actor.name }}\\{{ secrets.T }}',
-    '{ {{ secrets.T }} }',
-    '{{ a }}{{ secrets.T }}',
-    '{{ a | default("}} {{ secrets.T }}") }}',
-    "{{ a | default('\\'}} {{ secrets.T }}') }}",
-    '{{ a | default("{{") }}{{ secrets.T }}',
-    '{{ a | default(":") }}',
-    '{{ a | default("x}}") }}:',
-    '{{ a["}}:"] }}',
-    '{{ secretsX.T }}',
-    '{{ secrets-x.T }}',
-    '{{ release.fields.secrets }}',
-    '}} {{ a }} "'
-])('reads %j as the renderer’s parser does', (template) => {
-    const { ast, issues } = parseTemplate(template)
-    const parts = ast?.parts ?? []
-    const secret = parts.some((part) => part.kind === 'interpolation' && part.path[0] === 'secrets')
-    const text = parts.map((part) => (part.kind === 'text' ? part.value : '')).join('')
-    const refused = (config: object) =>
-        validateHttpRequest({ config, mappingKeys: [], resultMode: 'manual' }).length > 0
-
-    expect(issues).toEqual([])
-    // A label may hold no secret, and a basic user name no colon outside its references.
-    expect(refused({ links: [{ label: template, pointer: '/u' }] })).toBe(secret)
-    expect(refused({ auth: { type: 'basic', username: template, secret: '{{ secrets.T }}' } })).toBe(
-        text.includes(':')
-    )
 })

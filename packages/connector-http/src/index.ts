@@ -2,6 +2,7 @@
 // HTTP request connector (.plan/11 §18).
 
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
+import { validateHttpRequest } from './config.ts'
 import { httpExecutor } from './executor.ts'
 import { testHttp } from './test.ts'
 
@@ -49,6 +50,7 @@ export const http: ConnectorModule = {
         ]
     },
     create: (ctx) => ({ executors: { 'http.request': httpExecutor(ctx) } }),
+    validators: { 'http.request': validateHttpRequest },
     test: testHttp
 }
 

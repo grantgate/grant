@@ -264,7 +264,8 @@ export interface ExecutorValidationInput {
     mappingKeys: readonly string[]
     /** Rendered sample values, when the builder has them, to check sizes. */
     sampleValues?: Record<string, string>
-    resultMode: ResultMode
+    /** Absent when the document's mode is not one the kind supports: that is already reported. */
+    resultMode?: ResultMode
 }
 
 /** Codes are namespaced `executor.<kind>.*` (D-11.12); config-model merges them into its issues. */
@@ -275,6 +276,17 @@ export interface ValidationIssue {
     /** Relative to the action's executor, such as `config.ref` or `mapping`. */
     path?: string
 }
+
+/**
+ * Checks the settings of one action when a configuration is validated, published, exported or imported
+ * (CFG-502). It is pure, needs no connection, and answers whatever a person or an import wrote without
+ * throwing.
+ *
+ * `config` is what the document writes, templates unrendered, with what a source gives for what the action
+ * leaves out already filled in. A `${NAME}` that an import has yet to bind is not a value: it is the
+ * caller's to leave out what is found at one.
+ */
+export type ExecutorValidator = (input: ExecutorValidationInput) => ValidationIssue[]
 
 export interface Executor {
     dispatch(request: DispatchRequest): Promise<DispatchResult>
@@ -476,6 +488,8 @@ export interface ConnectorModule {
     manifest: ConnectorManifest
     /** Binds capabilities to one connection. Cheap and synchronous. */
     create(ctx: ConnectorContext): ConnectorInstance
+    /** By executor kind, the same check as `Executor.validate`, for where no connection is at hand. */
+    validators?: Partial<Record<ExecutorKind, ExecutorValidator>>
     /**
      * Checks a connection against its provider, for the connection page's Test and the health job
      * (11 §5.2): its settings, that its credentials sign in, and what it can reach. Each check says what is
