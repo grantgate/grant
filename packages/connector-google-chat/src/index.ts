@@ -112,15 +112,12 @@ export const googleChat: ConnectorModule = {
                 }
             }
         })()
-        const notifier = googleChat.create(ctx).notifier
-        // Set up for the app (its settings complete), it posts cards to spaces with the service account.
-        // A key that cannot be read is left to the health check below, which reads it too and says why.
+        const found = (await googleChat.create(ctx).notifier?.health?.([])) ?? []
+        // Set up for the app (its settings complete), it posts cards to spaces with the service account. The
+        // health check reads the key, and says nothing of the service account only when there is none: a
+        // second read here could disagree with it, and a failed one would be lost.
         const keyless =
-            settings.status === 'ok' &&
-            (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY').then(
-                (key) => key === undefined,
-                () => false
-            ))
+            settings.status === 'ok' && !found.some((check) => check.id === 'service_account')
                 ? [
                       {
                           id: 'service_account',
@@ -131,7 +128,7 @@ export const googleChat: ConnectorModule = {
                   ]
                 : []
 
-        return [settings, ...keyless, ...((await notifier?.health?.([])) ?? [])]
+        return [settings, ...keyless, ...found]
     },
     create(ctx) {
         // Read on use: a bad setting fails the call that needs it, with its fix, not the whole connection.

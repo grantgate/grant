@@ -395,8 +395,34 @@ describe('SafeFetch', () => {
                 hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
             }
         })
-        expect((error as Error).cause).toBeInstanceOf(TypeError)
+        // The platform's error quotes the value: it is not kept, as a cause or otherwise.
+        expect((error as Error).cause).toBeUndefined()
         expect(sent).toEqual([])
+    })
+
+    it.each(['\x01', '\x0b', '\x1f', '\x7f'])(
+        'refuses a header with the control character %j, which Node would not send',
+        async (character) => {
+            const { transport, sent } = scripted({})
+            const error = await failure(
+                createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+                    headers: { authorization: `Bearer a${character}b` }
+                })
+            )
+
+            expect(error).toMatchObject({ code: 'invalid_request', options: { sentToProvider: 'no' } })
+            expect(sent).toEqual([])
+        }
+    )
+
+    it('sends a header with a tab or a Latin-1 letter', async () => {
+        const { transport, sent } = scripted({ 'https://api.example.com/': { body: 'ok' } })
+
+        await createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+            headers: { 'x-note': 'a\tb é' }
+        })
+
+        expect(sent).toHaveLength(1)
     })
 
     it('keeps the cause of a failure on a redirect, which was sent', async () => {

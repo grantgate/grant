@@ -5,7 +5,7 @@
 import { type CardDocument, type CardInput, defaultCards, renderCard } from '@grantgate/card-model'
 import { ConnectorError, type InteractionContext, type Notifier } from '@grantgate/connector-sdk'
 import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { googleChat } from './index.ts'
 
 const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
@@ -517,6 +517,20 @@ describe('post and update', () => {
         expect((await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }]))[1]?.message).toBe(
             'Google Chat is limiting requests for spaces/AAAA. Chat allows about one message per second in a space.'
         )
+    })
+
+    it('reports a key it could not read, even if reading it again would find none', async () => {
+        const { ctx } = await setup()
+        const read = vi.fn().mockRejectedValueOnce(new Error('bound-secret')).mockResolvedValue(undefined)
+
+        ctx.secrets.getOptional = read
+        const checks = (await googleChat.test?.(ctx)) ?? []
+
+        expect(checks.map((check) => [check.id, check.status])).toEqual([
+            ['settings', 'ok'],
+            ['service_account', 'fail']
+        ])
+        expect(read).toHaveBeenCalledTimes(1)
     })
 
     it('keeps what was found when a secret cannot be read', async () => {

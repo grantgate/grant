@@ -1006,10 +1006,34 @@ describe('reconcileUncertainDispatch', () => {
             code: 'correlation_timeout',
             message:
                 'Grant could not look for the run the provider started: The lookup met an unexpected error.',
-            hint: 'Check the provider for a run before running the action again. Then fix the connection.'
+            hint: 'Check the provider for a run before running the action again. If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
         })
-        // What was thrown may quote anything: it is neither stored nor put in an event.
+        // The class is recorded, though the window closed on the first pass. What was thrown may quote
+        // anything: its text is neither stored nor put in an event.
+        expect(runs.events.at(-2)).toMatchObject({
+            type: 'error',
+            payload: { during: 'correlation', code: 'error', errorName: 'TypeError' }
+        })
         expect(JSON.stringify([run(), runs.events])).not.toContain('socket hang up')
+    })
+
+    it('records the class of an unexpected lookup error on a pass inside the window', async () => {
+        clock.advance(15_000)
+        await reconcileUncertainDispatch(ports, {
+            runId: 'r1',
+            target: target(
+                async () => ({}),
+                async () => {
+                    throw new RangeError('bound-secret')
+                }
+            )
+        })
+
+        expect(runs.events.at(-1)).toMatchObject({
+            type: 'error',
+            payload: { during: 'correlation', code: 'error', errorName: 'RangeError' }
+        })
+        expect(JSON.stringify([run(), runs.events])).not.toContain('bound-secret')
     })
 
     it.each([
