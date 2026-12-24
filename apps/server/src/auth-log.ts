@@ -3,7 +3,7 @@
 // only class names and codes are written, as a message can quote a query's bound values (13).
 
 import type { AuthConfig } from '@grantgate/auth'
-import { errorFields } from './app-error.ts'
+import { errorFields } from './error-text.ts'
 
 type Level = 'debug' | 'info' | 'warn' | 'error'
 

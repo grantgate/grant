@@ -6,6 +6,7 @@
 // every key unwraps what it wrapped (D-13.2). Plaintext is never logged, cached or put in an error.
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
+import { GrantError } from './error-text.ts'
 import { deriveSubkey } from './keys.ts'
 
 /** What the database keeps of one version of a secret. */
@@ -52,7 +53,7 @@ export interface SecretVault {
 }
 
 /** A KEK the configuration does not hold: what it wrapped cannot be opened (13 §8.4, fail closed). */
-export class KekMissingError extends Error {
+export class KekMissingError extends GrantError {
     readonly code = 'KEK_MISSING'
     readonly kekId: string
 
@@ -73,7 +74,7 @@ function unpack(text: string): { nonce: Buffer; sealed: Buffer } {
     const [version, nonce, sealed] = text.split('.')
 
     if (version !== VERSION || !nonce || !sealed) {
-        throw new Error('A sealed secret is not in the v1 format.')
+        throw new GrantError('A sealed secret is not in the v1 format.')
     }
 
     return { nonce: Buffer.from(nonce, 'base64url'), sealed: Buffer.from(sealed, 'base64url') }
@@ -94,7 +95,7 @@ function decrypt(key: Buffer, text: string, aad: string) {
     const { nonce, sealed } = unpack(text)
 
     if (nonce.length !== 12 || sealed.length < 16) {
-        throw new Error('A sealed secret is cut short.')
+        throw new GrantError('A sealed secret is cut short.')
     }
 
     const decipher = createDecipheriv('aes-256-gcm', key, nonce)
@@ -102,7 +103,12 @@ function decrypt(key: Buffer, text: string, aad: string) {
     decipher.setAAD(Buffer.from(aad, 'utf8'))
     decipher.setAuthTag(sealed.subarray(sealed.length - 16))
 
-    return Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()])
+    try {
+        return Buffer.concat([decipher.update(sealed.subarray(0, sealed.length - 16)), decipher.final()])
+    } catch (error) {
+        // The usual sign of a damaged or misplaced row: said apart from a database that cannot be read.
+        throw new GrantError('A sealed secret failed its integrity check.', { cause: error })
+    }
 }
 
 const kekIdOf = (kek: Buffer) => createHash('sha256').update(kek).digest('hex').slice(0, 16)
@@ -120,7 +126,7 @@ export function createSecretVault(masterKeys: readonly string[]): SecretVault {
     const fingerprintKey = Buffer.from(deriveSubkey(masterKeys, 'secret-fp'), 'base64url')
 
     if (!activeKekId) {
-        throw new Error('GRANT_MASTER_KEY has no key to seal secrets with.')
+        throw new GrantError('GRANT_MASTER_KEY has no key to seal secrets with.')
     }
 
     const dataAad = ({ orgId, secretId, version }: SecretSlot) =>

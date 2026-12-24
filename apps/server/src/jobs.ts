@@ -6,6 +6,7 @@
 import { ConnectorError } from '@grantgate/connector-sdk'
 import type { Clock } from '@grantgate/core'
 import { type JobClaim, type JobFailure, type JobRow, LOCK_SECONDS, type RunStore } from '@grantgate/db'
+import { errorFields, GrantError, logFields, withCode } from './error-text.ts'
 import type { ScheduledTask } from './scheduler.ts'
 
 export interface JobContext {
@@ -16,11 +17,12 @@ export interface JobContext {
 export type JobHandler = (job: JobRow, context: JobContext) => Promise<void>
 
 /** A failure that trying again will not fix: the job is dead at once, whatever attempts it has left. */
-export class PermanentJobError extends Error {
+export class PermanentJobError extends GrantError {
     readonly code: string
 
-    constructor(code: string, message: string) {
-        super(message)
+    /** `message` is stored on the job: no text of another error, which goes as `cause` for its class. */
+    constructor(code: string, message: string, cause?: unknown) {
+        super(message, { cause })
         this.name = 'PermanentJobError'
         this.code = code
     }
@@ -30,7 +32,7 @@ export class PermanentJobError extends Error {
  * Not a failure: the job waits on something else (a card another job holds) and runs again at `until`,
  * without using up an attempt.
  */
-export class DeferJob extends Error {
+export class DeferJob extends GrantError {
     readonly until: Date
 
     constructor(until: Date, reason: string) {
@@ -85,13 +87,21 @@ const MAX_MESSAGE = 500
 
 const cutShort = (text: string) => Array.from(text).slice(0, MAX_MESSAGE).join('')
 
+const UNEXPECTED =
+    'The job failed unexpectedly. If it keeps failing, find it by its id in the server log and check the database and the connection it uses.'
+
 /**
  * What is kept of a failure: a code, a message cut short, and whether trying again may help. A connector
  * call that may have reached the provider (`sentToProvider: 'unknown'`) is not tried again: repeating a
- * side effect, such as starting a workflow, is worse than a retry missed (11 D-11.13).
+ * side effect, such as starting a workflow, is worse than a retry missed (11 D-11.13). The message is kept
+ * only when Grant wrote it; any other failure gets a fixed one.
  */
 export function failureOf(error: unknown): JobFailure {
-    const message = cutShort(error instanceof Error ? error.message : String(error))
+    const message = cutShort(
+        error instanceof ConnectorError || error instanceof GrantError
+            ? error.message
+            : withCode(UNEXPECTED, error)
+    )
 
     if (error instanceof PermanentJobError) {
         return { code: error.code, message, retryable: false }
@@ -107,7 +117,12 @@ export function failureOf(error: unknown): JobFailure {
 
     if (error instanceof DOMException && error.name === 'TimeoutError') {
         // A timeout of the handler's own, such as a request's: not the job's, which run() reports itself.
-        return { code: 'timeout', message, retryable: true }
+        return {
+            code: 'timeout',
+            message:
+                'A request the job made did not answer in time. If it keeps happening, check the network between Grant and the service the job calls.',
+            retryable: true
+        }
     }
 
     return { code: 'internal', message, retryable: true }
@@ -196,7 +211,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             } catch (error) {
                 if (attempt >= COMPLETE_ATTEMPTS) {
                     log.error(
-                        { err: error, jobId: job.id, type: job.type },
+                        { ...logFields(error), jobId: job.id, type: job.type },
                         'a job finished but that could not be recorded; it runs again once its claim lapses'
                     )
                     return
@@ -207,22 +222,34 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
         }
     }
 
-    /** Records a failed attempt; a retry waits for `earliest` and whatever the provider asked for. */
+    /**
+     * Records a failed attempt; a retry waits for `earliest` and whatever the provider asked for. `thrown`
+     * is what failed, when something was thrown.
+     */
     async function fail(
         job: JobRow,
         claim: JobClaim,
         failure: JobFailure,
         earliest: number,
-        retryAfterMs = 0
+        thrown?: unknown
     ) {
         const now = clock.now().getTime()
         const retryAt =
             failure.retryable && job.attempts < job.maxAttempts
-                ? new Date(Math.max(now, earliest) + Math.max(backoff(job.attempts, random), retryAfterMs))
+                ? new Date(
+                      Math.max(now, earliest) + Math.max(backoff(job.attempts, random), retryAfterOf(thrown))
+                  )
                 : null
 
         log.warn(
-            { jobId: job.id, type: job.type, attempts: job.attempts, ...failure, retryAt },
+            {
+                jobId: job.id,
+                type: job.type,
+                attempts: job.attempts,
+                ...failure,
+                ...(thrown !== undefined && { thrown: errorFields(thrown) }),
+                retryAt
+            },
             retryAt ? 'a job failed and will be tried again' : 'a job failed for good'
         )
 
@@ -230,7 +257,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             await store.failJob(claim, failure, retryAt, clock.now())
         } catch (recordError) {
             log.error(
-                { err: recordError, jobId: job.id, type: job.type },
+                { ...logFields(recordError), jobId: job.id, type: job.type },
                 'cannot record a job failure; the job is claimed again once its claim lapses'
             )
         }
@@ -246,7 +273,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             }
         } catch (error) {
             log.error(
-                { err: error, jobId: job.id, type: job.type },
+                { ...logFields(error), jobId: job.id, type: job.type },
                 'cannot put a waiting job back; it is claimed again once its claim lapses'
             )
         }
@@ -274,7 +301,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
                 if (error instanceof DeferJob) {
                     await defer(job, claim, error)
                 } else {
-                    await fail(job, claim, failureOf(error), 0, retryAfterOf(error))
+                    await fail(job, claim, failureOf(error), 0, error)
                 }
 
                 return
@@ -308,7 +335,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
                     )
                 )
             } else if (result && !stoppedAsTold(result.reason, signal)) {
-                await fail(job, claim, failureOf(result.reason), lapsesAt, retryAfterOf(result.reason))
+                await fail(job, claim, failureOf(result.reason), lapsesAt, result.reason)
             } else {
                 await fail(
                     job,
@@ -364,7 +391,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             try {
                 started = await poll()
             } catch (error) {
-                log.error({ err: error }, 'cannot claim jobs; trying again shortly')
+                log.error(logFields(error), 'cannot claim jobs; trying again shortly')
             }
 
             // Busy or nothing to claim: wait for the poll interval, or for a slot to free up. The wait is

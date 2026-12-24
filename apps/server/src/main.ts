@@ -21,7 +21,7 @@ import { createApp, probeApp } from './app.ts'
 import { startMaintenance } from './approval-expiry.ts'
 import { betterAuthLog } from './auth-log.ts'
 import { nodeClientIp } from './client-ip.ts'
-import { type Config, loadConfig } from './config.ts'
+import { type Config, ConfigError, loadConfig } from './config.ts'
 import { CONNECTION_HEALTH_JOB, healthCheckHandler, healthChecks } from './connection-health.ts'
 import { createConnectionTester } from './connection-test.ts'
 import {
@@ -33,6 +33,7 @@ import {
 } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { createEgress } from './egress.ts'
+import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
@@ -46,11 +47,17 @@ try {
     config = loadConfig(process.env)
 } catch (error) {
     // A readable list of what to fix, not a stack trace (09 §16).
-    console.error(error instanceof Error ? error.message : error)
+    console.error(
+        grantText(error) ??
+            JSON.stringify({
+                ...errorFields(error),
+                msg: 'Grant cannot start: could not load the configuration'
+            })
+    )
     process.exit(1)
 }
 
-const log = pino({ level: config.GRANT_LOG_LEVEL })
+const log = pino({ level: config.GRANT_LOG_LEVEL, ...safeErrors })
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     version: string
 }
@@ -74,10 +81,10 @@ async function openStore(url: string): Promise<ServerStore> {
     }
 
     if (/^postgres(ql)?:\/\//.test(url)) {
-        return openPg(url, { onError: (error) => log.error({ err: error }, 'postgres pool error') })
+        return openPg(url, { onError: (error) => log.error(logFields(error), 'postgres pool error') })
     }
 
-    throw new Error('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
+    throw new ConfigError('GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).')
 }
 
 let store: ServerStore
@@ -85,7 +92,10 @@ let store: ServerStore
 try {
     store = await openStore(config.GRANT_DATABASE_URL)
 } catch (error) {
-    log.fatal({ err: error }, 'cannot open the database')
+    log.fatal(
+        logFields(error),
+        'cannot open the database or apply its migrations: check GRANT_DATABASE_URL, with its password and TLS settings, and that the database is running'
+    )
     process.exit(1)
 }
 
@@ -104,7 +114,7 @@ try {
         process.exit(1)
     }
 } catch (error) {
-    log.fatal({ err: error }, 'cannot read which master keys sealed the stored secrets')
+    log.fatal(logFields(error), 'cannot read which master keys sealed the stored secrets')
     process.exit(1)
 }
 
@@ -165,7 +175,7 @@ async function webApp() {
             }
         )
     } catch (error) {
-        log.fatal({ err: error }, 'cannot prepare first-run setup')
+        log.fatal(logFields(error), 'cannot prepare first-run setup')
         process.exit(1)
     }
 
@@ -206,7 +216,7 @@ async function webApp() {
                     clock,
                     ids,
                     onTouchFailed: (error) =>
-                        log.warn({ err: error }, 'could not record when an API token was used')
+                        log.warn(logFields(error), 'could not record when an API token was used')
                 },
                 projects: store,
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type),
@@ -341,7 +351,7 @@ async function shutdown(signal: string) {
         ])
         await within(store.close(), 5000)
     } catch (error) {
-        log.error({ err: error }, 'could not stop cleanly')
+        log.error(logFields(error), 'could not stop cleanly')
         process.exit(1)
     }
 
