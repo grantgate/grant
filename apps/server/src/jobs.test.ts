@@ -65,20 +65,20 @@ describe('failureOf', () => {
         })
     })
 
-    it('keeps what a timeout of the handler’s own says, and reads anything else as worth another try', () => {
+    it('names a timeout of the handler’s own, and reads anything else as worth another try', () => {
         expect(failureOf(new DOMException('The request took longer than 5 s.', 'TimeoutError'))).toEqual({
             code: 'timeout',
-            message: 'The request took longer than 5 s.',
+            message:
+                'A request the job made did not answer in time. If it keeps happening, check the network between Grant and the service the job calls.',
             retryable: true
         })
         expect(failureOf(new Error('database is locked'))).toEqual({
             code: 'internal',
-            message: 'database is locked',
+            message: expect.stringMatching(/^The job failed unexpectedly\./),
             retryable: true
         })
-        expect(failureOf('thrown text')).toMatchObject({ message: 'thrown text' })
         // Cut by code point: never half of a pair, which cannot be stored.
-        expect(failureOf(new Error('😀'.repeat(600))).message).toBe('😀'.repeat(500))
+        expect(failureOf(new PermanentJobError('x', '😀'.repeat(600))).message).toBe('😀'.repeat(500))
     })
 })
 
@@ -166,7 +166,7 @@ describe('job runner', () => {
             status: 'pending',
             attempts: 1,
             runAt: new Date(now.getTime() + 2000),
-            lastError: { code: 'internal', message: 'database is locked', retryable: true }
+            lastError: { code: 'internal', message: failureOf(new Error()).message, retryable: true }
         })
         expect(warnings).toMatchObject([{ message: 'a job failed and will be tried again' }])
 
@@ -203,7 +203,7 @@ describe('job runner', () => {
         expect(await jobs.poll()).toBe(3)
         await jobs.idle()
 
-        expect(await rowOf(last.id)).toMatchObject({ status: 'dead', lastError: { message: 'still down' } })
+        expect(await rowOf(last.id)).toMatchObject({ status: 'dead', lastError: { code: 'internal' } })
         expect(await rowOf(permanent.id)).toMatchObject({
             status: 'dead',
             lastError: { code: 'invalid_payload', retryable: false }

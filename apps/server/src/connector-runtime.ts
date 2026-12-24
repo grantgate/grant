@@ -16,6 +16,7 @@ import {
     type SafeFetch
 } from '@grantgate/connector-sdk'
 import type { ConnectionStore } from '@grantgate/db'
+import { grantText, logFields, withCode } from './error-text.ts'
 import type { SecretVault } from './secret-vault.ts'
 
 export interface ConnectorRuntimeOptions {
@@ -96,14 +97,26 @@ export function connectorContext(
         } catch (error) {
             // Before any request: whatever failed (the database, the vault), nothing was sent to the provider,
             // so a caller deciding whether a message may already be there is not misled.
+            const failed = `Grant could not open the connection's secret ${name}`
+            const known = grantText(error)
+
+            // Here, or nowhere: a check shows the ConnectorError below without logging it. The field is
+            // `name` because the logger redacts a field whose name holds "secret".
+            options.log.warn('Could not open a connection’s secret', {
+                connectionId: connection.id,
+                name,
+                ...logFields(error)
+            })
+
             throw new ConnectorError(
                 'unavailable',
-                `Grant could not open the connection's secret ${name}: ${error instanceof Error ? error.message : String(error)}`,
+                known === undefined ? withCode(`${failed}.`, error) : `${failed}: ${known}`,
                 {
                     retryable: true,
                     sentToProvider: 'no',
-                    hint: 'Grant tries again; if it keeps happening, check the database and GRANT_MASTER_KEY.'
-                }
+                    hint: 'If it keeps happening, check the database and GRANT_MASTER_KEY.'
+                },
+                error
             )
         }
     }
@@ -157,8 +170,10 @@ export interface TestResult {
     checkedAt: Date
 }
 
+/** A test's failure as members read it: Grant's own words, or a fixed sentence. */
 const said = (error: unknown) =>
-    `${error instanceof Error ? error.message : String(error)} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
+    grantText(error) ??
+    withCode('Grant met an unexpected error. Test again; if it keeps failing, see the server log.', error)
 
 /** At most `max` characters, never half of a surrogate pair (which cannot be stored). */
 const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('')
@@ -194,6 +209,10 @@ export async function testConnection(
             throw signal.reason
         }
 
+        options.log.warn('A connection test could not finish', {
+            connectionId: connection.id,
+            ...logFields(error)
+        })
         checks = [{ id: 'test', status: 'fail', message: `The test could not finish: ${said(error)}` }]
     }
 

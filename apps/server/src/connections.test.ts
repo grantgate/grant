@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SCHEMA_VERSION } from '@grantgate/config-model'
+import type { ConnectorModule } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { uuidv7Generator } from '@grantgate/core'
 import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
@@ -14,8 +15,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConnectionEvent } from './connections.ts'
-import { memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
+import { connectorLogger, memoryKv, type TestResult, testConnection } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
+import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import { createSecretVault, type SecretVault } from './secret-vault.ts'
 
 const BASE = 'https://grant.test'
@@ -849,6 +851,52 @@ describe('connections over HTTP', () => {
     })
 
     describe('testing', () => {
+        it.each([
+            [
+                'a secret that cannot be opened',
+                MODULES.get('github'),
+                { readConnectionSecret: () => Promise.reject(driverError()) },
+                "Grant could not open the connection's secret PRIVATE_KEY. (code ECONNREFUSED) If it keeps happening, check the database and GRANT_MASTER_KEY.",
+                [{ msg: 'Could not open a connection’s secret', name: 'PRIVATE_KEY', ...DRIVER }]
+            ],
+            [
+                'a test that throws',
+                { ...MODULES.get('github'), test: () => Promise.reject(driverError()) } as ConnectorModule,
+                {},
+                'The test could not finish: Grant met an unexpected error. Test again; if it keeps failing, see the server log. (code ECONNREFUSED)',
+                [{ msg: 'A connection test could not finish', ...DRIVER }]
+            ]
+        ])(
+            'keeps a driver’s words from members and the log: %s',
+            async (_, module, broken, detail, logged) => {
+                const owner = person({ [org]: 'owner' })
+                const captured = capturedLog()
+                const runtime = {
+                    store: { readConnectionSecret: store.readConnectionSecret, ...broken },
+                    vault,
+                    http: createTestContext().http,
+                    baseUrl: BASE,
+                    clock,
+                    log: connectorLogger(captured.log),
+                    kv: memoryKv(clock)
+                }
+                const app = build({ test: (row) => testConnection(runtime, module, row) })
+                const view = await created(owner)
+
+                const tested = await (await call(owner, 'POST', `/${view.id}/test`, undefined, app)).text()
+                const member = person({ [org]: 'member' })
+                const read = await (await call(member, 'GET', `/${view.id}`, undefined, app)).text()
+
+                expect(JSON.parse(tested)).toMatchObject({ connection: { statusDetail: detail } })
+                expect(JSON.parse(read)).toMatchObject({ statusDetail: detail })
+                expect(tested + read + captured.text()).not.toContain(SECRET)
+
+                expect(captured.entries()).toMatchObject(
+                    logged.map((each) => ({ connectionId: view.id, ...each }))
+                )
+            }
+        )
+
         it('signs in to GitHub with the stored key, records what it found, and keeps the version', async () => {
             const owner = person({ [org]: 'owner' })
             const fake = await fakeGitHub({ now: () => now, repos: {} })

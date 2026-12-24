@@ -13,7 +13,8 @@ import {
     testConnection
 } from './connector-runtime.ts'
 import { JOB_TIMEOUT_MS } from './jobs.ts'
-import { createSecretVault } from './secret-vault.ts'
+import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
+import { createSecretVault, KekMissingError } from './secret-vault.ts'
 
 const vault = createSecretVault([Buffer.alloc(32, 3).toString('base64')])
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
@@ -197,12 +198,59 @@ describe('the connector runtime', () => {
 
         await expect(broken.secrets.get('PRIVATE_KEY')).rejects.toMatchObject({
             code: 'unavailable',
-            message: expect.stringContaining('PRIVATE_KEY: connection terminated'),
+            message: "Grant could not open the connection's secret PRIVATE_KEY.",
             options: { retryable: true, sentToProvider: 'no' }
         })
         await expect(broken.secrets.getOptional('PRIVATE_KEY')).rejects.toMatchObject({
             options: { sentToProvider: 'no' }
         })
+    })
+
+    it('keeps Grant’s own word on a master key that is missing', async () => {
+        const broken = connectorContext(
+            {
+                ...options,
+                store: { readConnectionSecret: () => Promise.reject(new KekMissingError('0123456789abcdef')) }
+            },
+            connection,
+            new AbortController().signal
+        )
+
+        await expect(broken.secrets.get('PRIVATE_KEY')).rejects.toThrow(
+            /^Grant could not open the connection's secret PRIVATE_KEY: No GRANT_MASTER_KEY has id 0123456789abcdef, .* and restart\.$/
+        )
+    })
+
+    it.each([
+        ['a database that cannot be read', () => Promise.reject(driverError()), DRIVER],
+        [
+            'a secret that is cut short',
+            async () => ({ ...sealed, wrappedDek: 'v1.AAAA.AAAA' }),
+            { errorName: 'GrantError', reason: 'A sealed secret is cut short.' }
+        ],
+        [
+            'a secret in no known format',
+            async () => ({ ...sealed, wrappedDek: 'plain' }),
+            { errorName: 'GrantError', reason: 'A sealed secret is not in the v1 format.' }
+        ],
+        [
+            'a secret moved from where it was sealed',
+            async () => ({ ...sealed, version: 3 }),
+            { errorName: 'GrantError', reason: 'A sealed secret failed its integrity check.' }
+        ]
+    ])('logs why a secret could not be opened: %s', async (_, readConnectionSecret, why) => {
+        const captured = capturedLog()
+        const broken = connectorContext(
+            { ...options, store: { readConnectionSecret }, log: connectorLogger(captured.log) },
+            connection,
+            new AbortController().signal
+        )
+
+        await expect(broken.secrets.getOptional('PRIVATE_KEY')).rejects.toThrow(/PRIVATE_KEY/)
+        expect(captured.entries()).toMatchObject([
+            { msg: 'Could not open a connection’s secret', connectionId: ID, name: 'PRIVATE_KEY', ...why }
+        ])
+        expect(captured.text()).not.toContain(SECRET)
     })
 
     it('joins the hook URL to a base URL that ends in a slash without doubling it', () => {
@@ -234,7 +282,9 @@ describe('the connector runtime', () => {
             connection
         )
 
-        expect(odd?.checks[0]?.message).toBe('The test could not finish: not an error')
+        expect(odd?.checks[0]?.message).toBe(
+            'The test could not finish: Grant met an unexpected error. Test again; if it keeps failing, see the server log.'
+        )
 
         const long = await testConnection(
             options,

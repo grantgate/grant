@@ -5,6 +5,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Clock } from '@grantgate/core'
+import { logFields } from './error-text.ts'
 
 // Poll more frequently than the shortest production task interval (15 seconds). If a poll
 // arrives just before a task is due, it can pick it up on the next poll, not a full interval later.
@@ -58,7 +59,7 @@ export function createScheduler(options: {
                 await task.run(now)
             } catch (error) {
                 options.log.error(
-                    { err: error, task: task.name },
+                    { ...logFields(error), task: task.name },
                     'a scheduled task failed; it runs again at its next time'
                 )
             }

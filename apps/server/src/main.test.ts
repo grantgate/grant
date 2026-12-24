@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the composition root logs when it cannot start, and after: main.ts itself runs, over a database and
+// an HTTP server that are stand-ins.
+
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
+import type { AppOptions } from './app.ts'
+import { DRIVER, driverError, SECRET } from './leak.fixtures.ts'
+
+const state = vi.hoisted(() => ({
+    lines: [] as string[],
+    openSqlite: (() => ({})) as () => unknown,
+    openPg: ((_url: string, _options: unknown) => ({})) as (url: string, options: any) => unknown,
+    startSetup: (async () => ({ state: 'done' })) as () => Promise<unknown>,
+    app: undefined as unknown
+}))
+
+vi.mock('pino', async (original) => {
+    const actual = await original<typeof import('pino')>()
+    // The options main.ts gives, so that what they keep out of the log is tested.
+    const pino = (options: object) =>
+        actual.pino(
+            { ...options, base: null, timestamp: false },
+            { write: (line: string) => state.lines.push(line) }
+        )
+
+    return { ...actual, pino }
+})
+vi.mock('@grantgate/db', async (original) => ({
+    ...(await original<object>()),
+    openSqlite: () => state.openSqlite(),
+    openPg: (url: string, options: unknown) => state.openPg(url, options)
+}))
+vi.mock('@grantgate/auth', async (original) => ({ ...(await original<object>()), createAuth: () => ({}) }))
+vi.mock('@grantgate/core', async (original) => ({
+    ...(await original<object>()),
+    startSetup: () => state.startSetup()
+}))
+vi.mock('@hono/node-server', () => ({ serve: () => ({ close: (done: () => void) => done() }) }))
+vi.mock('./app.ts', () => ({
+    createApp: (options: unknown) => {
+        state.app = options
+        return { use: () => {}, get: () => {}, fetch: () => {} }
+    },
+    probeApp: () => ({})
+}))
+
+class Exit extends Error {}
+
+let exits: unknown[]
+let stop: (() => void) | undefined
+let consoleError: MockInstance
+let stdout: MockInstance
+const env = { ...process.env }
+
+const store = (overrides: object = {}) => ({
+    secretKekIds: async () => [],
+    authDatabase: {},
+    close: async () => {},
+    ...overrides
+})
+
+beforeEach(() => {
+    vi.resetModules()
+    state.lines = []
+    state.openSqlite = () => store()
+    state.startSetup = async () => ({ state: 'done' })
+    state.app = undefined
+    exits = []
+    stop = undefined
+    consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    stdout = vi.spyOn(process.stdout, 'write')
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+        exits.push(code)
+        throw new Exit()
+    })
+    const on = process.on.bind(process)
+    vi.spyOn(process, 'on').mockImplementation((event, listener) => {
+        if (event === 'SIGTERM') stop = listener as () => void
+        else if (event !== 'SIGINT') on(event, listener)
+        return process
+    })
+    process.env = {
+        ...env,
+        GRANT_BASE_URL: 'https://grant.test',
+        GRANT_MASTER_KEY: Buffer.alloc(32, 1).toString('base64'),
+        // In the working directory, which exists: main.ts makes the folder of the database.
+        GRANT_DATABASE_URL: 'file:grant.db',
+        GRANT_ROLE: 'web',
+        GRANT_WEB_ROOT: '/nowhere'
+    }
+})
+
+afterEach(() => {
+    const written = state.lines.join('') + JSON.stringify([consoleError.mock.calls, stdout.mock.calls])
+
+    expect(written).not.toContain(SECRET)
+    process.env = env
+    vi.restoreAllMocks()
+})
+
+const start = () => import('./main.ts')
+const logged = () => state.lines.map((line) => JSON.parse(line) as Record<string, unknown>)
+const errorsLogged = () => logged().filter((entry) => (entry.level as number) >= 50)
+const fails = async () => {
+    await expect(start()).rejects.toBeInstanceOf(Exit)
+    expect(exits[0]).toBe(1)
+}
+
+describe('starting', () => {
+    it('lists what to fix in the configuration, whole', async () => {
+        delete process.env.GRANT_MASTER_KEY
+
+        await fails()
+
+        expect(consoleError.mock.calls[0]).toEqual([
+            'Grant cannot start, the configuration is invalid:\n  GRANT_MASTER_KEY: is required'
+        ])
+    })
+
+    it('says only the class of anything else that stops the configuration loading', async () => {
+        vi.doMock('./config.ts', () => ({
+            ConfigError: class extends Error {},
+            loadConfig: () => {
+                throw driverError()
+            }
+        }))
+
+        await fails()
+        vi.doUnmock('./config.ts')
+
+        expect(JSON.parse(consoleError.mock.calls[0]?.[0] as string)).toEqual({
+            ...DRIVER,
+            msg: 'Grant cannot start: could not load the configuration'
+        })
+    })
+
+    it.each(['ECONNREFUSED', '28P01', '3D000'])(
+        'says why the database could not be opened: %s',
+        async (code) => {
+            state.openSqlite = () => {
+                throw driverError(code)
+            }
+
+            await fails()
+
+            expect(errorsLogged()).toMatchObject([
+                { level: 60, ...DRIVER, code, msg: expect.stringContaining('check GRANT_DATABASE_URL') }
+            ])
+        }
+    )
+
+    it('keeps its own word on a database URL it cannot read', async () => {
+        process.env.GRANT_DATABASE_URL = `mysql://grant:${SECRET}@db/grant`
+
+        await fails()
+
+        expect(errorsLogged()).toMatchObject([
+            { reason: 'GRANT_DATABASE_URL must start with file: (SQLite) or postgres:// (Postgres).' }
+        ])
+    })
+
+    it('says by class what failed on an idle Postgres connection', async () => {
+        process.env.GRANT_DATABASE_URL = `postgres://grant:${SECRET}@db.invalid/grant`
+        state.openPg = async (_url, options) => {
+            options.onError(driverError('57P01'))
+            return store()
+        }
+
+        await start()
+
+        expect(errorsLogged()).toEqual([{ level: 50, ...DRIVER, code: '57P01', msg: 'postgres pool error' }])
+    })
+
+    it('says when the master keys cannot be read', async () => {
+        state.openSqlite = () => store({ secretKekIds: () => Promise.reject(driverError('SQLITE_CORRUPT')) })
+
+        await fails()
+
+        expect(errorsLogged()[0]).toMatchObject({
+            code: 'SQLITE_CORRUPT',
+            msg: 'cannot read which master keys sealed the stored secrets'
+        })
+    })
+
+    it('names the master key that is missing', async () => {
+        state.openSqlite = () => store({ secretKekIds: async () => ['0123456789abcdef'] })
+
+        await fails()
+
+        expect(errorsLogged()[0]).toMatchObject({ code: 'KEK_MISSING', kekIds: ['0123456789abcdef'] })
+    })
+
+    it('says when first-run setup cannot be prepared', async () => {
+        state.startSetup = () => Promise.reject(driverError())
+
+        await fails()
+
+        expect(errorsLogged()).toMatchObject([{ ...DRIVER, msg: 'cannot prepare first-run setup' }])
+    })
+
+    it('gives the app a logger that never writes an error whole', async () => {
+        await start()
+        ;(state.app as AppOptions).log?.error({ err: driverError() }, 'failed')
+
+        expect(errorsLogged()).toEqual([{ level: 50, err: DRIVER, msg: 'failed' }])
+    })
+
+    it('says when a token’s use could not be recorded, and when it cannot stop cleanly', async () => {
+        state.openSqlite = () => store({ close: () => Promise.reject(driverError('SQLITE_BUSY')) })
+        await start()
+        ;(state.app as AppOptions).identity?.tokens?.ports.onTouchFailed?.(driverError())
+        vi.mocked(process.exit).mockImplementation((code) => void exits.push(code) as never)
+        stop?.()
+        await vi.waitFor(() => expect(exits).toContain(1))
+
+        expect(logged().filter((entry) => entry.errorName)).toMatchObject([
+            { level: 40, ...DRIVER, msg: 'could not record when an API token was used' },
+            { level: 50, code: 'SQLITE_BUSY', msg: 'could not stop cleanly' }
+        ])
+    })
+})

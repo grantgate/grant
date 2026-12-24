@@ -4,6 +4,7 @@
 import { createSetupTokens } from '@grantgate/auth'
 import { parseEgressAllowPrivate } from '@grantgate/connector-sdk'
 import { z } from 'zod'
+import { GrantError } from './error-text.ts'
 
 const base64Key = z
     .string()
@@ -141,6 +142,9 @@ function providerIssues(env: NodeJS.ProcessEnv): string[] {
 
 export type Config = z.infer<typeof schema>
 
+/** What is wrong with the configuration: names each setting and says how to fix it. */
+export class ConfigError extends GrantError {}
+
 /** Fails fast with every problem listed, so a misconfigured instance never half-starts. */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
     const parsed = schema.safeParse(env)
@@ -152,7 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ]
 
     if (!parsed.success || problems.length > 0) {
-        throw new Error(
+        throw new ConfigError(
             `Grant cannot start, the configuration is invalid:\n${problems.map((problem) => `  ${problem}`).join('\n')}`
         )
     }
