@@ -3,8 +3,11 @@
 import { sql } from 'drizzle-orm'
 import {
     type CallbackCredential,
+    CallbackResultBusyError,
     type EvaluatedCallbackResult,
-    prepareCallbackResult
+    isSqliteBusy,
+    prepareCallbackResult,
+    sqliteCode
 } from './run-callback-result.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
 
@@ -93,10 +96,13 @@ export async function commitSqliteCallbackResult(
                 WHEN (${at} < ${deadline}) IS TRUE THEN 1
                 ELSE json('callback deadline passed before the write was confirmed') END AS changed`
         )
-    } catch {
+    } catch (error) {
+        const code = sqliteCode(error)
+        if (isSqliteBusy(code)) throw new CallbackResultBusyError()
         // A transport failure can leave the outcome unknown. Never infer rollback from error text; only
-        // report a precondition that is still observable.
-        let reason = 'Could not commit the callback result. Read the current run before retrying.'
+        // report a precondition that is still observable. The json() guards above fail as SQLITE_ERROR.
+        const named = code ? ` (${code})` : ''
+        let reason = `Could not commit the callback result${named}. Read the current run before retrying.`
         try {
             const [row] = await driver.db.all<{ main: number; temp: number }>(sql`
                 SELECT EXISTS (${triggers('sqlite_schema')}) AS main,

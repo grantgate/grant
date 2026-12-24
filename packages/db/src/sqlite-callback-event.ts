@@ -2,7 +2,12 @@
 
 import { type CallbackEventEvidence, type CallbackEventOutcome, EVENTS_GRACE_MS } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
-import { prepareCallbackEvent } from './run-callback-result.ts'
+import {
+    CallbackResultBusyError,
+    isSqliteBusy,
+    prepareCallbackEvent,
+    sqliteCode
+} from './run-callback-result.ts'
 import { sqliteCallbackScope } from './sqlite-callback-result.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
 
@@ -43,8 +48,12 @@ export async function appendSqliteCallbackEvent(
             SELECT EXISTS (SELECT 1 FROM run WHERE ${current} AND NOT (${active})
                 AND ${completion} < ${since}) AS late`)
         return row?.late ? 'late' : 'refused'
-    } catch {
-        // The driver error can quote the credential hash and the payload, so none of it is passed on.
-        throw new Error('Could not add the callback event. Retry or contact an administrator.')
+    } catch (error) {
+        const code = sqliteCode(error)
+        // Busy on the read above is after a write that added nothing, so this holds there too.
+        if (isSqliteBusy(code)) throw new CallbackResultBusyError()
+        // The driver error can quote the credential hash and the payload, so only its code is passed on.
+        const named = code ? ` (${code})` : ''
+        throw new Error(`Could not add the callback event${named}. Retry or contact an administrator.`)
     }
 }

@@ -104,14 +104,15 @@ export type CallbackResultIssue =
      */
     | { kind: 'refused'; operation: CallbackOperation; runId: string }
     /**
-     * Reading the run back failed. `recorded` true: after the result was written, so the caller is still told
-     * it succeeded. False: after the store refused the write, so nothing was recorded and the caller is told
-     * to send it again.
+     * Reading the run failed. `recorded` true: after the result was written, so the caller is still told it
+     * succeeded. False: nothing was recorded and the caller is told to send it again, either because the store
+     * had refused the write or because the token could not be checked. For `authenticate`, `runId` is as the
+     * caller sent it, before any token was checked: a logger must treat it as untrusted.
      */
     | { kind: 'unread'; operation: CallbackOperation; runId: string; error: unknown; recorded: boolean }
 
-/** Which callback route an issue came from. */
-type CallbackOperation = 'finish' | 'events'
+/** Which callback route an issue came from, or `authenticate`: the token check ahead of both. */
+type CallbackOperation = 'authenticate' | 'finish' | 'events'
 
 export interface CallbackPorts {
     /** The store's guarded callback writers. */
@@ -130,9 +131,9 @@ export type CallbackError =
     | { ok: false; status: 401; code: 'auth.unauthenticated'; detail: string }
     | { ok: false; status: 409; code: 'run.invalid_transition'; detail: string }
     /**
-     * The result or event was not confirmed: `detail` says whether nothing was recorded or the outcome is
-     * unknown. Send it again. A resent result can answer 409 if the first one was in fact recorded; a resent
-     * event can then appear twice.
+     * The token could not be checked, or the result or event was not confirmed: `detail` says whether nothing
+     * was recorded or the outcome is unknown. Send it again. A resent result can answer 409 if the first one
+     * was in fact recorded; a resent event can then appear twice.
      */
     | { ok: false; status: 503; code: 'run.busy'; detail: string }
 
@@ -192,14 +193,26 @@ const report = (ports: CallbackPorts, issue: CallbackResultIssue): void => {
 
 /**
  * Checks the token before anything reads the request body. One answer for a wrong token, another run's
- * token, a missing run and an expired token, so a caller learns nothing about runs it has no token for.
+ * token, a missing run and an expired token, so a caller learns nothing about runs it has no token for. A
+ * failed run read answers 503, again alike for every token and id.
  */
 export async function authenticateRunToken(
     ports: CallbackPorts,
     runId: string,
     token: string
 ): Promise<{ ok: true; run: AuthenticatedRun } | CallbackError> {
-    const run = await ports.results.getRunDetail(runId)
+    let run: GuardedRunDetail | undefined
+    try {
+        run = await ports.results.getRunDetail(runId)
+    } catch (error) {
+        report(ports, { kind: 'unread', operation: 'authenticate', runId, error, recorded: false })
+        return {
+            ok: false,
+            status: 503,
+            code: 'run.busy',
+            detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
+        }
+    }
     // Bind verification to the actual stored identity and hash, even if an adapter shares its row.
     const id = run?.id
     const orgId = run?.orgId
@@ -250,6 +263,8 @@ function finishable(run: RunDetail, to: CallbackStatus): CallbackFrom | undefine
     return lostDispatch(run) ? 'dispatch_failed' : undefined
 }
 
+const RECORDED_FIRST = 'Another result was recorded first.'
+
 /** Attempts before giving up on a run whose status keeps changing under us. */
 const FINISH_ATTEMPTS = 3
 
@@ -283,9 +298,7 @@ export async function finishRunByCallback(
         if (!from) {
             return conflict(
                 run,
-                attempt === 0
-                    ? 'Its result was already recorded, so this one was ignored.'
-                    : 'Another result was recorded first.'
+                attempt === 0 ? 'Its result was already recorded, so this one was ignored.' : RECORDED_FIRST
             )
         }
         // A deadline the store cannot compare exactly guards nothing.
@@ -373,6 +386,9 @@ export async function finishRunByCallback(
 
         run = current
     }
+
+    // The run read after the last refused write may already be final.
+    if (!finishable(run, input.status)) return conflict(run, RECORDED_FIRST)
 
     return {
         ok: false,

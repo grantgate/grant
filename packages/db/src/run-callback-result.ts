@@ -38,11 +38,25 @@ export function isCallbackResultBusy(error: unknown): boolean {
  * The SQLSTATE of a driver error, or of the one Drizzle wraps. Nothing else of the error is returned. The
  * digit every SQLSTATE PostgreSQL raises has keeps out Node codes of the same length, such as `EPIPE`.
  */
-export function sqlState(error: unknown): string | undefined {
+export const sqlState = (error: unknown) => driverCode(error, /^(?=.*[0-9])[0-9A-Z]{5}$/)
+
+/**
+ * The SQLite result code of a driver error, or of the one Drizzle wraps. Nothing else of the error is
+ * returned. D1 errors have no such code.
+ */
+export const sqliteCode = (error: unknown) => driverCode(error, /^SQLITE_[A-Z0-9_]+$/)
+
+/**
+ * SQLITE_BUSY or one of its extended codes. From a SQLite callback writer it means nothing was committed: all
+ * its writes are in one transaction, and a busy statement or COMMIT leaves that to be rolled back.
+ */
+export const isSqliteBusy = (code: string | undefined) => /^SQLITE_BUSY(_|$)/.test(code ?? '')
+
+function driverCode(error: unknown, shape: RegExp): string | undefined {
     const cause = (error as { cause?: unknown } | null | undefined)?.cause
     for (const candidate of [error, cause]) {
         const code = (candidate as { code?: unknown } | null | undefined)?.code
-        if (typeof code === 'string' && /^(?=.*[0-9])[0-9A-Z]{5}$/.test(code)) return code
+        if (typeof code === 'string' && shape.test(code)) return code
     }
     return undefined
 }

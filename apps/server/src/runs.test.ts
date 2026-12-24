@@ -309,6 +309,43 @@ describe('run callback routes', () => {
         expect(await store.listRunEvents(RUN)).toEqual([])
     })
 
+    it('asks to send again when the run cannot be read for the token check', async () => {
+        const failing = createApp({
+            version: 'test',
+            baseUrl: 'https://grant.example.com',
+            runs: {
+                results: {
+                    getRunDetail: async () => {
+                        throw lost
+                    },
+                    commitCallbackResult: (input) => store.commitCallbackResult(input),
+                    appendCallbackEvent: (input) => store.appendCallbackEvent(input)
+                },
+                tokens,
+                clock,
+                onResultIssue
+            }
+        })
+        const response = await failing.request(`/api/v1/runs/${RUN}/finish`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ status: 'succeeded' })
+        })
+        const body = await response.json()
+
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('1')
+        expect(body).toMatchObject({
+            code: 'run.busy',
+            detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
+        })
+        expect(JSON.stringify(body)).not.toContain(lost.message)
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'authenticate', runId: RUN, error: lost, recorded: false }
+        ])
+        expect((await store.getRunDetail(RUN))?.status).toBe('running')
+    })
+
     it('is not mounted without run ports', async () => {
         const bare = createApp({ version: 'test', baseUrl: 'https://grant.example.com' })
 
