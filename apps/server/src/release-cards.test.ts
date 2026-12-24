@@ -285,6 +285,7 @@ describe('release cards', () => {
         getConnection: (...args) => store.getConnection(...args),
         leaseCardMessage: (...args) => store.leaseCardMessage(...args),
         releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+        markCardSend: (...args) => store.markCardSend(...args),
         recordCardMessage: (...args) => store.recordCardMessage(...args),
         ...overrides
     })
@@ -376,7 +377,26 @@ describe('release cards', () => {
 
         const { entries } = await runLogged(await announce(), {}, failing('post', driverError()))
 
-        expect(entries).toMatchObject([{ channel: 'releases', ...DRIVER }])
+        expect(entries).toMatchObject([{ channel: 'releases', thrown: DRIVER }])
+    })
+
+    it('logs both the connector’s code and the network’s for a post that may have arrived', async () => {
+        await publish()
+        const lost = new ConnectorError(
+            'unavailable',
+            'Google Chat did not answer.',
+            { retryable: true, sentToProvider: 'unknown' },
+            driverError()
+        )
+
+        const { entries } = await runLogged(await announce(), {}, failing('post', lost))
+
+        expect(entries).toMatchObject([
+            {
+                code: 'unavailable',
+                thrown: { errorName: 'ConnectorError', causeName: 'DrizzleQueryError', code: 'ECONNREFUSED' }
+            }
+        ])
     })
 
     it('stores and logs a fixed sentence when an edit fails unexplained', async () => {
@@ -409,9 +429,23 @@ describe('release cards', () => {
                 'The card could not be sent or recorded: releases: The card was sent but could not be recorded; the next event posts a new card. Check the database. (code ECONNREFUSED)',
             retryable: false
         })
-        expect(entries[0]).toMatchObject({
-            thrown: { errorName: 'PermanentJobError', causeName: 'DrizzleQueryError', code: 'ECONNREFUSED' }
-        })
+        expect(entries).toMatchObject([
+            {
+                thrown: {
+                    errorName: 'PermanentJobError',
+                    causeName: 'DrizzleQueryError',
+                    code: 'ECONNREFUSED'
+                }
+            },
+            {
+                msg: 'a job failed for good',
+                thrown: {
+                    errorName: 'PermanentJobError',
+                    causeName: 'PermanentJobError',
+                    code: 'ECONNREFUSED'
+                }
+            }
+        ])
     })
 
     it('keeps a connector’s words, and logs by class a card it could not give back', async () => {
@@ -429,7 +463,7 @@ describe('release cards', () => {
 
         expect(row.lastError?.message).toContain('releases: Google Chat is down.')
         expect(entries[0]).toMatchObject({ ...DRIVER, msg: expect.stringContaining('give a card back') })
-    })
+    }, 20_000)
 
     it('logs by class a route that fails with something other than an expression error', async () => {
         await publish((document) => {
@@ -511,28 +545,25 @@ describe('release cards', () => {
         expect(JSON.stringify(entries)).not.toContain('9f2c1ab4e0')
     })
 
-    it('leaves out what a CARD-208 warning quotes, and keeps the other warnings whole', async () => {
+    it('logs every card warning whole, with the fix its sentence names', async () => {
         await publish()
+        const fix =
+            'The "Open in Grant" link was left out: its URL must be http or https; check GRANT_BASE_URL'
         const card = (connection: string) => {
             const made = notifierOf(connection)
             const render = made.notifier.render
 
             made.notifier.render = (document, options) => ({
                 ...render(document, options),
-                warnings: [
-                    { code: 'CARD-208', message: `not a date: ${SECRET}`, path: 'blocks[0]' },
-                    { code: 'CARD-200', message: 'Text was shortened to fit the card' }
-                ]
+                warnings: [{ code: 'CARD-208', message: fix, path: 'blocks[0]', detail: SECRET }]
             })
             return made
         }
 
         const { entries } = await runLogged(await announce(), {}, card)
 
-        expect(entries).toMatchObject([
-            { code: 'CARD-208', path: 'blocks[0]' },
-            { code: 'CARD-200', message: 'Text was shortened to fit the card' }
-        ])
+        expect(entries).toMatchObject([{ code: 'CARD-208', message: fix, path: 'blocks[0]' }])
+        expect(JSON.stringify(entries)).not.toContain(SECRET)
     })
 
     it('posts a ready release to its channel, and updates that card in place when it fails later', async () => {
@@ -661,7 +692,6 @@ describe('release cards', () => {
                 connectionId: CHAT,
                 updateMode: 'in_place',
                 releaseId: release,
-                send: 'release.ready elsewhere',
                 holder: 'another-job',
                 now,
                 until: new Date(now.getTime() + 60_000)
@@ -926,6 +956,7 @@ describe('release cards', () => {
                 getConnection: (...args) => store.getConnection(...args),
                 leaseCardMessage: (...args) => store.leaseCardMessage(...args),
                 releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+                markCardSend: (...args) => store.markCardSend(...args),
                 recordCardMessage: (scope, entry) => {
                     if (entry.target === 'spaces/AAA' && refusedRecords > 0) {
                         refusedRecords -= 1
@@ -978,7 +1009,7 @@ describe('release cards', () => {
         await publish()
         const release = await announce()
         const lapsedLease = async (send: string) => {
-            await store.leaseCardMessage(
+            const taken = await store.leaseCardMessage(
                 { orgId: org },
                 {
                     id: ids.next(),
@@ -988,23 +1019,29 @@ describe('release cards', () => {
                     connectionId: CHAT,
                     updateMode: 'in_place',
                     releaseId: release,
-                    send,
                     holder: `dead-${send}`,
                     now,
                     until: new Date(now.getTime() + 90_000)
                 }
             )
+            await store.markCardSend(
+                { orgId: org },
+                taken?.id as string,
+                `dead-${send}`,
+                send,
+                new Date(now.getTime() + 90_000)
+            )
             now = new Date(now.getTime() + 90_000)
         }
 
         // It was sending to a space the channel has since left.
-        await lapsedLease(`release.ready ${CHAT} app spaces/OLD`)
+        await lapsedLease(`release.ready 1 ${CHAT} app spaces/OLD`)
         await run(release)
         expect(sent).toMatchObject([{ op: 'post', title: 'Release ready' }])
 
-        // It was editing a card someone then deleted: a new card is due.
+        // It was editing a card someone then deleted, which marks nothing: a new card is due.
         await setStatus(release, 'failed')
-        await lapsedLease(`release.failed ${CHAT} app spaces/AAA`)
+        await lapsedLease(`release.ready 1 ${CHAT} app spaces/AAA`)
         failUpdate = new ConnectorError('not_found', 'The message is gone', {
             retryable: false,
             sentToProvider: 'yes'
@@ -1049,6 +1086,400 @@ describe('release cards', () => {
         })
         await expect(run(release)).rejects.toMatchObject({ code: 'card_not_sent' })
     })
+
+    const twoChannels: Parameters<typeof publish>[0] = (document) => {
+        document.channels.push({ id: 'oncall', kind: 'google_chat', connection: CHAT, target: 'spaces/BBB' })
+        document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'oncall'] }]
+    }
+    const addresses = () => sent.map((item) => item.target?.address)
+
+    it('tries a cut-short channel again, and does not post the unrecorded card twice', async () => {
+        await publish(twoChannels)
+        const release = await announce()
+        const captured = capturedLog()
+        const stopping = new AbortController()
+        const stopped = new DOMException('The server is stopping.', 'AbortError')
+        let first = true
+        const notify = releaseCardHandler({
+            store: storeOver({
+                recordCardMessage: (scope, entry) =>
+                    first && entry.target === 'spaces/AAA'
+                        ? Promise.reject(driverError())
+                        : store.recordCardMessage(scope, entry)
+            }),
+            notifierFor: (connection) => {
+                const card = notifierOf(connection.id)
+                const post = card.notifier.post
+
+                card.notifier.post = async (target, message, options) => {
+                    if (first && target.address === 'spaces/BBB') {
+                        stopping.abort(stopped)
+                        throw new ConnectorError('cancelled', 'The request was cancelled.', {
+                            retryable: false,
+                            sentToProvider: 'no'
+                        })
+                    }
+
+                    return post(target, message, options)
+                }
+                return card
+            },
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: captured.log
+        })
+        const attempt = job(release)
+
+        // Stopped, not failed for good, though one card went out and could not be recorded.
+        await expect(notify(attempt, { signal: stopping.signal })).rejects.toBe(stopped)
+        expect(captured.entries()).toMatchObject([{ channel: 'releases', code: 'card_not_recorded' }])
+        expect(addresses()).toEqual(['spaces/AAA'])
+
+        first = false
+        const retry = { ...attempt, attempts: 2 }
+        const { signal } = new AbortController()
+
+        // The unrecorded card is still leased: the other goes out, and the job waits.
+        await expect(notify(retry, { signal })).rejects.toBeInstanceOf(DeferJob)
+        expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+        // And once the lease has lapsed, what it was sending is known: it is not posted again.
+        now = new Date(now.getTime() + 90_000)
+        await notify(retry, { signal })
+        expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+        expect(captured.text()).toContain('never recorded it; it is not sent again')
+    })
+
+    it('does not post an unrecorded card twice when the job waits and keeps its attempt number', async () => {
+        await publish(twoChannels)
+        const release = await announce()
+        // Another job holds the second channel's card.
+        await store.leaseCardMessage(
+            { orgId: org },
+            {
+                id: ids.next(),
+                projectId: project,
+                channelId: 'oncall',
+                cardKey: `release:${release}`,
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                releaseId: release,
+                holder: 'another-job:1',
+                now,
+                until: new Date(now.getTime() + 60_000)
+            }
+        )
+        let lost = true
+        const notify = handlerOver({
+            recordCardMessage: (scope, entry) =>
+                lost ? Promise.reject(driverError()) : store.recordCardMessage(scope, entry)
+        })
+        const waiting = job(release)
+        const { signal } = new AbortController()
+
+        await expect(notify(waiting, { signal })).rejects.toBeInstanceOf(DeferJob)
+        lost = false
+        // The same attempt again, as a deferred job is run: it may not take its earlier lease back.
+        await expect(notify(waiting, { signal })).rejects.toBeInstanceOf(DeferJob)
+        now = new Date(now.getTime() + 90_000)
+        await notify(waiting, { signal })
+
+        expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+    })
+
+    it('does not post again the card it posted for a deleted one and could not record', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+        let lost = true
+        const notify = handlerOver({
+            recordCardMessage: (scope, entry) =>
+                lost ? Promise.reject(driverError()) : store.recordCardMessage(scope, entry)
+        })
+        const attempt = job(release)
+        /** The old card is still the recorded one, so every try finds it deleted again. */
+        const tryAs = (attempts: number) => {
+            failUpdate = new ConnectorError('not_found', 'The message is gone', {
+                retryable: false,
+                sentToProvider: 'yes'
+            })
+            return notify({ ...attempt, attempts }, { signal: new AbortController().signal })
+        }
+
+        await expect(tryAs(1)).rejects.toMatchObject({ code: 'card_not_recorded' })
+        expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+
+        // The database is still down for the next try, and back for the one after.
+        now = new Date(now.getTime() + 90_000)
+        await expect(tryAs(2)).rejects.toMatchObject({ code: 'card_not_recorded' })
+        lost = false
+        now = new Date(now.getTime() + 90_000)
+        await tryAs(3)
+
+        expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+        // Two runs wait through the record's retries.
+    }, 20_000)
+
+    const gone = () =>
+        new ConnectorError('not_found', 'The message is gone', { retryable: false, sentToProvider: 'yes' })
+    const lapse = () => {
+        now = new Date(now.getTime() + 90_000)
+    }
+    const ops = () => sent.map((item) => item.op)
+    /** A handler whose card records are lost while `lost` says so. */
+    const forgetful = (lost: () => boolean) =>
+        handlerOver({
+            recordCardMessage: (scope, entry) =>
+                lost() ? Promise.reject(driverError()) : store.recordCardMessage(scope, entry)
+        })
+
+    it.each(['first card', 'replacement'] as const)(
+        'posts a rebuild after a %s went out unrecorded',
+        async (kind) => {
+            await publish()
+            const release = await announce()
+
+            if (kind === 'replacement') {
+                await run(release)
+                await setStatus(release, 'ready', { revision: 2 })
+                failUpdate = gone()
+            }
+
+            let lost = true
+            const notify = forgetful(() => lost)
+
+            await expect(run(release, notify)).rejects.toMatchObject({ code: 'card_not_recorded' })
+            const before = sent.length
+
+            lost = false
+            lapse()
+            await setStatus(release, 'ready', { revision: 3 })
+
+            if (kind === 'replacement') {
+                failUpdate = gone()
+            }
+
+            await run(release, notify)
+            expect(sent).toHaveLength(before + 1)
+        },
+        20_000
+    )
+
+    it.each(['first card', 'replacement'] as const)(
+        'does not post a %s once another holder has the lease',
+        async (kind) => {
+            await publish()
+            const release = await announce()
+
+            if (kind === 'replacement') {
+                await run(release)
+                await setStatus(release, 'failed')
+                failUpdate = gone()
+            }
+
+            const before = sent.length
+            let reads = 0
+            const notify = handlerOver({
+                getRelease: async (scope, id) => {
+                    // The read under the lease: the lease lapses there, and another job takes the card.
+                    if (++reads === 2) {
+                        lapse()
+                        await store.leaseCardMessage(scope, {
+                            id: ids.next(),
+                            projectId: project,
+                            channelId: 'releases',
+                            cardKey: `release:${release}`,
+                            connectionId: CHAT,
+                            updateMode: 'in_place',
+                            releaseId: release,
+                            holder: 'another-job',
+                            now,
+                            until: new Date(now.getTime() + 90_000)
+                        })
+                    }
+
+                    return store.getRelease(scope, id)
+                }
+            })
+
+            await expect(run(release, notify)).rejects.toBeInstanceOf(DeferJob)
+            expect(sent).toHaveLength(before)
+        }
+    )
+
+    it('does not post a replacement again once it is known only as possibly sent', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+        failUpdate = gone()
+        await expect(
+            run(
+                release,
+                forgetful(() => true)
+            )
+        ).rejects.toMatchObject({ code: 'card_not_recorded' })
+        lapse()
+        failUpdate = gone()
+        await run(release)
+
+        // The release is written again without a new build: the row must not lead back to the deleted card.
+        await setStatus(release, 'failed')
+        failUpdate = gone()
+        await run(release)
+
+        expect(ops()).toEqual(['post', 'post'])
+    }, 20_000)
+
+    it('holds the card for a full term from the moment it posts', async () => {
+        await publish()
+        const release = await announce()
+        let taken: unknown = 'not asked'
+        let reads = 0
+        const notify = releaseCardHandler({
+            store: storeOver({
+                // Most of the first term goes by before the card is posted.
+                getRelease: async (scope, id) => {
+                    if (++reads === 2) now = new Date(now.getTime() + 60_000)
+                    return store.getRelease(scope, id)
+                }
+            }),
+            notifierFor: (connection) => {
+                const made = notifierOf(connection.id)
+                const post = made.notifier.post
+
+                made.notifier.post = async (...args) => {
+                    now = new Date(now.getTime() + 60_000)
+                    taken = await store.leaseCardMessage(
+                        { orgId: org },
+                        {
+                            id: ids.next(),
+                            projectId: project,
+                            channelId: 'releases',
+                            cardKey: `release:${release}`,
+                            connectionId: CHAT,
+                            updateMode: 'in_place',
+                            releaseId: release,
+                            holder: 'another-job',
+                            now,
+                            until: new Date(now.getTime() + 90_000)
+                        }
+                    )
+                    return post(...args)
+                }
+                return made
+            },
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: () => {} }
+        })
+
+        await notify(job(release), { signal: new AbortController().signal })
+        expect(taken).toBeUndefined()
+        expect(sent).toHaveLength(1)
+    })
+
+    it('keeps what may be there through a run that dies right after taking the lease', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+        failUpdate = gone()
+        await expect(
+            run(
+                release,
+                forgetful(() => true)
+            )
+        ).rejects.toMatchObject({ code: 'card_not_recorded' })
+        lapse()
+
+        let leased = false
+        const dead = () => Promise.reject(driverError())
+        const dies = handlerOver({
+            leaseCardMessage: async (scope, lease) => {
+                if (leased) return dead()
+                leased = true
+                return store.leaseCardMessage(scope, lease)
+            },
+            getRelease: (scope, id) => (leased ? dead() : store.getRelease(scope, id)),
+            releaseCardMessage: dead,
+            recordCardMessage: dead
+        })
+
+        await expect(run(release, dies)).rejects.toThrow()
+        lapse()
+        failUpdate = gone()
+        await run(release)
+
+        expect(ops()).toEqual(['post', 'post'])
+    }, 20_000)
+
+    it.each(['first card', 'replacement'] as const)(
+        'still sends a %s the platform refused when giving the card back failed once',
+        async (kind) => {
+            await publish()
+            const release = await announce()
+            const refused = new ConnectorError('invalid_request', 'Google Chat refused the card.', {
+                retryable: false,
+                sentToProvider: 'yes',
+                providerStatus: 400
+            })
+
+            if (kind === 'replacement') {
+                await run(release)
+                await setStatus(release, 'failed')
+                failUpdate = gone()
+            }
+
+            const before = sent.length
+            let failures = 1
+            const notify = handlerOver({
+                releaseCardMessage: (...args) =>
+                    failures-- > 0 ? Promise.reject(driverError()) : store.releaseCardMessage(...args)
+            })
+
+            failNext = refused
+            await expect(run(release, notify)).rejects.toMatchObject({ code: 'card_not_sent' })
+            lapse()
+
+            if (kind === 'replacement') {
+                failUpdate = gone()
+            }
+
+            await run(release, notify)
+            expect(sent).toHaveLength(before + 1)
+        }
+    )
+
+    it('gives a job that fails for good the failure that made it unrecorded as its cause', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'oncall',
+                kind: 'google_chat',
+                connection: CHAT,
+                target: 'spaces/BBB'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['oncall', 'releases'] }]
+        })
+        const notify = handlerOver({
+            recordCardMessage: (scope, entry) =>
+                entry.target === 'spaces/AAA'
+                    ? Promise.reject(driverError())
+                    : store.recordCardMessage(scope, entry)
+        })
+
+        failNext = new ConnectorError('invalid_request', 'Google Chat refused the card.', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 400
+        })
+        await expect(run(await announce(), notify)).rejects.toMatchObject({
+            code: 'card_not_recorded',
+            cause: { code: 'card_not_recorded' }
+        })
+    }, 20_000)
 
     it('stops as told when the job is stopped, so it is tried again rather than failed', async () => {
         await publish()
@@ -1181,7 +1612,7 @@ describe('release cards', () => {
         await publish()
         const release = await announce()
 
-        await store.leaseCardMessage(
+        const taken = await store.leaseCardMessage(
             { orgId: org },
             {
                 id: ids.next(),
@@ -1191,11 +1622,17 @@ describe('release cards', () => {
                 connectionId: CHAT,
                 updateMode: 'in_place',
                 releaseId: release,
-                send: `release.ready ${CHAT} app spaces/AAA`,
                 holder: 'dead-job:1',
                 now,
                 until: new Date(now.getTime() + 90_000)
             }
+        )
+        await store.markCardSend(
+            { orgId: org },
+            taken?.id as string,
+            'dead-job:1',
+            `release.ready 1 ${CHAT} app spaces/AAA`,
+            new Date(now.getTime() + 90_000)
         )
         now = new Date(now.getTime() + 90_000)
         await run(release)
@@ -1389,7 +1826,6 @@ describe('release cards', () => {
                 connectionId: CHAT,
                 updateMode: 'in_place',
                 releaseId: release,
-                send: 'release.ready elsewhere',
                 holder: 'another-job',
                 now,
                 until: new Date(now.getTime() + 60_000)

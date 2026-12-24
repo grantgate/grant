@@ -77,8 +77,11 @@ function read(value: unknown, key: string): unknown {
 const knownCode = (code: unknown) =>
     sqliteCode({ code }) ?? sqlState({ code }) ?? (NODE_CODES.has(code) ? (code as string) : undefined)
 
-/** The first code of a known shape down the causes: Better Auth wraps a query error in one of its own. */
-const codeIn = (error: unknown, depth = 3): string | undefined =>
+/**
+ * The first code of a known shape down the causes: Better Auth wraps a query error in one of its own, and a
+ * card job that fails for good wraps the failure to record a card, which wraps the driver's.
+ */
+const codeIn = (error: unknown, depth = 4): string | undefined =>
     depth === 0 ? undefined : (knownCode(read(error, 'code')) ?? codeIn(read(error, 'cause'), depth - 1))
 
 /** All that may be said of a thrown value whoever threw it: class names and a known error code. */

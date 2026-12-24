@@ -251,14 +251,13 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             (outcome.error === signal.reason ||
                 (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
 
-        if (
-            signal.aborted &&
-            outcomes.some(wasCutShort) &&
-            !outcomes.some((outcome) => outcome.kind === 'unrecorded')
-        ) {
+        if (signal.aborted && outcomes.some(wasCutShort)) {
+            // Tried again whatever else happened: the retry sends what was cut short. A card that went out
+            // unrecorded keeps its lease, which the retry cannot take; once it lapses, `lapsedSend` says what
+            // was being sent, and it is skipped.
             // `settle` is not reached: what failed for reasons of its own is said here.
             for (const outcome of outcomes) {
-                if (outcome.kind === 'failed' && !wasCutShort(outcome)) {
+                if ((outcome.kind === 'failed' || outcome.kind === 'unrecorded') && !wasCutShort(outcome)) {
                     logFailure(job, outcome.channel, failureOf(outcome.error), outcome.error)
                 }
             }
@@ -325,11 +324,13 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         if (failures.length > 0) {
+            const unrecorded = failures.find((failure) => failure.kind === 'unrecorded')
+
+            // The code and the cause are of one channel: a card out and unrecorded matters most.
             throw new PermanentJobError(
-                failed.some((outcome) => outcome.kind === 'unrecorded')
-                    ? 'card_not_recorded'
-                    : 'card_not_sent',
-                `The card could not be sent or recorded: ${said}`
+                unrecorded ? 'card_not_recorded' : 'card_not_sent',
+                `The card could not be sent or recorded: ${said}`,
+                (unrecorded ?? failures[0])?.error
             )
         }
     }
@@ -369,12 +370,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        // Per attempt: another attempt of this job waits for the lease to lapse, so it never sends beside an
-        // earlier one still running (its claim may have lapsed while it waits on the platform or the database).
-        const holder = `${job.id}:${job.attempts}`
-        const mode: ChannelMode = channel.mode ?? 'app'
-        // What this holder sends, and where: a later holder skips it only if it would send the same there.
-        const sending = [context.event, connection.id, mode, channel.target].join(' ')
+        // Per run: any later run of this job waits for the lease to lapse, so it never sends beside an earlier
+        // one still running (its claim may have lapsed while it waits on the platform or the database), nor
+        // again what an earlier one sent and could not record. The attempt number would not do: a job that
+        // waits is given its attempt back.
+        const holder = `${job.id}:${job.attempts}:${ids.next()}`
         const now = clock.now()
         const leased = await store.leaseCardMessage(scope, {
             id: ids.next(),
@@ -384,7 +384,6 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             connectionId: connection.id,
             updateMode: 'in_place',
             releaseId: context.releaseId,
-            send: sending,
             holder,
             now,
             until: new Date(now.getTime() + CARD_LEASE_MS)
@@ -394,13 +393,17 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return { kind: 'busy' }
         }
 
-        let sent: { ref: MessageRef | null; record: Omit<CardRecord, 'id' | 'holder' | 'now'> } | undefined
+        let sent: Awaited<ReturnType<typeof send>>
 
         try {
-            sent = await send(scope, channel, connection, card, leased, context, sending)
+            sent = await send(scope, channel, connection, card, leased, holder, context)
         } catch (error) {
             await giveBack(scope, leased.id, holder)
             throw error
+        }
+
+        if (sent === 'busy') {
+            return { kind: 'busy' }
         }
 
         if (!sent) {
@@ -420,7 +423,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
     /**
      * Sends the card under the lease, and says what to record; undefined when there is nothing to send (the
-     * event changed since it was routed, or this event is already there).
+     * event changed since it was routed, or this event is already there), `busy` when the lease was lost
+     * before a post.
      */
     async function send(
         scope: { orgId: string },
@@ -428,9 +432,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         connection: ConnectionRow,
         card: CardNotifier,
         leased: CardMessageRow,
-        context: Routed,
-        sending: string
-    ) {
+        holder: string,
+        context: Routed
+    ): Promise<
+        { ref: MessageRef | null; record: Omit<CardRecord, 'id' | 'holder' | 'now'> } | 'busy' | undefined
+    > {
         // Read under the lease. A different event than the one routed is the next write's to send: that write
         // queued its own card job, which routes it to its own channels.
         const release = await store.getRelease(scope, context.releaseId)
@@ -457,19 +463,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             })
         )
         const message = card.notifier.render(document, { mode })
+        // What a post carries, and where. The build is its revision, as for "already there" below, and not
+        // the row version, which a change that is not a new build moves too.
+        const posting = [event, release.revision, connection.id, mode, channel.target].join(' ')
 
-        // What was cut or left out, so a card that looks short says why (08 §12).
+        // What was cut or left out, so a card that looks short says why (08 §12). Field by field: a warning's
+        // `detail` is for the card builder, and is not logged.
         for (const warning of [...document.warnings, ...message.warnings]) {
-            // CARD-208 can quote what the template engine said, and so the value it was given.
-            const { message: text, ...where } = warning
-
+            const { code, path } = warning
             log.warn(
-                {
-                    project: context.project.slug,
-                    channel: channel.id,
-                    ...where,
-                    ...(warning.code !== 'CARD-208' && { message: text })
-                },
+                { project: context.project.slug, channel: channel.id, code, path, message: warning.message },
                 'a release card was rendered with a warning'
             )
         }
@@ -499,19 +502,27 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 configRevisionId: context.revisionId
             }
         })
-        // A holder before this one let its lease lapse while sending this same card to this same place: it may
-        // be there, unrecorded. Not sent again; the next event goes out as usual.
-        const lapsed = (ref: MessageRef | null) => {
+        // A holder before this one let its lease lapse while posting this same build's card to this same
+        // place: it may be there, unrecorded. Not sent again; the next event goes out as usual.
+        const lapsed = () => {
             log.warn(
                 { channel: channel.id, event },
                 'a release card job stopped while sending this card and never recorded it; it is not sent again'
             )
-            return record(ref)
+            // No reference, as for a post that did not say where: the one in the row is not that card's.
+            return record(null)
         }
-        /** `afterGone`: the card there was deleted, so whatever a lapsed holder did to it, a new one is due. */
-        const post = async (afterGone = false) => {
-            if (!afterGone && leased.lapsedSend === sending) {
-                return lapsed(sameHome ? leased.platformRef : null)
+        const post = async () => {
+            if (leased.lapsedSend === posting) {
+                return lapsed()
+            }
+
+            // Marked before every post, so a holder that cannot record it leaves word; an edit needs none.
+            // Without the lease nothing is posted: the holder that has it posts.
+            const until = new Date(clock.now().getTime() + CARD_LEASE_MS)
+
+            if (!(await store.markCardSend(scope, leased.id, holder, posting, until))) {
+                return 'busy'
             }
 
             try {
@@ -527,8 +538,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 log.warn(
                     {
                         channel: channel.id,
-                        ...logFields(error),
-                        ...(error instanceof ConnectorError && { code: error.code })
+                        ...(error instanceof ConnectorError && { code: error.code }),
+                        // The class, and the network's own code where there is one.
+                        thrown: logFields(error)
                     },
                     'a release card may have been posted without the platform saying where; it is not posted again'
                 )
@@ -562,7 +574,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 return record(leased.platformRef)
             } catch (error) {
                 if (cannotUpdate(error)) {
-                    return post(true)
+                    return post()
                 }
 
                 // The same edit again is safe, for what may pass: not a refusal, nor what its connector says
@@ -616,14 +628,25 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
     }
 
+    /**
+     * Gives the card back, trying the write again as `record` does: a mark left behind says that a post
+     * which never left may be there, and that card would not be sent.
+     */
     async function giveBack(scope: { orgId: string }, id: string, holder: string) {
-        try {
-            await store.releaseCardMessage(scope, id, holder)
-        } catch (error) {
-            log.warn(
-                { cardId: id, ...logFields(error) },
-                'could not give a card back; its lease lapses on its own'
-            )
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                return await store.releaseCardMessage(scope, id, holder)
+            } catch (error) {
+                if (attempt >= RECORD_ATTEMPTS) {
+                    log.warn(
+                        { cardId: id, ...logFields(error) },
+                        'could not give a card back; its lease lapses on its own, and if it had marked a post, that post is then taken as sent'
+                    )
+                    return
+                }
+
+                await wait(RECORD_RETRY_MS * 2 ** (attempt - 1))
+            }
         }
     }
 }

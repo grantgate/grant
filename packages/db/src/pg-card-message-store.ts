@@ -54,10 +54,10 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                 .set({
                     leaseBy: lease.holder,
                     leaseUntil: lease.until,
-                    leaseSend: lease.send,
-                    // From the row as it was: what a lease another holder let lapse unrecorded was sending; else
-                    // what was already known to have lapsed, until a record clears it.
-                    lapsedSend: sql`CASE WHEN ${cardMessage.leaseBy} IS NOT NULL AND ${cardMessage.leaseBy} <> ${lease.holder} THEN ${cardMessage.leaseSend} ELSE ${cardMessage.lapsedSend} END`
+                    // Taking a card sends nothing, so it writes no mark (`markCardSend`). From the row as it was: a
+                    // mark left by a lease another holder let lapse unrecorded goes to `lapsedSend`, in this
+                    // same write, and stays there until a record clears it.
+                    lapsedSend: sql`CASE WHEN ${cardMessage.leaseBy} <> ${lease.holder} AND ${cardMessage.leaseSend} IS NOT NULL THEN ${cardMessage.leaseSend} ELSE ${cardMessage.lapsedSend} END`
                 })
                 .where(
                     and(
@@ -71,6 +71,26 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                 .returning()
 
             return row && toRow(row)
+        },
+
+        async markCardSend(scope: OrgScope, id: string, holder: string, send: string, until: Date) {
+            if (!isUuid(scope.orgId) || !isUuid(id)) {
+                return false
+            }
+
+            const updated = await db
+                .update(cardMessage)
+                .set({ leaseSend: send, leaseUntil: until })
+                .where(
+                    and(
+                        eq(cardMessage.orgId, scope.orgId),
+                        eq(cardMessage.id, id),
+                        eq(cardMessage.leaseBy, holder)
+                    )
+                )
+                .returning({ id: cardMessage.id })
+
+            return updated.length === 1
         },
 
         async recordCardMessage(scope: OrgScope, record: CardRecord) {

@@ -181,6 +181,81 @@ describe('release cards', () => {
         })
     })
 
+    /** A release event, which has no environment, action, run or actor, routed by one `stop` route. */
+    const routedBy = (when: string, ...after: object[]) => {
+        const config = configOf((document) => {
+            document.routing = [{ id: 'one', when, channels: ['oncall'], stop: true }, ...after]
+        })
+        const base = activation(config)
+
+        return routeEvent(config, {
+            ...base,
+            event: {
+                ...base.event,
+                release: { commit: { sha: 'not-a-version' } },
+                environment: null,
+                action: null,
+                run: null,
+                actor: null
+            }
+        })
+    }
+
+    it.each(["event.environment.id == 'x'", 'event.run.number > 1', "event.actor.name.startsWith('a')"])(
+        'passes by a route that reads a part a release event lacks: %s',
+        (when) => {
+            expect(routedBy(when)).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+        }
+    )
+
+    it('fails closed on a route that only mentions such a part, without reading into it', () => {
+        // Nowhere to send, and no falling back to the default channel.
+        expect(routedBy("has(event.environment) && project.vars.MISSING == 'y'")).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'one', code: 'EXP-200' }]
+        })
+    })
+
+    it('passes by a route about another kind of event, whatever else in it failed', () => {
+        expect(
+            routedBy("event.environment.id == 'production' && event.release.fields.hotfix == true")
+        ).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+    })
+
+    it('fails closed on a stop route that guards its read of such a part and fails elsewhere', () => {
+        const when =
+            "(event.environment == null || event.environment['id'] == 'production') && project.vars.MISSING == 'y'"
+
+        // The route after it does not get the card either.
+        expect(routedBy(when, { id: 'two', when: 'true', channels: ['releases'] })).toMatchObject({
+            channels: [],
+            failed: [{ routeId: 'one', code: 'EXP-200' }]
+        })
+    })
+
+    it('survives a thrown value that refuses to say what it is', () => {
+        const config = configOf((document) => {
+            document.routing = [{ id: 'broken', when: "project.name == 'x'", channels: ['oncall'] }]
+        })
+        const hostile = {
+            ...activation(config),
+            get project(): never {
+                throw new Proxy(
+                    {},
+                    {
+                        getPrototypeOf() {
+                            throw new Error('no prototype')
+                        }
+                    }
+                )
+            }
+        }
+
+        expect(routeEvent(config, hostile).failed).toEqual([
+            { routeId: 'broken', message: 'The route condition met an unexpected error.' }
+        ])
+    })
+
     it('keeps only the class of what fails a route outside the expression engine', () => {
         const config = configOf((document) => {
             document.routing = [{ id: 'broken', when: "project.name == 'x'", channels: ['oncall'] }]

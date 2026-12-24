@@ -133,7 +133,9 @@ interface State {
 const unrenderable = (state: State, path: string, cause?: { code: string; message: string }) =>
     state.warnings.push({
         code: 'CARD-208',
-        message: `A value could not be rendered and was replaced with "—"${cause ? `: ${cause.message} (${cause.code})` : ''}`,
+        // The code only: the engine's words may quote what it was given, and go in `detail`.
+        message: `A value could not be rendered and was replaced with "—"${cause ? ` (${cause.code})` : ''}`,
+        ...(cause && { detail: cause.message }),
         path
     })
 
@@ -281,7 +283,8 @@ function url(source: string, state: State, path: string): string | undefined {
         failed = true
         state.warnings.push({
             code: 'CARD-208',
-            message: `A URL could not be rendered and was left out${cause ? `: ${cause.message} (${cause.code})` : ''}`,
+            message: `A URL could not be rendered and was left out${cause ? ` (${cause.code})` : ''}`,
+            ...(cause && { detail: cause.message }),
             path
         })
     })
