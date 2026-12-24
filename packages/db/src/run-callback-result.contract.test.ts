@@ -5,7 +5,7 @@ import { EVENTS_GRACE_MS } from '@grantgate/core'
 import Database from 'better-sqlite3'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgStore, type PgDb } from './pg-store.ts'
 import {
@@ -27,6 +27,7 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         store = (await harness.open()) as GuardedCallbackResultStore & Store
     })
     afterEach(async () => {
+        vi.useRealTimers()
         await store?.close()
         await harness?.dispose()
     })
@@ -35,6 +36,34 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         if (dialect === 'postgres') await (store.authDatabase.db as PgDb).execute(statement)
         else await (store.authDatabase.db as SqliteDb).run(statement)
     }
+
+    /** The database's time, asked for directly. */
+    async function databaseSays() {
+        const { db } = store.authDatabase
+        const rows =
+            dialect === 'postgres'
+                ? (
+                      await (db as PgDb).execute<{ at: string }>(sql`
+                          SELECT to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC',
+                              'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at`)
+                  ).rows
+                : await (db as SqliteDb).all<{ at: string }>(
+                      sql`SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at`
+                  )
+        return Date.parse(rows[0]?.at ?? '')
+    }
+
+    it('tells the database’s current time, sampled anew on each call', async () => {
+        // An app server six hours ahead: its own clock must not be the answer.
+        vi.setSystemTime(Date.now() + 6 * 3600_000)
+        const before = await databaseSays()
+        const first = (await store.databaseTime()).getTime()
+
+        expect(first).toBeGreaterThanOrEqual(before)
+        expect(first).toBeLessThanOrEqual(await databaseSays())
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect((await store.databaseTime()).getTime()).toBeGreaterThan(first)
+    })
 
     async function prepare(
         expiresAt = new Date(Date.now() + 60_000),

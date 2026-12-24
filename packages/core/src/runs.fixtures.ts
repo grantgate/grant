@@ -3,7 +3,7 @@
 // real repositories behave the same way.
 
 import type { RunStatus } from '@grantgate/config-model'
-import type { Clock, NewRunEvent, RunRepository, RunTokens, RunTransition } from './ports.ts'
+import type { Clock, NewRunEvent, RunRepository, RunTokens, RunTransition, StoreClock } from './ports.ts'
 import {
     type CallbackEventEvidence,
     type CallbackResultEvidence,
@@ -204,6 +204,19 @@ export function fakeTokens(): RunTokens & { issued: string[] } {
         },
         verify: async (token, hash) => hashOf(token) === hash
     }
+}
+
+/** `clock` read as a database's, asynchronously. Read number `failAt`, counting from 1, fails. */
+export function storeClock(clock: Clock, failAt?: number): StoreClock & { reads: number } {
+    const store = {
+        reads: 0,
+        async now() {
+            if (++store.reads === failAt) throw new Error('database clock unavailable')
+            return clock.now()
+        }
+    }
+
+    return store
 }
 
 export function fixedClock(start = '2026-12-07T08:00:00Z'): Clock & { advance(ms: number): void } {

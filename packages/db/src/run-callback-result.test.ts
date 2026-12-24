@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { appendPgCallbackEvent } from './pg-callback-event.ts'
 import { commitPgCallbackResult } from './pg-callback-result.ts'
-import type { PgDb } from './pg-store.ts'
+import { createPgStore, type PgDb } from './pg-store.ts'
 import {
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
@@ -12,10 +12,24 @@ import {
 } from './run-callback-result.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
-import type { SqliteDriver } from './sqlite-store.ts'
+import { createSqliteStore, type SqliteDriver } from './sqlite-store.ts'
 
 const failure = (code: unknown) => Object.assign(new Error('driver failure'), { code })
 const wrapped = (cause: unknown) => new Error('query failed', { cause })
+
+describe('databaseTime', () => {
+    it.each([undefined, null, '1796630400000', 1.5, Number.NaN, Number.MAX_SAFE_INTEGER])(
+        'refuses the unusable database sample %s on both dialects',
+        async (now) => {
+            const pg = { execute: async () => ({ rows: [{ now }] }) } as unknown as PgDb
+            const sqlite = { db: { all: async () => [{ now }] } } as unknown as SqliteDriver
+
+            for (const store of [createPgStore(pg), createSqliteStore(sqlite)]) {
+                await expect(store.databaseTime()).rejects.toThrow('The database returned no usable time')
+            }
+        }
+    )
+})
 
 describe('sqlState', () => {
     it.each([

@@ -16,6 +16,14 @@ export interface Clock {
     now(): Date
 }
 
+/**
+ * The time of the database that holds the runs, sampled on each call. Run deadlines are stored and judged
+ * by it, so that an app server whose clock differs cannot make a run token live too short or too long.
+ */
+export interface StoreClock {
+    now(): Promise<Date>
+}
+
 export interface IdGenerator {
     /** UUIDv7, so ids sort by creation time (D-21). */
     next(): string
@@ -54,7 +62,9 @@ export interface RunPatch {
     result?: RunResult | null
     startedAt?: Date | null
     finishedAt?: Date | null
+    /** A database time: compare it with the database's clock ({@link StoreClock}), not the app server's. */
     timeoutAt?: Date | null
+    /** A database time, as `timeoutAt`. */
     nextReconcileAt?: Date | null
 }
 

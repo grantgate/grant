@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,
@@ -8,7 +8,7 @@ import {
     reconcileUncertainDispatch,
     TOKEN_GRACE_MS
 } from './dispatch.ts'
-import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns } from './runs.fixtures.ts'
+import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns, storeClock } from './runs.fixtures.ts'
 
 const failure = (
     code: string,
@@ -29,7 +29,7 @@ beforeEach(() => {
     clock = fixedClock()
     runs = memoryRuns(clock)
     tokens = fakeTokens()
-    ports = { runs, tokens, clock }
+    ports = { runs, tokens, clock: storeClock(clock) }
     runs.add({ id: 'r1', status: 'queued' })
 })
 
@@ -262,6 +262,7 @@ describe('dispatchRun', () => {
         const early = target(async () => ({ externalRef: { id: 'early' } }))
         expect(await dispatchRun(ports, { runId: 'r1', target: early, attempt: 2 })).toEqual({
             kind: 'waiting',
+            afterMs: 1,
             until
         })
         expect(early.dispatch).not.toHaveBeenCalled()
@@ -591,6 +592,197 @@ describe('dispatchRun', () => {
     })
 })
 
+describe('dispatch on the database clock', () => {
+    const unread = 'database clock unavailable'
+    const accepts = async () => ({ externalRef: { id: '1' } })
+    const silent = async () => ({ needsCorrelation: true })
+    const rejects = (error: Error) => async () => {
+        throw error
+    }
+
+    afterEach(() => {
+        vi.useRealTimers()
+    })
+
+    it.each([-5, 5])('records database times when the app server’s clock is %s hours off', async (hours) => {
+        const start = clock.now().getTime()
+        vi.setSystemTime(start + hours * 3600_000)
+        const slow = target(async () => {
+            clock.advance(800)
+            return { externalRef: { id: '1' } }
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1, fireAndForget: true })
+
+        const answered = new Date(start + 800)
+        expect(run()).toMatchObject({
+            callbackTokenExpiresAt: new Date(start + DEFAULT_RUN_TIMEOUT_MS + TOKEN_GRACE_MS),
+            timeoutAt: new Date(start + DEFAULT_RUN_TIMEOUT_MS),
+            startedAt: answered,
+            finishedAt: answered,
+            updatedAt: answered
+        })
+        expect(runs.events.map((event) => event.at)).toEqual([new Date(start), answered])
+    })
+
+    it.each([
+        [
+            'a retry',
+            failure('unavailable', 'no'),
+            { executorState: { retryNotBeforeMs: Date.parse('2026-12-07T08:00:21Z') } }
+        ],
+        ['a lookup', failure('timeout', 'unknown'), { nextReconcileAt: new Date('2026-12-07T08:00:20Z') }]
+    ])('times %s from a sample taken after the request, not before it', async (_case, error, expected) => {
+        const slow = target(async () => {
+            clock.advance(5_000)
+            throw error
+        })
+
+        await dispatchRun(ports, { runId: 'r1', target: slow, attempt: 1 })
+        expect(run()).toMatchObject(expected)
+    })
+
+    const noDate = { now: async () => new Date(Number.NaN) }
+    const claimed = new Date('2026-12-07T08:00:00Z')
+    const later = (ms: number) => new Date(claimed.getTime() + ms)
+
+    it.each([
+        ['the claim', 1, () => storeClock(clock, 1), unread],
+        ['closing an exhausted job', 5, () => storeClock(clock, 1), unread],
+        ['the claim, on a sample that is no date', 1, () => noDate, 'no usable time']
+    ])('sends and changes nothing when the clock fails before %s', async (_case, attempt, broken, why) => {
+        const before = { ...run() }
+        const unsent = target(accepts)
+        const failing = { ...ports, clock: broken() }
+
+        await expect(dispatchRun(failing, { runId: 'r1', target: unsent, attempt })).rejects.toThrow(why)
+        expect(run()).toEqual(before)
+        expect(runs.events).toEqual([])
+        expect(tokens.issued).toEqual([])
+        expect(unsent.dispatch).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['an exhausted job', 5, {}],
+        ['an invalid retry deadline', 2, { executorState: { retryNotBeforeMs: 'soon' } }]
+    ])('closes %s with the one time it read', async (_case, attempt, stored) => {
+        Object.assign(run() ?? {}, stored)
+        const database = storeClock(clock, 2)
+        const input = { runId: 'r1', target: target(accepts), attempt }
+
+        expect(await dispatchRun({ ...ports, clock: database }, input)).toEqual({ kind: 'dispatch_failed' })
+        expect(database.reads).toBe(1)
+        expect(run()).toMatchObject({ finishedAt: claimed, updatedAt: claimed })
+    })
+
+    it.each([
+        [
+            'an accepted run',
+            accepts,
+            'running',
+            {
+                status: 'running',
+                externalRef: { id: '1' },
+                startedAt: claimed,
+                nextReconcileAt: later(30_000)
+            }
+        ],
+        [
+            'a completed run',
+            async () => ({ completed: 'succeeded' as const }),
+            'succeeded',
+            { status: 'succeeded', finishedAt: claimed }
+        ],
+        [
+            'an acceptance that names no run',
+            silent,
+            'uncertain',
+            { status: 'queued', dispatchUncertain: true, nextReconcileAt: later(15_000) }
+        ],
+        [
+            'a request that never left',
+            rejects(failure('unavailable', 'no')),
+            'retry',
+            {
+                dispatchUncertain: false,
+                executorState: { retryNotBeforeMs: later(16_000).getTime() }
+            }
+        ],
+        [
+            'an uncertain request',
+            rejects(failure('timeout', 'unknown')),
+            'uncertain',
+            { dispatchUncertain: true, nextReconcileAt: later(15_000) }
+        ],
+        [
+            'a refusal, naming the provider’s error',
+            rejects(failure('not_found', 'yes')),
+            'dispatch_failed',
+            { status: 'dispatch_failed', finishedAt: claimed, result: { error: { code: 'not_found' } } }
+        ]
+    ])('records %s at the claim’s time when the clock then fails', async (_case, answer, kind, stored) => {
+        const sent = target(async () => {
+            clock.advance(5_000)
+            return answer()
+        })
+        const database = storeClock(clock, 2)
+        const input = { runId: 'r1', target: sent, attempt: 1 }
+
+        expect(await dispatchRun({ ...ports, clock: database }, input)).toMatchObject({ kind })
+        expect(database.reads).toBe(2)
+        expect(run()).toMatchObject({ ...stored, updatedAt: claimed })
+        expect(runs.events.map((event) => event.at)).toEqual([claimed, claimed])
+        await dispatchRun(ports, { ...input, attempt: 2 })
+        expect(sent.dispatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('takes a sample that is no date after the answer like a failed read', async () => {
+        let reads = 0
+        const database = { now: async () => (++reads === 1 ? clock.now() : new Date(Number.NaN)) }
+        const input = { runId: 'r1', target: target(accepts), attempt: 1 }
+
+        expect(await dispatchRun({ ...ports, clock: database }, input)).toEqual({ kind: 'running' })
+        expect(run()).toMatchObject({ startedAt: claimed, updatedAt: claimed })
+    })
+
+    it.each([
+        ['an accepted run', accepts],
+        ['a request that never left', rejects(failure('unavailable', 'no'))]
+    ])('stays claimed when the clock and then the write of %s both fail', async (_case, answer) => {
+        let writes = 0
+        runs.beforeTransition = () => {
+            if (++writes === 2) throw new Error('database unreachable')
+        }
+        const sent = target(answer)
+        const failing = { ...ports, clock: storeClock(clock, 2) }
+
+        await expect(dispatchRun(failing, { runId: 'r1', target: sent, attempt: 1 })).rejects.toThrow(
+            'database unreachable'
+        )
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect(await dispatchRun(ports, { runId: 'r1', target: sent, attempt: 2 })).toEqual({
+            kind: 'skipped',
+            status: 'uncertain'
+        })
+        expect(sent.dispatch).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps where a run went when the clock fails after its result already arrived', async () => {
+        const raced = target(async () => {
+            runs.setStatus('r1', 'succeeded')
+            clock.advance(5_000)
+            return { externalRef: { id: '1' } }
+        })
+        const failing = { ...ports, clock: storeClock(clock, 2) }
+
+        expect(await dispatchRun(failing, { runId: 'r1', target: raced, attempt: 1 })).toEqual({
+            kind: 'skipped',
+            status: 'succeeded'
+        })
+        expect(run()).toMatchObject({ status: 'succeeded', externalRef: { id: '1' }, updatedAt: claimed })
+    })
+})
+
 describe('reconcileUncertainDispatch', () => {
     beforeEach(async () => {
         await dispatchRun(ports, {
@@ -601,6 +793,58 @@ describe('reconcileUncertainDispatch', () => {
             attempt: 1
         })
     })
+
+    it.each([
+        ['fails', () => storeClock(clock, 1), 'database clock unavailable'],
+        ['gives no date', () => ({ now: async () => new Date(Number.NaN) }), 'no usable time']
+    ])('changes nothing when the clock %s before the lookup', async (_case, broken, why) => {
+        const lookup = target(
+            async () => ({}),
+            async () => ({ id: '9001' })
+        )
+        const before = { ...run() }
+        const events = runs.events.length
+        const failing = { ...ports, clock: broken() }
+
+        await expect(reconcileUncertainDispatch(failing, { runId: 'r1', target: lookup })).rejects.toThrow(
+            why
+        )
+        expect(lookup.correlate).not.toHaveBeenCalled()
+        expect(run()).toEqual(before)
+        expect(runs.events).toHaveLength(events)
+    })
+
+    it.each([
+        ['the run it found', 0, { id: '9001' }, { kind: 'running' }, { externalRef: { id: '9001' } }],
+        ['giving up', CORRELATION_WINDOW_MS, undefined, { kind: 'dispatch_failed' }, {}],
+        [
+            'another lookup',
+            0,
+            undefined,
+            { kind: 'pending', afterMs: 15_000, nextAt: new Date('2026-12-07T08:00:15Z') },
+            { nextReconcileAt: new Date('2026-12-07T08:00:15Z') }
+        ]
+    ])(
+        'records %s at the time it started when the clock then fails',
+        async (_case, wait, found, outcome, stored) => {
+            clock.advance(wait)
+            const started = clock.now()
+            const lookup = target(
+                async () => ({}),
+                async () => {
+                    clock.advance(5_000)
+                    return found
+                }
+            )
+            const failing = { ...ports, clock: storeClock(clock, 2) }
+
+            expect(await reconcileUncertainDispatch(failing, { runId: 'r1', target: lookup })).toEqual(
+                outcome
+            )
+            expect(run()).toMatchObject({ ...stored, updatedAt: started })
+            expect(runs.events.at(-1)?.at.getTime()).toBeLessThanOrEqual(started.getTime())
+        }
+    )
 
     it('moves the run to running when correlation finds it', async () => {
         const since: Date[] = []
@@ -662,7 +906,7 @@ describe('reconcileUncertainDispatch', () => {
         clock.advance(15_000)
         const outcome = await reconcileUncertainDispatch(ports, { runId: 'r1', target: missing })
         const nextAt = new Date(clock.now().getTime() + 15_000)
-        expect(outcome).toEqual({ kind: 'pending', nextAt })
+        expect(outcome).toEqual({ kind: 'pending', afterMs: 15_000, nextAt })
         expect(run()?.nextReconcileAt).toEqual(nextAt)
     })
 

@@ -97,7 +97,8 @@ export type {
     SetupRepository,
     SetupState,
     SetupTokenRecord,
-    SetupTokens
+    SetupTokens,
+    StoreClock
 } from './ports.ts'
 export { MAX_SETUP_TOKENS } from './ports.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
