@@ -15,6 +15,7 @@ import type {
     CallbackEventEvidence,
     CallbackEventOutcome,
     Clock,
+    DispatchEvidence,
     NewJob,
     NewRelease,
     NewRunEvent,
@@ -216,15 +217,34 @@ export type CreateRunResult =
               | 'session_changed'
       }
 
-/** A conditional status change, optionally bounded by the database's clock. */
-export type Transition = RunTransition & {
-    /**
-     * [from, until) in epoch milliseconds. SQLite/D1 check at UPDATE; PostgreSQL rechecks before commit.
-     * This bounds the clock samples, not lock waits or commit visibility. Write errors still propagate.
-     * Supply valid patch, event and job data
-     * even if the transition may be refused: adapters can serialize it before evaluating the guard.
-     */
-    timeWindow?: RunAdmission['timeWindow']
+/**
+ * A conditional status change, optionally bounded by the database's clock and by what the run was judged from.
+ *
+ * `timeWindow`: SQLite/D1 check it at the UPDATE; PostgreSQL rechecks before commit. This bounds the clock
+ * samples, not lock waits or commit visibility.
+ *
+ * `evidence`: checked in the same write. PostgreSQL waits up to 250 ms for the project's run lock, then holds
+ * the rows the evidence names until the commit without waiting for a writer of one. So false may mean only
+ * that the database was busy, on embedded SQLite (better-sqlite3) too. D1 errors carry no code, so a busy D1
+ * throws like any other failure.
+ *
+ * Other write errors still propagate. Supply valid patch, event and job data even if the transition may be
+ * refused: adapters can serialize it before evaluating the guard.
+ */
+export type Transition = RunTransition
+
+/** A queued run the store is asked about before it is sent. */
+export type DispatchStateQuery = Pick<
+    DispatchEvidence,
+    'projectId' | 'releaseId' | 'releaseRevision' | 'actionId' | 'environmentId' | 'rerun'
+> & { runId: string }
+
+/** What only a query can tell of a queued run. */
+export interface DispatchState {
+    /** The run's project is archived. */
+    archived: boolean
+    /** The rerun rule still allows the run, as it is judged for a waiting one that is about to be queued. */
+    rerunAllowed: boolean
 }
 
 export const TRANSITION_TIME_WINDOW_ERROR =
@@ -368,6 +388,12 @@ export interface RunStore extends RunRepository {
      * caller's patch, run events and jobs are written.
      */
     transition(transition: Transition, jobs?: readonly NewJob[]): Promise<boolean>
+    /**
+     * Read in one statement. Undefined when the organization has no project with this run of this target, or
+     * a value cannot name one: nothing is then known of the run or of its project. A transition that carries
+     * `evidence` checks both answers again as it writes.
+     */
+    getDispatchState(scope: OrgScope, query: DispatchStateQuery): Promise<DispatchState | undefined>
     /** Oldest first. */
     listRunEvents(runId: string): Promise<RunEventRow[]>
     /** Enqueue with dedupe: false when an open job with the same dedupe key exists. */

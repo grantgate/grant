@@ -6,8 +6,9 @@ import type { Tx } from './pg-store.ts'
 const projectRunKey = (projectId: string) => sql`hashtextextended('run:' || ${projectId}::uuid::text, 0)`
 
 /**
- * Taken before any row lock by run admission, replay approval expiry, run approval and rejection, release
- * writes and whoever records a new success: `transition`, and the callback writer, which only tries.
+ * Taken before any row lock by run admission, replay approval expiry, run approval, rejection and
+ * cancellation, the dispatch claim, release writes and whoever records a new success: `transition`, and the
+ * callback writer, which only tries.
  * Admission reads the succeeded history under it for the rerun rules, and release writes whether a release
  * was deployed, so a success, even a late one of a run holding no action lock, cannot commit between read
  * and write. Release writers also need it because admission must not hold a release row while waiting for

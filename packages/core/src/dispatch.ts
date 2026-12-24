@@ -5,7 +5,16 @@
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
 import { classOf } from './class-of.ts'
-import type { ExternalRunRef, RunDetail, RunRepository, RunResult, RunTokens, StoreClock } from './ports.ts'
+import type {
+    DispatchEvidence,
+    ExternalRunRef,
+    RunDetail,
+    RunRepository,
+    RunResult,
+    RunTokens,
+    StoreClock,
+    TimeWindow
+} from './ports.ts'
 
 /** Retries after an error that never reached the provider (09 §8.4). */
 export const MAX_DISPATCH_RETRIES = 3
@@ -66,6 +75,11 @@ export type DispatchOutcome =
     | { kind: 'retry'; afterMs: number; until: Date }
     /** A redelivered job arrived before the retry already recorded on the run; both fields as for `retry`. */
     | { kind: 'waiting'; afterMs: number; until: Date }
+    /**
+     * The run is still queued as it was read, but `timeWindow` or `evidence` no longer holds, or the store
+     * was too busy to write (D1 cannot tell, and throws): nothing was sent or written. Judge the run again.
+     */
+    | { kind: 'rejudge' }
     /** The run left `queued` (cancelled, or another worker got it), or the reconciler owns it. */
     | { kind: 'skipped'; status: string }
 
@@ -78,6 +92,10 @@ export interface DispatchInput {
     maxAttempts?: number
     /** Do not send if the caller's preflight used an older version of the run. */
     expectedVersion?: number
+    /** Take the claim only while the database's clock is inside the window the preflight judged. */
+    timeWindow?: TimeWindow
+    /** Take the claim only while what the preflight judged still holds. */
+    evidence?: DispatchEvidence
     timeoutMs?: number
     fireAndForget?: boolean
 }
@@ -156,6 +174,8 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         attempt,
         maxAttempts = MAX_DISPATCH_RETRIES + 1,
         expectedVersion,
+        timeWindow,
+        evidence,
         timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
         fireAndForget
     } = input
@@ -241,6 +261,8 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         to: 'queued',
         now,
         expectedVersion: run.version,
+        timeWindow,
+        evidence,
         patch: {
             dispatchUncertain: true,
             executorState: { ...executorState, dispatchedAt },
@@ -254,8 +276,13 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
 
     if (!prepared) {
         const current = await ports.runs.getRunDetail(run.id)
+        const unmoved =
+            current?.status === 'queued' && !current.dispatchUncertain && current.version === run.version
 
-        return skippedDispatch(current, expectedVersion)
+        // Versions only go up, so an unmoved run lost its claim to the window or the evidence alone.
+        return unmoved && (timeWindow || evidence)
+            ? { kind: 'rejudge' }
+            : skippedDispatch(current, expectedVersion)
     }
 
     let accepted: DispatchAccepted

@@ -3,17 +3,9 @@
 import type { OrgScope } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
-import { limitWriteWaits } from './pg-callback-result.ts'
 import { pgProjectMemberCurrent, pgProjectRolesCurrent } from './pg-project-access.ts'
-import {
-    clockMillis,
-    expiryTime,
-    lockProjectRuns,
-    type PgDb,
-    sameRunTarget,
-    type Tx,
-    windowAt
-} from './pg-store.ts'
+import { acceptsPgText, lockRunWrites } from './pg-run-dispatch.ts'
+import { clockMillis, expiryTime, type PgDb, sameRunTarget, type Tx, windowAt } from './pg-store.ts'
 import { pgApprovalEligibilityMatches } from './run-approval-eligibility.ts'
 import { pgApprovalHistoryMatches } from './run-approval-history.ts'
 import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
@@ -33,7 +25,6 @@ import {
     runDecisionFailure
 } from './run-decision.ts'
 
-const acceptsPgText = (value: string) => !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value)
 const stale = new Error('Run decision evidence changed')
 const rerunRefused = new Error('Run rerun rule refused the completing approval')
 
@@ -62,16 +53,6 @@ async function lockHistoricalVoters(tx: Tx, ids: readonly string[]) {
     // User locks block new memberships via FK. Lock existing memberships in all organizations:
     // changing only organization_id can move one into this scope without taking the user FK lock.
     await tx.execute(sql`SELECT id FROM auth_member WHERE user_id IN ${users} ORDER BY id FOR SHARE NOWAIT`)
-}
-
-/** Call first: release and admission writers take the run lock first, so this waits briefly for it. */
-async function lockRunWrites(tx: Tx, projectId: string) {
-    // Nothing is locked yet: no writer can be waiting for this one, so no deadlock.
-    await limitWriteWaits(tx)
-    await lockProjectRuns(tx, projectId.toLowerCase())
-    // Config and role writers lock the project before touching their rows. With the run
-    // lock held, do not queue behind them or any other writer.
-    await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`)
 }
 
 /** What a failed write means: a refusal to answer with, or the error to pass on. */

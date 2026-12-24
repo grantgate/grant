@@ -6,6 +6,7 @@ import type {
     ReleaseEventType,
     ReleaseSourceKind,
     ReleaseStatus,
+    RerunPolicy,
     RunEventType,
     RunStatus
 } from '@grantgate/config-model'
@@ -78,6 +79,33 @@ export interface NewRunEvent {
     actor: string
 }
 
+/** [from, until) in epoch milliseconds, compared with the database's clock ({@link StoreClock}). */
+export interface TimeWindow {
+    from: number
+    until: number
+}
+
+/**
+ * What a queued run was judged from before it is sent (09 §8.4). A write bound to it loses once any of it no
+ * longer holds: the project was published or archived, the release or the executor's connection was written
+ * to, the connection was turned off, or the rerun rule now refuses the run.
+ */
+export interface DispatchEvidence {
+    orgId: string
+    projectId: string
+    releaseId: string
+    releaseRevision: number
+    releaseRowVersion: number
+    actionId: string
+    environmentId: string | null
+    /** The revision whose policy was judged: it must still be the published one. */
+    publishedRevisionId: string
+    /** The action's rerun policy, which the store judges again. */
+    rerun: RerunPolicy
+    /** The executor's connection as it was read, or null when the executor has none. */
+    connection: { id: string; rowVersion: number } | null
+}
+
 export interface RunTransition {
     id: string
     from: readonly RunStatus[]
@@ -85,6 +113,10 @@ export interface RunTransition {
     now: Date
     /** Also require this version: the update loses if anyone wrote the run since it was read. */
     expectedVersion?: number
+    /** Also require the database's clock to be inside this window at the write. */
+    timeWindow?: TimeWindow
+    /** Also require what the run was judged from to still hold at the write. */
+    evidence?: DispatchEvidence
     patch?: RunPatch
     /** Written in the same atomic group, and only when this transition wins. */
     events?: readonly NewRunEvent[]

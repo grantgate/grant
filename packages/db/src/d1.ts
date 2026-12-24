@@ -40,6 +40,8 @@ export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export type {
     AuthDatabase,
+    DispatchState,
+    DispatchStateQuery,
     GuardedCallbackResultStore,
     ReleaseStore,
     RunStore,
