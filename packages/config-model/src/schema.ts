@@ -72,6 +72,9 @@ export const LIMITS = {
     users: 100
 } as const
 
+// zod copies only the top level of a literal default. One that holds an object or an array is written as a
+// function, or every parsed document shares it and a write to one changes what later parses return.
+
 const principals = z.strictObject({
     roles: z.array(z.enum(PROJECT_ROLES)).default([]),
     // An email, or a `${NAME}` placeholder in exports and templates (03 §21.2).
@@ -145,13 +148,13 @@ const environment = z.strictObject({
             businessHours: businessHours.nullable().default(null),
             stepUp: z.boolean().optional()
         })
-        .default({
+        .default(() => ({
             approvals: { preventSelfApproval: true, expiresAfter: '24h' },
             freeze: [],
             freezeDates: [],
-            freezeBehavior: 'block',
+            freezeBehavior: 'block' as const,
             businessHours: null
-        }),
+        })),
     health: z
         .discriminatedUnion('kind', [
             z.strictObject({ kind: z.literal('none') }),
@@ -272,14 +275,14 @@ const releaseType = z.strictObject({
             compareBase: z.enum(['previous_release', 'deployed']).default('previous_release'),
             maxCommits: z.int().min(1).max(1000).default(250)
         })
-        .default({
+        .default(() => ({
             authors: true,
             pullRequests: true,
             changedPaths: false,
             issues: { pattern: null, urlTemplate: null },
-            compareBase: 'previous_release',
+            compareBase: 'previous_release' as const,
             maxCommits: 250
-        }),
+        })),
     lifecycle: z
         .strictObject({
             supersede: z.boolean().default(true),
@@ -389,7 +392,11 @@ const action = z.strictObject({
     mapping: z.record(z.string().max(200), mappingValue).default({}),
     guards: z
         .strictObject({
-            run: principals.default({ roles: ['deployer', 'project_admin'], users: [], groups: [] }),
+            run: principals.default(() => ({
+                roles: ['deployer' as const, 'project_admin' as const],
+                users: [],
+                groups: []
+            })),
             approve: principals.optional(),
             approvals: z
                 .strictObject({
@@ -404,12 +411,12 @@ const action = z.strictObject({
             stepUp: z.boolean().optional(),
             reasonRequired: z.boolean().default(false)
         })
-        .default({
-            run: { roles: ['deployer', 'project_admin'], users: [], groups: [] },
+        .default(() => ({
+            run: { roles: ['deployer' as const, 'project_admin' as const], users: [], groups: [] },
             approvals: {},
-            freeze: 'block',
+            freeze: 'block' as const,
             reasonRequired: false
-        }),
+        })),
     lock: z
         .strictObject({ scope: z.enum(LOCK_SCOPES).default('release_environment'), group: slug.optional() })
         .default({ scope: 'release_environment' }),
@@ -429,7 +436,7 @@ const action = z.strictObject({
                 .default({}),
             note: template.nullable().default(null)
         })
-        .default({ timeout: '2h', titles: {}, note: null }),
+        .default(() => ({ timeout: '2h', titles: {}, note: null })),
     notify: z
         .array(
             z.strictObject({
@@ -449,7 +456,7 @@ const rule = z.strictObject({
     when: cel,
     appliesTo: z
         .strictObject({ releaseTypes: z.array(slug).default([]), environments: z.array(slug).default([]) })
-        .default({ releaseTypes: [], environments: [] }),
+        .default(() => ({ releaseTypes: [], environments: [] })),
     then: z
         .strictObject({
             recommend: slug.optional(),
