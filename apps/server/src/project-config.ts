@@ -26,7 +26,7 @@ import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
-import { readBody, readJson } from './body.ts'
+import { readBody, readOptional } from './body.ts'
 import type { OrgConnections } from './connectors.ts'
 import {
     forbidden,
@@ -145,13 +145,6 @@ function readIfMatch(c: Context): { id: string; version: number } | null | undef
     const match = /^"([0-9a-f-]{36})\.(0|[1-9]\d{0,8})"$/i.exec(header.trim())
 
     return match ? { id: (match[1] as string).toLowerCase(), version: Number(match[2]) } : null
-}
-
-/** A body nothing in which is required: none at all reads as `{}`. */
-async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
-    const text = await c.req.text()
-
-    return readJson(text.trim() === '' ? '{}' : text, schema)
 }
 
 /**

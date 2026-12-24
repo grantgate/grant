@@ -48,3 +48,10 @@ export function readJson<T>(text: string, schema: z.ZodType<T>) {
 
     return parsed(schema.safeParse(raw))
 }
+
+/** A body nothing in which is required: none at all reads as `{}`. */
+export async function readOptional<T>(c: Context, schema: z.ZodType<T>) {
+    const text = await c.req.text()
+
+    return readJson(text.trim() === '' ? '{}' : text, schema)
+}
