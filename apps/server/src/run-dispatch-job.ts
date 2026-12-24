@@ -34,7 +34,10 @@ import {
     type DispatchPreflight,
     type DispatchPreflightReads,
     type DispatchRefusal,
-    preflightRunDispatch
+    LONGEST_PUT_OFF_MS,
+    preflightRunDispatch,
+    putOffUntil,
+    SEND_WITHIN_MS
 } from './run-dispatch-preflight.ts'
 import { recording } from './run-dispatch-record.ts'
 import { endRefusedRun, type RunRefusalOptions } from './run-dispatch-refusal.ts'
@@ -44,11 +47,6 @@ import { projectRolesOf } from './run-shared.ts'
 
 /** How often one delivery judges again when what it judged moved under it. */
 const JUDGINGS = 3
-/**
- * A run that still cannot be judged this long after it became due (when it was last written, or when its
- * provider may be asked again) is ended as never sent, so that it does not keep its lock for good.
- */
-export const UNJUDGED_LIMIT_MS = 60 * 60_000
 const MIN_WAIT_MS = 5_000
 const MAX_WAIT_MS = 5 * 60_000
 const STORE_DOWN_WAIT_MS = 60_000
@@ -177,7 +175,11 @@ export function runDispatchHandler({
                 : undefined
         }
 
-        /** No verdict this time: leave the run alone and come back, though not for ever. */
+        /**
+         * No verdict this time: leave the run alone and come back, though not for ever. A run that still
+         * cannot be judged long after it was last written, or after its retry was put off to, is ended as
+         * never sent, so that it does not keep its lock for good.
+         */
         async function postpone(why: string): Promise<Step> {
             unlessStopped()
             let wait = STORE_DOWN_WAIT_MS
@@ -186,11 +188,10 @@ export function runDispatchHandler({
             try {
                 const run = await unsent()
                 if (!run) return 'done'
-                const retryAt = run.executorState?.retryNotBeforeMs
-                const due = Math.max(run.updatedAt.getTime(), typeof retryAt === 'number' ? retryAt : 0)
+                const due = Math.max(run.updatedAt.getTime(), putOffUntil(run) ?? 0)
                 const waited = (await store.databaseTime()).getTime() - due
                 const ended =
-                    waited >= UNJUDGED_LIMIT_MS &&
+                    waited >= SEND_WITHIN_MS &&
                     (await end({
                         runId,
                         expectedVersion: run.version,
@@ -315,6 +316,8 @@ export function runDispatchHandler({
             switch (outcome.kind) {
                 case 'retry':
                 case 'waiting':
+                    // Longer than a run is kept: judging it again ends it now, not after that wait.
+                    if (outcome.afterMs > LONGEST_PUT_OFF_MS) return 'again'
                     throw later(outcome.afterMs, 'the provider is to be asked again later')
                 case 'rejudge':
                     return 'again'

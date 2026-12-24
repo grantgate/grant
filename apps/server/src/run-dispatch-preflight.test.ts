@@ -24,7 +24,7 @@ import {
     store,
     tearDown
 } from './run-decision.fixtures.ts'
-import { preflightRunDispatch } from './run-dispatch-preflight.ts'
+import { LONGEST_PUT_OFF_MS, preflightRunDispatch, SEND_WITHIN_MS } from './run-dispatch-preflight.ts'
 
 const rule = (id: string, when: string, outcomes: object) => ({
     id,
@@ -45,6 +45,20 @@ const republish = ({ action, environment, ...rest }: Patch = {}) =>
         environment: { policies: {}, ...environment }
     })
 
+const needsOne = { guards: { approvals: { required: 1 } } }
+/** A run that waited for its one approval; `meanwhile` runs before the approval is given. */
+async function approved(meanwhile: () => unknown = () => {}) {
+    await republish({ action: needsOne })
+    const runId = (await answer(start())).run?.id as string
+    await meanwhile()
+    const judged = await evaluate(approver, runId, 'approved')
+    if (judged.kind !== 'ready' || judged.status !== 'queued') throw new Error(judged.kind)
+    const timeWindow = { from: 0, until: Number.MAX_SAFE_INTEGER }
+    const completion = { ...judged.completion, timeWindow, dispatchJobId: ids.next() }
+    expect(await store.completeRunApproval(scope, { ...judged.evidence, ...completion })).toBe('recorded')
+    return runId
+}
+
 /** A run queued by its requester, under `patch`. */
 async function queued(patch: Patch = {}, by = requester, body: object = {}) {
     await republish(patch)
@@ -55,7 +69,14 @@ async function queued(patch: Patch = {}, by = requester, body: object = {}) {
 
 const judge = (runId: string, override: Partial<Store> = {}) =>
     preflightRunDispatch({ store: { ...store, ...override } }, scope, runId)
-const databaseAt = (instant: string | number) => ({ databaseTime: async () => new Date(instant) })
+/** The database's clock at `instant`, for a run that became due just then: its age is not what is tried. */
+const databaseAt = (instant: string | number): Partial<Store> => ({
+    databaseTime: async () => new Date(instant),
+    getRunAdmission: async (org, id) => {
+        const admission = await store.getRunAdmission(org, id)
+        return admission && { ...admission, dispatchAt: new Date(instant) }
+    }
+})
 const refused = (runId: string, code: string, message: string) => ({
     kind: 'refused',
     runId,
@@ -148,17 +169,9 @@ describe('a queued run that may be sent', () => {
     })
 
     it('sends an approved run with the approvals it got', async () => {
-        const action = { guards: { approvals: { required: 1 } } }
-        await republish({ action })
-        const started = await answer(start())
-        const runId = started.run?.id as string
-        const judged = await evaluate(approver, runId, 'approved')
-        if (judged.kind !== 'ready' || judged.status !== 'queued') throw new Error(judged.kind)
-        const timeWindow = { from: 0, until: Number.MAX_SAFE_INTEGER }
-        const completion = { ...judged.completion, timeWindow, dispatchJobId: ids.next() }
-        expect(await store.completeRunApproval(scope, { ...judged.evidence, ...completion })).toBe('recorded')
+        const runId = await approved()
         // A rule that asks for an approval asks no more than the run already has.
-        await republish({ action, rules: [rule('gate', 'true', { requireApproval: ['ship'] })] })
+        await republish({ action: needsOne, rules: [rule('gate', 'true', { requireApproval: ['ship'] })] })
 
         expect(await judge(runId)).toMatchObject({ kind: 'send', claim: { expectedVersion: 2 } })
     })
@@ -233,6 +246,97 @@ describe('a read that fails', () => {
         expect(log.error).toHaveBeenCalledOnce()
         expect(String(log.error.mock.calls[0])).toContain(runId)
         expect(String(log.error.mock.calls[0])).not.toContain('abc123')
+    })
+})
+
+describe('a run that has been due for a long time', () => {
+    const iso = (instant: number) => new Date(instant).toISOString()
+    const dueOf = async (runId: string) =>
+        (await store.getRunAdmission(scope, runId))?.dispatchAt?.getTime() as number
+    /** The database's clock at `instant`, with the run's own times as stored. */
+    const judgedAt = (runId: string, instant: number) =>
+        judge(runId, { databaseTime: async () => new Date(instant) })
+    const tooOld = (runId: string, since: number) =>
+        refused(
+            runId,
+            'dispatch_expired',
+            `This run has been waiting to be sent since ${iso(since)}, longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again if it is still wanted.`
+        )
+    const putOffTo = (instant: number) =>
+        exec('UPDATE run SET executor_state = ?', JSON.stringify({ retryNotBeforeMs: instant }))
+
+    it.each([
+        ['just under', -1, true],
+        ['exactly at', 0, true],
+        ['just over', 1, false]
+    ])('is judged %s the limit', async (_case, past, sent) => {
+        const runId = await queued()
+        const due = await dueOf(runId)
+
+        expect(await judgedAt(runId, due + SEND_WITHIN_MS + past)).toEqual(sent ? sends : tooOld(runId, due))
+    })
+
+    it('counts from the last approval, not from when it was asked for', async () => {
+        const dayAgo = iso(Date.now() - 24 * 60 * 60_000)
+        const runId = await approved(() =>
+            exec('UPDATE run SET created_at = ?, updated_at = ?', dayAgo, dayAgo)
+        )
+        const due = await dueOf(runId)
+
+        expect(await judgedAt(runId, due + SEND_WITHIN_MS)).toEqual(sends)
+        expect(await judgedAt(runId, due + SEND_WITHIN_MS + 1)).toEqual(refusedAs('dispatch_expired'))
+    })
+
+    it('counts from the time Grant put a retry off to', async () => {
+        const runId = await queued()
+        const retryAt = (await dueOf(runId)) + 30 * 60_000
+        putOffTo(retryAt)
+
+        expect(await judgedAt(runId, retryAt + SEND_WITHIN_MS)).toEqual(sends)
+        expect(await judgedAt(runId, retryAt + SEND_WITHIN_MS + 1)).toEqual(tooOld(runId, retryAt))
+    })
+
+    it.each([
+        ['no more than', 0, true],
+        ['more than', 1, false]
+    ])('may be put off by %s the limit at once', async (_case, past, sent) => {
+        const runId = await queued()
+        const now = await dueOf(runId)
+        const until = now + LONGEST_PUT_OFF_MS + past
+        putOffTo(until)
+
+        expect(await judgedAt(runId, now)).toEqual(
+            sent
+                ? sends
+                : refused(
+                      runId,
+                      'dispatch_expired',
+                      `The provider asked Grant to wait until ${iso(until)} before trying this run again, which is longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again after that time.`
+                  )
+        )
+    })
+
+    it('leaves a retry time that is no time to dispatchRun', async () => {
+        const runId = await queued()
+        putOffTo(1e300)
+
+        expect(await judge(runId)).toEqual(sends)
+    })
+
+    it('counts from when it was asked for if no time it became due was stored', async () => {
+        const runId = await queued()
+        exec('UPDATE run SET dispatch_at = NULL')
+        const askedAt = (await store.getRunDetail(runId))?.createdAt.getTime() as number
+
+        expect(await judgedAt(runId, askedAt + SEND_WITHIN_MS + 1)).toEqual(tooOld(runId, askedAt))
+    })
+
+    it('is named as too old, whatever else has changed since', async () => {
+        const runId = await queued()
+        const due = await dueOf(runId)
+        await updateRelease({ status: 'superseded' })
+
+        expect(await judgedAt(runId, due + SEND_WITHIN_MS + 1)).toEqual(tooOld(runId, due))
     })
 })
 

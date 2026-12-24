@@ -2,10 +2,11 @@
 // When a run.dispatch job waits, and when it stops waiting.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { exec, ids, setUp, store, tearDown } from './run-decision.fixtures.ts'
+import { answer, exec, ids, setUp, start, store, tearDown } from './run-decision.fixtures.ts'
 import {
     deliver,
     eventsOf,
+    github,
     handlerWith,
     job,
     queueClock,
@@ -15,7 +16,7 @@ import {
     sends,
     startProviders
 } from './run-dispatch-job.fixtures.ts'
-import { UNJUDGED_LIMIT_MS } from './run-dispatch-job.ts'
+import { SEND_WITHIN_MS } from './run-dispatch-preflight.ts'
 
 beforeEach(async () => {
     await setUp()
@@ -151,7 +152,7 @@ describe('a run that cannot be judged', () => {
 
     it('is ended as never sent after an hour, so that its lock is released', async () => {
         const runId = await queuedFor('github')
-        pastDue(UNJUDGED_LIMIT_MS)
+        pastDue(SEND_WITHIN_MS)
 
         await deliver(failing('getRunAdmission'))
 
@@ -166,7 +167,7 @@ describe('a run that cannot be judged', () => {
 
     it('counts the hour from when its provider may be asked again', async () => {
         const runId = await queuedFor('github')
-        pastDue(3 * UNJUDGED_LIMIT_MS)
+        pastDue(3 * SEND_WITHIN_MS)
         exec('UPDATE run SET executor_state = ?', JSON.stringify({ retryNotBeforeMs: Date.now() - 60_000 }))
 
         await deliver(failing('getRunAdmission'))
@@ -177,12 +178,58 @@ describe('a run that cannot be judged', () => {
 
     it('waits on while the run cannot even be read', async () => {
         await queuedFor('github')
-        pastDue(UNJUDGED_LIMIT_MS)
+        pastDue(SEND_WITHIN_MS)
 
         await deliver(failing('getRunDetail'))
 
         expect(await job()).toMatchObject(deferred)
         expect(await waitOf()).toBeGreaterThan(50_000)
+    })
+})
+
+describe('a run that waited too long to be sent', () => {
+    const expired = { status: 'dispatch_failed', result: { error: { code: 'dispatch_expired' } } }
+
+    it('is ended and never sent, such as one queued before this handler was there', async () => {
+        const runId = await queuedFor('github')
+        const then = new Date(Date.now() - 3 * 24 * 60 * 60_000).toISOString()
+        exec(
+            'UPDATE run SET created_at = ?, queued_at = ?, dispatch_at = ?, updated_at = ?',
+            ...[then, then, then, then]
+        )
+
+        expect(await answer(start())).toMatchObject({ http: 409, code: 'run.lock_conflict' })
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject({ ...expired, callbackTokenHash: null })
+        expect(sends('github')).toBe(0)
+        // Its lock went with it, and the person can ask again.
+        expect(await answer(start())).toMatchObject({ http: 201 })
+    })
+
+    const asksFor = async (seconds: number) => {
+        const runId = await queuedFor('github')
+        github.failNext('dispatch', { status: 429, headers: { 'retry-after': String(seconds) } })
+        await deliver()
+        expect(sends('github')).toBe(1)
+        return runId
+    }
+
+    it('waits out a provider that asks for an hour', async () => {
+        const runId = await asksFor(3600)
+
+        expect(await job()).toMatchObject(deferred)
+        expect(await waitOf()).toBeGreaterThan(59 * 60_000)
+        expect(await run(runId)).toMatchObject({ status: 'queued' })
+    })
+
+    it('is ended at once when its provider asks for two hours', async () => {
+        const runId = await asksFor(7200)
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject(expired)
     })
 })
 

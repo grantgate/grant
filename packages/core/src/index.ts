@@ -56,6 +56,7 @@ export {
     dispatchRun,
     MAX_DISPATCH_RETRIES,
     RECONCILE_FIRST_MS,
+    RETRY_CLOCK_SKEW_MS,
     type ReconcileOutcome,
     reconcileUncertainDispatch,
     spentDispatchAttempts,
