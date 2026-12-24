@@ -38,7 +38,12 @@ export {
 export { migrationsFolder, openPg, openSqlite, type PgOptions } from './open.ts'
 export type { ProjectRoleStore, ProjectRolesWrite, RoleBindingRow } from './project-role-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
-export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
+export {
+    CallbackResultBusyError,
+    type EvaluatedCallbackResult,
+    sqliteCode,
+    sqlState
+} from './run-callback-result.ts'
 export type {
     EvaluatedApproval,
     EvaluatedCompletion,

@@ -172,6 +172,7 @@ async function webApp() {
     return createApp({
         version,
         baseUrl: config.GRANT_BASE_URL,
+        log,
         identity: {
             auth,
             setup,
