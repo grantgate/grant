@@ -22,6 +22,7 @@
         "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/core": "workspace:*",
         "@grantgate/db": "workspace:*",
+        "@grantgate/expression": "workspace:*",
         "@hono/node-server": "2.1.11",
         "hono": "4.13.23",
         "pino": "10.4.0",
@@ -29,7 +30,6 @@
     },
     "devDependencies": {
         "@grantgate/cli": "workspace:*",
-        "@grantgate/connector-manual": "workspace:*",
-        "@grantgate/expression": "workspace:*"
+        "@grantgate/connector-manual": "workspace:*"
     }
 }

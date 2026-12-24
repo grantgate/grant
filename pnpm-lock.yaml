@@ -253,6 +253,9 @@ importers:
       '@grantgate/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@grantgate/expression':
+        specifier: workspace:*
+        version: link:../../packages/expression
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.23)
@@ -272,9 +275,6 @@ importers:
       '@grantgate/connector-manual':
         specifier: workspace:*
         version: link:../../packages/connector-manual
-      '@grantgate/expression':
-        specifier: workspace:*
-        version: link:../../packages/expression
 
   apps/web:
     dependencies:

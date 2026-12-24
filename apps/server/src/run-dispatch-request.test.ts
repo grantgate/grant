@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: Apache-2.0
+import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { checkConfig, DEFAULT_GUARDRAILS, type ReleaseRecord } from '@grantgate/core'
+import { SecretRef, SecretString } from '@grantgate/expression'
+import { describe, expect, it } from 'vitest'
+import { buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
+
+const CONNECTION = '0193f2c4-0000-7000-8000-00000000c0de'
+const TOKEN = 'grant_run_sentinel-token'
+const NOW = new Date('2030-01-07T09:00:30Z')
+
+type Document = Record<string, unknown>
+
+interface Change {
+    /** Over the action. */
+    action?: Document
+    fields?: Record<string, string | number | boolean>
+    inputs?: Record<string, unknown>
+    facts?: Partial<DispatchFacts>
+}
+
+const github = {
+    connection: CONNECTION,
+    kind: 'github.workflow_dispatch',
+    config: { workflow: 'deploy.yml' }
+}
+const http = (config: Document) => ({ connection: CONNECTION, kind: 'http.request', config })
+
+const declared = [
+    { key: 'note', label: 'Note', type: 'text' },
+    { key: 'count', label: 'Count', type: 'number' },
+    { key: 'ratio', label: 'Ratio', type: 'number', validation: { step: 0.5 } },
+    { key: 'dry', label: 'Dry', type: 'boolean' },
+    { key: 'at', label: 'At', type: 'datetime' },
+    {
+        key: 'regions',
+        label: 'Regions',
+        type: 'multiselect',
+        options: { static: [{ value: 'a', label: 'A' }] }
+    },
+    { key: 'target', label: 'Target', type: 'release' },
+    { key: 'where', label: 'Where', type: 'environment' },
+    { key: 'who', label: 'Who', type: 'user' }
+]
+
+function documentOf(action: Document = {}): Document {
+    return {
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: 'web', name: 'Web app', timezone: 'Asia/Bangkok' },
+        variables: [{ key: 'REGION', value: 'eu' }],
+        secrets: [{ name: 'TOKEN' }],
+        sources: [
+            { id: 'docs', connection: CONNECTION, kind: 'github', repo: 'acme/app', defaultBranch: 'main' },
+            { id: 'ops', connection: CONNECTION, kind: 'github', repo: 'acme/ops' }
+        ],
+        environments: [{ id: 'staging', name: 'Staging' }],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web build',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                fields: [
+                    { key: 'image', label: 'Image', type: 'text' },
+                    { key: 'note', label: 'Note', type: 'text' }
+                ]
+            }
+        ],
+        actions: [
+            {
+                id: 'ship',
+                label: 'Ship',
+                availability: { releaseTypes: ['web'], environments: ['staging'] },
+                inputs: declared,
+                executor: github,
+                ...action
+            }
+        ]
+    }
+}
+
+function factsOf({
+    action,
+    fields = { image: 'web:1.2.0' },
+    inputs = {},
+    facts
+}: Change = {}): DispatchFacts {
+    const document = documentOf(action)
+    const { config, issues } = parseConfig(document)
+    if (!config) throw new Error(JSON.stringify(issues))
+    const [settings] = config.actions
+    const [environment] = config.environments
+    if (!settings || !environment) throw new Error('nothing to run')
+    const release: ReleaseRecord = {
+        id: 'release-1',
+        orgId: 'org-1',
+        projectId: 'project-1',
+        releaseTypeId: 'web',
+        tag: 'v1.2.0',
+        version: {
+            raw: '1.2.0',
+            scheme: 'semver',
+            major: 1,
+            minor: 2,
+            patch: 0,
+            prerelease: [],
+            build: []
+        },
+        versionSort: '',
+        commitSha: 'a'.repeat(40),
+        ref: 'refs/heads/main',
+        url: null,
+        status: 'ready',
+        source: 'api',
+        fields,
+        revision: 1,
+        configRevisionId: 'revision-1',
+        announcedBy: 'token:1',
+        supersededBy: null,
+        enrichedAt: null,
+        readyAt: null,
+        createdAt: new Date('2030-01-07T08:00:00Z'),
+        updatedAt: new Date('2030-01-07T08:00:00Z'),
+        rowVersion: 1,
+        buildPending: false,
+        buildAttempt: null
+    }
+
+    return {
+        run: { id: 'run-1', number: 7 },
+        snapshot: {
+            document,
+            config,
+            action: settings,
+            environment,
+            admission: {
+                projectId: 'project-1',
+                releaseId: 'release-1',
+                actionId: 'ship',
+                environmentId: 'staging',
+                configRevisionId: 'revision-1',
+                releaseRevision: 1,
+                // As stored: a release, an environment or a user cannot be submitted yet.
+                inputs: inputs as Record<string, never>,
+                reason: 'Fix the login page',
+                approvalsRequired: 0,
+                expiresAt: null,
+                queuedAt: NOW,
+                dispatchAt: NOW
+            }
+        },
+        project: {
+            id: 'project-1',
+            orgId: 'org-1',
+            slug: 'web',
+            name: 'Web app',
+            publishedRevisionId: 'revision-1',
+            revisionSeq: 1
+        },
+        release,
+        calendar: {
+            frozen: false,
+            freezeReason: null,
+            freezeEndsAt: null,
+            withinBusinessHours: null,
+            outsideHoursPolicy: null
+        } as DispatchFacts['calendar'],
+        now: NOW,
+        source: 'web',
+        actor: {
+            id: 'user-1',
+            name: 'Alex Reyes',
+            email: 'alex@acme.test',
+            orgRole: 'member',
+            roles: ['deployer']
+        },
+        approvers: [
+            { name: 'Sam Ito', email: 'sam@acme.test' },
+            { name: 'Kim Park', email: null }
+        ],
+        attempt: 1,
+        baseUrl: 'https://grant.test/',
+        ...facts
+    }
+}
+
+function built(change: Change = {}) {
+    const outcome = buildDispatchRequest(factsOf(change))
+    if (!outcome.ok) throw new Error(outcome.message)
+    return outcome
+}
+
+const requestOf = (change: Change = {}) => built(change).request(TOKEN)
+
+describe('the request of a GitHub workflow', () => {
+    it('is made of the admitted settings, the release and the run', () => {
+        const mapping = {
+            tag: '{{ release.tag }}',
+            by: '{{ run.requestedBy.name }}',
+            env: '{{ environment.id }}'
+        }
+
+        expect(requestOf({ action: { mapping } })).toEqual({
+            run: {
+                id: 'run-1',
+                number: 7,
+                url: 'https://grant.test/projects/web/runs/7',
+                actor: { id: 'user-1', label: 'Alex Reyes' },
+                environmentId: 'staging',
+                source: 'web'
+            },
+            release: { tag: 'v1.2.0', version: '1.2.0', commitSha: 'a'.repeat(40) },
+            action: { id: 'ship', label: 'Ship' },
+            config: { workflow: 'deploy.yml', repo: 'acme/app', ref: 'main' },
+            mapping: { kind: 'inputs', values: { tag: 'v1.2.0', by: 'Alex Reyes', env: 'staging' } },
+            grantContext: {
+                v: 1,
+                runId: 'run-1',
+                runUrl: 'https://grant.test/projects/web/runs/7',
+                callbackUrl: 'https://grant.test/api/v1/runs/run-1',
+                token: TOKEN
+            },
+            resultMode: 'provider_status',
+            idempotencyKey: 'run-1'
+        })
+    })
+
+    it('takes a repository and ref of its own, and never the branch of another repository', () => {
+        const config = (more: Document) =>
+            requestOf({ action: { executor: { ...github, config: { workflow: 'deploy.yml', ...more } } } })
+                .config
+
+        expect(config({ repo: 'Acme/App' })).toMatchObject({ repo: 'Acme/App', ref: 'main' })
+        expect(config({ repo: 'acme/ops' })).toEqual({ workflow: 'deploy.yml', repo: 'acme/ops' })
+        expect(config({ repo: 'acme/ops', ref: 'release/{{ release.version.major }}' })).toMatchObject({
+            ref: 'release/1'
+        })
+    })
+
+    it('has no grant_context when the action turns it off', () => {
+        const config = { workflow: 'deploy.yml', includeGrantContext: false }
+
+        expect(requestOf({ action: { executor: { ...github, config } } })).not.toHaveProperty('grantContext')
+    })
+
+    it('sends no mapping when the action has none', () => {
+        expect(requestOf().mapping).toEqual({ kind: 'none' })
+    })
+
+    it('carries the run timeout and whether to wait for a result', () => {
+        expect(built()).toMatchObject({ timeoutMs: 2 * 3_600_000, fireAndForget: false })
+        const forget = built({ action: { result: { mode: 'fire_and_forget', timeout: '30m' } } })
+
+        expect(forget).toMatchObject({ timeoutMs: 1_800_000, fireAndForget: true })
+        expect(forget.request(TOKEN).resultMode).toBe('fire_and_forget')
+    })
+})
+
+describe('the request of an HTTP call', () => {
+    const config = {
+        path: '/deploy/{{ release.tag }}?env={{ environment.id }}',
+        headers: { 'X-By': '{{ actor.email }}', 'X-Key': 'Key {{ secrets.TOKEN }}' },
+        auth: { type: 'bearer', secret: '{{ secrets.TOKEN }}' },
+        success: { statusCodes: [202] }
+    }
+
+    it('renders each setting for where it stands, and leaves secrets as references', () => {
+        const request = requestOf({ action: { executor: http(config) } })
+
+        expect(request.config).toEqual({
+            path: '/deploy/v1.2.0?env=staging',
+            headers: {
+                'X-By': 'alex@acme.test',
+                'X-Key': new SecretString(['Key ', new SecretRef('TOKEN')])
+            },
+            auth: { type: 'bearer', secret: new SecretRef('TOKEN') },
+            success: { statusCodes: [202] }
+        })
+        expect(request.resultMode).toBe('callback')
+    })
+
+    it('encodes what goes into the path', () => {
+        const request = requestOf({
+            action: { executor: http({ path: '/deploy/{{ release.fields.image }}' }) },
+            fields: { image: 'a b/c?d' }
+        })
+
+        expect(request.config).toEqual({ path: '/deploy/a%20b%2Fc%3Fd' })
+    })
+
+    it('keeps the type of each value of the body', () => {
+        const mapping = {
+            count: '{{ inputs.count }}',
+            ratio: '{{ inputs.ratio }}',
+            dry: '{{ inputs.dry }}',
+            at: '{{ inputs.at }}',
+            regions: '{{ inputs.regions }}',
+            note: '{{ inputs.note }}',
+            text: 'n={{ inputs.count }}',
+            fixed: { list: [1, true, 'x'] }
+        }
+        const inputs = {
+            count: 3,
+            ratio: 0.5,
+            dry: false,
+            at: '2030-01-08T10:00:00+07:00',
+            regions: ['a'],
+            note: null
+        }
+
+        expect(requestOf({ action: { executor: http({}), mapping }, inputs }).mapping).toEqual({
+            kind: 'json',
+            value: {
+                count: 3n,
+                ratio: 0.5,
+                dry: false,
+                at: new Date('2030-01-08T03:00:00Z'),
+                regions: ['a'],
+                note: null,
+                text: 'n=3',
+                fixed: { list: [1, true, 'x'] }
+            }
+        })
+    })
+})
+
+describe('a template that cannot be rendered', () => {
+    const SENTINEL = 'sentinel-value'
+    const refusal = (change: Change) => {
+        const outcome = buildDispatchRequest(factsOf(change))
+        if (outcome.ok) throw new Error('rendered')
+        return outcome.message
+    }
+
+    it('says which field and what to do', () => {
+        expect(refusal({ action: { mapping: { note: '{{ release.fields.note }}' } } })).toBe(
+            'The template in `mapping.note` of the action `ship` reads a value this run does not have: give it a `default` filter, or correct the name it reads, so this run was not sent. Correct the action, publish, then start a new run.'
+        )
+    })
+
+    it.each([
+        [
+            'a line break for a header',
+            { headers: { 'X-Note': '{{ release.fields.note }}' } },
+            `${SENTINEL}\r\nX-Other: 1`,
+            'executor.config.headers.X-Note',
+            'a line break or a control character'
+        ],
+        [
+            'a path that leaves its place',
+            { path: '/deploy/{{ release.fields.note }}' },
+            '..',
+            'executor.config.path',
+            'usable URL path'
+        ],
+        [
+            'more than may be sent',
+            { headers: { 'X-Note': '{{ release.fields.note }}' } },
+            SENTINEL.repeat(1000),
+            'executor.config.headers.X-Note',
+            'more than is allowed'
+        ]
+    ])('quotes no value: %s', (_case, config, note, field, why) => {
+        const message = refusal({ action: { executor: http(config) }, fields: { note } })
+
+        expect(message).toContain(`\`${field}\``)
+        expect(message).toContain(why)
+        expect(message).not.toContain(SENTINEL)
+        expect(message).not.toMatch(/TPL-|release\.fields/)
+    })
+
+    // Publishing refuses these now; a configuration published before may still hold them.
+    it.each([
+        ['the path', { path: '/a/{{ secrets.TOKEN }}' }, 'executor.config.path'],
+        ['a link label', { links: [{ label: '{{ secrets.TOKEN }}' }] }, 'executor.config.links[0].label'],
+        [
+            'the header the credential goes into',
+            { auth: { type: 'header', name: '{{ secrets.TOKEN }}' } },
+            'executor.config.auth.name'
+        ]
+    ])('names no secret in %s', (_case, config, field) => {
+        expect(refusal({ action: { executor: http(config) } })).toContain(
+            `\`${field}\` of the action \`ship\` refers to a secret where none may be used`
+        )
+    })
+
+    it('leaves empty what is not known yet, as a configuration published before may ask', () => {
+        const mapping = {
+            link: '{{ run.externalUrl }}',
+            took: '{{ run.durationSeconds }}',
+            from: '{{ run.startedAt }}{{ run.finishedAt }}'
+        }
+
+        expect(requestOf({ action: { mapping } }).mapping).toEqual({
+            kind: 'inputs',
+            values: { link: '', took: '', from: '' }
+        })
+    })
+
+    it('finds the one value of a list or a map that failed', () => {
+        const mapping = { list: ['{{ release.tag }}', { deep: '{{ release.fields.note }}' }] }
+
+        expect(refusal({ action: { executor: http({}), mapping } })).toContain('`mapping.list[1].deep`')
+    })
+
+    it('names the whole mapping when only all of it is too large', () => {
+        const value = '{{ release.fields.note }}'
+        const mapping = { one: value, two: value }
+
+        expect(refusal({ action: { mapping }, fields: { note: 'x'.repeat(40_000) } })).toContain(
+            '`mapping` of the action'
+        )
+    })
+})
+
+describe('a template that publishing accepts', () => {
+    const paths = [
+        'release.id release.tag release.type release.typeName release.status release.revision',
+        'release.source release.url release.createdAt release.version release.version.raw',
+        'release.version.scheme release.version.major release.version.minor release.version.patch',
+        'release.version.prerelease release.version.build release.commit release.commit.sha',
+        'release.commit.shortSha release.commit.branch release.fields release.fields.image',
+        'project.id project.slug project.name project.timezone project.vars project.vars.REGION',
+        'environment.id environment.name environment.order environment.protected environment.frozen',
+        'environment.freezeReason environment.locked environment.lockReason',
+        'environment.withinBusinessHours action.id action.label action.style action.executorKind',
+        'actor.id actor.email actor.name actor.orgRole actor.source actor.roles actor.roles[0]',
+        'actor.groups run.id run.number run.url run.status run.attempt run.reason run.requestedBy',
+        'run.requestedBy.email run.requestedBy.name run.approvedBy run.approvedBy[0].email now',
+        'inputs inputs.note inputs.count inputs.dry inputs.at inputs.regions inputs.regions[0]',
+        'inputs.target.tag inputs.where.id inputs.where.name inputs.who.email'
+    ]
+        .join(' ')
+        .split(' ')
+    const inputs = {
+        note: 'n',
+        count: 1,
+        ratio: null,
+        dry: true,
+        at: '2030-01-08T10:00:00Z',
+        regions: ['a'],
+        target: { tag: 'v1' },
+        where: { id: 'staging', name: 'Staging' },
+        who: { email: 'sam@acme.test' }
+    }
+    const context = {
+        connections: new Map([
+            [
+                CONNECTION,
+                {
+                    kind: 'github',
+                    capabilities: ['executor', 'scm'],
+                    executorKinds: ['github.workflow_dispatch']
+                }
+            ]
+        ]),
+        guardrails: DEFAULT_GUARDRAILS
+    }
+
+    it.each(paths)('renders at dispatch: %s', (path) => {
+        const action = { mapping: { value: `{{ ${path} }}` } }
+
+        expect(checkConfig(documentOf(action), context).errors).toEqual([])
+        expect(buildDispatchRequest(factsOf({ action, inputs }))).toMatchObject({ ok: true })
+    })
+})

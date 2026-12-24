@@ -120,6 +120,27 @@ function checkValue(input: Input, value: unknown, now: Date): string | undefined
     }
 }
 
+/**
+ * Stored input values as expressions read them (07 §4.5): a datetime as a Timestamp, a whole number as int.
+ * A field with no stored value is left out.
+ */
+export function inputsActivation(fields: readonly Input[], values: Readonly<Record<string, unknown>>) {
+    return Object.fromEntries(
+        fields
+            .filter((input) => Object.hasOwn(values, input.key))
+            .map((input): [string, unknown] => {
+                const value = values[input.key]
+                if (input.type === 'datetime' && typeof value === 'string') {
+                    return [input.key, parseTimestamp(value)]
+                }
+                if (input.type === 'number' && typeof value === 'number' && integerInput(input)) {
+                    return [input.key, BigInt(value)]
+                }
+                return [input.key, value]
+            })
+    )
+}
+
 /** Validate every supplied value first. Only validated values can influence conditional visibility. */
 export function validateRunInputs(
     fields: readonly Input[],
@@ -150,21 +171,7 @@ export function validateRunInputs(
             Object.hasOwn(submitted, key) ? (submitted[key] as RunInputValue) : null
         ])
     )
-    const activation = {
-        ...context,
-        inputs: Object.fromEntries(
-            fields.map((input) => {
-                const value = values[input.key]
-                if (input.type === 'datetime' && typeof value === 'string') {
-                    return [input.key, parseTimestamp(value)]
-                }
-                if (input.type === 'number' && typeof value === 'number' && integerInput(input)) {
-                    return [input.key, BigInt(value)]
-                }
-                return [input.key, value]
-            })
-        )
-    }
+    const activation = { ...context, inputs: inputsActivation(fields, values) }
     for (const input of fields) {
         const value = values[input.key]
         let visible = true
