@@ -14,18 +14,24 @@ function logger() {
 }
 
 describe('betterAuthLog', () => {
-    it('puts an error where pino serializes it, and keeps the other details', () => {
+    it('writes the class names and the code of what was thrown, never its message', () => {
         const { lines, log } = logger()
-        const discovery = new Error('OIDC discovery failed: 404')
+        const driver = Object.assign(new TypeError('bound-secret'), { code: 'ECONNREFUSED' })
+        const query = new Error('Failed query: bound-secret', { cause: driver })
 
-        betterAuthLog(log)('error', 'sign-in failed', discovery, { provider: 'oidc' }, new Error('second'))
+        betterAuthLog(log)('error', 'Failed to parse state', query, new RangeError('bound-secret'))
         betterAuthLog(log)('success', 'signed in')
 
         expect(lines).toEqual([
             {
                 level: 'error',
-                fields: { err: discovery, errors: ['Error: second'], details: [{ provider: 'oidc' }] },
-                message: 'sign-in failed'
+                fields: {
+                    errorName: 'Error',
+                    causeName: 'TypeError',
+                    code: 'ECONNREFUSED',
+                    errors: [{ errorName: 'RangeError' }]
+                },
+                message: 'Failed to parse state'
             },
             { level: 'info', fields: {}, message: 'signed in' }
         ])

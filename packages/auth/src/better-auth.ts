@@ -4,6 +4,7 @@
 // teams (D-10, D-10.13), `auth_` tables with UUIDv7 ids (D-10.1), no implicit account linking by email
 // (§4.3), and the session rules of §5. It runs on Node and on Workers (with `nodejs_compat`).
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { passkey } from '@better-auth/passkey'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { uuidv7Generator } from '@grantgate/core'
@@ -11,6 +12,7 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { safeLogLine } from './safe-log.ts'
 
 /** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
 export interface AuthDatabase {
@@ -54,7 +56,11 @@ export interface AuthConfig {
     rateLimit?: false | { windowSeconds: number; max: number }
     ids?: IdGenerator
     clock?: Clock
-    /** Better Auth's log lines, routed to Grant's logger so redaction applies (13). Defaults to the console. */
+    /**
+     * Sign-in's log lines, routed to Grant's logger (13). `message` quotes nothing but configuration and
+     * allowed codes. `details` are what was thrown: their messages can quote bound values, so write only
+     * class names and codes. Defaults to the console, with the message alone.
+     */
     log?: (
         level: 'debug' | 'info' | 'success' | 'warn' | 'error',
         message: string,
@@ -247,6 +253,13 @@ export function createAuth(config: AuthConfig): Auth {
     const ids = config.ids ?? uuidv7Generator(clock)
     const log = config.log ?? ((level, message) => console[level === 'error' ? 'error' : 'warn'](message))
     let warnedNoAddress = false
+    const providers = new Set([
+        ...(config.github ? ['github'] : []),
+        ...(config.google ? ['google'] : []),
+        ...(config.oidc ?? []).map(({ id }) => id)
+    ])
+    // Better Auth does not name the provider in every line its callback logs.
+    const callbackProvider = new AsyncLocalStorage<string | undefined>()
 
     const auth = betterAuth({
         appName: 'Grant',
@@ -254,7 +267,18 @@ export function createAuth(config: AuthConfig): Auth {
         basePath: '/api/auth',
         secret: config.secret,
         telemetry: { enabled: false },
-        ...(config.log ? { logger: { level: 'warn' as const, log: config.log } } : {}),
+        // Always set: Better Auth's own console logger would print what it is given as it is.
+        logger: {
+            level: 'warn',
+            log: (level, message, ...details) => {
+                const context = { providers, origin: url.origin, callback: callbackProvider.getStore() }
+
+                log(level, ...safeLogLine(message, details, context))
+            }
+        },
+        // An error that is no deliberate answer (APIError, redirect) rejects `handler`, for the app to
+        // answer and log safely. Otherwise the router prints it to the console and answers an empty 500.
+        onAPIError: { throw: true },
         database: drizzleAdapter(config.database.db as never, {
             provider: config.database.provider,
             schema: config.database.schema,
@@ -470,10 +494,7 @@ export function createAuth(config: AuthConfig): Auth {
                 } catch (error) {
                     if (!(error instanceof APIError && error.status === 'UNAUTHORIZED')) {
                         // Without this check a session past 30 days would get through; refuse rather than guess.
-                        log(
-                            'error',
-                            `Could not check the session age, so the request was refused: ${String(error)}`
-                        )
+                        log('error', 'Could not check the session age, so the request was refused', error)
                         throw error
                     }
                     found = null
@@ -484,8 +505,13 @@ export function createAuth(config: AuthConfig): Auth {
                 }
             }
 
-            const response = await auth.handler(new Request(request, { headers }))
+            const callback = /^\/api\/auth\/callback\/([^/]+)$/.exec(new URL(request.url).pathname)?.[1]
+            const response = await callbackProvider.run(callback, () =>
+                auth.handler(new Request(request, { headers }))
+            )
 
+            // A call that rejects above sends no removal. The session is deleted all the same, so the
+            // browser's next request finds none and is told to drop the cookie.
             if (!ended) {
                 return response
             }

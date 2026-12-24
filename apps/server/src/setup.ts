@@ -13,6 +13,7 @@ import {
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { errorFields } from './app-error.ts'
 import { readBody } from './body.ts'
 import type { ClientIp } from './client-ip.ts'
 import { passHeaders } from './headers.ts'
@@ -42,7 +43,7 @@ export interface SetupRouteOptions {
     /** Where `setup.completed` goes until the audit log exists (D-12.24). */
     onCompleted?: (event: { userId: string; organizationId: string }) => void
     /** Setup completed, but the new organization could not be made the session's active one. */
-    onActivationFailed?: (error: unknown) => void
+    onActivationFailed?: (failure: ReturnType<typeof errorFields>) => void
 }
 
 const fail = (c: Context, error: SetupError, headers: Record<string, string> = {}) =>
@@ -189,7 +190,7 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                     passHeaders(c, activated)
                 }
             } catch (error) {
-                options.onActivationFailed?.(error)
+                options.onActivationFailed?.(errorFields(error))
             }
 
             return c.json({ organization: { id: result.organizationId } }, 201)
