@@ -2,6 +2,7 @@
 
 import type { RunEventType, RunStatus } from '@grantgate/config-model'
 import { EVENTS_GRACE_MS } from '@grantgate/core'
+import Database from 'better-sqlite3'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -390,8 +391,10 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
                 )
             }
             try {
+                // The guard is a failing json() call, which SQLite calls SQLITE_ERROR; D1 names no code.
+                const code = dialect === 'sqlite' ? ' (SQLITE_ERROR)' : ''
                 await expect(store.commitCallbackResult(input)).rejects.toThrow(
-                    'Could not commit the callback result. Read the current run before retrying.'
+                    `Could not commit the callback result${code}. Read the current run before retrying.`
                 )
                 expect(samples).toBe(2)
                 await unchanged(input)
@@ -402,6 +405,34 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
             expect(await store.commitCallbackResult(input)).toBe(false)
         }
     )
+
+    // In WAL another writer stops the first write. Under a rollback journal a reader lets every write through
+    // and stops COMMIT, which is the case that must not have committed anything either.
+    it.runIf(dialect === 'sqlite').each([
+        ['a write', 'wal', 'BEGIN IMMEDIATE'],
+        ['COMMIT', 'delete', 'BEGIN; SELECT count(*) FROM run']
+    ])('reports another connection blocking %s as busy, writing nothing', async (_at, journal, lock) => {
+        const input = await prepare()
+        const client = (store.authDatabase.db as unknown as { $client: Database.Database }).$client
+        client.pragma(`journal_mode = ${journal}`)
+        client.pragma('busy_timeout = 0')
+        const holder = new Database(client.name)
+        try {
+            holder.exec(lock)
+            for (const write of [
+                () => store.commitCallbackResult(input),
+                () => store.appendCallbackEvent(input)
+            ]) {
+                await expect(write()).rejects.toBeInstanceOf(CallbackResultBusyError)
+                expect(client.inTransaction).toBe(false)
+            }
+            holder.exec('ROLLBACK')
+            await unchanged(input)
+        } finally {
+            holder.close()
+        }
+        expect(await store.commitCallbackResult(input)).toBe(true)
+    })
 
     it.runIf(dialect === 'postgres')(
         'refuses contention on the project advisory lock without writing',
@@ -716,8 +747,9 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
             await write(sql`DROP TRIGGER drop_event`)
             await trigger('ABORT')
             const thrown = await store.appendCallbackEvent(input).catch((error: Error) => error)
+            const code = dialect === 'sqlite' ? ' (SQLITE_CONSTRAINT_TRIGGER)' : ''
             expect(thrown).toEqual(
-                new Error('Could not add the callback event. Retry or contact an administrator.')
+                new Error(`Could not add the callback event${code}. Retry or contact an administrator.`)
             )
             expect((thrown as Error).cause).toBeUndefined()
             await unchanged(input)

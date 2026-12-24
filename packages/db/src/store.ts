@@ -245,13 +245,14 @@ export interface GuardedCallbackResultStore {
     getRunDetail(id: string): Promise<StoredRunDetail | undefined>
     /**
      * Commit trusted callback evidence against the current run, project/release ownership and database clock.
-     * False means no write won. PostgreSQL lock contention or cancellation throws
-     * CallbackResultBusyError. SQLite/D1 require canonical UTC run timestamps and no custom triggers on
-     * run or run_event: an unsupported trigger throws an error that names the cause, and so does a
-     * tentative write that reaches its deadline. Transport failures may leave the outcome unknown:
-     * read the current run before retrying. The clock guard bounds the samples within the transaction,
-     * not commit visibility. Use guardedCallbackDeadline and validated, redacted result content. Does
-     * not authenticate the token or enqueue jobs.
+     * False means no write won. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on embedded
+     * SQLite (better-sqlite3), throw CallbackResultBusyError. D1 errors carry no code, so D1 contention is
+     * an unknown outcome like any other D1 failure. SQLite/D1 require canonical UTC run timestamps and no
+     * custom triggers on run or run_event: an unsupported trigger throws an error that names the cause, and
+     * so does a tentative write that reaches its deadline. Transport failures may leave the outcome
+     * unknown: read the current run before retrying. The clock guard bounds the samples within the
+     * transaction, not commit visibility. Use guardedCallbackDeadline and validated, redacted result
+     * content. Does not authenticate the token or enqueue jobs.
      */
     commitCallbackResult(input: EvaluatedCallbackResult): Promise<boolean>
     /**
@@ -260,8 +261,9 @@ export interface GuardedCallbackResultStore {
      * EVENTS_GRACE_MS after the earlier of its finish time and the audit event of its current status.
      * That earlier one is a database time only for a run `commitCallbackResult` finished; `transition`
      * stores its caller's clock, so skew shifts the grace of a run it finished.
-     * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation throws
-     * CallbackResultBusyError; after any other error the event may or may not be stored. Use
+     * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on
+     * embedded SQLite (better-sqlite3), throw CallbackResultBusyError; after any other error the event may
+     * or may not be stored. That includes D1 contention, as D1 errors carry no code. Use
      * guardedCallbackDeadline and validated, redacted content. Does not authenticate the token.
      */
     appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>

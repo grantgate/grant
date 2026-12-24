@@ -201,6 +201,40 @@ it('refuses events when the terminal grace period cannot be established', async 
     expect(runs.events).toHaveLength(0)
 })
 
+describe('authenticateRunToken when the run cannot be read', () => {
+    const error = new Error('SELECT * FROM run: connection lost')
+    const unchecked = {
+        ok: false,
+        status: 503,
+        code: 'run.busy',
+        detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
+    }
+
+    beforeEach(() => {
+        runs.getRunDetail = async () => {
+            throw error
+        }
+    })
+
+    it.each([
+        ['a valid token', 'r1', 'tok-1'],
+        ['a wrong token', 'r1', 'tok-9'],
+        ['an unknown run', 'missing', 'tok-1']
+    ])('gives the one retry answer for %s and reports it', async (_case, runId, token) => {
+        expect(await authenticateRunToken(ports, runId, token)).toEqual(unchecked)
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'authenticate', runId, error, recorded: false }
+        ])
+    })
+
+    it('answers the same when the issue hook throws', async () => {
+        ports.onResultIssue = () => {
+            throw new Error('the log is down')
+        }
+        expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toEqual(unchecked)
+    })
+})
+
 /** What the API does: the token first, then the request. */
 async function finish(input: { runId: string; token: string } & FinishInput) {
     const { runId, token, ...rest } = input
@@ -439,6 +473,26 @@ describe('finishRunByCallback while the run keeps changing', () => {
             code: 'run.busy',
             detail: expect.stringContaining('Nothing was recorded')
         })
+        expect(runs.events).toEqual([])
+    })
+
+    it('says another result was recorded when the run settles during the last attempt', async () => {
+        let writes = 0
+        runs.beforeCommit = (input) => {
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            current.version++
+            const moved = input.from === 'running' ? 'queued' : 'running'
+            runs.setStatus('r1', ++writes === 3 ? 'failed' : moved)
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual({
+            ok: false,
+            status: 409,
+            code: 'run.invalid_transition',
+            detail: 'Run #1 is failed. Another result was recorded first.'
+        })
+        expect(writes).toBe(3)
         expect(runs.events).toEqual([])
     })
 
