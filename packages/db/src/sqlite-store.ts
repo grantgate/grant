@@ -26,10 +26,11 @@ import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
     commitSqliteRunApproval,
+    commitSqliteRunCancellation,
     commitSqliteRunRejection,
     completeSqliteRunApproval
 } from './sqlite-run-decision.ts'
-import { databaseClock, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
+import { databaseClock, expiryTime, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -248,19 +249,6 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
         ? sql`COALESCE((SELECT status != 'succeeded' AND status NOT IN (${lockHoldingList})
                         FROM run WHERE ${sameTarget} ORDER BY number DESC LIMIT 1), 1)`
         : sql`1 = 1`
-}
-
-/**
- * The time an expiry records on `run`: `at`, or the run's creation or last update when that is later.
- * Imported text is compared as the instant it names, in canonical form. It is left out when it does not
- * start with a date or strftime cannot read it, as with a short offset such as +07.
- */
-export const expiryTime = (at: SQL) => {
-    // strftime also reads 'now', 'subsec' and bare numbers (Julian days) as times, so only dates reach it.
-    const usable = (column: SQL) => sql`COALESCE(CASE
-        WHEN ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-        THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') END, '')`
-    return sql`MAX(${at}, ${usable(sql`run.created_at`)}, ${usable(sql`run.updated_at`)})`
 }
 
 /** SQLite and D1 use a write token to keep the events in the same atomic batch as their transitions. */
@@ -530,6 +518,7 @@ export function createSqliteStore(
         commitRunRejection: (scope, input) => commitSqliteRunRejection(driver, scope, input),
         commitRunApproval: (scope, input) => commitSqliteRunApproval(driver, scope, input),
         completeRunApproval: (scope, input) => completeSqliteRunApproval(driver, scope, input),
+        commitRunCancellation: (scope, input) => commitSqliteRunCancellation(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))

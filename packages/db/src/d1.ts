@@ -29,6 +29,7 @@ export type { RunWriteSession } from './run-approval-session.ts'
 export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
 export type {
     EvaluatedApproval,
+    EvaluatedCancellation,
     EvaluatedCompletion,
     EvaluatedRejection,
     EvaluatedVote,

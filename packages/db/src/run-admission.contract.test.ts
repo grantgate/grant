@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 import {
+    CANCELLABLE_RUN_STATUSES,
     diffConfig,
     documentHash,
     type ProjectConfig,
     parseConfig,
     projectConfig,
+    RUN_STATUSES,
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
+import { dispatchRun, parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import Database from 'better-sqlite3'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -27,6 +29,7 @@ import {
 } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
 import {
+    type EvaluatedCancellation,
     type EvaluatedCompletion,
     prepareRunApproval,
     prepareRunCompletion,
@@ -200,6 +203,40 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     })
     const jobsOf = async (id: string) =>
         (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
+    /** A session of this test's user in its organization, live by the database's clock. */
+    async function liveSession(holder = userId): Promise<EvaluatedCancellation['session']> {
+        const now = await databaseNow()
+        const [id, createdAt, expiresAt] = [ids.next(), new Date(now - 60_000), new Date(now + 3_600_000)]
+        await authDb().insert(table('auth_session')).values({
+            id,
+            token: id,
+            userId: holder,
+            activeOrganizationId: orgId,
+            createdAt,
+            updatedAt: createdAt,
+            expiresAt
+        })
+        return { sessionId: id, userId: holder, createdAt, validUntil: expiresAt.getTime() }
+    }
+    /** What an owner's cancellation of a waiting run is judged from. */
+    const cancellationOf = (
+        run: NewRun,
+        session: EvaluatedCancellation['session'],
+        patch: Partial<EvaluatedCancellation> = {}
+    ): EvaluatedCancellation => ({
+        runId: run.id,
+        projectId,
+        runVersion: 1,
+        status: run.status,
+        requesterActorId: run.actorId,
+        session,
+        access: { userId: session.userId, orgRole: 'owner', verifiedEmail: null, roles: [] },
+        qualifyingRoles: null,
+        comment: null,
+        ...patch
+    })
+    const cancelRun = (input: EvaluatedCancellation, org = scope) =>
+        (store as Store & RunDecisionStore).commitRunCancellation(org, input)
     /** Open now by the database's clock, which the harness Clock cannot stand in for. */
     const openWindow = () => ({ from: Date.now() - 60_000, until: Date.now() + 60_000 })
 
@@ -211,10 +248,10 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.updateRelease(scope, update, { events: [], jobs: [] })).toBeDefined()
     }
 
-    /** finished_at, updated_at and the expiry event time are all `at`, as text in canonical form. */
-    async function expectRecorded(id: string, at: string) {
+    /** finished_at, updated_at and the ending event's time are all `at`, as text in canonical form. */
+    async function expectRecorded(id: string, at: string, status = 'expired') {
         const query = sql`SELECT finished_at, updated_at, (SELECT created_at FROM run_event
-            WHERE run_id = run.id AND to_status = 'expired') AS event_at FROM run WHERE id = ${id}`
+            WHERE run_id = run.id AND to_status = ${status}) AS event_at FROM run WHERE id = ${id}`
         const [row] =
             dialect === 'postgres'
                 ? await authDb().execute(query, 'objects')
@@ -252,6 +289,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         if (writer === 'sweep') expect(await store.expireDueApprovals(now, 1000)).toBeGreaterThan(0)
         if (writer === 'scoped') expect(await store.expireRunApproval(scope, holder.id, now)).toBe(true)
         if (writer === 'release') await failRelease(now)
+        if (writer === 'cancel')
+            expect(await cancelRun(cancellationOf(holder, await liveSession()))).toBe(true)
         if (writer === 'admission') {
             const next = { ...press({ clock: { now: () => now } }), now, lockKey: holder.lockKey }
             expect(await store.createRun(next)).toMatchObject({ created: true })
@@ -298,7 +337,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         await expectRecorded(holder.id, holder.now.toISOString())
     })
 
-    it.each(['sweep', 'release'])(
+    it.each(['sweep', 'release', 'cancel'])(
         'ends a run with imported times through %s, recording only a readable canonical time',
         async (writer) => {
             // Earlier than the database clock, so a stored 'now' would show if it were read.
@@ -332,9 +371,19 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 for (const [value, recorded] of imported) {
                     const holder = await overdueRun(new Date(now))
                     await writeTime(holder.id, column, value)
+                    const before = await databaseNow()
                     await endRun(writer, holder, new Date(now))
-                    expect((await store.getRun(holder.id))?.status).toBe('expired')
-                    await expectRecorded(holder.id, recorded)
+                    const ended = writer === 'cancel' ? 'cancelled' : 'expired'
+                    expect((await store.getRun(holder.id))?.status).toBe(ended)
+                    let at = recorded
+                    // A cancellation takes the database's time, where an expiry here takes the caller's.
+                    if (writer === 'cancel' && recorded === now) {
+                        const finished = (await store.getRunDetail(holder.id))?.finishedAt as Date
+                        expect(finished.getTime()).toBeGreaterThanOrEqual(before)
+                        expect(finished.getTime()).toBeLessThanOrEqual(await databaseNow())
+                        at = finished.toISOString()
+                    }
+                    await expectRecorded(holder.id, at, ended)
                 }
             }
         }
@@ -793,6 +842,19 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 dispatchJobId: ids.next()
             }
         })
+
+        it.each(['cancellation', 'vote'])(
+            'lets only one of a cancellation and the vote win, %s first',
+            async (first) => {
+                const cancellation = () => cancelRun(cancellationOf(pending, input.session))
+                const writes = first === 'vote' ? [commit, cancellation] : [cancellation, commit]
+                const results = await Promise.all(
+                    writes.map((write) => write().catch((error: { code?: string }) => error.code))
+                )
+                expect(results.filter((result) => result === true)).toHaveLength(1)
+                expect(await store.listRunEvents(pending.id)).toHaveLength(2)
+            }
+        )
 
         // Only a veto closes the run; approvals racing each other are covered below.
         const veto = it.runIf(sent === 'rejection')
@@ -5034,5 +5096,408 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.getRun(run.id)).toBeUndefined()
         expect(await jobsOf(run.id)).toEqual([])
         expect(await store.listRunEvents(run.id)).toEqual([])
+    })
+
+    describe('cancelling a run that has not been sent', () => {
+        const execute = (statement: ReturnType<typeof sql>) =>
+            dialect === 'postgres' ? authDb().execute(statement) : authDb().run(statement)
+        const yes = dialect === 'postgres' ? sql`true` : sql`1`
+        let session: EvaluatedCancellation['session']
+
+        beforeEach(async () => {
+            session = await liveSession()
+        })
+
+        /** A run in `status` that holds its lock; a queued one with its pending dispatch job. */
+        async function held(
+            status: 'awaiting_approval' | 'blocked' | 'queued',
+            patch: Partial<NewRun> = {},
+            expiresAt = new Date(session.validUntil)
+        ) {
+            const waits = status !== 'queued'
+            const run: NewRun = {
+                ...press(waits ? { approvalsRequired: 1, expiresAt, queuedAt: null, dispatchAt: null } : {}),
+                actorId: `user:${userId}`,
+                lockKey: `run:${releaseId}`,
+                status: waits ? 'awaiting_approval' : 'queued',
+                ...patch
+            }
+            const job = { ...jobFor(run), dedupeKey: `run:${run.id}:dispatch` }
+            expect(await store.createRun(run, waits ? [] : [job])).toMatchObject({ created: true })
+            if (status !== 'blocked') return { ...run, held: status, version: 1 }
+            const blocked = {
+                id: run.id,
+                from: [run.status as 'awaiting_approval'],
+                to: status,
+                now: run.now
+            }
+            expect(await store.transition(blocked)).toBe(true)
+            return { ...run, held: status, version: 2 }
+        }
+
+        const cancel = (
+            run: Awaited<ReturnType<typeof held>>,
+            patch: Partial<EvaluatedCancellation> = {},
+            org = scope
+        ) =>
+            cancelRun(
+                cancellationOf(run, session, { runVersion: run.version, status: run.held, ...patch }),
+                org
+            )
+
+        /** Nothing but the admission's event, and the job still to be claimed. */
+        async function unwritten(run: { id: string }) {
+            expect((await store.getRun(run.id))?.status).not.toBe('cancelled')
+            expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            expect((await jobsOf(run.id)).map((job) => job.status)).toEqual(['pending'])
+        }
+
+        it.each(['awaiting_approval', 'blocked', 'queued'] as const)(
+            'cancels a %s run with one event and no runnable job, freeing its lock',
+            async (status) => {
+                const run = await held(status)
+                const next = { ...press(), lockKey: run.lockKey }
+                expect(await store.createRun(next)).toMatchObject({ created: false, reason: 'locked' })
+                expect(await cancel(run, { comment: 'Wrong build' })).toBe(true)
+                const done = await store.getRunDetail(run.id)
+                expect(done).toMatchObject({ status: 'cancelled', version: run.version + 1 })
+                expect((await store.listRunEvents(run.id)).at(-1)).toMatchObject({
+                    type: 'status_changed',
+                    fromStatus: status,
+                    toStatus: 'cancelled',
+                    actor: `user:${userId}`,
+                    payload: { cancelReason: 'requester', comment: 'Wrong build' },
+                    createdAt: done?.finishedAt
+                })
+                expect(await jobsOf(run.id)).toMatchObject(
+                    status === 'queued' ? [{ status: 'dead', lastError: { code: 'run_cancelled' } }] : []
+                )
+                expect(await cancel(run, { runVersion: run.version + 1 })).toBe(false)
+                expect(await store.createRun(next)).toMatchObject({ created: true })
+            }
+        )
+
+        it('takes another person’s run only with a role that is still live', async () => {
+            const run = await held('queued', { actorId: 'user:someone' })
+            await execute(sql`UPDATE auth_member SET role = 'member' WHERE id = ${memberId}`)
+            const admin = {
+                access: { userId, orgRole: 'member', verifiedEmail: null, roles: ['project_admin' as const] },
+                qualifyingRoles: ['project_admin' as const]
+            }
+            const bind = (expiresAt: Date | null) =>
+                store.setProjectRoles(scope, {
+                    projectId,
+                    userId,
+                    roles: ['project_admin'],
+                    expiresAt,
+                    ids: [ids.next()],
+                    by: 'admin',
+                    now: clock.now()
+                })
+            expect(await cancel(run, admin)).toBe(false)
+            await bind(new Date((await databaseNow()) - 1000))
+            expect(await cancel(run, admin)).toBe(false)
+            await unwritten(run)
+            await bind(null)
+            expect(await cancel(run, admin)).toBe(true)
+            const [, event] = await store.listRunEvents(run.id)
+            expect(event?.payload).toEqual({ cancelReason: 'admin' })
+        })
+
+        it.each([
+            'ended session',
+            'expired session',
+            'switched organization',
+            'removed membership',
+            'changed organization role',
+            'verified email',
+            'moved run',
+            'running run',
+            'other requester',
+            'dispatch claim',
+            'run of another organization',
+            'run of another project',
+            'project of another organization'
+        ])('writes nothing after a %s', async (change) => {
+            const run = await held('queued')
+            const elsewhere = ids.next()
+            await authDb()
+                .insert(table('auth_organization'))
+                .values({ id: elsewhere, name: 'Other', slug: elsewhere, createdAt: clock.now() })
+            const sibling = ids.next()
+            await store.createProject({ id: sibling, orgId, slug: sibling, name: 'Other', now: clock.now() })
+            if (change === 'switched organization') {
+                await authDb().insert(table('auth_member')).values({
+                    id: ids.next(),
+                    organizationId: elsewhere,
+                    userId,
+                    role: 'owner',
+                    createdAt: clock.now()
+                })
+                await execute(sql`UPDATE auth_session SET active_organization_id = ${elsewhere}
+                    WHERE id = ${session.sessionId}`)
+            }
+            const statement = {
+                'ended session': sql`DELETE FROM auth_session WHERE id = ${session.sessionId}`,
+                'expired session': sql`UPDATE auth_session SET expires_at = created_at
+                    WHERE id = ${session.sessionId}`,
+                'removed membership': sql`DELETE FROM auth_member WHERE id = ${memberId}`,
+                'changed organization role': sql`UPDATE auth_member SET role = 'admin' WHERE id = ${memberId}`,
+                'verified email': sql`UPDATE auth_user SET email_verified = ${yes} WHERE id = ${userId}`,
+                'moved run': sql`UPDATE run SET version = version + 1 WHERE id = ${run.id}`,
+                'running run': sql`UPDATE run SET status = 'running' WHERE id = ${run.id}`,
+                'other requester': sql`UPDATE run SET actor_id = 'user:other' WHERE id = ${run.id}`,
+                'dispatch claim': sql`UPDATE run SET dispatch_uncertain = ${yes} WHERE id = ${run.id}`,
+                'run of another organization': sql`UPDATE run SET org_id = ${elsewhere} WHERE id = ${run.id}`,
+                'run of another project': sql`UPDATE run SET project_id = ${sibling} WHERE id = ${run.id}`,
+                'project of another organization': sql`UPDATE project SET org_id = ${elsewhere}
+                    WHERE id = ${projectId}`
+            }[change]
+            if (statement) await execute(statement)
+            expect(await cancel(run)).toBe(false)
+            await unwritten(run)
+        })
+
+        it.each(RUN_STATUSES.filter((status) => !CANCELLABLE_RUN_STATUSES.some((one) => one === status)))(
+            'never cancels a %s run, whatever status the caller names',
+            async (status) => {
+                const run = await held('queued')
+                await execute(sql`UPDATE run SET status = ${status} WHERE id = ${run.id}`)
+                expect(await cancel(run, { status })).toBe(false)
+                expect(await cancel(run)).toBe(false)
+                expect((await store.getRun(run.id))?.status).toBe(status)
+                expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            }
+        )
+
+        it('writes nothing for another scope or evidence it cannot store', async () => {
+            // An id with letters, so that its upper case is another spelling.
+            const run = await held('queued', { id: `abcd${ids.next().slice(4)}` })
+            expect(await cancel(run, {}, { orgId: ids.next() })).toBe(false)
+            // Another member's access must not stand for the person whose session this is.
+            const admin = ids.next()
+            const at = clock.now()
+            await authDb()
+                .insert(table('auth_user'))
+                .values({ id: admin, name: 'Bo', email: `${admin}@acme.test`, createdAt: at, updatedAt: at })
+            await authDb().insert(table('auth_member')).values({
+                id: ids.next(),
+                organizationId: orgId,
+                userId: admin,
+                role: 'admin',
+                createdAt: at
+            })
+            const borrowed = { userId: admin, orgRole: 'admin', verifiedEmail: null, roles: [] }
+            expect(await cancel(run, { access: borrowed })).toBe(false)
+            for (const patch of [
+                { projectId: ids.next() },
+                { runId: run.id.toUpperCase() },
+                { status: 'running' as const },
+                { runVersion: 1.5 },
+                { session: { ...session, validUntil: session.createdAt.getTime() + 1 } },
+                { comment: '  ' },
+                { comment: 'x'.repeat(2001) },
+                { comment: 'a\u0000' },
+                { comment: '\uD800' }
+            ])
+                expect(await cancel(run, patch)).toBe(false)
+            await unwritten(run)
+            expect(await cancel(run, { comment: 'x'.repeat(2000) })).toBe(true)
+        })
+
+        it('never cancels a run a dispatch may have sent, and never sends a cancelled one', async () => {
+            const dispatch = vi.fn(async () => {
+                // Claimed and not yet answered: refused at the very version the claim left.
+                expect(await cancel(sent, { runVersion: 2 })).toBe(false)
+                const options = { retryable: true, sentToProvider: 'no', retryAfterMs: 0 }
+                throw Object.assign(new Error('rate limited'), { code: 'rate_limited', options })
+            })
+            let beforeClaim = async () => {}
+            const ports = {
+                runs: store,
+                clock: { now: async () => new Date(await databaseNow()) },
+                tokens: {
+                    issue: async () => {
+                        await beforeClaim()
+                        return { token: 'token', hash: 'a'.repeat(64) }
+                    },
+                    verify: async () => false
+                }
+            }
+            const send = (runId: string, attempt = 1) =>
+                dispatchRun(ports, { runId, target: { dispatch }, attempt })
+            const sent = await held('queued')
+            expect(await send(sent.id)).toMatchObject({ kind: 'retry' })
+            // The claim was released: the request certainly never left.
+            expect(await cancel(sent, { runVersion: 3 })).toBe(true)
+            expect(await send(sent.id, 2)).toEqual({ kind: 'skipped', status: 'cancelled' })
+            // Cancelled between the engine's read and its claim: the claim loses.
+            const early = await held('queued')
+            beforeClaim = async () => expect(await cancel(early)).toBe(true)
+            expect(await send(early.id)).toEqual({ kind: 'skipped', status: 'cancelled' })
+            expect(dispatch).toHaveBeenCalledOnce()
+        })
+
+        it('leaves a job a worker has claimed for it to finish', async () => {
+            const run = await held('queued')
+            const now = new Date(await databaseNow())
+            const claimed = await store.claimJobs('worker', 1000, now, ['run.dispatch'])
+            const job = claimed.find((item) => (item.payload as { runId: string }).runId === run.id)
+            expect(await cancel(run)).toBe(true)
+            expect(await jobsOf(run.id)).toMatchObject([{ status: 'running' }])
+            const claim = { id: job?.id as string, worker: 'worker', attempts: job?.attempts as number }
+            expect(await store.completeJob(claim, now)).toBe(true)
+        })
+
+        it('lets one of two cancellations at once win', async () => {
+            const run = await held('awaiting_approval')
+            const results = await Promise.all(
+                [cancel(run), cancel(run)].map((write) =>
+                    write.catch((error: { code?: string }) => error.code)
+                )
+            )
+            expect(results.filter((result) => result === true)).toHaveLength(1)
+            expect(await store.listRunEvents(run.id)).toHaveLength(2)
+        })
+
+        it('cancels an overdue run the sweep has not reached, and never one it has', async () => {
+            const past = new Date(session.createdAt)
+            const first = await held('awaiting_approval', {}, past)
+            expect(await cancel(first)).toBe(true)
+            expect(await store.expireRunApproval(scope, first.id, null)).toBe(false)
+            const second = await held('awaiting_approval', {}, past)
+            expect(await store.expireRunApproval(scope, second.id, null)).toBe(true)
+            expect(await cancel(second)).toBe(false)
+            expect(await cancel(second, { runVersion: 2 })).toBe(false)
+            expect((await store.getRun(second.id))?.status).toBe('expired')
+        })
+
+        it.each(['created_at', 'updated_at'] as const)(
+            'never finishes a run before its %s, ahead of the database clock',
+            async (column) => {
+                const run = await held('queued')
+                const ahead = new Date((await databaseNow()) + 3_600_000).toISOString()
+                await writeTime(run.id, column, ahead)
+                expect(await cancel(run)).toBe(true)
+                await expectRecorded(run.id, ahead, 'cancelled')
+                const query = sql`SELECT finished_at, updated_at FROM job
+                    WHERE dedupe_key = ${`run:${run.id}:dispatch`}`
+                const [job] =
+                    dialect === 'postgres'
+                        ? await authDb().execute(query, 'objects')
+                        : ((await authDb().all(query)) as Record<string, string>[])
+                const times = [job?.finished_at, job?.updated_at].map((at) =>
+                    new Date(at as string).toISOString()
+                )
+                expect(times).toEqual([ahead, ahead])
+            }
+        )
+
+        it('refuses a user id that is not spelled as it is stored', async () => {
+            // Letters, so that upper case is another spelling: SQLite can hold it, PostgreSQL lowers it.
+            const shouting = `abcd${ids.next().slice(4)}`.toUpperCase()
+            const at = clock.now()
+            await authDb()
+                .insert(table('auth_user'))
+                .values({
+                    id: shouting,
+                    name: 'Cy',
+                    email: `${shouting}@acme.test`,
+                    createdAt: at,
+                    updatedAt: at
+                })
+            await authDb().insert(table('auth_member')).values({
+                id: ids.next(),
+                organizationId: orgId,
+                userId: shouting,
+                role: 'owner',
+                createdAt: at
+            })
+            const run = await held('queued', { actorId: `user:${shouting.toLowerCase()}` })
+            session = await liveSession(shouting)
+            const access = { userId: shouting, orgRole: 'owner', verifiedEmail: null, roles: [] }
+            expect(await cancel(run, { access })).toBe(false)
+            await unwritten(run)
+        })
+
+        it.each([
+            ['run_event', 'INSERT', 'is ignored'],
+            ['run_event', 'INSERT', 'fails'],
+            ['job', 'UPDATE', 'fails']
+        ])('rolls back every write when the %s %s %s', async (target, verb, how) => {
+            const run = await held('queued')
+            const fails = how === 'fails'
+            const body = sql.raw(fails ? "RAISE EXCEPTION 'refused';" : 'RETURN NULL;')
+            const action = sql.raw(fails ? "RAISE(ABORT, 'refused')" : 'RAISE(IGNORE)')
+            const event = sql.raw(`BEFORE ${verb} ON ${target}`)
+            if (dialect === 'postgres') {
+                await execute(sql`CREATE FUNCTION break_cancel() RETURNS trigger
+                    LANGUAGE plpgsql AS $$ BEGIN ${body} END; $$`)
+            }
+            try {
+                await execute(
+                    dialect === 'postgres'
+                        ? sql`CREATE TRIGGER break_cancel ${event} FOR EACH ROW EXECUTE FUNCTION break_cancel()`
+                        : sql`CREATE TRIGGER break_cancel ${event} BEGIN SELECT ${action}; END`
+                )
+                await expect(cancel(run)).rejects.toThrow('Could not commit the run cancellation')
+                await unwritten(run)
+            } finally {
+                const on = sql.raw(dialect === 'postgres' ? `ON ${target}` : '')
+                await execute(sql`DROP TRIGGER IF EXISTS break_cancel ${on}`)
+                if (dialect === 'postgres') await execute(sql`DROP FUNCTION break_cancel()`)
+            }
+            expect(await cancel(run)).toBe(true)
+        })
+
+        describe.runIf(dialect === 'postgres')('under contention', () => {
+            const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+            it('writes nothing while a claim holds the run, and loses once it commits', async () => {
+                const run = await held('queued')
+                const holder = await locks.connect()
+                await holder.client.query('BEGIN')
+                await holder.client.query(
+                    'UPDATE run SET dispatch_uncertain = true, version = version + 1 WHERE id = $1',
+                    [run.id]
+                )
+                await expect(cancel(run)).rejects.toMatchObject({ code: 'run.busy' })
+                await unwritten(run)
+                await holder.client.query('COMMIT')
+                expect(await cancel(run)).toBe(false)
+                expect(await cancel(run, { runVersion: 2 })).toBe(false)
+                await unwritten(run)
+            })
+
+            it('gives up on a held project lock with nothing written', async () => {
+                const run = await held('queued')
+                const holder = await locks.connect()
+                await locks.holdRunLock(holder, projectId)
+                await expect(cancel(run)).rejects.toMatchObject({ code: 'run.busy' })
+                await unwritten(run)
+                await holder.client.query('ROLLBACK')
+                expect(await cancel(run)).toBe(true)
+            })
+
+            it('rolls back when the session lapses after the event is written', async () => {
+                const run = await held('queued')
+                await execute(sql`CREATE FUNCTION end_cancel_session() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        UPDATE auth_session SET expires_at = created_at
+                        WHERE user_id = replace(NEW.actor, 'user:', '')::uuid;
+                        RETURN NEW;
+                    END; $$`)
+                try {
+                    await execute(sql`CREATE TRIGGER end_cancel_session AFTER INSERT ON run_event
+                        FOR EACH ROW EXECUTE FUNCTION end_cancel_session()`)
+                    expect(await cancel(run)).toBe(false)
+                    await unwritten(run)
+                } finally {
+                    await execute(sql`DROP TRIGGER IF EXISTS end_cancel_session ON run_event`)
+                    await execute(sql`DROP FUNCTION end_cancel_session()`)
+                }
+                expect(await cancel(run)).toBe(true)
+            })
+        })
     })
 })

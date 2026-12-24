@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { MAX_RUN_APPROVALS, RERUN_POLICIES, type RerunPolicy } from '@grantgate/config-model'
+import {
+    CANCELLABLE_RUN_STATUSES,
+    type CancelReason,
+    MAX_RUN_APPROVALS,
+    type ProjectRole,
+    RERUN_POLICIES,
+    type RerunPolicy,
+    type RunStatus
+} from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { approvalEligibilityParameters, type ObservedApprover } from './run-approval-eligibility.ts'
 import { approvalHistoryParameters } from './run-approval-history.ts'
 import { approvalSessionParameters, type RunApprovalSession } from './run-approval-session.ts'
+import { projectAccessEvidence } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
-import { isTimeWindow, type RunAdmission } from './store.ts'
+import { isTimeWindow, type ProjectAccessSnapshot, type RunAdmission } from './store.ts'
 
 /** Internal commit input, assembled only after server-side eligibility and policy evaluation. */
 export interface EvaluatedVote {
@@ -57,11 +66,26 @@ export interface EvaluatedCompletion extends EvaluatedVote {
     dispatchJobId: string
 }
 
+/** Internal commit input, assembled only after the server found that this person may cancel the run. */
+export interface EvaluatedCancellation {
+    runId: string
+    projectId: string
+    runVersion: number
+    /** The status read, one of CANCELLABLE_RUN_STATUSES. */
+    status: RunStatus
+    requesterActorId: string
+    session: RunApprovalSession
+    access: ProjectAccessSnapshot
+    /** Project roles one of which must still be held, or null when membership is enough. */
+    qualifyingRoles: readonly ProjectRole[] | null
+    comment: string | null
+}
+
 /** `stale`: the evidence no longer matches. `rerun`: it does, but the rerun rule now refuses the run. */
 export type RunCompletion = 'recorded' | 'stale' | 'rerun'
 
 /** What the person sent, as messages name it. */
-type Sent = 'approval' | 'rejection'
+type Sent = 'approval' | 'rejection' | 'cancellation'
 
 /** The write lost to contention and is known to have rolled back completely. */
 export class RunDecisionBusyError extends Error {
@@ -115,6 +139,12 @@ export interface RunDecisionStore {
      * malformed.
      */
     completeRunApproval(scope: OrgScope, input: EvaluatedCompletion): Promise<RunCompletion>
+    /**
+     * A trusted caller must first find that the person asked for the run or may cancel another's. One write:
+     * the run is cancelled with its event, and its pending dispatch job is dead. False: the run, the session
+     * or the access no longer match, or a dispatch has claimed the run. Errors as commitRunRejection.
+     */
+    commitRunCancellation(scope: OrgScope, input: EvaluatedCancellation): Promise<boolean>
 }
 
 /** What a vote does to its run: columns the UPDATE also sets, and run_event's type, from and to status. */
@@ -130,6 +160,14 @@ const queue: Effect = (at) => ({
     run: sql`status = 'queued', queued_at = ${at}, dispatch_at = ${at},`,
     event: sql`'status_changed', 'awaiting_approval', 'queued'`
 })
+
+const storableComment = (comment: unknown) =>
+    comment === null ||
+    (typeof comment === 'string' &&
+        !!comment.trim() &&
+        comment.length <= 2000 &&
+        !comment.includes('\u0000') &&
+        !/[\uD800-\uDFFF]/u.test(comment))
 
 /** Validate and capture the decision evidence before the adapter starts or waits for a write. */
 function prepareVote(scope: OrgScope, input: EvaluatedVote, acceptsText?: (value: string) => boolean) {
@@ -191,12 +229,7 @@ function prepareVote(scope: OrgScope, input: EvaluatedVote, acceptsText?: (value
         typeof requesterActorId !== 'string' ||
         typeof actionId !== 'string' ||
         (environmentId !== null && typeof environmentId !== 'string') ||
-        (comment !== null &&
-            (typeof comment !== 'string' ||
-                !comment.trim() ||
-                comment.length > 2000 ||
-                comment.includes('\u0000') ||
-                /[\uD800-\uDFFF]/u.test(comment))) ||
+        !storableComment(comment) ||
         ![runVersion, releaseRevision, releaseRowVersion].every(positive)
     )
         return undefined
@@ -332,6 +365,49 @@ export type PreparedDecision = NonNullable<
     | ReturnType<typeof prepareRunApproval>
     | ReturnType<typeof prepareRunCompletion>
 >
+
+/** Why the dispatch job of a cancelled run is dead (JobFailure). */
+export const CANCELLED_JOB_ERROR = JSON.stringify({
+    code: 'run_cancelled',
+    message: 'The run was cancelled before it was sent.',
+    retryable: false
+})
+
+/** Validate and capture what a cancellation was judged from, before the adapter waits for a write. */
+export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancellation) {
+    const { runId, projectId, runVersion, status, requesterActorId, comment } = input
+    const session = input.session && approvalSessionParameters(scope, input.session)
+    const held = session && projectAccessEvidence(session.userId, input.access, input.qualifyingRoles)
+    if (
+        !session ||
+        !held ||
+        !Number.isSafeInteger(runVersion) ||
+        runVersion < 1 ||
+        !(CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(status) ||
+        ![runId, projectId].every((id) => typeof id === 'string' && isUuid(id)) ||
+        // The actor and the job's dedupe key are made from these ids as stored: canonical, as in a vote.
+        runId !== runId.toLowerCase() ||
+        session.userId !== session.userId.toLowerCase() ||
+        typeof requesterActorId !== 'string' ||
+        !storableComment(comment)
+    )
+        return undefined
+    const actor = `user:${session.userId}`
+    const cancelReason: CancelReason = requesterActorId === actor ? 'requester' : 'admin'
+    return Object.freeze({
+        ...held,
+        orgId: session.orgId,
+        runId,
+        projectId,
+        runVersion,
+        status,
+        requesterActorId,
+        session,
+        actor,
+        jobKey: `run:${runId}:dispatch`,
+        payload: JSON.stringify({ cancelReason, ...(comment !== null && { comment }) })
+    })
+}
 
 /**
  * Admission's rerun rule, for a waiting run that is about to be queued. `self` is its id, and `sameTarget`

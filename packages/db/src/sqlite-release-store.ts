@@ -21,7 +21,8 @@ import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
-import { expiryTime, iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
+import { expiryTime } from './sqlite-run-guards.ts'
+import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
 import {
     assertReleaseIds,
     cardSeedOf,

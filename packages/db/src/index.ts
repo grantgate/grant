@@ -46,6 +46,7 @@ export {
 } from './run-callback-result.ts'
 export type {
     EvaluatedApproval,
+    EvaluatedCancellation,
     EvaluatedCompletion,
     EvaluatedRejection,
     EvaluatedVote,
