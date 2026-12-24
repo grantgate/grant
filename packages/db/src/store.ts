@@ -12,6 +12,8 @@ import type {
 } from '@grantgate/config-model'
 import type {
     ApiTokenRepository,
+    CallbackEventEvidence,
+    CallbackEventOutcome,
     Clock,
     NewJob,
     NewRelease,
@@ -249,10 +251,20 @@ export interface GuardedCallbackResultStore {
      * tentative write that reaches its deadline. Transport failures may leave the outcome unknown:
      * read the current run before retrying. The clock guard bounds the samples within the transaction,
      * not commit visibility. Use guardedCallbackDeadline and validated, redacted result content. Does
-     * not authenticate the token or enqueue jobs. Before using this with HTTP callbacks, enforce event
-     * grace from the actual completion sample.
+     * not authenticate the token or enqueue jobs.
      */
     commitCallbackResult(input: EvaluatedCallbackResult): Promise<boolean>
+    /**
+     * Add one `callback_event` in a single guarded write against the current run, project/release ownership
+     * and database clock, which is also its `createdAt`. An unfinished run takes it, and a finished one until
+     * EVENTS_GRACE_MS after the earlier of its finish time and the audit event of its current status.
+     * That earlier one is a database time only for a run `commitCallbackResult` finished; `transition`
+     * stores its caller's clock, so skew shifts the grace of a run it finished.
+     * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation throws
+     * CallbackResultBusyError; after any other error the event may or may not be stored. Use
+     * guardedCallbackDeadline and validated, redacted content. Does not authenticate the token.
+     */
+    appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
 }
 
 export interface RunStore extends RunRepository {

@@ -4,7 +4,13 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import type { Clock, NewRunEvent, RunRepository, RunTokens, RunTransition } from './ports.ts'
-import type { CallbackResultEvidence, GuardedCallbackResults, GuardedRunDetail } from './run-callback.ts'
+import {
+    type CallbackEventEvidence,
+    type CallbackResultEvidence,
+    EVENTS_GRACE_MS,
+    type GuardedCallbackResults,
+    type GuardedRunDetail
+} from './run-callback.ts'
 
 export interface MemoryRuns extends RunRepository, Omit<GuardedCallbackResults, 'getRunDetail'> {
     getRunDetail(id: string): Promise<GuardedRunDetail | undefined>
@@ -22,6 +28,22 @@ export interface MemoryRuns extends RunRepository, Omit<GuardedCallbackResults, 
 export function memoryRuns(clock: Clock): MemoryRuns {
     const runs = new Map<string, GuardedRunDetail>()
     const events: MemoryRuns['events'] = []
+    /** The run a guarded write may change: the same credential, still in scope and before its deadline. */
+    const current = (input: CallbackEventEvidence) => {
+        const run = runs.get(input.runId)
+        const deadline = run?.guardedCallbackDeadline
+
+        return run &&
+            deadline &&
+            run.orgId === input.orgId &&
+            run.projectId === input.projectId &&
+            run.releaseId === input.releaseId &&
+            run.callbackTokenHash === input.hash &&
+            deadline.getTime() === input.expiresAt.getTime() &&
+            clock.now().getTime() < deadline.getTime()
+            ? run
+            : undefined
+    }
 
     const repo: MemoryRuns = {
         runs,
@@ -96,22 +118,10 @@ export function memoryRuns(clock: Clock): MemoryRuns {
         },
         async commitCallbackResult(input) {
             repo.beforeCommit?.(input)
-            const run = runs.get(input.runId)
+            const run = current(input)
             const now = clock.now()
-            const deadline = run?.guardedCallbackDeadline
 
-            if (
-                !run ||
-                !deadline ||
-                run.orgId !== input.orgId ||
-                run.projectId !== input.projectId ||
-                run.releaseId !== input.releaseId ||
-                run.version !== input.version ||
-                run.status !== input.from ||
-                run.callbackTokenHash !== input.hash ||
-                deadline.getTime() !== input.expiresAt.getTime() ||
-                now.getTime() >= deadline.getTime()
-            ) {
+            if (!run || run.version !== input.version || run.status !== input.from) {
                 return false
             }
 
@@ -146,6 +156,25 @@ export function memoryRuns(clock: Clock): MemoryRuns {
                 at: now
             })
             return true
+        },
+        async appendCallbackEvent(input) {
+            const run = current(input)
+            if (!run) return 'refused'
+
+            const finishedAt = (run.finishedAt ?? run.updatedAt).getTime()
+            const active = run.status === 'queued' || run.status === 'running'
+            if (!active && clock.now().getTime() > finishedAt + EVENTS_GRACE_MS) return 'late'
+
+            const { note, links } = input
+            const payload = { ...(note !== undefined && { note }), ...(links !== undefined && { links }) }
+            events.push({
+                runId: run.id,
+                type: 'callback_event',
+                actor: 'run_token',
+                payload,
+                at: clock.now()
+            })
+            return 'added'
         },
         async appendRunEvent(runId, event, now) {
             if (!runs.has(runId)) {

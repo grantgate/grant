@@ -52,7 +52,7 @@ async function open(expiresAt: Date) {
     app = createApp({
         version: 'test',
         baseUrl: 'https://grant.example.com',
-        runs: { runs: store, results: store, tokens, clock, onResultIssue }
+        runs: { results: store, tokens, clock, onResultIssue }
     })
     await store.createRun({
         id: RUN,
@@ -230,32 +230,62 @@ describe('run callback routes', () => {
         ])
     })
 
-    it('answers 401 and records nothing when the database clock says the token expired', async () => {
+    it('takes an event, then measures the grace on the database clock', async () => {
+        const send = () => post('events', JSON.stringify({ note: 'Building' }))
+        const added = await send()
+
+        expect(added.status).toBe(200)
+        expect(await added.json()).toEqual({ run: { id: RUN, number: 1, status: 'running' } })
+        // Finished this instant on the route's clock, more than 15 minutes ago on the database's.
+        const patch = { finishedAt: clock.now() }
+        await store.transition({ id: RUN, from: ['running'], to: 'succeeded', now: clock.now(), patch })
+        const late = await send()
+
+        expect(late.status).toBe(409)
+        expect(await late.json()).toMatchObject({
+            code: 'run.invalid_transition',
+            detail: 'Run #1 finished more than 15 minutes ago and takes no more events.'
+        })
+        expect(await store.listRunEvents(RUN)).toMatchObject([
+            { type: 'callback_event', actor: 'run_token', payload: { note: 'Building' } }
+        ])
+    })
+
+    it.each([
+        ['finish', { status: 'succeeded' }],
+        ['events', { note: 'x' }]
+    ])('answers 401 to %s when the database clock says the token expired', async (operation, body) => {
         // Live on the route's clock (08:00), expired on the database's.
         await open(new Date('2026-12-07T09:00:00Z'))
 
-        const response = await post('finish', JSON.stringify({ status: 'succeeded' }))
+        const response = await post(operation, JSON.stringify(body))
 
         expect(response.status).toBe(401)
         expect(await store.getRunDetail(RUN)).toMatchObject({ status: 'running', version: 2 })
         expect(await store.listRunEvents(RUN)).toEqual([])
-        expect(issues.splice(0)).toEqual([{ kind: 'refused', runId: RUN }])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation, runId: RUN }])
     })
 
+    const contention = Object.assign(new Error('lock timeout'), { code: 'run.busy' })
+    const lost = new Error('connect ECONNREFUSED 10.0.0.5:5432')
+
     it.each([
-        ['rolled back for contention', Object.assign(new Error('lock timeout'), { code: 'run.busy' })],
-        ['could not confirm the write', new Error('connect ECONNREFUSED 10.0.0.5:5432')]
-    ])('asks for the result again when the store %s', async (_case, error) => {
+        ['finish', 'rolled back for contention', { status: 'succeeded' }, contention],
+        ['finish', 'could not confirm the write', { status: 'succeeded' }, lost],
+        ['events', 'rolled back for contention', { note: 'x' }, contention],
+        ['events', 'could not confirm the write', { note: 'x' }, lost]
+    ])('asks to send %s again when the store %s', async (operation, _case, sent, error) => {
+        const fail = async () => {
+            throw error
+        }
         const failing = createApp({
             version: 'test',
             baseUrl: 'https://grant.example.com',
             runs: {
-                runs: store,
                 results: {
                     getRunDetail: (id) => store.getRunDetail(id),
-                    commitCallbackResult: async () => {
-                        throw error
-                    }
+                    commitCallbackResult: fail,
+                    appendCallbackEvent: fail
                 },
                 tokens,
                 clock,
@@ -263,18 +293,18 @@ describe('run callback routes', () => {
                 onResultIssue
             }
         })
-        const response = await failing.request(`/api/v1/runs/${RUN}/finish`, {
+        const response = await failing.request(`/api/v1/runs/${RUN}/${operation}`, {
             method: 'POST',
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-            body: JSON.stringify({ status: 'succeeded' })
+            body: JSON.stringify(sent)
         })
         const body = await response.json()
 
         expect(response.status).toBe(503)
         expect(response.headers.get('retry-after')).toBe('1')
-        expect(body).toMatchObject({ code: 'run.busy', title: 'Send the result again' })
+        expect(body).toMatchObject({ code: 'run.busy', title: 'Not confirmed, send it again' })
         expect(JSON.stringify(body)).not.toContain(error.message)
-        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', runId: RUN, error }])
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation, runId: RUN, error }])
         expect(await store.getRunDetail(RUN)).toMatchObject({ status: 'running', version: 2 })
         expect(await store.listRunEvents(RUN)).toEqual([])
     })

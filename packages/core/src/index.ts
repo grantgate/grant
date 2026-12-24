@@ -138,6 +138,8 @@ export {
     authenticateRunToken,
     CALLBACK_STATUSES,
     type CallbackError,
+    type CallbackEventEvidence,
+    type CallbackEventOutcome,
     type CallbackPorts,
     type CallbackResult,
     type CallbackResultEvidence,

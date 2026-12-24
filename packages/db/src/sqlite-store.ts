@@ -21,6 +21,7 @@ import type { RunRejectionStore } from './run-rejection.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
+import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
@@ -489,6 +490,7 @@ export function createSqliteStore(
 
     return {
         commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
+        appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {
             if (![orgId, projectId, revisionId].every(isUuid)) return undefined
             const [row] = await db

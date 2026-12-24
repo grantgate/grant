@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { type CallbackEventEvidence, type CallbackEventOutcome, EVENTS_GRACE_MS } from '@grantgate/core'
+import { type SQL, sql } from 'drizzle-orm'
+import { prepareCallbackEvent } from './run-callback-result.ts'
+import { sqliteCallbackScope } from './sqlite-callback-result.ts'
+import type { SqliteDriver } from './sqlite-store.ts'
+
+/** Canonical UTC text, or NULL for a time SQLite cannot read. */
+const utc = (time: SQL) => sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${time})`
+
+export async function appendSqliteCallbackEvent(
+    driver: SqliteDriver,
+    input: CallbackEventEvidence
+): Promise<CallbackEventOutcome> {
+    const evidence = prepareCallbackEvent(input)
+    if (!evidence) return 'refused'
+    const { deadline, payload } = evidence
+    // SQLite keeps 'now' still while a statement runs, so one statement has one sample.
+    const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+    const current = sql`${sqliteCallbackScope(evidence)} AND ${at} < ${deadline}`
+    const active = sql`run.status IN ('queued', 'running')`
+    const finished = utc(sql`COALESCE(run.finished_at, run.updated_at)`)
+    // The audit event of the current status holds the real completion sample: a guarded finish can push
+    // finished_at ahead of it. An unreadable one is '', so it is not taken for a missing one.
+    const audited = sql`(SELECT COALESCE(${utc(sql`audit.created_at`)}, '') FROM run_event AS audit
+        WHERE audit.run_id = run.id AND audit.type IN ('status_changed', 'late_update')
+            AND audit.to_status = run.status
+        ORDER BY audit.id DESC LIMIT 1)`
+    const completion = sql`NULLIF(MIN(${finished}, COALESCE(${audited}, ${finished})), '')`
+    const since = sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${at}, ${`-${EVENTS_GRACE_MS / 1000} seconds`})`
+    try {
+        const [added] = await driver.atomic([
+            (db) =>
+                db.run(sql`
+                    INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
+                    SELECT org_id, id, 'callback_event', ${payload}, 'run_token', ${at}
+                    FROM run WHERE ${current} AND (${active} OR ${completion} >= ${since})`)
+        ])
+        if (added === 1) return 'added'
+        // Nothing was written, so this separate read only chooses the answer.
+        const [row] = await driver.db.all<{ late: number }>(sql`
+            SELECT EXISTS (SELECT 1 FROM run WHERE ${current} AND NOT (${active})
+                AND ${completion} < ${since}) AS late`)
+        return row?.late ? 'late' : 'refused'
+    } catch {
+        // The driver error can quote the credential hash and the payload, so none of it is passed on.
+        throw new Error('Could not add the callback event. Retry or contact an administrator.')
+    }
+}

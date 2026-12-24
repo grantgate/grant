@@ -76,7 +76,7 @@ function answer(c: Context, result: CallbackResult) {
                 {
                     status: 503,
                     code: result.code,
-                    title: 'Send the result again',
+                    title: 'Not confirmed, send it again',
                     detail: result.detail
                 },
                 { 'retry-after': '1' }
