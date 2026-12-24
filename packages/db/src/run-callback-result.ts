@@ -25,7 +25,7 @@ export class CallbackResultBusyError extends Error {
 }
 
 /** Recognize rolled-back PostgreSQL contention without exposing driver exception messages. */
-export function isCallbackResultBusy(error: unknown): boolean {
+export function isPgWriteBusy(error: unknown): boolean {
     const inner = error instanceof Error ? error.cause : undefined
     return [error, inner].some((candidate) => {
         const code = (candidate as { code?: unknown } | null | undefined)?.code
@@ -47,8 +47,9 @@ export const sqlState = (error: unknown) => driverCode(error, /^(?=.*[0-9])[0-9A
 export const sqliteCode = (error: unknown) => driverCode(error, /^SQLITE_[A-Z0-9_]+$/)
 
 /**
- * SQLITE_BUSY or one of its extended codes. From a SQLite callback writer it means nothing was committed: all
- * its writes are in one transaction, and a busy statement or COMMIT leaves that to be rolled back.
+ * SQLITE_BUSY or one of its extended codes. From a SQLite callback or rejection writer it means nothing was
+ * committed: all its writes are in one transaction, and a busy statement or COMMIT leaves that to be rolled
+ * back.
  */
 export const isSqliteBusy = (code: string | undefined) => /^SQLITE_BUSY(_|$)/.test(code ?? '')
 

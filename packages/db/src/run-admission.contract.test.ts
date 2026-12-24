@@ -9,6 +9,7 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
+import Database from 'better-sqlite3'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
@@ -16,6 +17,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
+import { createPgRunRejectionStore } from './pg-run-rejection.ts'
 import { createPgStore, lockProjectRuns, type PgDb } from './pg-store.ts'
 import {
     approvalEligibilityParameters,
@@ -594,8 +596,15 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         })
 
         it('commits only one veto and one event across concurrent attempts without dispatch', async () => {
-            const results = await Promise.all([commit(), commit({ voteId: ids.next() })])
-            expect(results.filter(Boolean)).toHaveLength(1)
+            const results = await Promise.all(
+                [commit(), commit({ voteId: ids.next() })].map((write) =>
+                    // A stalled PostgreSQL runner can make the loser give up on the run lock.
+                    write.catch((error: { code?: string }) => error.code)
+                )
+            )
+            expect(results.filter((result) => result === true)).toHaveLength(1)
+            expect([false, 'run.busy']).toContain(results.find((result) => result !== true))
+            expect(await commit({ voteId: ids.next() })).toBe(false)
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'rejected', version: 2 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBe('rejected')
             expect(await rows(sql`SELECT comment FROM approval WHERE subject_id = ${pending.id}`)).toEqual([
@@ -791,7 +800,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             await pg().transaction(async (tx) => {
                 await tx.execute(sql`INSERT INTO auth_user (id, name, email, created_at, updated_at)
                     VALUES (${previous}, 'Other', ${`${previous}@acme.test`}, ${at}, ${at})`)
-                expect(await commit(evidence)).toBe(false)
+                await expect(commit(evidence)).rejects.toMatchObject({ code: 'run.busy' })
                 await tx.execute(sql`INSERT INTO auth_member (id, organization_id, user_id, role, created_at)
                     VALUES (${ids.next()}, ${orgId}, ${previous}, 'member', ${at})`)
             })
@@ -844,7 +853,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             try {
                 await execute(sql`CREATE TRIGGER skip_decision_insert BEFORE INSERT ON approval
                     FOR EACH ROW EXECUTE FUNCTION skip_decision_insert()`)
-                expect(await commit()).toBe(false)
+                await expect(commit()).rejects.toThrow('Could not commit the run rejection.')
                 expect(await store.getRun(pending.id)).toMatchObject({
                     status: 'awaiting_approval',
                     version: 1
@@ -862,11 +871,140 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             const at = input.session.createdAt.toISOString()
             await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
                 VALUES (${input.voteId}, ${orgId}, 'run', ${ids.next()}, 'approved', ${userId}, 'web', ${at})`)
-            await expect(commit()).rejects.toThrow()
+            const thrown = (await commit().catch((error: Error) => error)) as Error
+            // D1 errors carry no code.
+            const named =
+                dialect === 'postgres'
+                    ? ' (SQLSTATE 23505)'
+                    : dialect === 'sqlite'
+                      ? ' (SQLITE_CONSTRAINT_PRIMARYKEY)'
+                      : ''
+            // The whole message: no comment, document or id from the failed statement.
+            expect(thrown.message).toBe(
+                `Could not commit the run rejection${named}. Read the current run before retrying.`
+            )
+            expect(thrown.cause).toBeUndefined()
             expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
             expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
             expect(await store.listRunEvents(pending.id)).toHaveLength(1)
             expect(await commit({ voteId: ids.next() })).toBe(true)
+        })
+
+        async function expectUnwritten() {
+            expect(await store.getRun(pending.id)).toMatchObject({ status: 'awaiting_approval', version: 1 })
+            expect(await store.getRunApprovalDecision(scope, pending.id, userId)).toBeUndefined()
+            expect(await store.listRunEvents(pending.id)).toHaveLength(1)
+        }
+
+        // In WAL another writer stops the first write. Under a rollback journal a reader stops COMMIT.
+        it.runIf(dialect === 'sqlite').each([
+            ['a write', 'wal', 'BEGIN IMMEDIATE'],
+            ['COMMIT', 'delete', 'BEGIN; SELECT count(*) FROM run']
+        ])('reports another connection blocking %s as busy, writing nothing', async (_at, journal, lock) => {
+            const client = (store.authDatabase.db as unknown as { $client: Database.Database }).$client
+            const holder = new Database(client.name)
+            try {
+                client.pragma(`journal_mode = ${journal}`)
+                // Answer at once instead of after better-sqlite3's synchronous five seconds.
+                client.pragma('busy_timeout = 0')
+                holder.exec(lock)
+                await expect(commit()).rejects.toMatchObject({ code: 'run.busy' })
+                expect(client.inTransaction).toBe(false)
+                holder.exec('ROLLBACK')
+                await expectUnwritten()
+            } finally {
+                holder.close()
+                // The other tests share this store.
+                client.pragma('busy_timeout = 5000')
+                client.pragma('journal_mode = wal')
+            }
+            expect(await commit()).toBe(true)
+        })
+
+        describe.runIf(dialect === 'postgres')('contention', () => {
+            const locks = lockWaits(() => pg().$client)
+
+            it('gives up on a held project lock with nothing written', async () => {
+                const holder = await locks.connect()
+                await locks.holdRunLock(holder, projectId)
+                await expect(commit()).rejects.toMatchObject({ code: 'run.busy' })
+                await expectUnwritten()
+                await holder.client.query('ROLLBACK')
+                expect(await commit()).toBe(true)
+            })
+
+            it('commits when the project lock is released during its wait', async () => {
+                const holder = await locks.connect()
+                const writer = await locks.connect()
+                const rejecting = createPgRunRejectionStore(writer.db)
+                // A stalled runner can release after the writer's lock_timeout: that attempt is repeated.
+                for (let attempt = 1; ; attempt++) {
+                    await locks.holdRunLock(holder, projectId)
+                    let settled = false
+                    const committing = locks.start(
+                        rejecting
+                            .commitRunRejection(scope, input)
+                            .catch((error: { code?: string }) => error.code)
+                            .finally(() => {
+                                settled = true
+                            })
+                    )
+                    // waitsFor cannot repeat an attempt: it fails for good once a write has ended.
+                    let waited = false
+                    while (!waited && !settled) {
+                        const { rows } = await holder.client.query<{ waits: boolean }>(
+                            'SELECT $2::integer = ANY(pg_blocking_pids($1::integer)) AS waits',
+                            [writer.pid, holder.pid]
+                        )
+                        waited = rows[0]?.waits === true
+                        if (!waited) await new Promise((resolve) => setTimeout(resolve, 5))
+                    }
+                    await holder.client.query('ROLLBACK')
+                    const outcome = await committing
+                    if (outcome === 'run.busy' && attempt < 5) continue
+                    expect(outcome).toBe(true)
+                    expect(waited).toBe(true)
+                    break
+                }
+                expect(await store.getRun(pending.id)).toMatchObject({ status: 'rejected', version: 2 })
+            })
+
+            // The organization row is first needed by the vote insert's foreign key, after the run UPDATE.
+            it.each(['project', 'session', 'historical voter', 'organization'] as const)(
+                'gives up on a locked %s row with nothing written, and the same input then commits',
+                async (row) => {
+                    const previous = ids.next()
+                    const at = input.session.createdAt
+                    await authDb()
+                        .insert(table('auth_user'))
+                        .values({
+                            id: previous,
+                            name: 'Bob',
+                            email: `${previous}@acme.test`,
+                            createdAt: at,
+                            updatedAt: at
+                        })
+                    await execute(sql`INSERT INTO approval (id, org_id, subject_type, subject_id, decision, approver_id, source, created_at)
+                        VALUES (${ids.next()}, ${orgId}, 'run', ${pending.id}, 'approved', ${previous}, 'web', ${at.toISOString()})`)
+                    const evidence = {
+                        approvedBy: [previous],
+                        observed: [...input.observed, { userId: previous, membership: null }]
+                    }
+                    const [from, lockedId] = {
+                        project: ['project', projectId],
+                        session: ['auth_session', input.session.sessionId],
+                        'historical voter': ['auth_user', previous],
+                        organization: ['auth_organization', orgId]
+                    }[row]
+                    const holder = await locks.connect()
+                    await holder.client.query('BEGIN')
+                    await holder.client.query(`SELECT id FROM ${from} WHERE id = $1 FOR UPDATE`, [lockedId])
+                    await expect(commit(evidence)).rejects.toMatchObject({ code: 'run.busy' })
+                    await expectUnwritten()
+                    await holder.client.query('ROLLBACK')
+                    expect(await commit(evidence)).toBe(true)
+                }
+            )
         })
     })
 

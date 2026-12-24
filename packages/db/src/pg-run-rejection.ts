@@ -2,11 +2,18 @@
 
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
+import { limitWriteWaits } from './pg-callback-result.ts'
 import { lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
 import { pgApprovalEligibilityMatches } from './run-approval-eligibility.ts'
 import { pgApprovalHistoryMatches } from './run-approval-history.ts'
 import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
-import { prepareRunRejection, type RunRejectionStore } from './run-rejection.ts'
+import { isPgWriteBusy, sqlState } from './run-callback-result.ts'
+import {
+    prepareRunRejection,
+    RunRejectionBusyError,
+    type RunRejectionStore,
+    runRejectionFailure
+} from './run-rejection.ts'
 
 const acceptsPgText = (value: string) => !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value)
 const stale = new Error('Run rejection evidence changed')
@@ -83,10 +90,13 @@ export function createPgRunRejectionStore(db: PgDb): RunRejectionStore {
             try {
                 return await db.transaction(
                     async (tx) => {
-                        // Release/admission writers take the advisory lock first; config and role writers
-                        // lock the project before touching their rows. Bound waits on all other writers too.
-                        await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`)
+                        // Release and admission writers take the run lock first, so wait briefly for it.
+                        // Nothing is locked yet: no writer can be waiting for this one, so no deadlock.
+                        await limitWriteWaits(tx)
                         await lockProjectRuns(tx, projectId.toLowerCase())
+                        // Config and role writers lock the project before touching their rows. With the run
+                        // lock held, do not queue behind them or any other writer.
+                        await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`)
                         const owner = await tx.execute<{ id: string }>(sql`
                         SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
                             AND archived_at IS NULL AND published_revision_id = ${policyRevisionId}::uuid
@@ -117,7 +127,9 @@ export function createPgRunRejectionStore(db: PgDb): RunRejectionStore {
                             AND project_id = ${projectId}::uuid AND revision = ${releaseRevision}
                             AND row_version = ${releaseRowVersion} FOR SHARE NOWAIT`)
                         if (!release.rows.length) return false
-                        if ((await lockPgApprovalSession(tx, boundSession)) !== 'locked') return false
+                        const session = await lockPgApprovalSession(tx, boundSession)
+                        if (session === 'busy') throw new RunRejectionBusyError()
+                        if (session !== 'locked') return false
                         await lockHistoricalVoters(tx, history.approvedBy)
 
                         const current = sql`decision_clock.instant < ${deadline}::timestamptz
@@ -151,7 +163,7 @@ export function createPgRunRejectionStore(db: PgDb): RunRejectionStore {
                         SELECT org_id, id, 'status_changed', 'awaiting_approval', 'rejected',
                             ${JSON.stringify({ decision: 'rejected', approvalId: voteId })}::jsonb,
                             ${`user:${approverId}`}, finished_at FROM run WHERE id = ${runId}::uuid`)
-                        if (vote.rowCount !== 1 || event.rowCount !== 1) throw stale
+                        if (vote.rowCount !== 1 || event.rowCount !== 1) throw runRejectionFailure()
                         // A role, the session or the run deadline can expire while the inserts execute.
                         const checked = await tx.execute<{ current: boolean }>(sql`
                         SELECT ${current} AS current FROM (${sampled}) AS decision_clock`)
@@ -161,13 +173,12 @@ export function createPgRunRejectionStore(db: PgDb): RunRejectionStore {
                     { isolationLevel: 'read committed' }
                 )
             } catch (error) {
-                if (
-                    error === stale ||
-                    (error instanceof Error && (error.cause as { code?: string })?.code === '55P03')
-                )
-                    return false
+                if (error === stale) return false
+                if (error instanceof RunRejectionBusyError || isPgWriteBusy(error))
+                    throw new RunRejectionBusyError()
                 // Driver errors can include the bound config documents, eligibility and vote comment.
-                throw new Error('Could not commit the run rejection. Retry or contact an administrator.')
+                const state = sqlState(error)
+                throw runRejectionFailure(state && `SQLSTATE ${state}`)
             }
         }
     }
