@@ -7,24 +7,23 @@ import { sqliteApprovalHistoryMatches } from './run-approval-history.ts'
 import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import {
+    decisionColumns,
+    type EvaluatedApproval,
     type EvaluatedRejection,
+    type PreparedDecision,
+    prepareRunApproval,
     prepareRunRejection,
-    RunRejectionBusyError,
-    runRejectionFailure
-} from './run-rejection.ts'
+    RunDecisionBusyError,
+    runDecisionFailure
+} from './run-decision.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
 
 /**
- * Commit an evaluated veto, without enqueuing jobs. Not an authorization API: a trusted caller
+ * Commit an evaluated vote, without enqueuing jobs. Not an authorization API: a trusted caller
  * must verify the selected revision documents, evaluate eligibility and enforce policy/step-up
  * before assembling the input. The mutation checks the evaluated facts again as one DB write.
  */
-export async function commitSqliteRunRejection(
-    driver: SqliteDriver,
-    scope: OrgScope,
-    input: EvaluatedRejection
-): Promise<boolean> {
-    const prepared = prepareRunRejection(scope, input)
+async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefined): Promise<boolean> {
     if (!prepared) return false
     const {
         voteId,
@@ -49,11 +48,15 @@ export async function commitSqliteRunRejection(
         comment,
         boundSession,
         history,
-        eligibility
+        eligibility,
+        sent,
+        decision,
+        payload
     } = prepared
     const { orgId, approverId } = history
     const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
-    const finished = sql`MAX(${instant}, created_at, updated_at)`
+    const changedAt = sql`MAX(${instant}, created_at, updated_at)`
+    const columns = decisionColumns(decision, changedAt)
     // Carry the winning statement's clock sample to the vote insert, separately from run timestamps.
     const token = `${crypto.randomUUID()}:`
     const won = sql`id = ${runId} AND substr(op_token, 1, ${token.length}) = ${token}`
@@ -61,7 +64,7 @@ export async function commitSqliteRunRejection(
         const [claimed] = await driver.atomic([
             (db) =>
                 db.run(sql`
-                UPDATE run SET status = 'rejected', finished_at = ${finished}, updated_at = ${finished},
+                UPDATE run SET ${columns.run} updated_at = ${changedAt},
                                version = version + 1, op_token = ${token} || ${instant}
                 WHERE id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
                     AND status = 'awaiting_approval' AND version = ${runVersion}
@@ -93,21 +96,36 @@ export async function commitSqliteRunRejection(
                 db.run(sql`
                 INSERT INTO approval (id, org_id, subject_type, subject_id, kind, decision, approver_id,
                                       comment, source, step_up_at, created_at)
-                SELECT ${voteId}, org_id, 'run', id, 'standard', 'rejected', ${approverId}, ${comment}, 'web',
+                SELECT ${voteId}, org_id, 'run', id, 'standard', ${decision}, ${approverId}, ${comment}, 'web',
                        ${stepUpAt}, substr(op_token, ${token.length + 1})
                 FROM run WHERE ${won}`),
             (db) =>
                 db.run(sql`
                 INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                SELECT org_id, id, 'status_changed', 'awaiting_approval', 'rejected',
-                       ${JSON.stringify({ decision: 'rejected', approvalId: voteId })}, ${`user:${approverId}`}, finished_at
+                SELECT org_id, id, ${columns.event}, ${payload}, ${`user:${approverId}`}, updated_at
                 FROM run WHERE ${won}`)
         ])
         return claimed === 1
     } catch (error) {
         const code = sqliteCode(error)
-        if (isSqliteBusy(code)) throw new RunRejectionBusyError()
+        if (isSqliteBusy(code)) throw new RunDecisionBusyError(sent)
         // Driver errors can include the bound config documents, eligibility and vote comment.
-        throw runRejectionFailure(code)
+        throw runDecisionFailure(sent, code)
     }
+}
+
+export async function commitSqliteRunRejection(
+    driver: SqliteDriver,
+    scope: OrgScope,
+    input: EvaluatedRejection
+): Promise<boolean> {
+    return commit(driver, prepareRunRejection(scope, input))
+}
+
+export async function commitSqliteRunApproval(
+    driver: SqliteDriver,
+    scope: OrgScope,
+    input: EvaluatedApproval
+): Promise<boolean> {
+    return commit(driver, prepareRunApproval(scope, input))
 }

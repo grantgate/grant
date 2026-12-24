@@ -47,7 +47,7 @@ export const sqlState = (error: unknown) => driverCode(error, /^(?=.*[0-9])[0-9A
 export const sqliteCode = (error: unknown) => driverCode(error, /^SQLITE_[A-Z0-9_]+$/)
 
 /**
- * SQLITE_BUSY or one of its extended codes. From a SQLite callback or rejection writer it means nothing was
+ * SQLITE_BUSY or one of its extended codes. From a SQLite callback or decision writer it means nothing was
  * committed: all its writes are in one transaction, and a busy statement or COMMIT leaves that to be rolled
  * back.
  */

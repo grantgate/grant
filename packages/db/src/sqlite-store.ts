@@ -17,14 +17,14 @@ import {
     type SessionParameters,
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
-import type { RunRejectionStore } from './run-rejection.ts'
+import type { RunDecisionStore } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
-import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
+import { commitSqliteRunApproval, commitSqliteRunRejection } from './sqlite-run-decision.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -293,11 +293,11 @@ export function expireApprovals(
     ]
 }
 
-export type SqliteRunRejectionStore = RunRejectionStore
+export type SqliteRunDecisionStore = RunDecisionStore
 
 export function createSqliteStore(
     driver: SqliteDriver
-): GuardedCallbackResultStore & RunStore & SqliteRunRejectionStore {
+): GuardedCallbackResultStore & RunStore & SqliteRunDecisionStore {
     const { db } = driver
 
     const getRun = async (id: string) =>
@@ -518,6 +518,7 @@ export function createSqliteStore(
             return { document: row.document, documentHash: row.documentHash }
         },
         commitRunRejection: (scope, input) => commitSqliteRunRejection(driver, scope, input),
+        commitRunApproval: (scope, input) => commitSqliteRunApproval(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))

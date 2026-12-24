@@ -16,7 +16,7 @@ import {
     createSqliteStore,
     type SqliteDb,
     type SqliteDriver,
-    type SqliteRunRejectionStore
+    type SqliteRunDecisionStore
 } from './sqlite-store.ts'
 import type { GuardedCallbackResultStore, Store } from './store.ts'
 
@@ -27,9 +27,9 @@ export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
-export type { EvaluatedRejection, RunRejectionStore } from './run-rejection.ts'
+export type { EvaluatedApproval, EvaluatedRejection, RunDecisionStore } from './run-decision.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
-export type { SqliteRunRejectionStore } from './sqlite-store.ts'
+export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export type {
     AuthDatabase,
     GuardedCallbackResultStore,
@@ -39,7 +39,7 @@ export type {
     StoredRunDetail
 } from './store.ts'
 
-export function openD1(binding: D1Database): GuardedCallbackResultStore & Store & SqliteRunRejectionStore {
+export function openD1(binding: D1Database): GuardedCallbackResultStore & Store & SqliteRunDecisionStore {
     const db = drizzle(binding)
 
     const driver: SqliteDriver = {
