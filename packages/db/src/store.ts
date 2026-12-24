@@ -240,9 +240,23 @@ export type StoredRunDetail = RunDetail & {
     guardedCallbackDeadline: Date | null
 }
 
+/** A database clock sample, in epoch milliseconds, as a Date. */
+export function databaseDate(millis: unknown): Date {
+    const date = new Date(Number.isSafeInteger(millis) ? (millis as number) : NaN)
+    if (Number.isNaN(date.getTime()))
+        throw new Error('The database returned no usable time. Check the database server clock, then retry.')
+    return date
+}
+
 /** Internal guarded callback writer on the supported database schema. */
 export interface GuardedCallbackResultStore {
     getRunDetail(id: string): Promise<StoredRunDetail | undefined>
+    /**
+     * The database's time now, in whole milliseconds and sampled on each call: the clock the guarded writes
+     * judge the token deadline and the events grace by. Give it to core as its StoreClock. Throws when the
+     * database returns no usable time.
+     */
+    databaseTime(): Promise<Date>
     /**
      * Commit trusted callback evidence against the current run, project/release ownership and database clock.
      * False means no write won. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on embedded
@@ -259,8 +273,9 @@ export interface GuardedCallbackResultStore {
      * Add one `callback_event` in a single guarded write against the current run, project/release ownership
      * and database clock, which is also its `createdAt`. An unfinished run takes it, and a finished one until
      * EVENTS_GRACE_MS after the earlier of its finish time and the audit event of its current status.
-     * That earlier one is a database time only for a run `commitCallbackResult` finished; `transition`
-     * stores its caller's clock, so skew shifts the grace of a run it finished.
+     * `commitCallbackResult` records database times. `transition` stores what its caller passes: the grace
+     * of a run it finished holds when that is `databaseTime`, as dispatch passes, and shifts with the
+     * caller's skew otherwise.
      * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on
      * embedded SQLite (better-sqlite3), throw CallbackResultBusyError; after any other error the event may
      * or may not be stored. That includes D1 contention, as D1 errors carry no code. Use

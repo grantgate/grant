@@ -12,6 +12,8 @@ const PROJECT = '0193d1f2-0000-7000-8000-0000000000bb'
 const RELEASE = '0193d1f2-0000-7000-8000-0000000000cc'
 const RUN = '0193d1f2-7a00-7000-8000-0000000000c1'
 const clock = { now: () => new Date('2026-12-07T08:00:00Z') }
+/** What the routes check a token by. In a composition it is `store.databaseTime`, as their writers use. */
+const storeClock = { now: async () => clock.now() }
 
 let store: ReturnType<typeof openSqlite>
 let app: Hono
@@ -24,7 +26,7 @@ const onResultIssue = (issue: CallbackResultIssue) => {
     issues.push(issue)
 }
 
-/** Opens a running run whose token expires at `expiresAt`, on a route clock fixed at 2026-12-07 08:00. */
+/** Opens a running run whose token expires at `expiresAt`; the routes check it at 2026-12-07 08:00. */
 async function open(expiresAt: Date) {
     tokens = createRunTokens()
     const issued = await tokens.issue()
@@ -52,7 +54,7 @@ async function open(expiresAt: Date) {
     app = createApp({
         version: 'test',
         baseUrl: 'https://grant.example.com',
-        runs: { results: store, tokens, clock, onResultIssue }
+        runs: { results: store, tokens, clock: storeClock, onResultIssue }
     })
     await store.createRun({
         id: RUN,
@@ -262,7 +264,7 @@ describe('run callback routes', () => {
 
         expect(added.status).toBe(200)
         expect(await added.json()).toEqual({ run: { id: RUN, number: 1, status: 'running' } })
-        // Finished this instant on the route's clock, more than 15 minutes ago on the database's.
+        // Finished this instant by the fixed clock, more than 15 minutes ago on the database's.
         const patch = { finishedAt: clock.now() }
         await store.transition({ id: RUN, from: ['running'], to: 'succeeded', now: clock.now(), patch })
         const late = await send()
@@ -281,7 +283,7 @@ describe('run callback routes', () => {
         ['finish', { status: 'succeeded' }],
         ['events', { note: 'x' }]
     ])('answers 401 to %s when the database clock says the token expired', async (operation, body) => {
-        // Live on the route's clock (08:00), expired on the database's.
+        // Live when the route checks it (08:00), expired on the database's clock.
         await open(new Date('2026-12-07T09:00:00Z'))
 
         const response = await post(operation, JSON.stringify(body))
@@ -314,7 +316,7 @@ describe('run callback routes', () => {
                     appendCallbackEvent: fail
                 },
                 tokens,
-                clock,
+                clock: storeClock,
                 // The composition root logs this: the caller is never shown the driver's message.
                 onResultIssue
             }
@@ -348,7 +350,7 @@ describe('run callback routes', () => {
                     appendCallbackEvent: (input) => store.appendCallbackEvent(input)
                 },
                 tokens,
-                clock,
+                clock: storeClock,
                 onResultIssue
             }
         })

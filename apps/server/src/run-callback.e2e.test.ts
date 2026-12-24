@@ -22,6 +22,7 @@ import {
     type IdGenerator,
     reconcileUncertainDispatch,
     runLocks,
+    type StoreClock,
     TOKEN_GRACE_MS
 } from '@grantgate/core'
 import { type NewRun, openSqlite, type Store } from '@grantgate/db'
@@ -46,11 +47,13 @@ const ids: IdGenerator = {
 }
 // No scenario here should leave anything for an operator: checked after each test.
 const issues: CallbackResultIssue[] = []
+/** The test clock stands in for the database's, unless a scenario skews the app server's clock from it. */
+let databaseClock: StoreClock
 const ports = () => ({
     runs: store,
     results: store,
     tokens: createRunTokens(),
-    clock: ctx.clock,
+    clock: databaseClock,
     onResultIssue: (issue: CallbackResultIssue) => {
         issues.push(issue)
     }
@@ -61,7 +64,7 @@ const database = () => (store.authDatabase.db as any).$client
 const databaseNow = () =>
     new Date(Date.parse(database().prepare("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at").get().at))
 
-async function setup(options: { returnRunDetails?: boolean } = {}) {
+async function setup({ appSkewMs, ...options }: { returnRunDetails?: boolean; appSkewMs?: number } = {}) {
     let beforeProviderDispatch: (() => Promise<void>) | undefined
     setBeforeProviderDispatch = (gate) => {
         beforeProviderDispatch = gate
@@ -78,8 +81,10 @@ async function setup(options: { returnRunDetails?: boolean } = {}) {
             'INSERT INTO project (id, org_id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
         )
         .run(PROJECT, ORG, 'app', 'App', stamp, stamp)
-    ctx = createTestContext({ now })
+    ctx = createTestContext({ now: new Date(now.getTime() + (appSkewMs ?? 0)) })
     const clock = ctx.clock
+    databaseClock =
+        appSkewMs === undefined ? { now: async () => clock.now() } : { now: () => store.databaseTime() }
 
     const provider = await fakeGitHub({
         now: () => clock.now(),
@@ -272,6 +277,47 @@ describe('workflow_dispatch with a callback, end to end', () => {
         ])
     })
 
+    it.each([
+        ['ahead of', 6 * 3600_000],
+        ['behind', -6 * 3600_000]
+    ])(
+        'takes a report when the app server’s clock is 6 hours %s the database’s',
+        async (_case, appSkewMs) => {
+            await setup({ appSkewMs })
+            const runId = await queuedRun()
+            const before = databaseNow().getTime()
+
+            expect(await dispatchRun(ports(), { runId, target: targetFor(runId), attempt: 1 })).toEqual({
+                kind: 'running'
+            })
+            const running = await store.getRunDetail(runId)
+            // The database's time when dispatch claimed the run.
+            const claimed = (running?.timeoutAt?.getTime() ?? 0) - DEFAULT_RUN_TIMEOUT_MS
+
+            expect(claimed).toBeGreaterThanOrEqual(before)
+            expect(claimed).toBeLessThanOrEqual(databaseNow().getTime())
+            expect(running?.callbackTokenExpiresAt?.getTime()).toBe(
+                claimed + DEFAULT_RUN_TIMEOUT_MS + TOKEN_GRACE_MS
+            )
+            expect(await workflowReports(0, ['event', '--note', 'Building'])).toMatchObject({ code: 0 })
+            expect(await workflowReports(0, ['finish', '--status', 'success'])).toMatchObject({ code: 0 })
+            expect((await store.getRunDetail(runId))?.status).toBe('succeeded')
+
+            // Dispatch finishes this one itself: the grace for late log lines counts from the database's time.
+            const sent = await queuedRun()
+            await dispatchRun(ports(), {
+                runId: sent,
+                target: targetFor(sent),
+                attempt: 1,
+                fireAndForget: true
+            })
+            expect((await store.getRunDetail(sent))?.finishedAt?.getTime()).toBeLessThanOrEqual(
+                databaseNow().getTime()
+            )
+            expect(await workflowReports(1, ['event', '--note', 'Cleaned up'])).toMatchObject({ code: 0 })
+        }
+    )
+
     it('keeps the first result: a second finish changes nothing and does not fail the step', async () => {
         const runId = await queuedRun()
 
@@ -413,6 +459,7 @@ describe('workflow_dispatch with a callback, end to end', () => {
         const until = new Date(ctx.clock.now().getTime() + 16_000)
         expect(await dispatchRun(ports(), { runId: second, target: targetFor(second), attempt: 2 })).toEqual({
             kind: 'waiting',
+            afterMs: 16_000,
             until
         })
         ctx.clock.advance(16_000)

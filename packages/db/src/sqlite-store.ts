@@ -27,6 +27,7 @@ import { currentProjectAccess } from './sqlite-project-access.ts'
 import { commitSqliteRunRejection } from './sqlite-run-rejection.ts'
 import {
     type CreateRunResult,
+    databaseDate,
     type GuardedCallbackResultStore,
     isAdmissionInputMap,
     isTimeWindow,
@@ -489,6 +490,10 @@ export function createSqliteStore(
     }
 
     return {
+        async databaseTime() {
+            const [clock] = await db.all<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            return databaseDate(clock?.now)
+        },
         commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
         appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {

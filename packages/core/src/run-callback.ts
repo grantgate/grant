@@ -3,7 +3,7 @@
 // only credential: it is checked against the stored hash in constant time, and it works for this one run
 // only, until it expires.
 
-import type { Clock, RunDetail, RunLink, RunTokens } from './ports.ts'
+import type { RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
 import { redactSecrets } from './redact.ts'
 
 /** Statuses a workflow may report with `finish`. */
@@ -98,17 +98,17 @@ export type CallbackResultIssue =
      */
     | { kind: 'unconfirmed'; operation: CallbackOperation; runId: string; error: unknown }
     /**
-     * The store refused a write for a token this clock still accepts, or the stored deadline cannot be
-     * compared. The caller only sees a 401. Ordinarily the token expired on the database clock; otherwise the
-     * run's project or release is gone, or its stored timestamps are ones the guarded writers cannot compare.
-     * For `finish` the run did not move. For `events` it also covers a credential replaced mid-request.
+     * The store refused a write that the checks here allow, or the stored deadline cannot be compared. The
+     * caller only sees a 401. For `finish` the run did not move and the token is still live: the run's project
+     * or release is gone, or its stored timestamps are ones the guarded writers cannot compare. For `events`
+     * it also covers a token that expired or was replaced, or a run that was deleted, mid-request.
      */
     | { kind: 'refused'; operation: CallbackOperation; runId: string }
     /**
-     * Reading the run failed. `recorded` true: after the result was written, so the caller is still told it
-     * succeeded. False: nothing was recorded and the caller is told to send it again, either because the store
-     * had refused the write or because the token could not be checked. For `authenticate`, `runId` is as the
-     * caller sent it, before any token was checked: a logger must treat it as untrusted.
+     * Reading the run or the database clock failed. `recorded` true: the run could not be read back after the
+     * result was written, so the caller is still told it succeeded. False: nothing was recorded and the caller
+     * is told to send it again. For `authenticate`, `runId` is as the caller sent it, before any token was
+     * checked: a logger must treat it as untrusted.
      */
     | { kind: 'unread'; operation: CallbackOperation; runId: string; error: unknown; recorded: boolean }
 
@@ -119,7 +119,8 @@ export interface CallbackPorts {
     /** The store's guarded callback writers. */
     results: GuardedCallbackResults
     tokens: RunTokens
-    clock: Clock
+    /** The same database's clock: the store's guarded writers judge the deadline and the grace by it. */
+    clock: StoreClock
     /**
      * Receives each {@link CallbackResultIssue}: log it, never send it to the caller. Required, so that a
      * composition that forgets it does not compile and lose failures. It is not awaited, and what it throws
@@ -163,6 +164,14 @@ const unauthenticated: CallbackError = {
     detail: 'The run token is missing, wrong or expired. Use the GRANT_CONTEXT of this run.'
 }
 
+/** The one answer when a token cannot be checked, alike for every token and run id. */
+const unchecked: CallbackError = {
+    ok: false,
+    status: 503,
+    code: 'run.busy',
+    detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
+}
+
 const timestamp = (value: unknown): number => {
     try {
         return Date.prototype.getTime.call(value)
@@ -176,9 +185,9 @@ const credentialKey = (tokens: RunTokens, hash: unknown): string | null => {
     return tokens.normalizeHash ? tokens.normalizeHash(hash) : hash
 }
 
-const tokenIsLive = (expiresAt: Date | null | undefined, now: () => Date): boolean => {
+const tokenIsLive = (expiresAt: Date | null | undefined, now: Date): boolean => {
     const deadline = timestamp(expiresAt)
-    return Number.isFinite(deadline) && timestamp(now()) < deadline
+    return Number.isFinite(deadline) && timestamp(now) < deadline
 }
 
 /** A hook that throws or rejects must not change the answer, and is not awaited so it cannot delay it. */
@@ -193,9 +202,29 @@ const report = (ports: CallbackPorts, issue: CallbackResultIssue): void => {
 }
 
 /**
+ * The database time to judge a token by, or undefined once the failed read is reported: answer
+ * {@link unchecked} then. A sample that is no date is a failed read, not an expired token.
+ */
+async function databaseNow(
+    ports: CallbackPorts,
+    operation: CallbackOperation,
+    runId: string
+): Promise<Date | undefined> {
+    try {
+        const time = timestamp(await ports.clock.now())
+        if (!Number.isFinite(time))
+            throw new Error('The database clock returned no usable time. Check the database server clock.')
+        return new Date(time)
+    } catch (error) {
+        report(ports, { kind: 'unread', operation, runId, error, recorded: false })
+        return undefined
+    }
+}
+
+/**
  * Checks the token before anything reads the request body. One answer for a wrong token, another run's
  * token, a missing run and an expired token, so a caller learns nothing about runs it has no token for. A
- * failed run read answers 503, again alike for every token and id.
+ * failed read of the run or of the database clock answers 503, again alike for every token and id.
  */
 export async function authenticateRunToken(
     ports: CallbackPorts,
@@ -207,12 +236,7 @@ export async function authenticateRunToken(
         run = await ports.results.getRunDetail(runId)
     } catch (error) {
         report(ports, { kind: 'unread', operation: 'authenticate', runId, error, recorded: false })
-        return {
-            ok: false,
-            status: 503,
-            code: 'run.busy',
-            detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
-        }
+        return unchecked
     }
     // Bind verification to the actual stored identity and hash, even if an adapter shares its row.
     const id = run?.id
@@ -220,12 +244,15 @@ export async function authenticateRunToken(
     const storedHash = run?.callbackTokenHash
     const hash = credentialKey(ports.tokens, storedHash)
     const matches = await ports.tokens.verify(token, hash !== null && storedHash ? storedHash : NO_HASH)
+    // Read for every caller, so that a failed read does not tell whether the token matched.
+    const now = await databaseNow(ports, 'authenticate', runId)
+    if (!now) return unchecked
 
     if (
         !run ||
         hash === null ||
         !matches ||
-        !tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now()) ||
+        !tokenIsLive(run.callbackTokenExpiresAt, now) ||
         run.id !== id ||
         run.orgId !== orgId ||
         credentialKey(ports.tokens, run.callbackTokenHash) !== hash
@@ -295,11 +322,12 @@ export async function finishRunByCallback(
         run.projectId === projectId &&
         run.releaseId === releaseId &&
         credentialKey(ports.tokens, run.callbackTokenHash) === authenticatedHash &&
-        tokenIsLive(run.callbackTokenExpiresAt, () => now)
+        tokenIsLive(run.callbackTokenExpiresAt, now)
     let run: GuardedRunDetail = authenticatedRun
+    let now = await databaseNow(ports, 'finish', id)
+    if (!now) return unchecked
 
     for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
-        const now = new Date(timestamp(ports.clock.now()))
         if (!credentialValid(run, now)) return unauthenticated
         const from = finishable(run, input.status)
 
@@ -317,7 +345,7 @@ export async function finishRunByCallback(
 
         let won: boolean
         try {
-            // The store checks this evidence again against the current row, its scope and its own clock.
+            // The store checks this evidence again against the current row, its scope and the database clock.
             won = await ports.results.commitCallbackResult({
                 runId: run.id,
                 orgId: run.orgId,
@@ -381,13 +409,16 @@ export async function finishRunByCallback(
             }
         }
 
-        if (!current || !credentialValid(current, ports.clock.now())) {
-            // The run disappeared or moved on to another dispatch attempt.
-            return unauthenticated
-        }
+        // The run disappeared.
+        if (!current) return unauthenticated
+        // Also what the next attempt judges the token by.
+        now = await databaseNow(ports, 'finish', id)
+        if (!now) return unchecked
+        // The token expired, or the run moved on to another dispatch attempt.
+        if (!credentialValid(current, now)) return unauthenticated
 
         if (current.version === run.version && current.status === run.status) {
-            // Nothing moved by this clock, so the store refused on its own clock or for the run's scope.
+            // Nothing moved and the token is live, so the store refused for the run's scope or timestamps.
             report(ports, { kind: 'refused', operation: 'finish', runId: id })
             return unauthenticated
         }
@@ -412,9 +443,11 @@ export async function appendRunEventByCallback(
     input: EventInput
 ): Promise<CallbackResult> {
     // Recheck the observed deadline after reading the body.
-    if (!tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now())) return unauthenticated
+    const now = await databaseNow(ports, 'events', run.id)
+    if (!now) return unchecked
+    if (!tokenIsLive(run.callbackTokenExpiresAt, now)) return unauthenticated
 
-    // The store decides on its own clock whether the grace is over. A finish time nobody can read has none.
+    // The store judges the grace as it writes. A finish time nobody can read has none.
     const active = run.status === 'queued' || run.status === 'running'
     if (!active && !Number.isFinite(timestamp(run.finishedAt ?? run.updatedAt))) {
         return conflict(run, 'Its finish time is invalid. Ask an administrator to check the run record.')

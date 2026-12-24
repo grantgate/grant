@@ -32,6 +32,7 @@ import { approval, project, release, roleBinding, run, runEvent } from './schema
 import { lockHoldingList } from './schema/shared.ts'
 import {
     type CreateRunResult,
+    databaseDate,
     type GuardedCallbackResultStore,
     isAdmissionInputMap,
     isTimeWindow,
@@ -425,6 +426,10 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
     }
 
     return {
+        async databaseTime() {
+            const clock = await db.execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            return databaseDate(clock.rows[0]?.now)
+        },
         commitCallbackResult: (input) => commitPgCallbackResult(db, input),
         appendCallbackEvent: (input) => appendPgCallbackEvent(db, input),
         async expireDueApprovals(now, limit) {

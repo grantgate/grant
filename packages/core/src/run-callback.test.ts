@@ -11,7 +11,7 @@ import {
     type FinishInput,
     finishRunByCallback
 } from './run-callback.ts'
-import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns } from './runs.fixtures.ts'
+import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns, storeClock } from './runs.fixtures.ts'
 
 let clock: ReturnType<typeof fixedClock>
 let runs: MemoryRuns
@@ -32,7 +32,7 @@ afterEach(() => expect(issues.splice(0)).toEqual([]))
 beforeEach(() => {
     clock = fixedClock()
     runs = memoryRuns(clock)
-    ports = { results: runs, tokens: fakeTokens(), clock, onResultIssue }
+    ports = { results: runs, tokens: fakeTokens(), clock: storeClock(clock), onResultIssue }
     runs.add({
         id: 'r1',
         status: 'running',
@@ -42,6 +42,12 @@ beforeEach(() => {
 })
 
 const unauthenticated = { ok: false, status: 401, code: 'auth.unauthenticated' }
+const unchecked = {
+    ok: false,
+    status: 503,
+    code: 'run.busy',
+    detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
+}
 
 it.each(['hash', 'run', 'org'] as const)(
     'rejects authentication when the shared repository %s changes during verification',
@@ -119,30 +125,14 @@ it('uses the missing-run verifier input for unusable stored token hashes', async
     expect(inputs).toEqual(Array(3).fill(inputs[0]))
 })
 
-it('rejects unusable expiry and clock values before authenticating a callback', async () => {
+it('rejects unusable expiry values before authenticating a callback', async () => {
     const run = runs.runs.get('r1')
     if (!run) throw new Error('test run not found')
     for (const expiry of [null, new Date(Number.NaN), Infinity as unknown as Date]) {
         run.callbackTokenExpiresAt = expiry
         expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject(unauthenticated)
     }
-    const noClock = {
-        ...ports,
-        clock: {
-            now: () => {
-                throw new Error('Clock unavailable')
-            }
-        }
-    }
-    run.callbackTokenExpiresAt = null
-    await expect(authenticateRunToken(noClock, 'r1', 'tok-1')).resolves.toMatchObject(unauthenticated)
     run.callbackTokenExpiresAt = expiresAt()
-    await expect(authenticateRunToken(noClock, 'r1', 'tok-1')).rejects.toThrow('Clock unavailable')
-    for (const now of [new Date(Number.NaN), Infinity as unknown as Date]) {
-        expect(
-            await authenticateRunToken({ ...ports, clock: { now: () => now } }, 'r1', 'tok-1')
-        ).toMatchObject(unauthenticated)
-    }
     // Date's internal timestamp is independent of its prototype (including Dates from another realm).
     Object.setPrototypeOf(run.callbackTokenExpiresAt, null)
     expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toMatchObject({ ok: true })
@@ -155,7 +145,7 @@ it('writes the same clock instant that it uses to check the callback deadline', 
         }
     }
     const expected = clock.now()
-    const currentPorts = { ...ports, clock: { now: () => new OverriddenDate(expected) } }
+    const currentPorts = { ...ports, clock: { now: async () => new OverriddenDate(expected) } }
     const auth = await authenticateRunToken(currentPorts, 'r1', 'tok-1')
     if (!auth.ok) throw new Error('test token should authenticate')
     expect(await appendRunEventByCallback(currentPorts, auth.run, { note: 'Started' })).toMatchObject({
@@ -171,14 +161,9 @@ it('writes the same clock instant that it uses to check the callback deadline', 
     ])
 })
 
-it('refuses events with invalid or expired clock evidence after authentication', async () => {
+it('refuses events once the token expired after authentication', async () => {
     const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
     if (!auth.ok) throw new Error('test token should authenticate')
-    expect(
-        await appendRunEventByCallback({ ...ports, clock: { now: () => new Date(NaN) } }, auth.run, {
-            note: 'Invalid clock'
-        })
-    ).toMatchObject(unauthenticated)
     clock.advance(3 * 3600_000)
     expect(await appendRunEventByCallback(ports, auth.run, { note: 'Expired token' })).toMatchObject(
         unauthenticated
@@ -206,12 +191,6 @@ it('refuses events when the terminal grace period cannot be established', async 
 
 describe('authenticateRunToken when the run cannot be read', () => {
     const error = new Error('SELECT * FROM run: connection lost')
-    const unchecked = {
-        ok: false,
-        status: 503,
-        code: 'run.busy',
-        detail: 'Grant could not check the run token. Nothing was recorded; send it again.'
-    }
 
     beforeEach(() => {
         runs.getRunDetail = async () => {
@@ -235,6 +214,125 @@ describe('authenticateRunToken when the run cannot be read', () => {
             throw new Error('the log is down')
         }
         expect(await authenticateRunToken(ports, 'r1', 'tok-1')).toEqual(unchecked)
+    })
+})
+
+describe('callbacks when the database clock cannot be read', () => {
+    const unread = (operation: string, runId = 'r1') => ({
+        kind: 'unread',
+        operation,
+        runId,
+        error: new Error('database clock unavailable'),
+        recorded: false
+    })
+    const authenticated = async () => {
+        const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+        if (!auth.ok) throw new Error('test token should authenticate')
+        return auth.run
+    }
+
+    it.each([
+        ['a valid token', 'r1', 'tok-1'],
+        ['a wrong token', 'r1', 'tok-9'],
+        ['an unknown run', 'missing', 'tok-1'],
+        ['an expired token', 'r2', 'tok-2']
+    ])('gives the one retry answer for %s', async (_case, runId, token) => {
+        runs.add({
+            id: 'r2',
+            status: 'running',
+            callbackTokenHash: 'hash(tok-2)',
+            callbackTokenExpiresAt: clock.now()
+        })
+        ports.clock = storeClock(clock, 1)
+
+        expect(await authenticateRunToken(ports, runId, token)).toEqual(unchecked)
+        expect(issues.splice(0)).toEqual([unread('authenticate', runId)])
+    })
+
+    it('records no result and asks for it again', async () => {
+        const run = await authenticated()
+        ports.clock = storeClock(clock, 1)
+
+        expect(await finishRunByCallback(ports, run, { status: 'succeeded' })).toEqual(unchecked)
+        expect(runs.runs.get('r1')).toMatchObject({ status: 'running', version: 1 })
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([unread('finish')])
+    })
+
+    it('adds no event and asks for it again', async () => {
+        const run = await authenticated()
+        ports.clock = storeClock(clock, 1)
+
+        expect(await appendRunEventByCallback(ports, run, { note: 'x' })).toEqual(unchecked)
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([unread('events')])
+    })
+
+    it.each([new Date(Number.NaN), Infinity as unknown as Date])(
+        'takes %s from the clock as a failed read, not as an expired token',
+        async (sample) => {
+            const run = await authenticated()
+            ports.clock = { now: async () => sample }
+            const error = new Error(
+                'The database clock returned no usable time. Check the database server clock.'
+            )
+            const sends = {
+                authenticate: () => authenticateRunToken(ports, 'r1', 'tok-1'),
+                finish: () => finishRunByCallback(ports, run, { status: 'succeeded' }),
+                events: () => appendRunEventByCallback(ports, run, { note: 'x' })
+            }
+
+            for (const [operation, send] of Object.entries(sends)) {
+                expect(await send()).toEqual(unchecked)
+                expect(issues.splice(0)).toEqual([{ ...unread(operation), error }])
+            }
+            expect(runs.events).toEqual([])
+        }
+    )
+
+    it('says nothing was recorded when the clock fails after a refused write', async () => {
+        // Read 1 checks the token, read 2 starts the write, read 3 follows the refusal.
+        ports.clock = storeClock(clock, 3)
+        runs.commitCallbackResult = async () => false
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(unchecked)
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([unread('finish')])
+    })
+
+    it.each(['read back', 'not read back'])(
+        'does not read the clock once the result is written and %s',
+        async (after) => {
+            const database = storeClock(clock, 3)
+            ports.clock = database
+            const run = await authenticated()
+            const commit = runs.commitCallbackResult
+            runs.commitCallbackResult = async (input) => {
+                const won = await commit(input)
+                if (after === 'not read back') runs.getRunDetail = async () => undefined
+                return won
+            }
+
+            expect(await finishRunByCallback(ports, run, { status: 'succeeded' })).toMatchObject({
+                ok: true,
+                run: { status: 'succeeded', finishedAt: clock.now() }
+            })
+            expect(database.reads).toBe(2)
+        }
+    )
+
+    it('reads the clock once after a refused write, for that check and the next attempt', async () => {
+        const database = storeClock(clock)
+        ports.clock = database
+        runs.beforeCommit = () => {
+            runs.beforeCommit = undefined
+            const current = runs.runs.get('r1')
+            if (!current) throw new Error('test run not found')
+            current.version++
+        }
+
+        expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toMatchObject({ ok: true })
+        expect(database.reads).toBe(3)
     })
 })
 
@@ -608,7 +706,7 @@ describe('finishRunByCallback through the guarded writer', () => {
     })
 
     it('records nothing when the store clock says the credential expired', async () => {
-        // This clock still accepts the token. The store's clock, three hours ahead, does not.
+        // The check accepts the token. The store, judging it three hours later, does not.
         const expires = new Date('2026-12-07T10:00:00Z')
 
         runs = memoryRuns(fixedClock('2026-12-07T11:00:00Z'))
@@ -618,7 +716,7 @@ describe('finishRunByCallback through the guarded writer', () => {
             callbackTokenHash: 'hash(tok-1)',
             callbackTokenExpiresAt: expires
         })
-        ports = { results: runs, tokens: fakeTokens(), clock, onResultIssue }
+        ports = { results: runs, tokens: fakeTokens(), clock: storeClock(clock), onResultIssue }
 
         expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
             expect.objectContaining(unauthenticated)
@@ -628,8 +726,8 @@ describe('finishRunByCallback through the guarded writer', () => {
         expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
     })
 
-    it('answers 401 and records nothing when the store refuses what this clock still accepts', async () => {
-        // The run's project or release moved, or the database clock is ahead: the store decides.
+    it('answers 401 and records nothing when the store refuses what the checks here allow', async () => {
+        // The run's project or release moved: the store decides.
         runs.commitCallbackResult = async () => false
 
         expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
@@ -985,7 +1083,7 @@ describe('appendRunEventByCallback through the guarded writer', () => {
             status: 'succeeded',
             finishedAt: new Date(clock.now().getTime() - minutes * 60_000)
         })
-        ports.clock = fixedClock(new Date(clock.now().getTime() + skew).toISOString())
+        ports.clock = storeClock(fixedClock(new Date(clock.now().getTime() + skew).toISOString()))
 
         expect(await send()).toMatchObject(expected)
     })
