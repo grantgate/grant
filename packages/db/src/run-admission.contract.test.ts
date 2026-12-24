@@ -2274,6 +2274,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 'outside_window'
             ]
         ])('rolls the expiry back when %s', async (_when, table, breaks, reason) => {
+            // Before the role: the holder is written as someone without one.
+            const held = await holder(-60_000)
             const roles = ['deployer'] as const
             await store.setProjectRoles(scope, {
                 projectId,
@@ -2284,7 +2286,6 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 by: 'admin',
                 now: clock.now()
             })
-            const held = await holder(-60_000)
             const until = (await databaseNow()) + 500
             const input = {
                 ...press({
@@ -2306,7 +2307,10 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     sql.raw(`CREATE TRIGGER break_admission AFTER INSERT ON ${table}
                         FOR EACH ROW ${when} EXECUTE FUNCTION break_admission()`)
                 )
+                const started = Date.now()
                 expect(await store.createRun(input, [jobFor(input)])).toEqual({ created: false, reason })
+                // A window that closed before the expiry answers the same, with the sleep never reached.
+                expect(Date.now() - started).toBeGreaterThanOrEqual(reason === 'outside_window' ? 1000 : 0)
             } finally {
                 await write(sql.raw(`DROP TRIGGER IF EXISTS break_admission ON ${table}`))
                 await write(sql`DROP FUNCTION break_admission()`)
