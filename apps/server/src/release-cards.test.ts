@@ -30,6 +30,7 @@ import {
 import { type JobRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner, DeferJob } from './jobs.ts'
+import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
 import {
     type CardNotifier,
     feasibleMode,
@@ -277,19 +278,21 @@ describe('release cards', () => {
             }
         })
 
+    const storeOver = (overrides: Partial<ReleaseCardOptions['store']>): ReleaseCardOptions['store'] => ({
+        getRelease: (...args) => store.getRelease(...args),
+        getProject: (...args) => store.getProject(...args),
+        getPublished: (...args) => store.getPublished(...args),
+        getConnection: (...args) => store.getConnection(...args),
+        leaseCardMessage: (...args) => store.leaseCardMessage(...args),
+        releaseCardMessage: (...args) => store.releaseCardMessage(...args),
+        recordCardMessage: (...args) => store.recordCardMessage(...args),
+        ...overrides
+    })
+
     /** A handler over the store with some of its calls replaced. */
     const handlerOver = (overrides: Partial<ReleaseCardOptions['store']>) =>
         releaseCardHandler({
-            store: {
-                getRelease: (...args) => store.getRelease(...args),
-                getProject: (...args) => store.getProject(...args),
-                getPublished: (...args) => store.getPublished(...args),
-                getConnection: (...args) => store.getConnection(...args),
-                leaseCardMessage: (...args) => store.leaseCardMessage(...args),
-                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
-                recordCardMessage: (...args) => store.recordCardMessage(...args),
-                ...overrides
-            },
+            store: storeOver(overrides),
             notifierFor: (connection) => notifierOf(connection.id),
             baseUrl: BASE,
             clock,
@@ -319,6 +322,218 @@ describe('release cards', () => {
 
     const cards = async (releaseId: string) =>
         store.listCardMessages({ orgId: org }, project, `release:${releaseId}`)
+
+    /** The card job on the real queue, with the log as the server's: its row and the log, read for leaks. */
+    async function runLogged(
+        releaseId: string,
+        overrides: Partial<ReleaseCardOptions['store']> = {},
+        card = notifierOf
+    ) {
+        const captured = capturedLog()
+        const id = ids.next()
+        const jobs = createJobRunner({
+            store,
+            handlers: {
+                [RELEASE_CARD_JOB]: releaseCardHandler({
+                    store: storeOver(overrides),
+                    notifierFor: (connection) => card(connection.id),
+                    baseUrl: BASE,
+                    clock,
+                    ids,
+                    log: captured.log
+                })
+            },
+            worker: 'w1',
+            concurrency: 1,
+            pollMs: 10,
+            clock,
+            log: captured.log,
+            random: () => 0
+        })
+
+        await store.enqueue({ id, orgId: org, type: RELEASE_CARD_JOB, payload: { releaseId }, runAt: now })
+        await jobs.poll()
+        await jobs.idle()
+
+        const row = (await store.listJobs()).find((each) => each.id === id) as JobRow
+
+        expect(captured.text() + JSON.stringify(row)).not.toContain(SECRET)
+        return { entries: captured.entries(), row }
+    }
+
+    /** A notifier whose post or update fails with `error`. */
+    const failing =
+        (call: 'post' | 'update', error: Error) =>
+        (connection: string): CardNotifier => {
+            const card = notifierOf(connection)
+
+            card.notifier[call] = (): Promise<never> => Promise.reject(error)
+            return card
+        }
+
+    it('logs by class a post that failed unexplained, and may have arrived', async () => {
+        await publish()
+
+        const { entries } = await runLogged(await announce(), {}, failing('post', driverError()))
+
+        expect(entries).toMatchObject([{ channel: 'releases', ...DRIVER }])
+    })
+
+    it('stores and logs a fixed sentence when an edit fails unexplained', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+
+        const { entries, row } = await runLogged(release, {}, failing('update', driverError()))
+
+        expect(row.lastError?.message).toMatch(
+            /channel\(s\) yet: releases: The job failed unexpectedly.*ECONNREFUSED/
+        )
+        expect(entries).toMatchObject([
+            { channel: 'releases', code: 'internal', thrown: DRIVER },
+            { thrown: { errorName: 'ConnectorError', causeName: 'DrizzleQueryError', code: 'ECONNREFUSED' } }
+        ])
+    })
+
+    it('says a card could not be recorded, with the code and without the driver’s words', async () => {
+        await publish()
+
+        const { row, entries } = await runLogged(await announce(), {
+            recordCardMessage: () => Promise.reject(driverError())
+        })
+
+        expect(row.lastError).toEqual({
+            code: 'card_not_recorded',
+            message:
+                'The card could not be sent or recorded: releases: The card was sent but could not be recorded; the next event posts a new card. Check the database. (code ECONNREFUSED)',
+            retryable: false
+        })
+        expect(entries[0]).toMatchObject({
+            thrown: { errorName: 'PermanentJobError', causeName: 'DrizzleQueryError', code: 'ECONNREFUSED' }
+        })
+    })
+
+    it('keeps a connector’s words, and logs by class a card it could not give back', async () => {
+        await publish()
+        const refused = new ConnectorError('unavailable', 'Google Chat is down.', {
+            retryable: true,
+            sentToProvider: 'no'
+        })
+
+        const { row, entries } = await runLogged(
+            await announce(),
+            { releaseCardMessage: () => Promise.reject(driverError()) },
+            failing('post', refused)
+        )
+
+        expect(row.lastError?.message).toContain('releases: Google Chat is down.')
+        expect(entries[0]).toMatchObject({ ...DRIVER, msg: expect.stringContaining('give a card back') })
+    })
+
+    it('logs by class a route that fails with something other than an expression error', async () => {
+        await publish((document) => {
+            document.routing = [{ id: 'all', when: 'true', channels: ['releases'] }]
+        })
+
+        const { entries } = await runLogged(await announce(), {
+            getRelease: async (scope, id) => {
+                const release = await store.getRelease(scope, id)
+                // Thrown while the engine measures what the condition may read, ahead of its own handling.
+                const fields = Object.defineProperty({}, 'env', {
+                    enumerable: true,
+                    get: () => {
+                        throw new TypeError(SECRET)
+                    }
+                })
+
+                return release && { ...release, fields }
+            }
+        })
+
+        expect(entries).toMatchObject([{ route: 'all', errorName: 'TypeError' }])
+    })
+
+    it('logs another channel’s failure, once, when a stopped job had one channel cut short', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'elsewhere',
+                kind: 'google_chat',
+                connection: OTHER_CHAT,
+                target: 'spaces/CCC'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['elsewhere', 'releases'] }]
+        })
+        const release = await announce()
+        const captured = capturedLog()
+        const stopping = new AbortController()
+        const stopped = new DOMException('The server is stopping.', 'AbortError')
+        const notify = releaseCardHandler({
+            store,
+            notifierFor: (connection) => {
+                if (connection.id === OTHER_CHAT) {
+                    throw driverError()
+                }
+
+                // The job is stopped while this channel is being sent to.
+                stopping.abort(stopped)
+                failNext = new ConnectorError('cancelled', 'The request was cancelled.', {
+                    retryable: false,
+                    sentToProvider: 'no'
+                })
+                return notifierOf(connection.id)
+            },
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: captured.log
+        })
+
+        await expect(notify(job(release), { signal: stopping.signal })).rejects.toBe(stopped)
+
+        // The channel cut short is not a failure; the other one is said once.
+        expect(captured.entries()).toMatchObject([
+            { channel: 'elsewhere', thrown: DRIVER, msg: 'a release card could not be sent to a channel' }
+        ])
+        expect(captured.text()).not.toContain(SECRET)
+    })
+
+    it('logs the code of a route that cannot be evaluated, not the value it read', async () => {
+        await publish((document) => {
+            document.routing = [
+                { id: 'major', when: 'semver(event.release.commit.sha).major > 0', channels: ['releases'] }
+            ]
+        })
+
+        const { entries } = await runLogged(await announce())
+
+        expect(entries).toMatchObject([{ route: 'major', code: 'EXP-401' }])
+        expect(JSON.stringify(entries)).not.toContain('9f2c1ab4e0')
+    })
+
+    it('leaves out what a CARD-208 warning quotes, and keeps the other warnings whole', async () => {
+        await publish()
+        const card = (connection: string) => {
+            const made = notifierOf(connection)
+            const render = made.notifier.render
+
+            made.notifier.render = (document, options) => ({
+                ...render(document, options),
+                warnings: [
+                    { code: 'CARD-208', message: `not a date: ${SECRET}`, path: 'blocks[0]' },
+                    { code: 'CARD-200', message: 'Text was shortened to fit the card' }
+                ]
+            })
+            return made
+        }
+
+        const { entries } = await runLogged(await announce(), {}, card)
+
+        expect(entries).toMatchObject([
+            { code: 'CARD-208', path: 'blocks[0]' },
+            { code: 'CARD-200', message: 'Text was shortened to fit the card' }
+        ])
+    })
 
     it('posts a ready release to its channel, and updates that card in place when it fails later', async () => {
         await publish()

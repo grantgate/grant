@@ -181,6 +181,26 @@ describe('release cards', () => {
         })
     })
 
+    it('keeps only the class of what fails a route outside the expression engine', () => {
+        const config = configOf((document) => {
+            document.routing = [{ id: 'broken', when: "project.name == 'x'", channels: ['oncall'] }]
+        })
+        const hostile = {
+            ...activation(config),
+            get project(): never {
+                throw new TypeError('bound-secret')
+            }
+        }
+
+        expect(routeEvent(config, hostile).failed).toEqual([
+            {
+                routeId: 'broken',
+                errorName: 'TypeError',
+                message: 'The route condition met an unexpected error.'
+            }
+        ])
+    })
+
     it('leaves out a route whose condition fails, and says which', () => {
         const config = configOf((document) => {
             document.project.defaultChannel = null

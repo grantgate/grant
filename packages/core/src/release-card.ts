@@ -4,7 +4,8 @@
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
 import type { CardEvent, Channel, ProjectConfig } from '@grantgate/config-model'
-import { evaluateCondition } from '@grantgate/expression'
+import { ExpressionError, evaluateCondition } from '@grantgate/expression'
+import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 
@@ -98,7 +99,14 @@ export function releaseEventNamespace(release: ReleaseRecord, config: ProjectCon
 export interface RoutedChannels {
     channels: Channel[]
     /** Routes whose condition could not be evaluated: left out, and said why (fail closed, 07 §8). */
-    failed: Array<{ routeId: string; message: string }>
+    failed: Array<{
+        routeId: string
+        /** Of an ExpressionError. */
+        code?: string
+        /** Of anything else thrown: its class. */
+        errorName?: string
+        message: string
+    }>
 }
 
 /**
@@ -128,7 +136,13 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
 
             failed.push({
                 routeId: route.id,
-                message: error instanceof Error ? error.message : String(error)
+                ...(error instanceof ExpressionError
+                    ? { code: error.code, message: error.message }
+                    : // Not the engine's words: whatever it is, only its class is kept.
+                      {
+                          errorName: classOf(error),
+                          message: 'The route condition met an unexpected error.'
+                      })
             })
 
             if (route.stop) {
