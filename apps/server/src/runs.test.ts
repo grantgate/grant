@@ -230,6 +230,32 @@ describe('run callback routes', () => {
         ])
     })
 
+    it('stores no credential a workflow sends', async () => {
+        // The run's own token, as a pasted log tail would hold it.
+        const report = {
+            note: `GRANT_CONTEXT token ${token}`,
+            links: [{ label: token, url: `https://ci.acme.test/log?token=${token}` }]
+        }
+
+        expect((await post('events', JSON.stringify(report))).status).toBe(200)
+        expect((await post('finish', JSON.stringify({ status: 'succeeded', ...report }))).status).toBe(200)
+
+        const run = await store.getRunDetail(RUN)
+        const events = await store.listRunEvents(RUN)
+        const redacted = {
+            note: 'GRANT_CONTEXT token [REDACTED:grant-token]',
+            links: [
+                {
+                    label: '[REDACTED:grant-token]',
+                    url: 'https://ci.acme.test/log?token=[REDACTED:grant-token]'
+                }
+            ]
+        }
+        expect(run?.result).toEqual({ conclusion: 'succeeded', ...redacted })
+        expect(events.map((event) => event.payload)).toEqual([redacted, { source: 'callback', ...redacted }])
+        expect(JSON.stringify([run?.result, events])).not.toContain(token)
+    })
+
     it('takes an event, then measures the grace on the database clock', async () => {
         const send = () => post('events', JSON.stringify({ note: 'Building' }))
         const added = await send()

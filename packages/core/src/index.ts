@@ -101,6 +101,7 @@ export type {
 } from './ports.ts'
 export { MAX_SETUP_TOKENS } from './ports.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
+export { redactSecrets } from './redact.ts'
 export {
     type CardProject,
     projectNamespace,
