@@ -2,7 +2,7 @@
 // Google Chat API calls as the posting service account (.plan/11 §20.6). Access tokens come from the
 // JWT bearer grant and are cached for 55 minutes in ctx.kv; every error says what to fix (BH-16).
 
-import { type ConnectorContext, ConnectorError } from '@grantgate/connector-sdk'
+import { type ConnectorContext, ConnectorError, parseRetryAfter } from '@grantgate/connector-sdk'
 
 export const CHAT_API = 'https://chat.googleapis.com/v1'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -87,24 +87,38 @@ export class ChatClient {
             signal: this.#ctx.signal
         })
 
+        // A limit, a timeout or a failure of Google's own says nothing about the key.
+        const limited = response.status === 429
+
+        if (limited || response.status === 408 || response.status >= 500) {
+            const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), this.#ctx.clock.now())
+
+            throw new ConnectorError(
+                limited ? 'rate_limited' : 'unavailable',
+                `Google ${limited ? 'is limiting sign-ins' : 'is unavailable'} (HTTP ${response.status}), so ${clientEmail} could not sign in.`,
+                {
+                    retryable: true,
+                    sentToProvider: 'yes',
+                    providerStatus: response.status,
+                    ...(retryAfterMs !== undefined && { retryAfterMs }),
+                    hint: 'Keep the key: this says nothing about it, and signing in works again once this passes.'
+                }
+            )
+        }
+
         if (!response.ok) {
             const description = (await jsonObject(response))?.error_description
-            const detail = typeof description === 'string' ? ` (${description.slice(0, 200)})` : ''
             // Google says so when iat/exp are outside its window: the host's clock, not the key, is wrong.
             const clock = typeof description === 'string' && /timeframe|\biat\b|\bexp\b/i.test(description)
 
-            throw new ConnectorError(
-                response.status >= 500 ? 'unavailable' : 'auth_failed',
-                `Google refused the sign-in of ${clientEmail}${detail}.`,
-                {
-                    retryable: response.status >= 500,
-                    sentToProvider: 'yes',
-                    providerStatus: response.status,
-                    hint: clock
-                        ? 'Check the clock of the server Grant runs on (NTP): Google refuses sign-ins from a clock more than a minute off.'
-                        : 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
-                }
-            )
+            throw new ConnectorError('auth_failed', `Google refused the sign-in of ${clientEmail}.`, {
+                retryable: false,
+                sentToProvider: 'yes',
+                providerStatus: response.status,
+                hint: clock
+                    ? 'Check the clock of the server Grant runs on (NTP): Google refuses sign-ins from a clock more than a minute off.'
+                    : 'Create a new JSON key for the service account in Google Cloud > IAM > Service accounts and paste it in Grant.'
+            })
         }
 
         const token = (await jsonObject(response))?.access_token
@@ -113,7 +127,7 @@ export class ChatClient {
             throw new ConnectorError('unknown', 'Google answered the sign-in without an access token.', {
                 retryable: true,
                 sentToProvider: 'yes',
-                hint: 'Grant tries again; if it keeps happening, check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
+                hint: 'Check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
             })
         }
 
@@ -145,14 +159,16 @@ export class ChatClient {
                 return await this.#token(fresh)
             } catch (error) {
                 throw error instanceof ConnectorError
-                    ? new ConnectorError(error.code, error.message, {
-                          ...error.options,
-                          sentToProvider: 'no'
-                      })
+                    ? error.amended({ sentToProvider: 'no' })
                     : new ConnectorError(
                           'unknown',
-                          `Signing in to Google failed: ${error instanceof Error ? error.message : String(error)}`,
-                          { retryable: true, sentToProvider: 'no' }
+                          'Signing in to Google failed unexpectedly.',
+                          {
+                              retryable: true,
+                              sentToProvider: 'no',
+                              hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.'
+                          },
+                          error
                       )
             }
         }
@@ -288,7 +304,7 @@ function explain(
 
     if (google.status === 'RESOURCE_EXHAUSTED' || status === 429) {
         return {
-            message: `Google Chat is limiting messages to ${what}; Grant retries shortly.`,
+            message: `Google Chat is limiting requests for ${what}.`,
             hint: 'Chat allows about one message per second in a space.'
         }
     }

@@ -3,8 +3,9 @@
 // mentions and the app joining a space, for a Workspace add-on or a plain Chat app.
 
 import {
-    type ConnectorError,
+    ConnectorError,
     type ConnectorModule,
+    checkFailure,
     type HealthCheck,
     SDK_VERSION
 } from '@grantgate/connector-sdk'
@@ -107,15 +108,19 @@ export const googleChat: ConnectorModule = {
                 return {
                     id: 'settings',
                     status: 'warn',
-                    message:
-                        `Only incoming webhooks will work, not buttons or replies: ${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                    message: `Only incoming webhooks will work, not buttons or replies: ${checkFailure(error, 'settings', ctx.log)}`
                 }
             }
         })()
         const notifier = googleChat.create(ctx).notifier
         // Set up for the app (its settings complete), it posts cards to spaces with the service account.
+        // A key that cannot be read is left to the health check below, which reads it too and says why.
         const keyless =
-            settings.status === 'ok' && (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) === undefined
+            settings.status === 'ok' &&
+            (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY').then(
+                (key) => key === undefined,
+                () => false
+            ))
                 ? [
                       {
                           id: 'service_account',
@@ -142,9 +147,10 @@ export const googleChat: ConnectorModule = {
                         settings = config()
                     } catch (error) {
                         // Nothing can be checked without the signer: the fix is on Grant's side.
+                        if (!(error instanceof ConnectorError)) throw error
                         ctx.log.warn('Cannot check Google Chat requests: the connection is not set up', {
-                            error: (error as Error).message,
-                            hint: (error as ConnectorError).options?.hint
+                            error: error.message,
+                            hint: error.options.hint
                         })
                         return { ok: false, reason: 'missing_secret' }
                     }

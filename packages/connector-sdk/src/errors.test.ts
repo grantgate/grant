@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { ConnectorError, parseRetryAfter } from './errors.ts'
+import { ConnectorError, type ConnectorErrorCode, checkFailure, parseRetryAfter, saidOf } from './errors.ts'
 import { createTestContext, FakeNetworkFailure } from './testing/index.ts'
 
 const response = (status: number, body: unknown = {}, headers: Record<string, string> = {}) =>
@@ -21,7 +21,60 @@ describe('ConnectorError.fromResponse', () => {
         const error = await ConnectorError.fromResponse(response(status, body), 'Dispatch')
 
         expect(error).toMatchObject({ code, options: { retryable, sentToProvider, providerStatus: status } })
-        expect(error.message).toMatch(/^Dispatch failed: the provider answered HTTP \d+/)
+        expect(error.message).toMatch(/^Dispatch failed: the provider answered HTTP \d+\.$/)
+    })
+
+    it.each([
+        [401, 'credentials'],
+        [403, 'may do'],
+        [404, 'names and addresses'],
+        [409, 'its state at the provider before you try again'],
+        [413, 'send fewer or smaller inputs, or a smaller card'],
+        [422, 'settings'],
+        [429, 'rate limit'],
+        [503, 'Check there whether anything already happened before you try again'],
+        [302, 'whether anything already happened before you try again']
+    ])('says how to fix a %i when the caller does not', async (status, hint) => {
+        const error = await ConnectorError.fromResponse(response(status === 302 ? 302 : status), 'Send')
+
+        expect(error.options.hint).toContain(hint)
+        expect(
+            (await ConnectorError.fromResponse(response(status), 'Send', { hint: 'Do this.' })).options.hint
+        ).toBe('Do this.')
+    })
+
+    it('keeps the code and the cause of what is said anew', () => {
+        const cause = new TypeError('bound-secret')
+        const code: ConnectorErrorCode = 'unavailable'
+        const first = new ConnectorError(code, 'First.', { retryable: true, sentToProvider: 'no' }, cause)
+        const again = first.amended({ sentToProvider: 'yes', hint: 'Wait.' }, 'Again.')
+
+        expect(again).toMatchObject({ code, message: 'Again.', options: { retryable: true, hint: 'Wait.' } })
+        expect(again.options.sentToProvider).toBe('yes')
+        expect(again.cause).toBe(cause)
+        expect(saidOf(again)).toBe('Again. Wait.')
+        expect(first.amended({}).message).toBe('First.')
+    })
+
+    it('says a fixed sentence of a check that failed unexpectedly, and logs only the class', () => {
+        const { log, logs } = createTestContext()
+        const known = new ConnectorError('auth_failed', 'Refused.', {
+            retryable: false,
+            sentToProvider: 'no'
+        })
+
+        expect(checkFailure(known, 'sign_in', log)).toBe('Refused.')
+        expect(logs).toEqual([])
+        expect(checkFailure(new TypeError('bound-secret'), 'sign_in', log)).toBe(
+            'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+        )
+        expect(logs).toEqual([
+            {
+                level: 'warn',
+                message: 'A connection check failed unexpectedly',
+                fields: { check: 'sign_in', errorName: 'TypeError' }
+            }
+        ])
     })
 
     it('reads the message inside a Google error envelope', async () => {

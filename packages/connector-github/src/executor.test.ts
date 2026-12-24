@@ -461,6 +461,187 @@ describe('dispatch errors', () => {
         expect(error.options.hint).toMatch(hint)
     })
 
+    const unexpected = 'deploy.yml does not declare every input Grant sends.'
+    const missing = 'deploy.yml needs an input the action does not send.'
+    const notAllowed = 'deploy.yml does not allow the value of one of its inputs.'
+    const other = 'GitHub refused to start deploy.yml.'
+    const elsewhere =
+        'Open deploy.yml in acme/app on GitHub and try to start it there on main: GitHub shows its own reason.'
+
+    it.each([
+        [
+            'you may only define up to 25 `inputs` for a `workflow_dispatch` event',
+            'GitHub refused deploy.yml: too many workflow_dispatch inputs.',
+            'Declare and send fewer inputs, combining some into one JSON input. Older GitHub Enterprise Server versions allow only 10.'
+        ],
+        [
+            'Invalid Argument - failed to parse workflow: (Line: 3, Col: 1): bound-secret',
+            'GitHub cannot read deploy.yml on main: the workflow file has an error.',
+            'Open the file in acme/app on main in GitHub, correct the error it shows, and run again.'
+        ],
+        [
+            "Cannot trigger a 'workflow_dispatch' on a disabled workflow",
+            'deploy.yml is disabled in acme/app.',
+            'Enable it in GitHub: under Actions, choose the workflow and select Enable workflow.'
+        ],
+        [
+            "Workflow does not have 'workflow_dispatch' trigger",
+            'deploy.yml cannot be started from Grant.',
+            'Add `on: workflow_dispatch` to the workflow.'
+        ],
+        [
+            'No ref found for: bound-secret',
+            'GitHub found no branch or tag main in acme/app.',
+            'Set the action’s ref to a branch or tag that exists in acme/app.'
+        ],
+        ["Something new about 'workflow_dispatch' and bound-secret", other, elsewhere]
+    ])('says how to fix what GitHub refused: %s', async (said, message, hint) => {
+        fake.failNext('dispatch', { status: 422, body: { message: said } })
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error.message).toBe(message)
+        expect(error.options.hint).toBe(hint)
+    })
+
+    it('says an input it sent empty needs a value, not that the action leaves it out', async () => {
+        fake.failNext('dispatch', { status: 422, body: { message: "Required input 'env' not provided" } })
+        const error = await dispatchError(executor.dispatch(request({}, { env: '' })))
+
+        expect(error.message).toBe(
+            'deploy.yml needs a value for the input env, and the action sends it empty.'
+        )
+        expect(error.options.hint).toBe('Map it in the action to something that always has a value.')
+    })
+
+    it('says GitHub did not accept a value that was not empty, without quoting it', async () => {
+        fake.failNext('dispatch', { status: 422, body: { message: "Required input 'env' not provided" } })
+        const error = await dispatchError(executor.dispatch(request({}, { env: 'qa-7' })))
+
+        expect(error.message).toBe('GitHub did not accept the value Grant sends for input env of deploy.yml.')
+        expect(error.options.hint).toBe(
+            'Check that input under on.workflow_dispatch.inputs and what the action maps to it.'
+        )
+        expect(error.message).not.toContain('qa-7')
+    })
+
+    const checkUrl =
+        'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+
+    it.each<[string, RegExp, 'status' | 'correlate' | 'dispatch', string, string]>([
+        ['status', /\/actions\/runs\/\d+$/, 'status', 'Reading GitHub run 1', checkUrl],
+        ['correlate', /\/runs\?/, 'correlate', 'Looking for the run of deploy.yml', checkUrl],
+        ['the token', /\/access_tokens$/, 'status', 'Requesting a GitHub installation token', checkUrl],
+        ['the installation', /\/installation$/, 'correlate', 'Finding the GitHub App installation', checkUrl],
+        [
+            'an accepted dispatch',
+            /\/dispatches$/,
+            'dispatch',
+            'Starting deploy.yml in acme/app',
+            'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+        ]
+    ])('never quotes a page in place of JSON from %s', async (_, path, call, operation, hint) => {
+        const http = ctx.http
+
+        ctx.http = Object.assign(
+            async (...args: Parameters<typeof http>) =>
+                path.test(String(args[0])) ? new Response('<html>bound-secret</html>') : http(...args),
+            { recorder: http.recorder }
+        )
+        const calls = {
+            status: () => executor.status?.({ id: '1', data: { repo: 'acme/app' } }, undefined),
+            correlate: () => executor.correlate?.(request(), ctx.clock.now()),
+            dispatch: () => executor.dispatch(request())
+        }
+        const error = (await dispatchError(calls[call]() as Promise<unknown>)) as unknown as ConnectorError
+
+        expect(error).toMatchObject({
+            code: 'unknown',
+            message: `${operation} got an answer that is not JSON.`,
+            // The provider may have acted: a dispatch must not be sent again.
+            options: { sentToProvider: 'unknown', providerStatus: 200, hint }
+        })
+        expect(error.cause).toBeInstanceOf(SyntaxError)
+    })
+
+    it('says there may be others when GitHub’s list was cut', async () => {
+        const names = Array.from({ length: 20 }, (_, index) => `input_number_${index}_${'x'.repeat(20)}`)
+        const message = `Unexpected inputs provided: ${JSON.stringify(names)}`
+
+        fake.failNext('dispatch', { status: 422, body: { message } })
+        const error = await dispatchError(
+            executor.dispatch(request({}, Object.fromEntries(names.map((name) => [name, 'v']))))
+        )
+
+        expect(error.message).toContain(`Not declared: ${names[0]}, `)
+        expect(error.message).not.toContain(names[19])
+        expect(error.message).toMatch(/, and there may be others\.$/)
+    })
+
+    it('keeps the cause of a failure before the dispatch', async () => {
+        const cause = new Error('bound-secret')
+
+        ctx.secrets.get = () =>
+            Promise.reject(
+                new ConnectorError('unavailable', 'No.', { retryable: true, sentToProvider: 'yes' }, cause)
+            )
+        const error = (await dispatchError(executor.dispatch(request()))) as unknown as ConnectorError
+
+        expect(error.options.sentToProvider).toBe('no')
+        expect(error.cause).toBe(cause)
+    })
+
+    it.each([
+        // Only inputs this request sends, by their whole names: not `env` for `environment`, nor `ghost`.
+        [
+            'Unexpected inputs provided: ["environment", "release_tag", "ghost", "bound-secret"]',
+            `${unexpected} Not declared: release_tag, environment.`
+        ],
+        ['Unexpected inputs provided: bound-secret', unexpected],
+        [
+            "Required input 'target_region' not provided",
+            'deploy.yml needs the input target_region, which the action does not send.'
+        ],
+        ["Required input 'bound secret' not provided", missing],
+        [`Required input '${'x'.repeat(101)}' not provided`, missing],
+        ["Required input 'region' not provided: bound-secret", missing],
+        [
+            "Provided value 'bound-secret' for input 'env' not in the list of allowed values",
+            'deploy.yml does not allow the value Grant sends for input env.'
+        ],
+        [
+            "Provided value 'unexpected inputs \"env\"' for input 'ghost' not in the list of allowed values",
+            notAllowed
+        ],
+        // Cut where GitHub's message is cut: still about a value, not about the ref.
+        [`Provided value '${'bound-secret'.repeat(60)}' for input 'env' not in`, notAllowed],
+        ["Input 'env' is bound-secret", other]
+    ])('takes only an input’s name from what GitHub said: %s', async (said, message) => {
+        fake.failNext('dispatch', { status: 422, body: { message: said } })
+        const sent = request({}, { env: 'bound-secret', environment: 'production' })
+        const error = await dispatchError(executor.dispatch(sent))
+
+        expect(error.message).toBe(message)
+        expect(`${error.message} ${String(error.options.hint)}`).not.toContain('bound-secret')
+    })
+
+    it('says how to fix a value that an input does not allow', async () => {
+        const message = "Provided value 'qa' for input 'env' not in the list of allowed values"
+
+        fake.failNext('dispatch', { status: 422, body: { message } })
+
+        expect((await dispatchError(executor.dispatch(request()))).options.hint).toBe(
+            'Check the input’s type and options under on.workflow_dispatch.inputs, and map a value it allows.'
+        )
+    })
+
+    it('does not repeat what an unexpected failure said', async () => {
+        ctx.secrets.get = () => Promise.reject(new Error('bound-secret'))
+        ctx.kv.get = async () => undefined
+        expect((await dispatchError(executor.dispatch(request()))).message).toBe(
+            'Preparing the GitHub request failed.'
+        )
+    })
+
     it('asks for a new installation token after a 401', async () => {
         await executor.dispatch(request())
         fake.failNext('dispatch', { status: 401, body: { message: 'Bad credentials' } })
@@ -687,7 +868,25 @@ describe('status, cancel and correlate', () => {
 
         await executor.cancel?.(externalRef as never)
         expect(fake.runs[0]).toMatchObject({ status: 'completed', conclusion: 'cancelled' })
-        await expect(executor.cancel?.(externalRef as never)).rejects.toMatchObject({ code: 'conflict' })
+        await expect(executor.cancel?.(externalRef as never)).rejects.toMatchObject({
+            code: 'conflict',
+            message: `GitHub did not cancel run ${externalRef?.id}: it has already finished.`,
+            options: { hint: 'Nothing needs cancelling: open the run in GitHub to see how it ended.' }
+        })
+
+        // Another conflict does not claim the run finished.
+        fake.failNext('cancel', { status: 409, body: { message: 'bound-secret' } })
+        await expect(executor.cancel?.(externalRef as never)).rejects.toMatchObject({
+            message: `Cancelling GitHub run ${externalRef?.id} failed: the provider answered HTTP 409.`,
+            options: { hint: 'Open the run in GitHub to see its state: it may have finished just now.' }
+        })
+
+        // Anything but a conflict is told as usual.
+        fake.failNext('cancel', { status: 500 })
+        await expect(executor.cancel?.(externalRef as never)).rejects.toMatchObject({
+            code: 'unavailable',
+            options: { hint: expect.stringContaining('before you try again') }
+        })
     })
 
     it('finds the run by its grant:<run id> marker only', async () => {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a GitHub connection against the fake GitHub (.plan/11 §5.2): each check says what to fix.
 
+import { ConnectorError } from '@grantgate/connector-sdk'
 import {
     createTestContext,
     type FakeGitHub,
@@ -68,7 +69,7 @@ describe('testing a GitHub connection', () => {
                 id: 'sign_in',
                 status: 'fail',
                 message:
-                    'GitHub refused the App credentials (A JSON web token could not be decoded). Check the Client ID, and paste a current private key from the App’s settings page.'
+                    'GitHub refused the App credentials. Check the Client ID, and paste a current private key from the App’s settings page.'
             }
         ])
     })
@@ -206,7 +207,10 @@ describe('testing a GitHub connection', () => {
             })
 
             ctx.secrets.getOptional = async () => {
-                throw new Error('The key that sealed WEBHOOK_SECRET is not configured.')
+                throw new ConnectorError('unavailable', 'WEBHOOK_SECRET could not be opened.', {
+                    retryable: false,
+                    sentToProvider: 'no'
+                })
             }
 
             expect(await test(ctx)).toEqual([
@@ -215,7 +219,80 @@ describe('testing a GitHub connection', () => {
                 {
                     id: 'webhook_secret',
                     status: 'fail',
-                    message: 'The key that sealed WEBHOOK_SECRET is not configured.'
+                    message: 'WEBHOOK_SECRET could not be opened.'
+                }
+            ])
+        })
+
+        it('passes over an installation that is not an object', async () => {
+            const checks = await run({ '/app': json({ name: 'Grant' }), '/app/installations': json([null]) })
+
+            expect(checks).toEqual([
+                expect.objectContaining({ id: 'sign_in', status: 'ok' }),
+                expect.objectContaining({
+                    id: 'installed',
+                    status: 'warn',
+                    message: expect.stringContaining('The App is not installed anywhere yet')
+                })
+            ])
+        })
+
+        const unexpected =
+            'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+        const broken = () => {
+            throw new TypeError('bound-secret')
+        }
+        type Context = ReturnType<typeof createTestContext>
+        const failOn = (ctx: Context, path: string) => {
+            const http = ctx.http
+
+            ctx.http = Object.assign(
+                async (...args: Parameters<typeof http>) =>
+                    String(args[0]).includes(path) ? broken() : http(...args),
+                { recorder: http.recorder }
+            )
+        }
+
+        it.each<[string, string, string[], (ctx: Context) => void]>([
+            [
+                'settings',
+                'fail',
+                [],
+                (ctx) => Object.defineProperty(ctx.connection.config, 'clientId', { get: broken })
+            ],
+            ['private_key', 'fail', [], (ctx) => Object.assign(ctx.crypto, { signJwtRs256: broken })],
+            ['sign_in', 'fail', [], (ctx) => failOn(ctx, '/app')],
+            ['installed', 'warn', ['sign_in'], (ctx) => failOn(ctx, '/app/installations')],
+            [
+                'webhook_secret',
+                'fail',
+                ['sign_in', 'installed'],
+                (ctx) => Object.assign(ctx.secrets, { getOptional: broken })
+            ]
+        ])('keeps what was found when %s fails unexpectedly', async (id, status, before, breaks) => {
+            const ctx = createTestContext({
+                now,
+                fakes: [
+                    stub({
+                        '/app': json({ name: 'Grant' }),
+                        '/app/installations': json([{ account: { login: 'acme' } }])
+                    })
+                ],
+                connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
+                secrets: { PRIVATE_KEY: fake.privateKeyPem, WEBHOOK_SECRET: 'whsec' }
+            })
+            ctx.crypto = { ...ctx.crypto }
+            breaks(ctx)
+
+            const checks = await test(ctx)
+
+            expect(checks.map((check) => check.id)).toEqual([...before, id])
+            expect(checks.at(-1)).toEqual({ id, status, message: unexpected })
+            expect(ctx.logs.filter((line) => line.level === 'warn')).toEqual([
+                {
+                    level: 'warn',
+                    message: 'A connection check failed unexpectedly',
+                    fields: { check: id, errorName: 'TypeError' }
                 }
             ])
         })
@@ -262,7 +339,7 @@ describe('testing a GitHub connection', () => {
                 )
             })
 
-            expect(check?.message).toContain("GitHub refused the App token’s times ('Issued at' claim")
+            expect(check?.message).toContain('GitHub refused the App token’s times.')
             expect(check?.message).toContain('Set the Grant server’s clock right (NTP)')
         })
 

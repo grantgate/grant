@@ -514,7 +514,8 @@ export async function reconcileUncertainDispatch(
                   message: error.message,
                   ...(error.options.hint !== undefined && { hint: error.options.hint })
               }
-            : { code: 'error', message: error instanceof Error ? error.message : String(error) }
+            : // Not a connector's words: it may quote what a proxy or a library was given.
+              { code: 'error', message: 'The lookup met an unexpected error.' }
     }
     const at = await readClockOr(ports, now)
 
@@ -567,9 +568,12 @@ export async function reconcileUncertainDispatch(
                               ? {
                                     code: 'correlation_timeout',
                                     message: `Grant could not look for the run the provider started: ${lastError.message}`,
-                                    hint:
-                                        lastError.hint ??
-                                        'Fix the connection, then check the provider for a run before running the action again.'
+                                    // Said first, whatever the connector advises: a second dispatch
+                                    // beside the first is the harm to prevent.
+                                    hint: [
+                                        'Check the provider for a run before running the action again.',
+                                        lastError.hint ?? 'Then fix the connection.'
+                                    ].join(' ')
                                 }
                               : {
                                     code: 'correlation_timeout',

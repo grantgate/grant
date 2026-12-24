@@ -11,10 +11,11 @@ import {
     type Executor,
     type ExecutorValidationInput,
     type ExternalRef,
+    MAX_PROVIDER_MESSAGE,
     type StatusReport,
     type ValidationIssue
 } from '@grantgate/connector-sdk'
-import { GitHubClient, type Permissions, splitRepo } from './client.ts'
+import { GitHubClient, jsonOf, type Permissions, splitRepo } from './client.ts'
 import { GRANT_CONTEXT_INPUT, inputNameProblems, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
@@ -210,17 +211,25 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
     return inputs
 }
 
-/** GitHub's dispatch errors, with the fix for each (11 §17.4). */
+/** GitHub quotes the refused value first, which can hold anything, so the input's name is read from the end. */
+const NOT_ALLOWED = /^Provided value '[\s\S]*' for input '([^']*)' not in the list of allowed values$/
+const MISSING = /^Required input '([A-Za-z0-9_-]{1,100})' not provided$/
+
+/**
+ * GitHub's dispatch errors, with the fix for each (11 §17.4). Its words are never repeated: all that is taken
+ * from them is an input's name, one Grant sent (in `inputs`) or a plain identifier GitHub says is missing.
+ */
 async function dispatchError(
     response: Response,
     config: WorkflowDispatchConfig,
+    inputs: Readonly<Record<string, string>>,
     now: Date
 ): Promise<ConnectorError> {
     const operation = `Starting ${config.workflow} in ${config.repo}`
     const error = await ConnectorError.fromResponse(response, operation, { now, rateLimitOnRetryAfter: true })
     const said = error.options.providerMessage ?? ''
-    const refine = (message: string, hint: string) =>
-        new ConnectorError(error.code, message, { ...error.options, hint })
+    const refine = (message: string, hint: string) => error.amended({ hint }, message)
+    const sent = (name: string) => Object.hasOwn(inputs, name)
 
     switch (error.code) {
         case 'not_found':
@@ -236,38 +245,101 @@ async function dispatchError(
         case 'auth_failed':
             // GitHub refused the installation token itself (revoked, or permissions changed), so it started
             // nothing. The token is forgotten; a retry asks for a new one.
-            return new ConnectorError('auth_failed', 'GitHub refused the installation token.', {
-                ...error.options,
-                retryable: true,
-                sentToProvider: 'no',
-                hint: 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
-            })
-        case 'invalid_request':
-            if (/workflow_dispatch/i.test(said)) {
+            return error.amended(
+                {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    hint: 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
+                },
+                'GitHub refused the installation token.'
+            )
+        case 'invalid_request': {
+            // First: the value it quotes could read as any of the refusals below.
+            if (said.startsWith("Provided value '")) {
+                const name = NOT_ALLOWED.exec(said)?.[1]
+
+                return refine(
+                    name !== undefined && sent(name)
+                        ? `${config.workflow} does not allow the value Grant sends for input ${name}.`
+                        : `${config.workflow} does not allow the value of one of its inputs.`,
+                    'Check the input’s type and options under on.workflow_dispatch.inputs, and map a value it allows.'
+                )
+            }
+
+            if (/you may only define up to \d+ `?inputs/i.test(said)) {
+                return refine(
+                    `GitHub refused ${config.workflow}: too many workflow_dispatch inputs.`,
+                    'Declare and send fewer inputs, combining some into one JSON input. Older GitHub Enterprise Server versions allow only 10.'
+                )
+            }
+
+            if (/failed to parse workflow/i.test(said)) {
+                return refine(
+                    `GitHub cannot read ${config.workflow} on ${config.ref}: the workflow file has an error.`,
+                    `Open the file in ${config.repo} on ${config.ref} in GitHub, correct the error it shows, and run again.`
+                )
+            }
+
+            if (/on a disabled workflow/i.test(said)) {
+                return refine(
+                    `${config.workflow} is disabled in ${config.repo}.`,
+                    'Enable it in GitHub: under Actions, choose the workflow and select Enable workflow.'
+                )
+            }
+
+            if (/does not have 'workflow_dispatch' trigger/i.test(said)) {
                 return refine(
                     `${config.workflow} cannot be started from Grant.`,
                     'Add `on: workflow_dispatch` to the workflow.'
                 )
             }
 
-            if (/unexpected inputs/i.test(said)) {
+            if (/^No ref found for:/i.test(said)) {
                 return refine(
-                    `${config.workflow} does not declare every input Grant sends: ${said}`,
+                    `GitHub found no branch or tag ${config.ref} in ${config.repo}.`,
+                    `Set the action’s ref to a branch or tag that exists in ${config.repo}.`
+                )
+            }
+
+            if (/unexpected inputs/i.test(said)) {
+                const listed = new Set([...said.matchAll(/"([^"]*)"/g)].map((match) => match[1]))
+                const names = Object.keys(inputs).filter((name) => listed.has(name))
+                const others = said.length >= MAX_PROVIDER_MESSAGE ? ', and there may be others' : ''
+
+                return refine(
+                    `${config.workflow} does not declare every input Grant sends.${names.length > 0 ? ` Not declared: ${names.join(', ')}${others}.` : ''}`,
                     'Declare the inputs as the snippet in the action builder shows.'
                 )
             }
 
             if (/required input/i.test(said)) {
+                const name = MISSING.exec(said)?.[1]
+
+                if (name !== undefined && sent(name)) {
+                    return inputs[name] === ''
+                        ? refine(
+                              `${config.workflow} needs a value for the input ${name}, and the action sends it empty.`,
+                              'Map it in the action to something that always has a value.'
+                          )
+                        : refine(
+                              `GitHub did not accept the value Grant sends for input ${name} of ${config.workflow}.`,
+                              'Check that input under on.workflow_dispatch.inputs and what the action maps to it.'
+                          )
+                }
+
                 return refine(
-                    `${config.workflow} needs an input the action does not send: ${said}`,
+                    name === undefined
+                        ? `${config.workflow} needs an input the action does not send.`
+                        : `${config.workflow} needs the input ${name}, which the action does not send.`,
                     'Map that input in the action.'
                 )
             }
 
             return refine(
-                `GitHub refused to start ${config.workflow}: ${said}`,
-                `Check that ${config.ref} exists.`
+                `GitHub refused to start ${config.workflow}.`,
+                `Open ${config.workflow} in ${config.repo} on GitHub and try to start it there on ${config.ref}: GitHub shows its own reason.`
             )
+        }
         default:
             return error
     }
@@ -285,21 +357,20 @@ async function beforeDispatch<T>(step: () => Promise<T>): Promise<T> {
         return await step()
     } catch (error) {
         if (error instanceof ConnectorError) {
-            throw error.options.sentToProvider === 'no'
-                ? error
-                : new ConnectorError(error.code, error.message, { ...error.options, sentToProvider: 'no' })
+            throw error.options.sentToProvider === 'no' ? error : error.amended({ sentToProvider: 'no' })
         }
 
         // Anything else (a proxy's HTML where JSON was expected, a crypto failure) also happened before the
         // dispatch left, so it must not look like a dispatch that may have started.
         throw new ConnectorError(
             'unknown',
-            `Preparing the GitHub request failed: ${error instanceof Error ? error.message : String(error)}`,
+            'Preparing the GitHub request failed.',
             {
                 retryable: true,
                 sentToProvider: 'no',
                 hint: 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
-            }
+            },
+            error
         )
     }
 }
@@ -414,7 +485,11 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const state = { repo: config.repo, workflow: config.workflow }
 
             if (response.status === 200) {
-                const body = (await response.json()) as { workflow_run_id?: number; html_url?: string }
+                const body = await jsonOf<{ workflow_run_id?: number; html_url?: string }>(
+                    response,
+                    `Starting ${config.workflow} in ${config.repo}`,
+                    'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+                )
 
                 if (typeof body.workflow_run_id === 'number') {
                     return {
@@ -442,7 +517,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 await github().forgetToken(config.repo, WRITE)
             }
 
-            throw await dispatchError(response, config, ctx.clock.now())
+            throw await dispatchError(response, config, inputs, ctx.clock.now())
         },
 
         async status(ref: ExternalRef, state): Promise<StatusReport> {
@@ -461,7 +536,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 })
             }
 
-            return mapWorkflowRun((await response.json()) as WorkflowRunJson)
+            return mapWorkflowRun(await jsonOf<WorkflowRunJson>(response, `Reading GitHub run ${ref.id}`))
         },
 
         async cancel(ref: ExternalRef): Promise<void> {
@@ -475,10 +550,21 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                throw await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`, {
+                const error = await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`, {
                     now: ctx.clock.now(),
                     rateLimitOnRetryAfter: true
                 })
+
+                if (error.code !== 'conflict') throw error
+
+                throw /that is completed/i.test(error.options.providerMessage ?? '')
+                    ? error.amended(
+                          { hint: 'Nothing needs cancelling: open the run in GitHub to see how it ended.' },
+                          `GitHub did not cancel run ${ref.id}: it has already finished.`
+                      )
+                    : error.amended({
+                          hint: 'Open the run in GitHub to see its state: it may have finished just now.'
+                      })
             }
         },
 
@@ -517,9 +603,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                         throw error
                     }
 
-                    const { workflow_runs = [] } = (await response.json()) as {
+                    const { workflow_runs = [] } = await jsonOf<{
                         workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
-                    }
+                    }>(response, `Looking for the run of ${config.workflow}`)
                     const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
 
                     if (run) {
@@ -538,8 +624,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 return undefined
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'rate_limited') {
-                    throw new ConnectorError(error.code, error.message, {
-                        ...error.options,
+                    throw error.amended({
                         hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.'
                     })
                 }
