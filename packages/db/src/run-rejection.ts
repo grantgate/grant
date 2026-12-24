@@ -36,13 +36,37 @@ export interface EvaluatedRejection {
     comment: string | null
 }
 
+/** The write lost to contention and is known to have rolled back completely. */
+export class RunRejectionBusyError extends Error {
+    readonly code = 'run.busy'
+
+    constructor() {
+        super('Nothing was recorded because the database is busy. Send the rejection again.')
+    }
+}
+
+/** For any other failure. The driver error can quote bound values, so only its code is passed on. */
+export const runRejectionFailure = (code?: string) =>
+    new Error(
+        `Could not commit the run rejection${code ? ` (${code})` : ''}. ` +
+            'Read the current run before retrying.'
+    )
+
 export interface RunRejectionStore {
     /** Internal revision evidence; never include this in a decision response. */
     getRunDecisionRevision(
         scope: OrgScope & { projectId: string },
         revisionId: string
     ): Promise<{ document: string; documentHash: string } | undefined>
-    /** A trusted caller must verify the documents and evaluate policy before committing a veto. */
+    /**
+     * A trusted caller must verify the documents and evaluate policy before committing a veto.
+     *
+     * True: the rejection is recorded. False: the evidence does not match what is stored, or could never be
+     * stored (such as a malformed id); nothing was written, so read and evaluate again. An error with
+     * `code: 'run.busy'` lost to contention and rolled back completely: send the same input again, with a
+     * limit on retries. Any other error names at most the SQLSTATE or SQLite code, and the outcome may be
+     * unknown: read the run before retrying. D1 errors carry no code, so D1 contention is one of these.
+     */
     commitRunRejection(scope: OrgScope, input: EvaluatedRejection): Promise<boolean>
 }
 

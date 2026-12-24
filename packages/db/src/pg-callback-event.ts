@@ -2,11 +2,11 @@
 
 import { type CallbackEventEvidence, type CallbackEventOutcome, EVENTS_GRACE_MS } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
-import { limitCallbackWaits, pgCallbackScope } from './pg-callback-result.ts'
+import { limitWriteWaits, pgCallbackScope } from './pg-callback-result.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     CallbackResultBusyError,
-    isCallbackResultBusy,
+    isPgWriteBusy,
     prepareCallbackEvent,
     sqlState
 } from './run-callback-result.ts'
@@ -30,7 +30,7 @@ export async function appendPgCallbackEvent(
     try {
         return await db.transaction(
             async (tx): Promise<CallbackEventOutcome> => {
-                await limitCallbackWaits(tx)
+                await limitWriteWaits(tx)
                 // Shared, so events do not block each other, while the row cannot change before the commit.
                 const locked = await tx.execute<{ id: string }>(
                     sql`SELECT id FROM run WHERE ${credential} FOR SHARE`
@@ -61,7 +61,7 @@ export async function appendPgCallbackEvent(
             { isolationLevel: 'read committed' }
         )
     } catch (error) {
-        if (isCallbackResultBusy(error)) throw new CallbackResultBusyError()
+        if (isPgWriteBusy(error)) throw new CallbackResultBusyError()
         // The driver error can quote the credential hash and the payload: pass on its SQLSTATE only.
         const state = sqlState(error)
         const code = state === undefined ? '' : ` (SQLSTATE ${state})`

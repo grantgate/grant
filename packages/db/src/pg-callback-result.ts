@@ -7,7 +7,7 @@ import {
     type CallbackCredential,
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
-    isCallbackResultBusy,
+    isPgWriteBusy,
     prepareCallbackResult,
     sqlState
 } from './run-callback-result.ts'
@@ -29,7 +29,7 @@ export function pgCallbackScope({ runId, orgId, projectId, releaseId, hash, dead
 }
 
 /** Caps lock and statement waits for this transaction, keeping any tighter limit already set. */
-export const limitCallbackWaits = (tx: Tx) =>
+export const limitWriteWaits = (tx: Tx) =>
     tx.execute(sql`
         SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
         FROM pg_settings JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
@@ -51,7 +51,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
         return await db.transaction(
             async (tx) => {
                 const live = sql`pg_catalog.clock_timestamp() < ${deadline}::timestamptz`
-                await limitCallbackWaits(tx)
+                await limitWriteWaits(tx)
                 // Reject already-expired or stale evidence before the project lock, then check again.
                 const current = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM run WHERE ${before} AND ${live}`)
@@ -130,7 +130,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
         )
     } catch (error) {
         if (error === refused) return false
-        if (error instanceof CallbackResultBusyError || isCallbackResultBusy(error))
+        if (error instanceof CallbackResultBusyError || isPgWriteBusy(error))
             throw new CallbackResultBusyError()
         // Neither the credential hash nor callback payload belongs in an error or log message, so only the
         // SQLSTATE of the driver error is passed on.

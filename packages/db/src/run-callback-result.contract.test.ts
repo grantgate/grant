@@ -11,7 +11,7 @@ import { createPgStore, type PgDb } from './pg-store.ts'
 import {
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
-    isCallbackResultBusy
+    isPgWriteBusy
 } from './run-callback-result.ts'
 import type { SqliteDb } from './sqlite-store.ts'
 import type { GuardedCallbackResultStore, Store } from './store.ts'
@@ -843,8 +843,8 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
 })
 
 it('recognizes PostgreSQL contention without treating ordinary failures as busy', () => {
-    expect(isCallbackResultBusy(new Error('query failed', { cause: { code: '55P03' } }))).toBe(true)
-    expect(isCallbackResultBusy({ code: '40P01' })).toBe(true)
-    expect(isCallbackResultBusy({ code: '57014' })).toBe(true)
-    expect(isCallbackResultBusy({ code: '23514' })).toBe(false)
+    expect(isPgWriteBusy(new Error('query failed', { cause: { code: '55P03' } }))).toBe(true)
+    expect(isPgWriteBusy({ code: '40P01' })).toBe(true)
+    expect(isPgWriteBusy({ code: '57014' })).toBe(true)
+    expect(isPgWriteBusy({ code: '23514' })).toBe(false)
 })
