@@ -27,7 +27,7 @@ import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
-import { type RunRejectOptions, runRejectRoutes } from './run-reject.ts'
+import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
 import { type RunStartOptions, runStartRoutes } from './run-start.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
@@ -76,7 +76,7 @@ export interface AppOptions {
         }
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Deciding on runs that await approval (12 §14). */
-        runDecisions?: Omit<RunRejectOptions, 'auth'>
+        runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
@@ -243,7 +243,7 @@ export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hon
 
         // Before the run callbacks below, whose token check would otherwise answer this path.
         if (identity.runDecisions) {
-            app.route('/api/v1/runs', runRejectRoutes({ auth: identity.auth, ...identity.runDecisions }))
+            app.route('/api/v1/runs', runDecisionRoutes({ auth: identity.auth, ...identity.runDecisions }))
         }
 
         if (identity.tokens) {

@@ -24,7 +24,7 @@ import {
 import { runView } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
-export interface RunRejectOptions {
+export interface RunDecisionRouteOptions {
     auth: OrgAuth
     store: RunDecisionReads & Pick<RunDecisionStore, 'commitRunRejection'>
     clock: Clock
@@ -60,7 +60,7 @@ const commitCode = (error: unknown) =>
     error instanceof Error ? COMMIT_CODE.exec(error.message)?.[1] : undefined
 const className = (error: unknown) => (error instanceof Error ? error.constructor.name : typeof error)
 
-export function runRejectRoutes({ auth, store, clock, ids, log }: RunRejectOptions) {
+export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionRouteOptions) {
     const app = new Hono<{ Variables: { access: OrgAccess } }>()
     const rate = rateLimit({ max: 30, windowMs: 60_000, clock })
     const limit = bodyLimit({
