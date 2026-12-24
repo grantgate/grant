@@ -142,7 +142,7 @@ const isUnexpectedDispatchStatus = (status: unknown): status is number =>
 // Slack on a stored retry deadline, so that the provider's wait still holds when the clock that judges it is
 // ahead of the one that set it (a database that failed over to a replica), or when it was counted from the
 // claim's sample because the clock could not be read after a request shorter than this.
-const RETRY_CLOCK_SKEW_MS = 15_000
+export const RETRY_CLOCK_SKEW_MS = 15_000
 // Reserve room for a seven-day run timeout, callback grace and queue lease.
 const LAST_RETRY_MS = Date.parse('9999-12-31T23:59:59.999Z') - 8 * 86_400_000
 

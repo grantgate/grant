@@ -16,6 +16,7 @@ import {
     evaluateActionRules,
     matchesActionTarget,
     type OrgScope,
+    RETRY_CLOCK_SKEW_MS,
     type ReleaseRecord,
     ruleEffectsFor,
     runApprovalRequirement
@@ -59,7 +60,16 @@ export interface DispatchPreflightOptions {
     log?: { error(message: string): void }
 }
 
+/**
+ * A queued run is sent within this long of when it last became due, or not at all: what was asked for and
+ * approved then is not sent much later on its own, as when jobs that waited for a handler are first delivered.
+ */
+export const SEND_WITHIN_MS = 60 * 60_000
+/** The furthest ahead a retry may be put off: that limit, with what dispatchRun adds to a provider's wait. */
+export const LONGEST_PUT_OFF_MS = SEND_WITHIN_MS + RETRY_CLOCK_SKEW_MS
+
 export type DispatchRefusalCode =
+    | 'dispatch_expired'
     | 'dispatch_snapshot_unreadable'
     | 'dispatch_project_unavailable'
     | 'dispatch_config_invalid'
@@ -119,6 +129,25 @@ export type DispatchPreflight =
     /** No verdict: a read failed, or what was read changed meanwhile. Leave the run alone and try again. */
     | { kind: 'retry'; reason: 'unavailable' | 'changed' }
 
+/** When a run whose retry was put off may be sent again. One that is no time is dispatchRun's to refuse. */
+export function putOffUntil({ executorState }: Pick<StoredRunDetail, 'executorState'>): number | undefined {
+    const until = executorState?.retryNotBeforeMs
+    return typeof until === 'number' && Number.isFinite(new Date(until).getTime()) ? until : undefined
+}
+
+/** What to say of a run that is not to be sent any more because of how long it has waited. */
+function expiryOf(run: StoredRunDetail, dispatchAt: Date | null, now: Date): string | undefined {
+    const limit = `longer than the ${SEND_WITHIN_MS / 60_000} minutes Grant keeps a run`
+    const until = putOffUntil(run)
+    if (until !== undefined && until - now.getTime() > LONGEST_PUT_OFF_MS)
+        return `The provider asked Grant to wait until ${new Date(until).toISOString()} before trying this run again, which is ${limit}, so it was not sent. Request the run again after that time.`
+    // Admission or the last approval made it due, and a retry put off since moves that. A run with no such
+    // time stored is counted from when it was asked for, the earliest it can have been due.
+    const due = Math.max((dispatchAt ?? run.createdAt).getTime(), until ?? 0)
+    if (now.getTime() - due <= SEND_WITHIN_MS) return undefined
+    return `This run has been waiting to be sent since ${new Date(due).toISOString()}, ${limit}, so it was not sent. Request the run again if it is still wanted.`
+}
+
 /** Whether the person who asked may still run the action: membership, `action.run` and the run list. */
 async function requesterMayRun(
     store: DispatchPreflightReads,
@@ -172,6 +201,9 @@ async function judge(
             'The settings this run was started with could not be read, so it was not sent. Start a new run. If that fails the same way, ask a Grant administrator to check the stored configuration revisions.'
         )
     const { admission } = snapshot
+    // Ahead of the checks against live state: a run this old is not sent, whatever has changed since.
+    const expired = expiryOf(run, admission.dispatchAt, await store.databaseTime())
+    if (expired) return refuse('dispatch_expired', expired)
     const state = await store.getDispatchState(scope, {
         runId: run.id,
         projectId: project.id,
