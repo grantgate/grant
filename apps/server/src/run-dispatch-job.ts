@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Apache-2.0
+// The `run.dispatch` job (09 §8.3–§8.4): judge a queued run again, build its request and give it to its
+// executor through dispatchRun. No server registers it yet, so those jobs stay queued (D-09.32).
+//
+// At most one send, whatever dies when: only dispatchRun calls the executor, after a claim that marks the
+// run as possibly sent, and the claim is let go only when nothing left. So nothing here has to know how far
+// an earlier delivery got. A job that finds the run claimed, or no longer queued, has nothing to do.
+//
+// A job's attempts count only the claims of it that ended badly (a crash, its time running out): every
+// planned return is a deferral. dispatchRun's attempts are the claims of the run recorded on it, less those
+// given back because Grant was stopping.
+
+import { ORG_ROLES, permissionsOfOrgRole } from '@grantgate/auth'
+import {
+    base64UrlEncode,
+    ConnectorError,
+    type ConnectorModule,
+    type Executor
+} from '@grantgate/connector-sdk'
+import {
+    type Clock,
+    type DispatchTarget,
+    dispatchRun,
+    type OrgScope,
+    type RunTokens,
+    spentDispatchAttempts
+} from '@grantgate/core'
+import type { RunStore } from '@grantgate/db'
+import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
+import { MODULES, registryOf } from './connectors.ts'
+import { errorFields, logFields } from './error-text.ts'
+import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
+import {
+    type DispatchPreflight,
+    type DispatchPreflightReads,
+    type DispatchRefusal,
+    preflightRunDispatch
+} from './run-dispatch-preflight.ts'
+import { recording } from './run-dispatch-record.ts'
+import { endRefusedRun, type RunRefusalOptions } from './run-dispatch-refusal.ts'
+import { type BuiltDispatch, buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
+import { acceptedOf, failureOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
+import { projectRolesOf } from './run-shared.ts'
+
+/** How often one delivery judges again when what it judged moved under it. */
+const JUDGINGS = 3
+/**
+ * A run that still cannot be judged this long after it became due (when it was last written, or when its
+ * provider may be asked again) is ended as never sent, so that it does not keep its lock for good.
+ */
+export const UNJUDGED_LIMIT_MS = 60 * 60_000
+const MIN_WAIT_MS = 5_000
+const MAX_WAIT_MS = 5 * 60_000
+const STORE_DOWN_WAIT_MS = 60_000
+
+export interface RunDispatchJobOptions {
+    store: DispatchPreflightReads &
+        RunRefusalOptions['store'] &
+        Pick<RunStore, 'appendRunEvent' | 'getRunPeople' | 'listRunEvents'>
+    /** What connectors are given; its `baseUrl` is also where runs are found. */
+    runtime: ConnectorRuntimeOptions
+    tokens: RunTokens
+    /** The queue's clock. */
+    clock: Clock
+    modules?: ReadonlyMap<string, ConnectorModule>
+    /** The wait between tries of a write that records an accepted run. */
+    pause?: (ms: number) => Promise<void>
+    log: { warn(fields: object, message: string): void; error(fields: object, message: string): void }
+}
+
+type Verdict = Extract<DispatchPreflight, { kind: 'send' }>
+/** `done`: nothing left for this job. `again`: what was judged moved, so judge it anew. */
+type Step = 'done' | 'again'
+
+function targetOf(
+    executor: Executor,
+    built: Extract<BuiltDispatch, { ok: true }>,
+    signal: AbortSignal,
+    seen: Watch,
+    warn: (withheld: string[]) => void
+): DispatchTarget {
+    return {
+        async dispatch(token) {
+            if (signal.aborted) {
+                const late = (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+                throw new ConnectorError(
+                    late ? 'timeout' : 'cancelled',
+                    late
+                        ? 'The time a job has ran out before this run could be sent, so nothing was sent.'
+                        : 'Grant stopped before it sent this run.',
+                    {
+                        retryable: true,
+                        sentToProvider: 'no',
+                        ...(late && {
+                            hint: 'Check how long Grant’s database and the provider take to answer, then request the run again.'
+                        })
+                    }
+                )
+            }
+
+            const request = built.request(token)
+            seen.add(token)
+            // As JSON it holds the token in the clear; as a header it does not.
+            if (request.grantContext) seen.add(base64UrlEncode(JSON.stringify(request.grantContext)))
+
+            let result: Awaited<ReturnType<Executor['dispatch']>>
+            try {
+                result = await executor.dispatch(request)
+            } catch (error) {
+                throw failureOf(error, signal, seen)
+            }
+            const { accepted, withheld } = acceptedOf(result, request.run.id, seen)
+            try {
+                if (withheld.length) warn(withheld)
+            } catch {
+                // The log failed. The provider accepted all the same.
+            }
+            return accepted
+        }
+    }
+}
+
+const delivered = (job: Parameters<JobHandler>[0]) => {
+    const runId = (job.payload as { runId?: unknown } | null)?.runId
+
+    if (typeof runId !== 'string' || !job.orgId)
+        throw new PermanentJobError(
+            'invalid_payload',
+            'A run.dispatch job names no run of an organization. Start a new run.'
+        )
+
+    return { runId, scope: { orgId: job.orgId } satisfies OrgScope }
+}
+
+export function runDispatchHandler({
+    store,
+    runtime,
+    tokens,
+    clock,
+    modules = MODULES,
+    pause,
+    log
+}: RunDispatchJobOptions): JobHandler {
+    const registry = registryOf([...modules.values()].map((module) => module.manifest))
+
+    return async (job, { signal }) => {
+        const { runId, scope } = delivered(job)
+        const report = { error: (message: string) => log.error({ runId }, message) }
+        const later = (ms: number, reason: string) =>
+            new DeferJob(new Date(clock.now().getTime() + ms), reason)
+        /** Whether Grant is shutting down, rather than this job out of its time. */
+        const stopping = () =>
+            signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+        /**
+         * Before the claim, stopping leaves the run as it is. A server that stops costs the job no attempt; a
+         * job out of time does, so that one which never fits its time comes to its last claim.
+         */
+        const unlessStopped = () => {
+            if (!signal.aborted) return
+            if (!stopping()) throw signal.reason
+            throw later(0, 'stopped before the run was claimed')
+        }
+
+        async function end(refusal: DispatchRefusal): Promise<Step> {
+            if ((await endRefusedRun({ store, log: report }, refusal)) !== 'ended') return 'again'
+
+            log.warn({ runId, code: refusal.code }, 'a run was ended without being sent')
+            return 'done'
+        }
+
+        /** The run, only while this job may still end or send it. */
+        async function unsent() {
+            const run = await store.getRunDetail(runId)
+
+            return run?.orgId === scope.orgId && run.status === 'queued' && !run.dispatchUncertain
+                ? run
+                : undefined
+        }
+
+        /** No verdict this time: leave the run alone and come back, though not for ever. */
+        async function postpone(why: string): Promise<Step> {
+            unlessStopped()
+            let wait = STORE_DOWN_WAIT_MS
+
+            log.warn({ runId }, `a run could not be sent yet: ${why}`)
+            try {
+                const run = await unsent()
+                if (!run) return 'done'
+                const retryAt = run.executorState?.retryNotBeforeMs
+                const due = Math.max(run.updatedAt.getTime(), typeof retryAt === 'number' ? retryAt : 0)
+                const waited = (await store.databaseTime()).getTime() - due
+                const ended =
+                    waited >= UNJUDGED_LIMIT_MS &&
+                    (await end({
+                        runId,
+                        expectedVersion: run.version,
+                        code: 'dispatch_not_judged',
+                        message:
+                            'Grant could not check this run for an hour, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                    }))
+                if (ended === 'done') return 'done'
+                // Until the retry it was put off to; past that, longer the longer it has waited.
+                const next = waited < 0 ? -waited : waited / 4
+                wait = Math.min(Math.max(next, MIN_WAIT_MS), MAX_WAIT_MS)
+            } catch (error) {
+                log.error({ runId, ...logFields(error) }, 'cannot read a run that waits to be sent')
+            }
+
+            throw later(wait, 'the run could not be judged')
+        }
+
+        /** The executor for the judged connection; its creation sends nothing. */
+        function executorOf({ snapshot, connection }: Verdict, seen: Watch): Executor | undefined {
+            const { kind } = snapshot.action.executor
+            const module = connection && modules.get(connection.kind)
+            if (!connection || !module) return undefined
+
+            try {
+                const ctx = connectorContext(runtime, connection, signal)
+
+                return module.create(watched(ctx, seen, runId)).executors?.[kind]
+            } catch (error) {
+                log.error({ runId, ...errorFields(error) }, 'a connector could not be started')
+                return undefined
+            }
+        }
+
+        /** What the request is made of, beyond the verdict. Undefined: it moved since it was judged. */
+        async function factsOf({
+            run,
+            snapshot,
+            project,
+            release,
+            calendar,
+            now
+        }: Verdict): Promise<DispatchFacts | undefined> {
+            const people = await store.getRunPeople(scope, runId)
+            if (!people?.requester) return undefined
+            const [member] = await store.listApprovalCandidates(scope, project.id, now, people.requester.id)
+            if (!member) return undefined
+            const held = member.orgRole.split(',').map((role) => role.trim())
+            const events = await store.listRunEvents(runId)
+
+            return {
+                run,
+                snapshot,
+                project,
+                release,
+                calendar,
+                now,
+                source: people.source,
+                actor: {
+                    ...people.requester,
+                    name: people.requester.name ?? '',
+                    orgRole: ORG_ROLES.find((role) => held.includes(role)) ?? null,
+                    roles: projectRolesOf(
+                        member.projectRoles,
+                        permissionsOfOrgRole(member.orgRole).has('org.manage')
+                    )
+                },
+                approvers: people.approvers,
+                attempt: 1 + spentDispatchAttempts(events),
+                baseUrl: runtime.baseUrl
+            }
+        }
+
+        async function send(verdict: Verdict): Promise<Step> {
+            const { kind } = verdict.snapshot.action.executor
+            const seen = watch()
+            const refuse = (code: DispatchRefusal['code'], message: string) =>
+                end({ runId, expectedVersion: verdict.claim.expectedVersion, code, message })
+            const executor = executorOf(verdict, seen)
+
+            if (!executor)
+                return refuse(
+                    'dispatch_executor_unavailable',
+                    `This Grant cannot run a \`${kind}\` action, so this run was not sent. Choose another executor for the action, or check its connection, publish, then start a new run.`
+                )
+
+            const facts = await factsOf(verdict)
+            unlessStopped()
+            if (!facts) return 'again'
+            const built = buildDispatchRequest(facts)
+            if (!built.ok) return refuse('dispatch_template_failed', built.message)
+
+            const outcome = await dispatchRun(
+                {
+                    runs: recording(store, { log, pause }),
+                    clock: { now: () => store.databaseTime() },
+                    tokens: {
+                        ...tokens,
+                        // Asked for right before the claim.
+                        issue: async () => {
+                            unlessStopped()
+                            return tokens.issue()
+                        }
+                    }
+                },
+                {
+                    runId,
+                    target: targetOf(executor, built, signal, seen, (withheld) =>
+                        log.warn(
+                            { runId, withheld },
+                            'part of what the provider answered is not kept: it may quote a credential, or cannot be stored'
+                        )
+                    ),
+                    attempt: facts.attempt,
+                    stopping,
+                    ...verdict.claim,
+                    timeoutMs: built.timeoutMs,
+                    fireAndForget: built.fireAndForget
+                }
+            )
+
+            switch (outcome.kind) {
+                case 'retry':
+                case 'waiting':
+                    throw later(outcome.afterMs, 'the provider is to be asked again later')
+                case 'rejudge':
+                    return 'again'
+                case 'skipped':
+                    return outcome.status === 'changed' || outcome.status === 'queued' ? 'again' : 'done'
+                case 'dispatch_failed':
+                case 'uncertain':
+                    log.warn({ runId, outcome: outcome.kind }, 'a run was not confirmed as started')
+                    return 'done'
+                default:
+                    return 'done'
+            }
+        }
+
+        async function judge(): Promise<Step> {
+            const verdict = await preflightRunDispatch({ store, registry, log: report }, scope, runId)
+            // Once stopping is seen, nothing more is written of a run that is not claimed.
+            unlessStopped()
+
+            switch (verdict.kind) {
+                case 'gone':
+                    return 'done'
+                case 'retry':
+                    return verdict.reason === 'changed' ? 'again' : postpone('it could not be read')
+                case 'refused':
+                    return end(verdict)
+                default:
+                    return send(verdict)
+            }
+        }
+
+        try {
+            // After others that ended badly, one claim short of the job's last, so that one is left should this
+            // one die or fail to put itself back: a run must not stay queued, and locked, with no job.
+            if (job.attempts > 1 && job.attempts >= job.maxAttempts - 1) {
+                const run = await unsent()
+                unlessStopped()
+                if (!run) return
+                const ended = await end({
+                    runId,
+                    expectedVersion: run.version,
+                    code: 'dispatch_gave_up',
+                    message:
+                        'The job that sends this run failed repeatedly before it could, so it was not sent. Ask a Grant administrator to look up this run in the server log, then start a new run.'
+                })
+                if (ended !== 'done') throw later(STORE_DOWN_WAIT_MS, 'the run could not be ended')
+                return
+            }
+
+            for (let judged = 0; judged < JUDGINGS; judged++) {
+                unlessStopped()
+                if ((await judge()) === 'done') return
+            }
+            await postpone('it kept changing while it was judged')
+        } catch (error) {
+            if (error instanceof DeferJob || (signal.aborted && error === signal.reason)) throw error
+
+            log.error({ runId, ...errorFields(error) }, 'a run.dispatch job failed')
+            // Whatever failed, what is recorded on the run says whether it may still be sent.
+            await postpone('the job failed')
+        }
+    }
+}

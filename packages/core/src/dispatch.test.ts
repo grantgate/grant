@@ -6,6 +6,7 @@ import {
     type DispatchTarget,
     dispatchRun,
     reconcileUncertainDispatch,
+    spentDispatchAttempts,
     TOKEN_GRACE_MS
 } from './dispatch.ts'
 import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns, storeClock } from './runs.fixtures.ts'
@@ -163,6 +164,40 @@ describe('dispatchRun', () => {
             timeoutAt: null,
             nextReconcileAt: null
         })
+    })
+
+    it.each([
+        ['that may be tried again', failure('cancelled', 'no')],
+        ['that otherwise would not be', failure('not_found', 'no')]
+    ])('gives back a claim Grant stopped, %s, on the last attempt too', async (_case, error) => {
+        const stopped = target(async () => {
+            throw error
+        })
+
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: stopped, attempt: 4, stopping: () => true })
+        ).toMatchObject({ kind: 'retry' })
+
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, callbackTokenHash: null })
+        expect(runs.events.at(-1)?.payload).toEqual({ retry: true, code: error.code, stopped: true })
+        expect(spentDispatchAttempts(runs.events)).toBe(0)
+    })
+
+    it.each([
+        ['ends the run on the last attempt when Grant was not stopping', 'no', false, 'dispatch_failed'],
+        ['never sends again what the provider refused while Grant stopped', 'yes', true, 'dispatch_failed'],
+        ['leaves to the reconciler what may have left while Grant stopped', 'unknown', true, 'uncertain']
+    ] as const)('%s', async (_case, sentToProvider, stops, kind) => {
+        const failing = target(async () => {
+            throw failure('cancelled', sentToProvider)
+        })
+        // A first attempt for the provider's refusal, which no limit would end by itself.
+        const attempt = sentToProvider === 'yes' ? 1 : 4
+
+        expect(
+            await dispatchRun(ports, { runId: 'r1', target: failing, attempt, stopping: () => stops })
+        ).toEqual({ kind })
+        expect(spentDispatchAttempts(runs.events)).toBe(1)
     })
 
     it('finishes fire-and-forget and synchronous executors at once', async () => {

@@ -58,6 +58,7 @@ export {
     RECONCILE_FIRST_MS,
     type ReconcileOutcome,
     reconcileUncertainDispatch,
+    spentDispatchAttempts,
     TOKEN_GRACE_MS
 } from './dispatch.ts'
 export { executorFieldPolicy } from './executor-fields.ts'
