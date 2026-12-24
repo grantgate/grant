@@ -21,7 +21,7 @@ import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
-import { iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
+import { expiryTime, iso, isoOrNull, jobIf, type SqliteDriver, type Statement } from './sqlite-store.ts'
 import {
     assertReleaseIds,
     cardSeedOf,
@@ -139,7 +139,8 @@ function expireRunsIf(
     now: Date,
     token: string
 ): Statement[] {
-    const at = iso(now)
+    // The event goes in first, while the run still has the times this is computed from.
+    const finished = expiryTime(sql`${iso(now)}`)
     const open: SQL = sql`release_id = ${releaseId} AND status IN (${unstartedRunList}) AND ${ownedBy(releaseId, token)}`
 
     return [
@@ -149,11 +150,12 @@ function expireRunsIf(
                 SELECT org_id, id, 'status_changed', status, 'expired',
                        json_object('reason', ${reason},
                                    'releaseRevision', (SELECT revision FROM release WHERE id = ${releaseId})),
-                       'system', ${at}
+                       'system', ${finished}
                 FROM run WHERE ${open}`),
         (db) =>
             db.run(sql`
-                UPDATE run SET status = 'expired', finished_at = ${at}, updated_at = ${at}, version = version + 1
+                UPDATE run SET status = 'expired', finished_at = ${finished}, updated_at = ${finished},
+                               version = version + 1
                 WHERE ${open}`)
     ]
 }

@@ -17,7 +17,7 @@ import {
 } from '@grantgate/core'
 import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
-import { insertJob, lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
+import { expiryTime, insertJob, lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
 import { release, releaseEvent } from './schema/pg.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import {
@@ -198,26 +198,29 @@ const expireRuns = (
     releaseId: string,
     reason: NonNullable<ReleaseUpdate['expireOpenRuns']>,
     now: Date
-) =>
-    tx.execute(sql`
+) => {
+    const finished = expiryTime(sql`${now}::timestamptz`)
+
+    return tx.execute(sql`
         WITH before AS (
             SELECT id, status FROM run
             WHERE release_id = ${releaseId}::uuid AND status IN (${unstartedRunList})
             ORDER BY expires_at, id FOR UPDATE
         ), expired AS (
-            UPDATE run SET status = 'expired', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+            UPDATE run SET status = 'expired', finished_at = ${finished}, updated_at = ${finished},
                            version = run.version + 1
             FROM before
             WHERE run.id = before.id AND run.status IN (${unstartedRunList})
-            RETURNING run.id, run.org_id, before.status AS from_status
+            RETURNING run.id, run.org_id, run.finished_at, before.status AS from_status
         )
         INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
         SELECT org_id, id, 'status_changed', from_status, 'expired',
                jsonb_build_object('reason', ${reason}::text,
                                   'releaseRevision', (SELECT revision FROM release WHERE id = ${releaseId}::uuid)),
                'system',
-               ${now}::timestamptz
+               finished_at
         FROM expired`)
+}
 
 export function createPgReleaseStore(db: PgDb): ReleaseStore {
     // Ids are uuid columns here; anything else is not found, as on SQLite and D1.

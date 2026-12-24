@@ -195,6 +195,16 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
         : sql`true`
 }
 
+/**
+ * The time an expiry records on `run`: `at`, or the run's creation or last update when that is later. An
+ * imported time from year 10000 on, or infinity, is left out: it could not be read back.
+ */
+export const expiryTime = (at: SQL) => {
+    const usable = (column: SQL) =>
+        sql`CASE WHEN ${column} < timestamptz '10000-01-01 00:00:00+00' THEN ${column} END`
+    return sql`GREATEST(${at}, ${usable(sql`run.created_at`)}, ${usable(sql`run.updated_at`)})`
+}
+
 /** Request-side expiry waits for locks; the global sweep lets another replica finish the rows it locked. */
 export async function expireApprovals(
     tx: Tx,
@@ -211,8 +221,8 @@ export async function expireApprovals(
             ? sql`sampled AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS at),`
             : sql``
     const at = now === null ? sql`(SELECT at FROM sampled)` : sql`${now.toISOString()}::timestamptz`
-    // Keep the event and terminal timestamps at or after creation even across clock skew.
-    const finished = sql`GREATEST(${at}, run.created_at${guardedRun ? sql`, run.updated_at` : sql``})`
+    // Never move the run back in time, across clock skew or a wait behind an approval.
+    const finished = expiryTime(at)
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     const result = await tx.execute<{ expired: number; recorded: number; event_id: string | null }>(sql`
         WITH ${sampled} due AS (
