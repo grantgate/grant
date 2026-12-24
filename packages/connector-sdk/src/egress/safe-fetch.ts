@@ -106,11 +106,20 @@ function afterSending(error: unknown): unknown {
         : error
 }
 
+/** What Node refuses in a header's value; `Headers` itself refuses only NUL, CR and LF of these. */
+const NOT_IN_A_HEADER = /[^\t\x20-\x7e\x80-\xff]/
+
 /** The caller's headers. One that HTTP does not allow is refused here, without quoting its value. */
 function headersOf(init: SafeRequestInit): Headers {
+    let headers: Headers | undefined
+
     try {
-        return new Headers(init.headers)
-    } catch (error) {
+        headers = new Headers(init.headers)
+    } catch {
+        // Not kept as a cause: the platform's message quotes the whole value, which can be a token.
+    }
+
+    if (!headers || [...headers].some(([, value]) => NOT_IN_A_HEADER.test(value))) {
         throw new ConnectorError(
             'invalid_request',
             'The request cannot be sent: a header has a name or a value that HTTP does not allow.',
@@ -118,10 +127,11 @@ function headersOf(init: SafeRequestInit): Headers {
                 retryable: false,
                 sentToProvider: 'no',
                 hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
-            },
-            error
+            }
         )
     }
+
+    return headers
 }
 
 /** A whole number at or above `min`; undefined means the default. Anything else is a caller bug. */

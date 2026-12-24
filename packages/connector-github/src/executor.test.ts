@@ -12,7 +12,7 @@ import {
     fakeGitHub,
     type TestContext
 } from '@grantgate/connector-sdk/testing'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { github } from './index.ts'
 
 const RUN_ID = '0193d1f2-7a00-7000-8000-00000000c0de'
@@ -524,44 +524,188 @@ describe('dispatch errors', () => {
         expect(error.message).not.toContain('qa-7')
     })
 
-    const checkUrl =
-        'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
-
-    it.each<[string, RegExp, 'status' | 'correlate' | 'dispatch', string, string]>([
-        ['status', /\/actions\/runs\/\d+$/, 'status', 'Reading GitHub run 1', checkUrl],
-        ['correlate', /\/runs\?/, 'correlate', 'Looking for the run of deploy.yml', checkUrl],
-        ['the token', /\/access_tokens$/, 'status', 'Requesting a GitHub installation token', checkUrl],
-        ['the installation', /\/installation$/, 'correlate', 'Finding the GitHub App installation', checkUrl],
-        [
-            'an accepted dispatch',
-            /\/dispatches$/,
-            'dispatch',
-            'Starting deploy.yml in acme/app',
-            'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
-        ]
-    ])('never quotes a page in place of JSON from %s', async (_, path, call, operation, hint) => {
+    /** Answers 200 (or `status`) with `body` in GitHub's place for the requests whose URL matches. */
+    function answerWith(path: RegExp, body: string, status = 200) {
         const http = ctx.http
 
         ctx.http = Object.assign(
             async (...args: Parameters<typeof http>) =>
-                path.test(String(args[0])) ? new Response('<html>bound-secret</html>') : http(...args),
+                path.test(String(args[0])) ? new Response(body, { status }) : http(...args),
             { recorder: http.recorder }
         )
-        const calls = {
-            status: () => executor.status?.({ id: '1', data: { repo: 'acme/app' } }, undefined),
-            correlate: () => executor.correlate?.(request(), ctx.clock.now()),
-            dispatch: () => executor.dispatch(request())
+        return () => {
+            ctx.http = http
         }
-        const error = (await dispatchError(calls[call]() as Promise<unknown>)) as unknown as ConnectorError
+    }
 
-        expect(error).toMatchObject({
-            code: 'unknown',
-            message: `${operation} got an answer that is not JSON.`,
-            // The provider may have acted: a dispatch must not be sent again.
-            options: { sentToProvider: 'unknown', providerStatus: 200, hint }
-        })
-        expect(error.cause).toBeInstanceOf(SyntaxError)
+    const calls = {
+        status: () => executor.status?.({ id: '1', data: { repo: 'acme/app' } }, undefined),
+        cancel: () => executor.cancel?.({ id: '1', data: { repo: 'acme/app' } }),
+        correlate: () => executor.correlate?.(request(), ctx.clock.now()),
+        dispatch: () => executor.dispatch(request())
+    }
+    const failureOfCall = async (call: keyof typeof calls) =>
+        (await dispatchError(calls[call]() as Promise<unknown>)) as unknown as ConnectorError
+
+    it.each<[string, RegExp, 'status' | 'correlate' | 'dispatch', string, string[]]>([
+        [
+            'status',
+            /\/actions\/runs\/\d+$/,
+            'status',
+            'Reading GitHub run 1',
+            ['{}', '{"status":5}', '{"status":"completed"}', '{"status":"completed","conclusion":null}']
+        ],
+        [
+            'correlate',
+            /\/runs\?/,
+            'correlate',
+            'Looking for the run of deploy.yml',
+            ['{}', '{"workflow_runs":[null]}', '{"workflow_runs":[{}]}']
+        ],
+        [
+            'the token',
+            /\/access_tokens$/,
+            'status',
+            'Requesting a GitHub installation token',
+            [
+                '{"token":"","expires_at":"2026-12-07T09:00:00Z"}',
+                '{}',
+
+                '{"expires_at":"2026-12-07T09:00:00Z"}'
+            ]
+        ],
+        [
+            'the installation',
+            /\/installation$/,
+            'correlate',
+            'Finding the GitHub App installation',
+            ['{}', '{"id":"41"}']
+        ],
+        ['an accepted dispatch', /\/dispatches$/, 'dispatch', 'Starting deploy.yml in acme/app', ['[]']]
+    ])('refuses, unquoted, an unusable answer from %s', async (_, path, call, operation, wrong) => {
+        // A dispatch may have started a run; reading again, or asking for a token again, is safe.
+        const sentToProvider = call === 'dispatch' ? 'unknown' : 'yes'
+
+        for (const body of ['<html>bound-secret</html>', 'null', ...wrong]) {
+            const restore = answerWith(path, body)
+            const error = await failureOfCall(call)
+
+            restore()
+            expect(error, body).toMatchObject({
+                code: 'unknown',
+                message: body.startsWith('<')
+                    ? `${operation} got an answer that is not JSON.`
+                    : `${operation} got an answer without what Grant needs from it.`,
+                options: { retryable: true, sentToProvider, providerStatus: 200 }
+            })
+            expect(error.options.hint).toContain('API URL reaches GitHub directly')
+            expect(error.options.hint?.includes('Check GitHub for the run')).toBe(call === 'dispatch')
+        }
     })
+
+    it.each(['{}', '{"workflow_run_id":"9"}'])(
+        'looks for the run when an accepted dispatch answers %s, which names none',
+        async (body) => {
+            const restore = answerWith(/\/dispatches$/, body)
+            const fireAndForget = { ...request(), resultMode: 'fire_and_forget' as const }
+
+            // No error, so a fire_and_forget run still succeeds.
+            expect(await executor.dispatch(fireAndForget)).toEqual({
+                needsCorrelation: true,
+                state: { repo: 'acme/app', workflow: 'deploy.yml' }
+            })
+            restore()
+            // One odd answer does not turn run details off for the connection.
+            await executor.dispatch(request())
+            expect(JSON.parse(requests().at(-1)?.body ?? '{}')).toHaveProperty('return_run_details', true)
+        }
+    )
+
+    /** GitHub's own token answer, with `change` over it. */
+    function rewriteToken(change: Record<string, unknown>) {
+        const http = ctx.http
+
+        ctx.http = Object.assign(
+            async (...args: Parameters<typeof http>) => {
+                const response = await http(...args)
+
+                return String(args[0]).endsWith('/access_tokens')
+                    ? Response.json({ ...((await response.json()) as object), ...change }, { status: 201 })
+                    : response
+            },
+            { recorder: http.recorder }
+        )
+    }
+
+    it.each([undefined, 'soon', 42])('uses, but does not cache, a token that expires %j', async (expiry) => {
+        const set = vi.spyOn(ctx.kv, 'set')
+
+        rewriteToken({ expires_at: expiry })
+        await executor.dispatch(request())
+        await executor.dispatch(request())
+
+        expect(fake.counts.token).toBe(2)
+        expect(set.mock.calls.filter(([key]) => key.includes(':token:'))).toEqual([])
+    })
+
+    /** Answers the run list with these entries, page by page. */
+    function listRuns(...pages: unknown[][]) {
+        const http = ctx.http
+
+        ctx.http = Object.assign(
+            async (...args: Parameters<typeof http>) => {
+                const page = /\/runs\?.*page=(\d+)/.exec(String(args[0]))?.[1]
+
+                return page ? Response.json({ workflow_runs: pages[Number(page) - 1] ?? [] }) : http(...args)
+            },
+            { recorder: http.recorder }
+        )
+    }
+    const ours = { id: 7, display_title: `Deploy · grant:${RUN_ID}` }
+    const theirs = { id: 8, display_title: 'Deploy · grant:other' }
+
+    it('finds the run beside entries it cannot read, on the same page or a later one', async () => {
+        listRuns([null, { display_title: ours.display_title }, ours])
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toMatchObject({ id: '7' })
+
+        listRuns([null, ...Array.from({ length: 99 }, () => theirs)], [ours])
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toMatchObject({ id: '7' })
+    })
+
+    it('refuses the answer when the run is not found and an entry could not be read', async () => {
+        listRuns([null, ...Array.from({ length: 99 }, () => theirs)], [theirs])
+
+        await expect(executor.correlate?.(request(), ctx.clock.now())).rejects.toMatchObject({
+            message: 'Looking for the run of deploy.yml got an answer without what Grant needs from it.',
+            options: { retryable: true, sentToProvider: 'yes' }
+        })
+    })
+
+    it.each(['status', 'cancel', 'correlate'] as const)(
+        'says Grant asks for a new token when GitHub refuses the one %s uses',
+        async (call) => {
+            answerWith(/\/actions\//, '{"message":"Bad credentials"}', 401)
+
+            const error = await failureOfCall(call)
+
+            expect(error).toMatchObject({
+                code: 'auth_failed',
+                message: 'GitHub refused the installation token.',
+                options: {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    // Only a cancel is a call someone makes again: reading promises no attempt.
+                    hint:
+                        call === 'cancel'
+                            ? 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
+                            : 'If it happens again, check the App installation and its permissions.'
+                }
+            })
+            // And it does ask again.
+            await failureOfCall(call)
+            expect(fake.counts.token).toBe(2)
+        }
+    )
 
     it('says there may be others when GitHub’s list was cut', async () => {
         const names = Array.from({ length: 20 }, (_, index) => `input_number_${index}_${'x'.repeat(20)}`)
@@ -637,9 +781,18 @@ describe('dispatch errors', () => {
     it('does not repeat what an unexpected failure said', async () => {
         ctx.secrets.get = () => Promise.reject(new Error('bound-secret'))
         ctx.kv.get = async () => undefined
-        expect((await dispatchError(executor.dispatch(request()))).message).toBe(
-            'Preparing the GitHub request failed.'
-        )
+        // What is left to reach here is Grant's own cache, database or keys, not the API URL.
+        expect(await dispatchError(executor.dispatch(request()))).toMatchObject({
+            message: 'Preparing the GitHub request failed.',
+            options: { hint: 'Check Grant’s server log, and that its database is up.' }
+        })
+        // And the log the hint points at says what it was.
+        expect(ctx.logs).toContainEqual({
+            level: 'warn',
+            message: 'Preparing a GitHub request failed unexpectedly',
+            fields: { errorName: 'Error' }
+        })
+        expect(JSON.stringify(ctx.logs)).not.toContain('bound-secret')
     })
 
     it('asks for a new installation token after a 401', async () => {

@@ -73,26 +73,64 @@ export interface RequestOptions {
     token: string
 }
 
+interface AnswerContext {
+    /** `unknown` only for the answer to a request that acts; reading again is safe. */
+    sentToProvider?: 'yes' | 'unknown'
+    hint?: string
+    cause?: unknown
+}
+
+/** An answer Grant cannot use, said without quoting any of it. */
+export const unusableAnswer = (
+    operation: string,
+    what: string,
+    status: number,
+    {
+        sentToProvider = 'yes',
+        hint = 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.',
+        cause
+    }: AnswerContext = {}
+) =>
+    new ConnectorError(
+        'unknown',
+        `${operation} got ${what}.`,
+        { retryable: true, sentToProvider, providerStatus: status, hint },
+        cause
+    )
+
+export const INCOMPLETE = 'an answer without what Grant needs from it'
+
 /**
- * A JSON answer of GitHub's. What stands in for it, such as a proxy's page, is never quoted: the parser's
- * message quotes its start, so it is only the cause.
+ * A JSON answer of GitHub's that holds what is read of it (`complete`). What stands in for one, such as a
+ * proxy's page, is never quoted: the parser's message quotes its start, so it is only the cause.
  */
 export async function jsonOf<T>(
     response: Response,
     operation: string,
-    hint = 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+    complete: (answer: Partial<T>) => boolean,
+    context: Omit<AnswerContext, 'cause'> = {}
 ): Promise<T> {
+    let answer: unknown
+
     try {
-        return (await response.json()) as T
+        answer = await response.json()
     } catch (error) {
-        throw new ConnectorError(
-            'unknown',
-            `${operation} got an answer that is not JSON.`,
-            // `unknown`: GitHub may have acted on the request.
-            { retryable: true, sentToProvider: 'unknown', providerStatus: response.status, hint },
-            error
-        )
+        throw unusableAnswer(operation, 'an answer that is not JSON', response.status, {
+            ...context,
+            cause: error
+        })
     }
+
+    if (
+        typeof answer !== 'object' ||
+        answer === null ||
+        Array.isArray(answer) ||
+        !complete(answer as Partial<T>)
+    ) {
+        throw unusableAnswer(operation, INCOMPLETE, response.status, context)
+    }
+
+    return answer as T
 }
 
 export class GitHubClient {
@@ -198,7 +236,11 @@ export class GitHubClient {
             throw await this.#appError(response, operation, repo)
         }
 
-        const { id } = await jsonOf<{ id: number }>(response, operation)
+        const { id } = await jsonOf<{ id: number }>(
+            response,
+            operation,
+            (installation) => typeof installation.id === 'number'
+        )
 
         await this.#ctx.kv.set(key, id, INSTALLATION_TTL_SECONDS)
         return id
@@ -241,11 +283,19 @@ export class GitHubClient {
             throw await this.#appError(response, operation, repo)
         }
 
-        const { token, expires_at } = await jsonOf<{ token: string; expires_at: string }>(response, operation)
-        const secondsLeft =
-            Math.floor((Date.parse(expires_at) - this.#ctx.clock.now().getTime()) / 1000) - 300
+        const { token, expires_at } = await jsonOf<{ token: string; expires_at?: unknown }>(
+            response,
+            operation,
+            (issued) => typeof issued.token === 'string' && issued.token !== ''
+        )
+        const expiry = typeof expires_at === 'string' ? Date.parse(expires_at) : Number.NaN
+        const secondsLeft = Math.floor((expiry - this.#ctx.clock.now().getTime()) / 1000) - 300
 
-        await this.#ctx.kv.set(key, token, Math.max(0, Math.min(TOKEN_TTL_SECONDS, secondsLeft)))
+        // Without a usable expiry the token still works: it is asked for anew next time.
+        if (Number.isFinite(secondsLeft)) {
+            await this.#ctx.kv.set(key, token, Math.max(0, Math.min(TOKEN_TTL_SECONDS, secondsLeft)))
+        }
+
         return token
     }
 

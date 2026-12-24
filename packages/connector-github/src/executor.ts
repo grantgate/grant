@@ -6,16 +6,18 @@
 import {
     type ConnectorContext,
     ConnectorError,
+    classNameOf,
     type DispatchRequest,
     type DispatchResult,
     type Executor,
     type ExecutorValidationInput,
     type ExternalRef,
+    type Logger,
     MAX_PROVIDER_MESSAGE,
     type StatusReport,
     type ValidationIssue
 } from '@grantgate/connector-sdk'
-import { GitHubClient, jsonOf, type Permissions, splitRepo } from './client.ts'
+import { GitHubClient, INCOMPLETE, jsonOf, type Permissions, splitRepo, unusableAnswer } from './client.ts'
 import { GRANT_CONTEXT_INPUT, inputNameProblems, MAX_INPUT_BYTES, MAX_INPUTS } from './limits.ts'
 import { snippet } from './snippet.ts'
 import { mapWorkflowRun, type WorkflowRunJson } from './status.ts'
@@ -243,16 +245,7 @@ async function dispatchError(
                 'Give the App the Actions: Read and write permission, then accept it on the installation.'
             )
         case 'auth_failed':
-            // GitHub refused the installation token itself (revoked, or permissions changed), so it started
-            // nothing. The token is forgotten; a retry asks for a new one.
-            return error.amended(
-                {
-                    retryable: true,
-                    sentToProvider: 'no',
-                    hint: 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
-                },
-                'GitHub refused the installation token.'
-            )
+            return tokenRefused(error)
         case 'invalid_request': {
             // First: the value it quotes could read as any of the refusals below.
             if (said.startsWith("Provided value '")) {
@@ -345,6 +338,21 @@ async function dispatchError(
     }
 }
 
+/**
+ * GitHub refused the installation token itself (revoked, or permissions changed), so it did nothing with the
+ * request. The token is forgotten; a retry asks for a new one.
+ */
+const tokenRefused = (
+    error: ConnectorError,
+    hint = 'Grant asks for a new token on the next attempt. If this repeats, check the App installation and its permissions.'
+) => error.amended({ retryable: true, sentToProvider: 'no', hint }, 'GitHub refused the installation token.')
+
+/**
+ * For a read: no attempt is promised. The last lookup for a run is followed by none, and its hint is shown
+ * with the run's failure, where "the next attempt" would read as another dispatch.
+ */
+const READ_TOKEN_REFUSED = 'If it happens again, check the App installation and its permissions.'
+
 const cannotCorrelate = () =>
     notSent(
         'This GitHub does not say which run a dispatch started, so Grant finds the run by the grant:<run id> marker in its run-name, which needs grant_context.',
@@ -352,7 +360,7 @@ const cannotCorrelate = () =>
     )
 
 /** Errors before the dispatch request leave Grant: whatever they say, GitHub never saw the dispatch. */
-async function beforeDispatch<T>(step: () => Promise<T>): Promise<T> {
+async function beforeDispatch<T>(log: Logger, step: () => Promise<T>): Promise<T> {
     try {
         return await step()
     } catch (error) {
@@ -360,15 +368,17 @@ async function beforeDispatch<T>(step: () => Promise<T>): Promise<T> {
             throw error.options.sentToProvider === 'no' ? error : error.amended({ sentToProvider: 'no' })
         }
 
-        // Anything else (a proxy's HTML where JSON was expected, a crypto failure) also happened before the
-        // dispatch left, so it must not look like a dispatch that may have started.
+        // Anything else is mostly Grant's own cache, database or crypto failing (what GitHub or a proxy
+        // answers is a ConnectorError by now). It also happened before the dispatch left, so it must not
+        // look like a dispatch that may have started.
+        log.warn('Preparing a GitHub request failed unexpectedly', { errorName: classNameOf(error) })
         throw new ConnectorError(
             'unknown',
             'Preparing the GitHub request failed.',
             {
                 retryable: true,
                 sentToProvider: 'no',
-                hint: 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+                hint: 'Check Grant’s server log, and that its database is up.'
             },
             error
         )
@@ -409,11 +419,21 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
         return response
     }
 
+    /** What GitHub's refusal of a call made with an installation token means. */
+    async function refusal(response: Response, operation: string, tokenHint?: string) {
+        const error = await ConnectorError.fromResponse(response, operation, {
+            now: ctx.clock.now(),
+            rateLimitOnRetryAfter: true
+        })
+
+        return error.code === 'auth_failed' ? tokenRefused(error, tokenHint) : error
+    }
+
     return {
         async dispatch(request: DispatchRequest): Promise<DispatchResult> {
             const config = requireConfig(request.config)
             const inputs = buildInputs(request, config)
-            const token = await beforeDispatch(() => github().installationToken(config.repo, WRITE))
+            const token = await beforeDispatch(ctx.log, () => github().installationToken(config.repo, WRITE))
             const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status)
             const redirected = (status: number) =>
                 new ConnectorError(
@@ -488,7 +508,13 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 const body = await jsonOf<{ workflow_run_id?: number; html_url?: string }>(
                     response,
                     `Starting ${config.workflow} in ${config.repo}`,
-                    'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+                    // Any object: GitHub accepted the dispatch, and without a run id the run is looked for.
+                    () => true,
+                    {
+                        // A run may have started: it is looked for, never dispatched again.
+                        sentToProvider: 'unknown',
+                        hint: 'Check GitHub for the run before starting another one, and that the connection’s API URL reaches GitHub directly.'
+                    }
                 )
 
                 if (typeof body.workflow_run_id === 'number') {
@@ -505,8 +531,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
             if (response.ok) {
                 // 204 from a GitHub Enterprise Server without run details: find the run by its title, and
-                // do not ask this server for run details again.
-                if (runDetails) {
+                // do not ask this server for run details again. Any other answer that names no run is
+                // looked for too, but one odd answer says nothing about the server.
+                if (runDetails && response.status === 204) {
                     await github().rememberNoRunDetails()
                 }
 
@@ -530,13 +557,20 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                throw await ConnectorError.fromResponse(response, `Reading GitHub run ${ref.id}`, {
-                    now: ctx.clock.now(),
-                    rateLimitOnRetryAfter: true
-                })
+                throw await refusal(response, `Reading GitHub run ${ref.id}`, READ_TOKEN_REFUSED)
             }
 
-            return mapWorkflowRun(await jsonOf<WorkflowRunJson>(response, `Reading GitHub run ${ref.id}`))
+            return mapWorkflowRun(
+                await jsonOf<WorkflowRunJson>(
+                    response,
+                    `Reading GitHub run ${ref.id}`,
+                    // Without a conclusion a completed run would read as failed, which is final.
+                    (run) =>
+                        run.status === 'completed'
+                            ? typeof run.conclusion === 'string'
+                            : typeof run.status === 'string' || run.status === null
+                )
+            )
         },
 
         async cancel(ref: ExternalRef): Promise<void> {
@@ -550,10 +584,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             )
 
             if (!response.ok) {
-                const error = await ConnectorError.fromResponse(response, `Cancelling GitHub run ${ref.id}`, {
-                    now: ctx.clock.now(),
-                    rateLimitOnRetryAfter: true
-                })
+                const error = await refusal(response, `Cancelling GitHub run ${ref.id}`)
 
                 if (error.code !== 'conflict') throw error
 
@@ -576,6 +607,10 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const marker = new RegExp(`(^|[^0-9a-z-])grant:${id}(?![0-9a-z-])`, 'i')
 
             try {
+                const operation = `Looking for the run of ${config.workflow}`
+                // Entries that could not be read: one of them may have been the run.
+                let unread = false
+
                 // A busy workflow can start more runs in the window than one page holds.
                 for (let page = 1; page <= CORRELATION_PAGES; page++) {
                     const query = new URLSearchParams({
@@ -592,21 +627,20 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                     )
 
                     if (!response.ok) {
-                        const error = await ConnectorError.fromResponse(
-                            response,
-                            `Looking for the run of ${config.workflow}`,
-                            {
-                                now: ctx.clock.now(),
-                                rateLimitOnRetryAfter: true
-                            }
-                        )
-                        throw error
+                        throw await refusal(response, operation, READ_TOKEN_REFUSED)
                     }
 
-                    const { workflow_runs = [] } = await jsonOf<{
-                        workflow_runs?: Array<{ id: number; display_title?: string; html_url?: string }>
-                    }>(response, `Looking for the run of ${config.workflow}`)
-                    const run = workflow_runs.find((candidate) => marker.test(candidate.display_title ?? ''))
+                    const { workflow_runs } = await jsonOf<{
+                        workflow_runs: Array<{
+                            id?: unknown
+                            display_title?: string
+                            html_url?: string
+                        } | null>
+                    }>(response, operation, (answer) => Array.isArray(answer.workflow_runs))
+                    const usable = workflow_runs.filter((entry) => typeof entry?.id === 'number')
+                    const run = usable.find((entry) => marker.test(entry?.display_title ?? ''))
+
+                    unread ||= usable.length < workflow_runs.length
 
                     if (run) {
                         return {
@@ -617,8 +651,12 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                     }
 
                     if (workflow_runs.length < CORRELATION_PAGE_SIZE) {
-                        return undefined
+                        break
                     }
+                }
+
+                if (unread) {
+                    throw unusableAnswer(operation, INCOMPLETE, 200)
                 }
 
                 return undefined

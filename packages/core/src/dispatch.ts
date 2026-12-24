@@ -4,6 +4,7 @@
 // uncertain and the reconciler looks for it by correlation instead of dispatching again. Every time here
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
+import { classOf } from './class-of.ts'
 import type { ExternalRunRef, RunDetail, RunRepository, RunResult, RunTokens, StoreClock } from './ports.ts'
 
 /** Retries after an error that never reached the provider (09 §8.4). */
@@ -392,7 +393,9 @@ async function finish(
     to: 'running' | 'succeeded' | 'dispatch_failed',
     at: Date,
     patch: Parameters<RunRepository['transition']>[0]['patch'],
-    expectedVersion?: number
+    expectedVersion?: number,
+    /** What led to it, recorded ahead of the change of status. */
+    before: NonNullable<Parameters<RunRepository['transition']>[0]['events']> = []
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
@@ -402,6 +405,7 @@ async function finish(
         expectedVersion,
         patch: { ...patch, dispatchUncertain: false },
         events: [
+            ...before,
             {
                 type: 'status_changed',
                 fromStatus: 'queued',
@@ -479,6 +483,8 @@ interface CorrelationError {
     code: string
     message: string
     hint?: string
+    /** Of what is not a connector's failure: its class, which unlike its message is safe to keep. */
+    errorName?: string
 }
 
 export type ReconcileOutcome =
@@ -515,7 +521,12 @@ export async function reconcileUncertainDispatch(
                   ...(error.options.hint !== undefined && { hint: error.options.hint })
               }
             : // Not a connector's words: it may quote what a proxy or a library was given.
-              { code: 'error', message: 'The lookup met an unexpected error.' }
+              {
+                  code: 'error',
+                  message: 'The lookup met an unexpected error.',
+                  errorName: classOf(error),
+                  hint: 'If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
+              }
     }
     const at = await readClockOr(ports, now)
 
@@ -583,7 +594,9 @@ export async function reconcileUncertainDispatch(
                                 }
                 }
             },
-            run.version
+            run.version,
+            // The lookup that closed the window is recorded too: the passes before it may have been quiet.
+            lookupError ? [{ type: 'error', actor, payload: { during: 'correlation', ...lookupError } }] : []
         )
 
         return outcome.kind === 'dispatch_failed'
