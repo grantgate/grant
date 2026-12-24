@@ -1013,7 +1013,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     status: 409,
                     code: 'run.rerun_not_allowed',
                     title: 'Rerun not allowed',
-                    detail: 'The action’s rerun policy does not allow another run for this release revision and environment. Check the last run or choose an eligible release revision.'
+                    detail: 'The action’s rerun policy does not allow another run: one of this release revision and environment has already succeeded or is still active. Runs that ended without being sent to a provider do not count. Check that run or choose an eligible release revision.'
                 })
             }
         })

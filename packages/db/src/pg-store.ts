@@ -27,6 +27,7 @@ import {
     lockPgApprovalSession,
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
+import { lastRunAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
@@ -194,10 +195,7 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
         return sql`NOT EXISTS (SELECT 1 FROM run WHERE ${sameTarget} AND status = 'succeeded')`
     }
 
-    return admission.rerun === 'after_failure'
-        ? sql`COALESCE((SELECT status != 'succeeded' AND status NOT IN (${lockHoldingList})
-                        FROM run WHERE ${sameTarget} ORDER BY number DESC LIMIT 1), true)`
-        : sql`true`
+    return admission.rerun === 'after_failure' ? lastRunAllows(sameTarget) : sql`true`
 }
 
 /**

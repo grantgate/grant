@@ -410,10 +410,23 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
 }
 
 /**
+ * Under after_failure: whether the latest of `runs` that says something of their target leaves room for
+ * another. A run that ended without ever being sent to a provider says nothing of it and is passed over. The
+ * dispatch claim stores the run token's hash before it calls the provider. Core's dispatch.ts clears it when
+ * a claim is released or ends with nothing sent; a request the provider itself refused keeps it. A workflow's
+ * report keeps it too, and records a start.
+ */
+export const lastRunAllows = (runs: SQL) => sql`
+    COALESCE((SELECT status <> 'succeeded' AND status NOT IN (${lockHoldingList}) FROM run
+              WHERE ${runs} AND NOT (status IN ('rejected', 'expired', 'cancelled', 'dispatch_failed')
+                  AND callback_token_hash IS NULL AND started_at IS NULL)
+              ORDER BY number DESC LIMIT 1), TRUE)`
+
+/**
  * Admission's rerun rule, for a waiting run that is about to be queued. `self` is its id, and `sameTarget`
  * matches the runs of its release revision, action and environment. A success counts however late it came.
- * Under after_failure the run must still pass what admission checked, that the latest run before it neither
- * succeeded nor holds a lock, and no run admitted after it may have either.
+ * Under after_failure the run must still pass what admission checked, by lastRunAllows of the runs before it,
+ * and no run admitted after it may have succeeded or hold a lock.
  */
 export function rerunStillAllows(rerun: RerunPolicy, self: SQL, sameTarget: SQL): SQL {
     if (rerun === 'always') return sql`TRUE`
@@ -422,6 +435,5 @@ export function rerunStillAllows(rerun: RerunPolicy, self: SQL, sameTarget: SQL)
     const number = sql`(SELECT number FROM run WHERE id = ${self})`
     const taken = sql`(status = 'succeeded' OR status IN (${lockHoldingList}))`
     return sql`(NOT EXISTS (SELECT 1 FROM run WHERE ${sameTarget} AND number > ${number} AND ${taken})
-        AND COALESCE((SELECT NOT ${taken} FROM run WHERE ${sameTarget} AND number < ${number}
-                      ORDER BY number DESC LIMIT 1), TRUE))`
+        AND ${lastRunAllows(sql`${sameTarget} AND number < ${number}`)})`
 }
