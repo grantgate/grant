@@ -274,7 +274,7 @@ describe('evaluateRunDecision', () => {
         const runId = await waiting()
         await approve(other, runId)
         const judged = () => evaluate(approver, runId, 'approved')
-        expect(await judged()).toMatchObject({ kind: 'ready', approvals: 2, status: 'queued' })
+        expect(await judged()).toMatchObject({ status: 'queued', completion: { approvals: 2 } })
         exec('DELETE FROM auth_member WHERE user_id = ?', other)
         expect(await judged()).toMatchObject({ kind: 'ready', approvals: 1, status: 'awaiting_approval' })
         // Short of the quorum, the store takes the count as reported.

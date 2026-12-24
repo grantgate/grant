@@ -63,13 +63,17 @@ An accepted request is queued or awaits approval. New requests that require appr
 not enough eligible approvers at the time of the check. An authorized replay returns the current run status
 without rechecking quorum. Approval requests expire; queued runs do not dispatch yet
 and can hold their configured lock indefinitely, blocking other requests for the same lock. There is no
-cancellation API. Approving a run, run event and result callbacks, run action buttons in the dashboard and chat,
+cancellation API. Run event and result callbacks, run action buttons in the dashboard and chat, break-glass,
 a project role management page, and the Action Builder are not available yet. Configuration approval is
 separate and already works.
 
-An eligible approver can reject a waiting run with `POST /api/v1/runs/{runId}/reject` and
-`{"comment": "…"}` (1 to 2000 characters), using a signed-in session and a matching `Origin`. One rejection
-closes the run and releases its lock. Protected environments and step-up guards require a recent sign-in.
+An eligible approver can approve a waiting run with `POST /api/v1/runs/{runId}/approve`, with an optional
+`{"comment": "…"}`, or reject it with `POST /api/v1/runs/{runId}/reject`, with a required one (1 to 2000
+characters), using a signed-in session and a matching `Origin`. The approval that reaches the quorum queues the
+run. It is refused if the action is not available for the release's current status, if the action's rerun policy
+no longer allows the run, during a freeze, and outside business hours unless their policy is `require_approval`;
+approvals short of the quorum and rejections are still recorded. One rejection closes the run and releases its
+lock. Protected environments and step-up guards require a recent sign-in.
 
 ## Development
 
