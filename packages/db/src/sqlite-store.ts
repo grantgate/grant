@@ -22,6 +22,7 @@ import { lastRunAllows, type RunDecisionStore, rerunStillAllows } from './run-de
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
+import { authUser } from './schema/sqlite-auth.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
@@ -55,6 +56,7 @@ import {
     type RunDetail,
     type RunEventRow,
     type RunRow,
+    type RunSource,
     type RunStore,
     type StoredRunDetail,
     TIME_WINDOW_ERROR,
@@ -672,6 +674,49 @@ export function createSqliteStore(
                 )
                 .orderBy(asc(approval.approverId))
             return votes.map(({ approverId }) => approverId)
+        },
+        async getRunPeople({ orgId }, runId) {
+            if (!isUuid(orgId) || !isUuid(runId)) return undefined
+            const owned = and(eq(run.orgId, orgId), eq(run.id, runId))
+            const inProject = and(eq(project.id, run.projectId), eq(project.orgId, run.orgId))
+            const [row] = await db
+                .select({ actorId: run.actorId, source: run.source })
+                .from(run)
+                .innerJoin(project, inProject)
+                .where(owned)
+                .limit(1)
+            if (!row) return undefined
+
+            const account = {
+                name: authUser.name,
+                email: sql<string | null>`CASE WHEN ${authUser.emailVerified} = 1 THEN ${authUser.email} END`
+            }
+            const requesterId = row.actorId.startsWith('user:') ? row.actorId.slice('user:'.length) : ''
+            const [requester] = isUuid(requesterId)
+                ? await db
+                      .select({ id: authUser.id, ...account })
+                      .from(authUser)
+                      .where(eq(authUser.id, requesterId))
+                      .limit(1)
+                : []
+            const approvers = await db
+                .select({ id: approval.approverId, ...account })
+                .from(approval)
+                .innerJoin(run, and(eq(run.id, approval.subjectId), eq(run.orgId, approval.orgId)))
+                .innerJoin(project, inProject)
+                .leftJoin(authUser, eq(authUser.id, approval.approverId))
+                .where(
+                    and(
+                        owned,
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, runId),
+                        eq(approval.kind, 'standard'),
+                        eq(approval.decision, 'approved')
+                    )
+                )
+                .orderBy(asc(approval.approverId))
+
+            return { source: row.source as RunSource, requester: requester ?? null, approvers }
         },
         async createRun(proposed: NewRun, proposedJobs: readonly NewJob[] = []): Promise<CreateRunResult> {
             const input = captureSessionAdmission(proposed)
