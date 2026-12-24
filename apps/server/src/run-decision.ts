@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
-// Judge a signed-in person's decision on a run awaiting approval, from current state (09 §13.4, 12 §14).
+// Judge a signed-in person's decision on a run awaiting approval, or wish to cancel a run, from current state
+// (09 §13.4, 12 §12.3, §14).
 
 import {
     isFresh,
     isRunApproverEligible,
     permissionsOfOrgRole,
     permissionsOfProjectRoles,
+    rolesCancellingOthers,
     SESSION,
     sessionValidUntil
 } from '@grantgate/auth'
-import { type Environment, parseConfig, type ReleaseStatus, type RunStatus } from '@grantgate/config-model'
+import {
+    CANCELLABLE_RUN_STATUSES,
+    type Environment,
+    parseConfig,
+    type ReleaseStatus,
+    type RunStatus
+} from '@grantgate/config-model'
 import {
     type Clock,
     calendarAt,
@@ -20,6 +28,7 @@ import {
 } from '@grantgate/core'
 import type {
     ConfigStore,
+    EvaluatedCancellation,
     EvaluatedCompletion,
     EvaluatedVote,
     GuardedCallbackResultStore,
@@ -36,6 +45,7 @@ import {
     calendarHold,
     calendarUnreadable,
     freezeRefusal,
+    mayCancel,
     needsStepUp,
     runView,
     timeWindowOf
@@ -77,23 +87,24 @@ const refusal = (status: 403 | 404 | 409 | 423, code: string, title: string, det
 })
 
 export const runNotFound = refusal(404, 'not_found', 'Run not found', 'Choose a run in your organization.')
-export const sessionChanged = refusal(
-    409,
-    'auth.session_changed',
-    'The current session changed',
-    'Check that you are signed in with the right account and organization, then send your decision again.'
-)
-const goingAhead =
-    'It was already cleared to go ahead, so it can no longer be approved or rejected here, and Grant cannot cancel it yet.'
+const changedSession = (sent: 'decision' | 'cancellation') =>
+    refusal(
+        409,
+        'auth.session_changed',
+        'The current session changed',
+        `Check that you are signed in with the right account and organization, then send your ${sent} again.`
+    )
+export const sessionChanged = changedSession('decision')
+export const cancellationSessionChanged = changedSession('cancellation')
+const undecidable = 'so it can no longer be approved or rejected here.'
 const startAgain = 'If it is still needed, start a new run.'
 /** What someone can do about a run by its status (10 §12). Never invites a second run beside a live one. */
 export const nextStep: Record<RunStatus, string> = {
     created: 'It has not reached approval yet. Send your decision again in a moment.',
     awaiting_approval: 'Send your decision again.',
-    blocked:
-        'A freeze or lock holds it, and it may still go ahead; Grant cannot cancel it yet. If it waits for approval again, send your decision then.',
-    queued: goingAhead,
-    running: goingAhead,
+    blocked: `A freeze or lock holds it, and it may still go ahead; ${mayCancel}. If it waits for approval again, send your decision then.`,
+    queued: `It was already cleared to go ahead, ${undecidable} If it has not been sent to your provider yet, ${mayCancel}.`,
+    running: `It was sent to your provider, ${undecidable} Stop it in your CI or provider if it must not go ahead.`,
     succeeded: 'It has finished, so there is nothing more to do.',
     rejected: startAgain,
     expired: startAgain,
@@ -125,7 +136,7 @@ const revisionChanged = refusal(
     409,
     'run.stale_revision',
     'Release or configuration changed',
-    'This run can no longer be decided on. Start a new run for the current release; if this one still holds the lock, wait for its approval deadline to pass.'
+    `This run can no longer be decided on. If it still holds the lock, ${mayCancel}. Then start a new run for the current release.`
 )
 
 const byDeadline = (deadline: Date) => `before its approval deadline at ${deadline.toISOString()}`
@@ -313,7 +324,9 @@ export async function evaluateRunDecision(
                       403,
                       'approval.self_approval',
                       'You cannot decide on your own run',
-                      'Ask another eligible approver to approve or reject it.'
+                      decision === 'rejected'
+                          ? 'To stop this run, cancel it, or ask another eligible approver to reject it.'
+                          : 'Ask another eligible approver to approve or reject it.'
                   )
                 : refusal(
                       403,
@@ -386,4 +399,110 @@ export async function evaluateRunDecision(
     if (completion) return { kind: 'ready', status: 'queued', evidence, completion }
     const status = outcome.status as Exclude<Recorded['status'], 'queued'>
     return { kind: 'ready', status, approvals: outcome.approvals, evidence }
+}
+
+/** What a cancellation reads: the run and who is asking, never its release, configuration or calendar. */
+export type RunCancellationReads = Pick<
+    RunDecisionReads,
+    'getProject' | 'getRunDetail' | 'databaseTime' | 'listApprovalCandidates'
+>
+
+export type RunCancellationEvaluation =
+    | { kind: 'refused'; problem: Problem }
+    /** Already cancelled, and this person may cancel it: there is nothing left to write. */
+    | { kind: 'cancelled'; run: StoredRunDetail }
+    | { kind: 'ready'; evidence: EvaluatedCancellation }
+
+const needsCancel: Problem = {
+    ...refusal(
+        403,
+        'auth.forbidden',
+        'Needs run.cancel',
+        'Only the person who asked for this run, a project admin or an organization owner or admin can cancel it.'
+    ),
+    permission: 'run.cancel'
+}
+const maybeSent =
+    'Grant may already have sent it to your provider, so it can no longer be cancelled here. Check your CI or provider, and stop it there if it must not go ahead.'
+const ended = 'It has already ended, so there is nothing to cancel.'
+/** Why a run that is not cancelled already cannot be, by its status. */
+const cancelStep: Record<RunStatus, string> = {
+    created: 'It has not reached approval yet. Send the cancellation again in a moment.',
+    // These three are refused only once a dispatch has claimed the run.
+    awaiting_approval: maybeSent,
+    blocked: maybeSent,
+    queued: maybeSent,
+    running: 'It was sent to your provider. Stop it in your CI or provider.',
+    succeeded: ended,
+    rejected: ended,
+    expired: ended,
+    cancelled: ended,
+    failed: ended,
+    dispatch_failed:
+        'Grant could not start it or lost track of it, so there is nothing to cancel here. Check your CI or provider.',
+    timed_out: 'It may still be running or have succeeded. Check your CI or provider.'
+}
+
+/**
+ * Judge a signed-in person's wish to cancel a run (12 §12.3). Permission comes before the status, so someone
+ * who may not cancel learns nothing of where the run stands. There is no step-up: cancelling loosens nothing.
+ * The write checks all of the evidence again. Retries follow evaluateRunDecision.
+ */
+export async function evaluateRunCancellation(
+    store: RunCancellationReads,
+    { orgId, session }: OrgAccess,
+    runId: string,
+    comment: string | null
+): Promise<RunCancellationEvaluation> {
+    const userId = session.user.id
+    const found = await findRunInOrg(store, orgId, runId)
+    if (!found) return refused(runNotFound)
+    const { run, project } = found
+    const now = await store.databaseTime()
+    const [member] = await store.listApprovalCandidates({ orgId }, project.id, now, userId)
+    if (!member) return refused(runNotFound)
+
+    const requester = run.actorId === `user:${userId}`
+    const orgWide = permissionsOfOrgRole(member.orgRole).has('run.cancel')
+    const roles = rolesCancellingOthers(member.projectRoles)
+    if (!requester && !orgWide && !roles.length) return refused(needsCancel)
+    if (run.status === 'cancelled') return { kind: 'cancelled', run }
+    const cancellable = (CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(run.status)
+    if (!cancellable || run.dispatchUncertain)
+        return refused({
+            ...refusal(
+                409,
+                'run.invalid_transition',
+                'Run cannot be cancelled',
+                `The run is ${run.status}. ${cancelStep[run.status]}`
+            ),
+            run: runView(run)
+        })
+
+    const validUntil = sessionValidUntil(session, false)
+    if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(cancellationSessionChanged)
+    return {
+        kind: 'ready',
+        evidence: {
+            runId: run.id,
+            projectId: project.id,
+            runVersion: run.version,
+            status: run.status,
+            requesterActorId: run.actorId,
+            session: {
+                sessionId: session.session.id,
+                userId,
+                createdAt: session.session.createdAt,
+                validUntil
+            },
+            access: {
+                userId,
+                orgRole: member.orgRole,
+                verifiedEmail: member.verifiedEmail,
+                roles: member.projectRoles
+            },
+            qualifyingRoles: requester || orgWide ? null : roles,
+            comment
+        }
+    }
 }

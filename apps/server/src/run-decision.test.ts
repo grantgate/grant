@@ -155,6 +155,16 @@ describe('evaluateRunDecision', () => {
         }
     )
 
+    it('offers cancelling to a requester who would reject their own run, not approve it', async () => {
+        const runId = await waiting()
+        const detail = (text: unknown) => ({ problem: { code: 'approval.self_approval', detail: text } })
+        const cancelIt = expect.stringContaining('cancel it')
+        expect(await evaluate(requester, runId, 'rejected')).toMatchObject(detail(cancelIt))
+        expect(await evaluate(requester, runId, 'approved')).toMatchObject(
+            detail('Ask another eligible approver to approve or reject it.')
+        )
+    })
+
     it.each([undefined, false])('applies the self-approval policy (prevent: %s)', async (prevent) => {
         await publish({ environment: { policies: { approvals: { preventSelfApproval: prevent } } } })
         const runId = await waiting()

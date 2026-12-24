@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Approve or reject a run awaiting approval (09 §13.4, 12 §14): the approval that reaches the quorum queues
-// it, and one veto closes it and releases its lock.
+// it, and one veto closes it and releases its lock. Or cancel a run that has not been sent to a provider.
 
 import type { Clock, IdGenerator, RunApprovalDecision } from '@grantgate/core'
 import type { RunCompletion, RunDecisionStore } from '@grantgate/db'
@@ -13,6 +13,8 @@ import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import {
+    cancellationSessionChanged,
+    evaluateRunCancellation,
     evaluateRunDecision,
     findRunInOrg,
     nextStep,
@@ -23,13 +25,16 @@ import {
     runNotFound,
     sessionChanged
 } from './run-decision.ts'
-import { clockSkewAnswer, recheckAccess, runView } from './run-shared.ts'
+import { clockSkewAnswer, mayCancel, recheckAccess, runView } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunDecisionRouteOptions {
     auth: OrgAuth
     store: RunDecisionReads &
-        Pick<RunDecisionStore, 'commitRunRejection' | 'commitRunApproval' | 'completeRunApproval'>
+        Pick<
+            RunDecisionStore,
+            'commitRunRejection' | 'commitRunApproval' | 'completeRunApproval' | 'commitRunCancellation'
+        >
     clock: Clock
     ids: IdGenerator
     log?: { error(fields: object, message: string): void }
@@ -41,27 +46,28 @@ const comment = z
     .min(1)
     .max(2000)
     .refine((value) => !UNSTORABLE.test(value), 'Send valid text.')
-const approvalBody = z.strictObject({ comment: comment.optional() })
+const optionalComment = z.strictObject({ comment: comment.optional() })
 const rejectionBody = z.strictObject({ comment })
+const sendOptional = 'Send {} or {"comment": "…"}, with a comment of 1 to 2000 characters.'
 
-type Noun = 'approval' | 'rejection'
+type Noun = 'approval' | 'rejection' | 'cancellation'
 /** What tells the two decisions apart. The rest of the flow is one. */
 interface Kind {
     verb: 'approve' | 'reject'
     decision: RunApprovalDecision
-    noun: Noun
+    noun: Exclude<Noun, 'cancellation'>
     read(c: Context): ReturnType<typeof readOptional<{ comment?: string }>>
     invalid: string
     /** This person's stored decision, when it is the other one. */
-    other: { noun: Noun; title: string; detail: string }
+    other: { noun: Kind['noun']; title: string; detail: string }
 }
 const KINDS: Kind[] = [
     {
         verb: 'approve',
         decision: 'approved',
         noun: 'approval',
-        read: (c) => readOptional(c, approvalBody),
-        invalid: 'Send {} or {"comment": "…"}, with a comment of 1 to 2000 characters.',
+        read: (c) => readOptional(c, optionalComment),
+        invalid: sendOptional,
         other: {
             noun: 'rejection',
             title: 'You already rejected this run',
@@ -77,12 +83,12 @@ const KINDS: Kind[] = [
         other: {
             noun: 'approval',
             title: 'You already approved this run',
-            detail: 'A decision cannot be changed, so your approval stands. If the run must not go ahead while it still waits for approval, ask another eligible approver to reject it.'
+            detail: `A decision cannot be changed, so your approval stands. If the run must not go ahead while it still waits for approval, ask another eligible approver to reject it. Also, ${mayCancel}.`
         }
     }
 ]
 
-/** Writes tried for one request, whether each lost to contention or found its evidence changed. */
+/** Writes tried for one decision or cancellation, whether each lost to contention or found stale evidence. */
 const MAX_ATTEMPTS = 3
 
 const rerunRefused: Problem = {
@@ -97,24 +103,33 @@ const rerunRefused: Problem = {
  * A failed commit has its SQLite code or SQLSTATE only in the store's message, and none at all from D1.
  */
 const COMMIT_CODE =
-    /^Could not commit the run (?:approval|rejection) \((SQLITE_[A-Z0-9_]+|SQLSTATE [0-9A-Z]{5})\)/
+    /^Could not commit the run (?:approval|rejection|cancellation) \((SQLITE_[A-Z0-9_]+|SQLSTATE [0-9A-Z]{5})\)/
 const commitCode = (error: unknown) =>
     error instanceof Error ? COMMIT_CODE.exec(error.message)?.[1] : undefined
 const className = (error: unknown) => (error instanceof Error ? error.constructor.name : typeof error)
 
 type Env = { Variables: { access: OrgAccess } }
 type Ready = Extract<RunDecisionEvaluation, { kind: 'ready' }>
-const capital = (noun: Noun) => (noun === 'approval' ? 'Approval' : 'Rejection')
+const capital = (noun: Noun) => noun.charAt(0).toUpperCase() + noun.slice(1)
+/** What one attempt found: the answer, that the run moved during the reads, or the write to try. */
+type Judged = Response | 'moved' | (() => Promise<Response | undefined>)
+/** What the flow says of the request it is carrying out. */
+interface Sending {
+    noun: Noun
+    changed: Problem
+    /** What kept changing, when the attempts ran out. */
+    moving: string
+}
 
 export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionRouteOptions) {
     const app = new Hono<Env>()
-    // One counter for both decisions.
+    // One counter for decisions and cancellations.
     const rate = rateLimit({ max: 30, windowMs: 60_000, clock })
     const retry = (c: Context, code: string, title: string, detail: string) =>
         problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
 
-    /** The run as it is now, for a decision known to be stored. */
-    const recorded = async (c: Context, { noun }: Kind, orgId: string, runId: string) => {
+    /** The run as it is now, for a request known to be stored. */
+    const recorded = async (c: Context, noun: Noun, orgId: string, runId: string) => {
         let errorName: string | undefined
         try {
             const found = await findRunInOrg(store, orgId, runId)
@@ -156,24 +171,19 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
     }
 
     /** The write failed without saying whether it happened: answer only from what can be read back. */
-    const confirm = async (c: Context, kind: Kind, first: OrgAccess, runId: string, failure: unknown) => {
-        const { noun } = kind
+    const confirm = async (
+        c: Context<Env>,
+        { noun, changed }: Sending,
+        runId: string,
+        failure: unknown,
+        readBack: (access: OrgAccess) => Promise<Response | undefined>
+    ) => {
         const written = { runId, code: commitCode(failure), errorName: className(failure) }
         log?.error(written, `a run ${noun} write failed with an unknown outcome`)
         try {
-            if ((await recheckAccess(c, auth, first, sessionChanged)).ok) {
-                const { orgId } = first
-                const userId = first.session.user.id
-                // The run before the decision: one landing between the two reads is still seen.
-                const found = await findRunInOrg(store, orgId, runId)
-                // Only someone who may still decide on the run is told what became of it.
-                if (found && (await readApprovers(store, orgId, found.project.id, userId)).permitted) {
-                    const decision = await store.getRunApprovalDecision({ orgId }, found.run.id, userId)
-                    if (decision === kind.decision) return recorded(c, kind, orgId, runId)
-                    if (decision) return duplicate(c, kind, orgId, runId)
-                    if (found.run.status !== 'awaiting_approval') return problem(c, notWaiting(found.run))
-                }
-            }
+            const renewed = await recheckAccess(c, auth, c.get('access'), changed)
+            const answered = renewed.ok ? await readBack(renewed.access) : undefined
+            if (answered) return answered
         } catch (error) {
             log?.error({ runId, errorName: className(error) }, `could not read back a run ${noun}`)
         }
@@ -210,7 +220,7 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                     status: 429,
                     code: 'rate_limited',
                     title: 'Too many run decisions',
-                    detail: 'You can send up to 30 approvals and rejections per minute in total. Wait a minute, then retry.'
+                    detail: 'You can send up to 30 approvals, rejections and cancellations per minute in total. Wait a minute, then retry.'
                 },
                 { 'retry-after': '60' }
             )
@@ -219,35 +229,39 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
         await next()
     }
 
-    const decide = async (c: Context<Env>, kind: Kind) => {
-        const { noun, decision } = kind
-        const body = await kind.read(c)
-        if (!body.ok)
-            return problem(c, {
-                status: 422,
-                code: 'validation.failed',
-                title: `Invalid ${noun}`,
-                detail: kind.invalid,
-                errors: body.issues
-            })
-        const runId = cursorUuid(c.req.param('runId'))
-        if (!runId) return problem(c, runNotFound)
+    const invalid = (c: Context, noun: Noun, detail: string, errors: unknown) =>
+        problem(c, {
+            status: 422,
+            code: 'validation.failed',
+            title: `Invalid ${noun}`,
+            detail,
+            errors
+        })
 
+    /**
+     * Judge and write for one request, at most MAX_ATTEMPTS times: again when the run moves between the read
+     * and the write, or the database is busy.
+     */
+    const settle = async (
+        c: Context<Env>,
+        sending: Sending,
+        runId: string,
+        judge: (access: OrgAccess) => Promise<Judged>,
+        readBack: (access: OrgAccess) => Promise<Response | undefined>
+    ) => {
+        const { noun, changed, moving } = sending
         const first = c.get('access')
         let access = first
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-            let judged: RunDecisionEvaluation
+            let judged: Judged
             try {
                 // Someone who lost access since the last attempt learns nothing more about the run.
                 if (attempt > 0) {
-                    const renewed = await recheckAccess(c, auth, first, sessionChanged)
+                    const renewed = await recheckAccess(c, auth, first, changed)
                     if (!renewed.ok) return renewed.response
                     access = renewed.access
                 }
-                judged = await evaluateRunDecision({ store, clock, ids }, access, runId, {
-                    decision,
-                    comment: body.value.comment ?? null
-                })
+                judged = await judge(access)
             } catch (error) {
                 const failed = { runId, errorName: className(error) }
                 log?.error(failed, `could not read the evidence for a run ${noun}`)
@@ -258,20 +272,15 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                     `This request recorded nothing. Send the ${noun} again.`
                 )
             }
-            if (judged.kind === 'refused') return problem(c, judged.problem)
-            if (judged.kind === 'moved') continue
-            if (judged.kind === 'decided')
-                return judged.decision === decision
-                    ? recorded(c, kind, access.orgId, runId)
-                    : duplicate(c, kind, access.orgId, runId)
+            if (judged === 'moved') continue
+            if (typeof judged !== 'function') return judged
             try {
-                const written = await write(access.orgId, judged)
-                if (written === 'recorded') return recorded(c, kind, access.orgId, runId)
-                if (written === 'rerun') return problem(c, rerunRefused)
+                const answered = await judged()
+                if (answered) return answered
             } catch (error) {
                 // run.busy rolled back completely. Anything else may have been written.
                 if ((error as { code?: unknown }).code !== 'run.busy')
-                    return confirm(c, kind, first, runId, error)
+                    return confirm(c, sending, runId, error, readBack)
             }
         }
         log?.error({ runId }, `gave up on a run ${noun} after repeated contention or changes`)
@@ -282,23 +291,94 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             c,
             'run.busy',
             'The run is busy',
-            `This request recorded nothing, because the run or its configuration kept changing, or the database is busy. Send the ${noun} again.`
+            `This request recorded nothing, because ${moving} kept changing, or the database is busy. Send the ${noun} again.`
         )
     }
 
-    for (const kind of KINDS) {
-        const limit = bodyLimit({
+    const decide = async (c: Context<Env>, kind: Kind) => {
+        const { noun, decision } = kind
+        const body = await kind.read(c)
+        if (!body.ok) return invalid(c, noun, kind.invalid, body.issues)
+        const runId = cursorUuid(c.req.param('runId'))
+        if (!runId) return problem(c, runNotFound)
+
+        const judge = async (access: OrgAccess): Promise<Judged> => {
+            const judged = await evaluateRunDecision({ store, clock, ids }, access, runId, {
+                decision,
+                comment: body.value.comment ?? null
+            })
+            if (judged.kind === 'refused') return problem(c, judged.problem)
+            if (judged.kind === 'moved') return 'moved'
+            if (judged.kind === 'decided')
+                return judged.decision === decision
+                    ? recorded(c, noun, access.orgId, runId)
+                    : duplicate(c, kind, access.orgId, runId)
+            return async () => {
+                const written = await write(access.orgId, judged)
+                if (written === 'recorded') return recorded(c, noun, access.orgId, runId)
+                if (written === 'rerun') return problem(c, rerunRefused)
+                return undefined
+            }
+        }
+        const readBack = async ({ orgId, session }: OrgAccess) => {
+            const userId = session.user.id
+            // The run before the decision: one landing between the two reads is still seen.
+            const found = await findRunInOrg(store, orgId, runId)
+            // Only someone who may still decide on the run is told what became of it.
+            if (!found || !(await readApprovers(store, orgId, found.project.id, userId)).permitted) return
+            const stored = await store.getRunApprovalDecision({ orgId }, found.run.id, userId)
+            if (stored === decision) return recorded(c, noun, orgId, runId)
+            if (stored) return duplicate(c, kind, orgId, runId)
+            if (found.run.status !== 'awaiting_approval') return problem(c, notWaiting(found.run))
+        }
+        const sending = { noun, changed: sessionChanged, moving: 'the run or its configuration' }
+        return settle(c, sending, runId, judge, readBack)
+    }
+
+    const cancel = async (c: Context<Env>) => {
+        const noun: Noun = 'cancellation'
+        const body = await readOptional(c, optionalComment)
+        if (!body.ok) return invalid(c, noun, sendOptional, body.issues)
+        const runId = cursorUuid(c.req.param('runId'))
+        if (!runId) return problem(c, runNotFound)
+
+        const evaluate = (access: OrgAccess) =>
+            evaluateRunCancellation(store, access, runId, body.value.comment ?? null)
+        const judge = async (access: OrgAccess): Promise<Judged> => {
+            const judged = await evaluate(access)
+            if (judged.kind === 'refused') return problem(c, judged.problem)
+            if (judged.kind === 'cancelled') return c.json({ run: runView(judged.run) })
+            const { orgId } = access
+            return async () =>
+                (await store.commitRunCancellation({ orgId }, judged.evidence))
+                    ? recorded(c, noun, orgId, runId)
+                    : undefined
+        }
+        // Only what says where the run stands answers: that it is cancelled, or can no longer be.
+        const readBack = async (access: OrgAccess) => {
+            const judged = await evaluate(access)
+            if (judged.kind === 'cancelled') return c.json({ run: runView(judged.run) })
+            if (judged.kind === 'refused' && judged.problem.run) return problem(c, judged.problem)
+        }
+        const sending = { noun, changed: cancellationSessionChanged, moving: 'the run' }
+        return settle(c, sending, runId, judge, readBack)
+    }
+
+    const limit = (noun: Noun) =>
+        bodyLimit({
             maxSize: 64 * 1024,
             onError: (c) =>
                 problem(c, {
                     status: 413,
                     code: 'request.too_large',
-                    title: `${capital(kind.noun)} too large`,
+                    title: `${capital(noun)} too large`,
                     detail: 'Send no more than 64 KB.'
                 })
         })
-        app.post(`/:runId/${kind.verb}`, admit, limit, (c) => decide(c, kind))
+    for (const kind of KINDS) {
+        app.post(`/:runId/${kind.verb}`, admit, limit(kind.noun), (c) => decide(c, kind))
     }
+    app.post('/:runId/cancel', admit, limit('cancellation'), cancel)
 
     return app
 }

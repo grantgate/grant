@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { PERMISSIONS } from '@grantgate/config-model'
+import { PERMISSIONS, PROJECT_ROLES } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
+import { permissionsOfOrgRole, permissionsOfProjectRoles, rolesCancellingOthers } from './rbac.ts'
 
 describe('permissionsOfOrgRole', () => {
     it('gives owners and admins every permission, and members only project.create (12 §12.3)', () => {
@@ -29,5 +29,10 @@ describe('permissionsOfOrgRole', () => {
         expect(permissionsOfProjectRoles(['project_admin']).has('project.access.manage')).toBe(true)
         expect(permissionsOfProjectRoles(['project_admin']).has('org.connections.manage')).toBe(false)
         expect([...permissionsOfProjectRoles(['owner', 'nobody'])]).toEqual([])
+    })
+
+    it('lets only a project admin cancel a run someone else started (12 §12.3 P4)', () => {
+        expect(rolesCancellingOthers([...PROJECT_ROLES])).toEqual(['project_admin'])
+        expect(rolesCancellingOthers(['deployer', 'builder', 'approver', 'viewer'])).toEqual([])
     })
 })

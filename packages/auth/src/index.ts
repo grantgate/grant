@@ -27,7 +27,13 @@ export {
     sessionCookieName,
     sessionValidUntil
 } from './better-auth.ts'
-export { ORG_ROLES, type OrgRole, permissionsOfOrgRole, permissionsOfProjectRoles } from './rbac.ts'
+export {
+    ORG_ROLES,
+    type OrgRole,
+    permissionsOfOrgRole,
+    permissionsOfProjectRoles,
+    rolesCancellingOthers
+} from './rbac.ts'
 export { isRunApproverEligible } from './run-approver.ts'
 export {
     createRunToken,
