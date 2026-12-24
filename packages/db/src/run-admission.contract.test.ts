@@ -199,6 +199,143 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     const jobsOf = async (id: string) =>
         (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
 
+    /** The release writer's expiry of every unstarted run, at the caller's time. */
+    async function failRelease(now: Date) {
+        const current = await store.getRelease(scope, releaseId)
+        const expected = { rowVersion: current?.rowVersion as number }
+        const update = { id: releaseId, expected, set: {}, expireOpenRuns: 'release_failed' as const, now }
+        expect(await store.updateRelease(scope, update, { events: [], jobs: [] })).toBeDefined()
+    }
+
+    /** finished_at, updated_at and the expiry event time are all `at`, as text in canonical form. */
+    async function expectRecorded(id: string, at: string) {
+        const query = sql`SELECT finished_at, updated_at, (SELECT created_at FROM run_event
+            WHERE run_id = run.id AND to_status = 'expired') AS event_at FROM run WHERE id = ${id}`
+        const [row] =
+            dialect === 'postgres'
+                ? await authDb().execute(query, 'objects')
+                : ((await authDb().all(query)) as Record<string, string>[])
+        const text = (value: string) => (dialect === 'postgres' ? new Date(value).toISOString() : value)
+        expect([row?.finished_at, row?.updated_at, row?.event_at].map(text)).toEqual([at, at, at])
+    }
+
+    /** An overdue run waiting for approval, created at `at`. */
+    async function overdueRun(at = clock.now()) {
+        const releaseRowVersion = (await store.getRelease(scope, releaseId))?.rowVersion as number
+        const holder: NewRun = {
+            ...press({
+                approvalsRequired: 1,
+                expiresAt: at,
+                queuedAt: null,
+                dispatchAt: null,
+                releaseRowVersion
+            }),
+            now: at,
+            lockKey: `run:${releaseId}`,
+            status: 'awaiting_approval'
+        }
+        expect(await store.createRun(holder)).toMatchObject({ created: true })
+        return holder
+    }
+
+    const writeTime = (id: string, column: 'created_at' | 'updated_at', value: string) => {
+        const statement = sql`UPDATE run SET ${sql.identifier(column)} = ${value} WHERE id = ${id}`
+        return dialect === 'postgres' ? authDb().execute(statement) : authDb().run(statement)
+    }
+
+    /** Ends `holder` through one of the writers, whose caller says it is `now`. */
+    async function endRun(writer: string, holder: NewRun, now: Date) {
+        if (writer === 'sweep') expect(await store.expireDueApprovals(now, 1000)).toBeGreaterThan(0)
+        if (writer === 'scoped') expect(await store.expireRunApproval(scope, holder.id, now)).toBe(true)
+        if (writer === 'release') await failRelease(now)
+        if (writer === 'admission') {
+            const next = { ...press({ clock: { now: () => now } }), now, lockKey: holder.lockKey }
+            expect(await store.createRun(next)).toMatchObject({ created: true })
+        }
+    }
+
+    const reasonOf = (writer: string) =>
+        writer === 'release' ? 'release_failed' : writer === 'publish' ? 'config_changed' : 'approval_expired'
+
+    it.each(['sweep', 'scoped', 'admission', 'publish', 'release'])(
+        'keeps %s expiry at the last update when that is later than its own time',
+        async (writer) => {
+            // Ahead of both the fixed clock and the database clock, which publish records.
+            const updated = new Date(Math.max(await databaseNow(), clock.now().getTime()) + 3_600_000)
+            const publishRepair = writer === 'publish' ? await unreadableBase() : undefined
+            const holder = await overdueRun()
+            await writeTime(holder.id, 'updated_at', updated.toISOString())
+            if (publishRepair) await publishRepair()
+            else await endRun(writer, holder, clock.now())
+            expect(await store.getRun(holder.id)).toMatchObject({ status: 'expired', version: 2 })
+            expect((await store.listRunEvents(holder.id)).at(-1)).toMatchObject({
+                fromStatus: 'awaiting_approval',
+                toStatus: 'expired',
+                actor: 'system',
+                payload: { reason: reasonOf(writer) }
+            })
+            await expectRecorded(holder.id, updated.toISOString())
+        }
+    )
+
+    it.each(['sweep', 'scoped', 'admission', 'release'])(
+        'records the caller time of %s expiry when it is later than the last update',
+        async (writer) => {
+            const holder = await overdueRun()
+            const later = new Date(clock.now().getTime() + 60_000)
+            await endRun(writer, holder, later)
+            await expectRecorded(holder.id, later.toISOString())
+        }
+    )
+
+    it('keeps release expiry at or after creation when the caller clock is behind', async () => {
+        const holder = await overdueRun()
+        await failRelease(new Date(clock.now().getTime() - 60_000))
+        await expectRecorded(holder.id, holder.now.toISOString())
+    })
+
+    it.each(['sweep', 'release'])(
+        'ends a run with imported times through %s, recording only a readable canonical time',
+        async (writer) => {
+            // Earlier than the database clock, so a stored 'now' would show if it were read.
+            const now = '2000-01-01T00:00:00.000Z'
+            const ahead = '2099-01-01T00:00:00.000Z'
+            const imported: (readonly [string, string])[] =
+                dialect === 'postgres'
+                    ? [
+                          ['infinity', now],
+                          ['-infinity', now],
+                          ['20000-01-01 00:00:00+00', now]
+                      ]
+                    : [
+                          ['2099-01-01T07:00:00+07:00', ahead],
+                          ['2099-01-01T00:00:00Z', ahead],
+                          ['2099-01-01T24:00:00Z', '2099-01-02T00:00:00.000Z'],
+                          ['2099-01-31T24:00:00Z', '2099-02-01T00:00:00.000Z'],
+                          // Sorts after `now` as text, but names an earlier instant.
+                          ['2000-01-01T05:00:00+07:00', now],
+                          ['not a timestamp', now],
+                          // Not dates, though strftime reads them as the current time or a Julian day.
+                          ['now', now],
+                          ['subsec', now],
+                          ['5000000', now],
+                          // A date followed by what strftime does not read.
+                          ['2099-01-01 now', now],
+                          ['2099-01-01 00:00:00+00', now],
+                          ['2099-01-01T00:00:00+0700', now]
+                      ]
+            for (const column of ['created_at', 'updated_at'] as const) {
+                for (const [value, recorded] of imported) {
+                    const holder = await overdueRun(new Date(now))
+                    await writeTime(holder.id, column, value)
+                    await endRun(writer, holder, new Date(now))
+                    expect((await store.getRun(holder.id))?.status).toBe('expired')
+                    await expectRecorded(holder.id, recorded)
+                }
+            }
+        }
+    )
+
     it('reads current approval candidates with verified email and active roles in one project', async () => {
         const candidateOrg = ids.next()
         const candidateScope = { orgId: candidateOrg }
@@ -1094,6 +1231,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                     createdAt: at
                 })
                 expect(await jobsOf(pending.id)).toEqual([])
+            })
+
+            it('never records an expiry before the approval, though the caller clock is behind', async () => {
+                expect(await commit()).toBe(true)
+                const approved = (await store.getRunDetail(pending.id))?.updatedAt as Date
+                await failRelease(pending.now)
+                expect(await store.getRun(pending.id)).toMatchObject({ status: 'expired', version: 3 })
+                await expectRecorded(pending.id, approved.toISOString())
             })
 
             it('takes the second approval only with the new version and history', async () => {
@@ -2297,7 +2442,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         }
     )
 
-    it('expires waiting approvals when a valid publish repairs an unreadable base', async () => {
+    /** Opens a draft, and returns a publish of it over a base that can no longer be read. */
+    async function unreadableBase() {
         const document = parseConfig((await store.getPublished(projectId))?.document).config
         if (!document) throw new Error('test project has no published configuration')
         const now = clock.now()
@@ -2314,6 +2460,38 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 now
             })
         ).toMatchObject({ created: true })
+
+        return async () => {
+            const broken = JSON.stringify({ ...document, schemaVersion: 999 })
+            if (dialect === 'postgres') {
+                await authDb().execute(
+                    sql`UPDATE config_revision SET document = ${broken}::jsonb WHERE id = ${configRevisionId}::uuid`
+                )
+            } else {
+                await authDb().run(
+                    sql`UPDATE config_revision SET document = ${broken} WHERE id = ${configRevisionId}`
+                )
+            }
+            expect(
+                await store.publish({
+                    id: draft,
+                    expectedStatus: 'draft',
+                    expectedVersion: 1,
+                    document,
+                    documentHash: await documentHash(document),
+                    schemaVersion: SCHEMA_VERSION,
+                    changeSummary: summarizeChanges(diffConfig({}, document), undefined, document),
+                    projections: projectConfig(document),
+                    project: document.project,
+                    publishedBy: 'reviewer',
+                    now
+                })
+            ).toMatchObject({ published: true })
+        }
+    }
+
+    it('expires waiting approvals when a valid publish repairs an unreadable base', async () => {
+        const publishRepair = await unreadableBase()
         const waiting: NewRun = {
             ...press({ approvalsRequired: 1, rerun: 'always' }),
             status: 'awaiting_approval'
@@ -2326,31 +2504,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         const queued = press({ rerun: 'always' })
         for (const run of [waiting, legacy, queued])
             expect(await store.createRun(run)).toMatchObject({ created: true })
-        const broken = JSON.stringify({ ...document, schemaVersion: 999 })
-        if (dialect === 'postgres') {
-            await authDb().execute(
-                sql`UPDATE config_revision SET document = ${broken}::jsonb WHERE id = ${configRevisionId}::uuid`
-            )
-        } else {
-            await authDb().run(
-                sql`UPDATE config_revision SET document = ${broken} WHERE id = ${configRevisionId}`
-            )
-        }
-        expect(
-            await store.publish({
-                id: draft,
-                expectedStatus: 'draft',
-                expectedVersion: 1,
-                document,
-                documentHash: await documentHash(document),
-                schemaVersion: SCHEMA_VERSION,
-                changeSummary: summarizeChanges(diffConfig({}, document), undefined, document),
-                projections: projectConfig(document),
-                project: document.project,
-                publishedBy: 'reviewer',
-                now
-            })
-        ).toMatchObject({ published: true })
+        await publishRepair()
         expect(await store.getRun(waiting.id)).toMatchObject({ status: 'expired', version: 2 })
         expect(await store.listRunEvents(waiting.id)).toMatchObject([
             { toStatus: 'awaiting_approval' },

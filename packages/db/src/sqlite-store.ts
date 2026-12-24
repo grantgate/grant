@@ -254,6 +254,19 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
         : sql`1 = 1`
 }
 
+/**
+ * The time an expiry records on `run`: `at`, or the run's creation or last update when that is later.
+ * Imported text is compared as the instant it names, in canonical form. It is left out when it does not
+ * start with a date or strftime cannot read it, as with a short offset such as +07.
+ */
+export const expiryTime = (at: SQL) => {
+    // strftime also reads 'now', 'subsec' and bare numbers (Julian days) as times, so only dates reach it.
+    const usable = (column: SQL) => sql`COALESCE(CASE
+        WHEN ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') END, '')`
+    return sql`MAX(${at}, ${usable(sql`run.created_at`)}, ${usable(sql`run.updated_at`)})`
+}
+
 /** SQLite and D1 use a write token to keep the events in the same atomic batch as their transitions. */
 export function expireApprovals(
     now: Date | null,
@@ -265,8 +278,8 @@ export function expireApprovals(
     const token = guarded?.token ?? crypto.randomUUID()
     const at = now === null ? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` : sql`${iso(now)}`
     const top = limit === undefined ? sql`` : sql`LIMIT ${limit}`
-    // Keep the event and terminal timestamps at or after creation even across clock skew.
-    const finished = sql`MAX(${at}, created_at${guarded ? sql`, updated_at` : sql``})`
+    // Never move the run back in time, across clock skew or a wait behind an approval.
+    const finished = expiryTime(at)
     const winner = guarded ? sql`id = ${guarded.runId} AND op_token = ${token}` : sql`op_token = ${token}`
     const due = reason === 'approval_expired' ? sql`AND expires_at <= ${at}` : sql``
     return [
