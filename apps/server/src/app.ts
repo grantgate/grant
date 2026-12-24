@@ -13,7 +13,7 @@ import type {
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
-import { appErrorHandler, type ErrorLog } from './app-error.ts'
+import { appErrorHandler, type ErrorLog, type errorFields } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
@@ -52,7 +52,7 @@ export interface AppOptions {
         clientIp?: ClientIp
         setupLimit?: RateLimit
         onSetupCompleted?: (event: { userId: string; organizationId: string }) => void
-        onActivationFailed?: (error: unknown) => void
+        onActivationFailed?: (failure: ReturnType<typeof errorFields>) => void
         /** Projects and their configuration (09 §13.3). */
         projects?: {
             /** Connections too: a document is checked against the organization's (03 §8). */

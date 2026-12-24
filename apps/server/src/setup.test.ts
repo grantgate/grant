@@ -388,7 +388,7 @@ describe('setup over HTTP', () => {
         const response = await finish(await user())
 
         expect(response.status).toBe(201)
-        expect(activationFailures).toEqual([new Error('database unavailable')])
+        expect(activationFailures).toEqual([{ errorName: 'Error' }])
         expect(await (await app.request(`${BASE}/api/v1/meta`)).json()).toMatchObject({
             setupRequired: false
         })

@@ -128,6 +128,7 @@ describe('a failure no route handled', () => {
         ['a SQLite code', () => coded('SQLITE_CONSTRAINT_UNIQUE'), 'SQLITE_CONSTRAINT_UNIQUE'],
         ['a SQLSTATE', () => coded('23505'), '23505'],
         ['a wrapped SQLSTATE', () => wrapped('57P01'), '57P01'],
+        ['a code two causes down', () => new Error(SECRET, { cause: wrapped('23505') }), '23505'],
         ['a refused connection', () => wrapped('ECONNREFUSED'), 'ECONNREFUSED'],
         ['a broken pipe', () => coded('EPIPE'), 'EPIPE'],
         ['a name not found', () => coded('ENOTFOUND'), 'ENOTFOUND'],

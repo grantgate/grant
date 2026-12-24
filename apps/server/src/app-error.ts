@@ -73,6 +73,17 @@ function className(value: unknown): string | undefined {
 const knownCode = (code: unknown) =>
     sqliteCode({ code }) ?? sqlState({ code }) ?? (CONNECTION_CODES.has(code) ? (code as string) : undefined)
 
+/** The first code of a known shape down the causes: Better Auth wraps a query error in one of its own. */
+const codeIn = (error: unknown, depth = 3): string | undefined =>
+    depth === 0 ? undefined : (knownCode(read(error, 'code')) ?? codeIn(read(error, 'cause'), depth - 1))
+
+/** All that may be logged of a thrown value: class names and a database or connection error code. */
+export function errorFields(error: unknown) {
+    const cause = read(error, 'cause')
+
+    return { errorName: className(error), causeName: className(cause), code: codeIn(error) }
+}
+
 /** The answer an HTTPException was thrown with, unless it must not or cannot be sent. */
 function thrownAnswer(c: Context, error: unknown) {
     try {
@@ -89,15 +100,12 @@ function thrownAnswer(c: Context, error: unknown) {
 }
 
 function report(log: ErrorLog, c: Context, error: unknown, requestId: string) {
-    const cause = read(error, 'cause')
     const fields = {
         requestId,
         method: c.req.method,
         // The pattern as registered: a raw path or query can hold tokens and ids.
         route: routePath(c),
-        errorName: className(error),
-        causeName: className(cause),
-        code: knownCode(read(error, 'code')) ?? knownCode(read(cause, 'code'))
+        ...errorFields(error)
     }
 
     try {

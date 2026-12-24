@@ -212,8 +212,8 @@ async function webApp() {
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type),
                 releases: { releases: store, clock, ids }
             },
-            onActivationFailed: (error) =>
-                log.warn({ err: error }, 'setup completed, but the new organization could not be made active')
+            onActivationFailed: (failure) =>
+                log.warn(failure, 'setup completed, but the new organization could not be made active')
         }
     })
 }

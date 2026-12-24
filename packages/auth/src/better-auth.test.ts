@@ -796,6 +796,45 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect(statuses).toEqual([200, 200, 200, 429])
     })
 
+    it('writes only the fixed text to the console when it is given no logger', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const dir = mkdtempSync(join(tmpdir(), 'grant-auth-broken-'))
+        const broken = openSqlite(join(dir, 'grant.db'))
+        const { $client } = broken.authDatabase.db as { $client: { prepare(sql: string): unknown } }
+        $client.prepare = () => {
+            throw new Error('bound-secret')
+        }
+        const spies = (['error', 'warn', 'log', 'info', 'debug'] as const).map((name) =>
+            vi.spyOn(console, name).mockImplementation(() => {})
+        )
+
+        try {
+            const plain = createAuth({ database: broken.authDatabase, baseURL: APP, secret: SECRET })
+            const send = (path: string, init: RequestInit) =>
+                plain.handler(new Request(`${APP}/api/auth${path}`, init), '203.0.113.77')
+
+            await send('/sign-out', {
+                method: 'POST',
+                headers: { origin: 'https://bound-secret.test', cookie: 'a=b' }
+            })
+            await expect(send('/get-session', { headers: cookieHeader(b) })).rejects.toThrow()
+            await expect(send('/passkey/generate-authenticate-options', {})).rejects.toThrow()
+
+            const [errors, ...others] = spies.map((spy) => spy.mock.calls)
+            expect(others).toEqual([[], [], [], []])
+            expect(errors).toEqual([
+                [`Invalid origin: requests must come from ${APP}, the origin of GRANT_BASE_URL`],
+                ['INTERNAL_SERVER_ERROR'],
+                ['Could not check the session age, so the request was refused']
+            ])
+        } finally {
+            for (const spy of spies) spy.mockRestore()
+            await broken.close()
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
+
     it('refuses the request and logs it rather than skipping the session-age check when the database fails', async () => {
         const b = browser()
         await signIn(b, person())
