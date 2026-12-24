@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: Apache-2.0
+// What becomes of a run.dispatch job, by what the preflight and dispatchRun answer.
+
+import { createRunTokens } from '@grantgate/auth'
+import { github as githubModule } from '@grantgate/connector-github'
+import type { ConnectorModule } from '@grantgate/connector-sdk'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { exec, setUp, tearDown } from './run-decision.fixtures.ts'
+import {
+    deliver,
+    eventsOf,
+    forgetRetryDeadline,
+    github,
+    issued,
+    job,
+    logs,
+    PROVIDERS,
+    queueClock,
+    queuedFor,
+    queuedRun,
+    received,
+    redeliver,
+    run,
+    SECRET,
+    sends,
+    startProviders,
+    target
+} from './run-dispatch-job.fixtures.ts'
+
+beforeEach(async () => {
+    await setUp()
+    await startProviders()
+})
+afterEach(async () => {
+    // Each line says which run it is about.
+    for (const line of logs) expect(line.fields).toMatchObject({ runId: expect.any(String) })
+    await tearDown()
+})
+
+const succeeded = { status: 'succeeded', attempts: 1, lastError: null }
+/** Waiting to be delivered again, without an attempt used. */
+const deferred = { status: 'pending', attempts: 0, lastError: null }
+const waitOf = async () => (await job()).runAt.getTime() - queueClock.now().getTime()
+
+describe.each(PROVIDERS)('a queued run sent to %s', (provider) => {
+    it('is sent once, however often its job is delivered', async () => {
+        const runId = await queuedFor(provider)
+
+        expect(await deliver()).toBe(1)
+
+        expect(sends(provider)).toBe(1)
+        expect(await job()).toMatchObject(succeeded)
+        const sent = await run(runId)
+        expect(sent).toMatchObject({ status: 'running', dispatchUncertain: false, result: null })
+        expect(sent.externalRef?.id).toBe(provider === 'github' ? String(github.runs[0]?.id) : runId)
+        // The provider was given the token whose hash the run keeps.
+        const context =
+            provider === 'github'
+                ? (github.runs[0]?.inputs.grant_context as string)
+                : Buffer.from(received[0]?.headers.get('x-grant-context') ?? '', 'base64url').toString()
+        const { token } = JSON.parse(context) as { token: string }
+        expect(token).toBe(issued.at(-1))
+        expect(await createRunTokens().verify(token, sent.callbackTokenHash as string)).toBe(true)
+
+        redeliver()
+        await deliver()
+        expect(sends(provider)).toBe(1)
+        expect(await job()).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('is left to the reconciler when the provider may have taken it', async () => {
+        const runId = await queuedFor(provider)
+        if (provider === 'github') github.failNext('dispatch', { status: 502 })
+        else target.answer = () => new Response(null, { status: 502 })
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        redeliver()
+        await deliver()
+        expect(sends(provider)).toBe(1)
+    })
+
+    it('records what the provider refused, and ends there', async () => {
+        const runId = await queuedFor(provider)
+        if (provider === 'github') github.failNext('dispatch', { status: 404 })
+        else target.answer = () => new Response(null, { status: 404 })
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { code: 'not_found', providerStatus: 404 } }
+        })
+        expect(sends(provider)).toBe(1)
+    })
+})
+
+describe('a provider that asks to wait', () => {
+    const limited = () => github.failNext('dispatch', { status: 429, headers: { 'retry-after': '30' } })
+
+    it('is waited for without using an attempt of the job', async () => {
+        const runId = await queuedFor('github')
+        limited()
+
+        await deliver()
+
+        expect(await job()).toMatchObject(deferred)
+        expect(await waitOf()).toBeGreaterThan(30_000)
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: false })
+
+        // Delivered again before its time: the deadline on the run holds it back, whatever the queue did.
+        redeliver()
+        await deliver()
+        expect(sends('github')).toBe(1)
+        expect(await job()).toMatchObject(deferred)
+
+        forgetRetryDeadline()
+        redeliver()
+        await deliver()
+        expect(sends('github')).toBe(2)
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+        expect((await eventsOf(runId)).filter(([type]) => type === 'dispatch_attempt')).toEqual([
+            ['dispatch_attempt', { attempt: 1 }],
+            ['dispatch_attempt', { attempt: 2 }]
+        ])
+    })
+
+    it('is asked at most four times, as the run records, whatever the job says', async () => {
+        const runId = await queuedFor('github')
+
+        for (const attempt of [1, 2, 3, 4]) {
+            github.failNext('dispatch', { network: 'connect' })
+            forgetRetryDeadline()
+            redeliver()
+            await deliver()
+            expect(await job()).toMatchObject(attempt < 4 ? deferred : succeeded)
+        }
+
+        expect(sends('github')).toBe(4)
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            callbackTokenHash: null,
+            result: { error: { code: 'unavailable' } }
+        })
+    })
+})
+
+describe('a job with nothing to send', () => {
+    it('ends a run whose template cannot be rendered, saying where', async () => {
+        const runId = await queuedFor('http', { mapping: { tag: '{{ release.fields.nope }}' } })
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(sends('http')).toBe(0)
+        const ended = await run(runId)
+        expect(ended).toMatchObject({ status: 'dispatch_failed', callbackTokenHash: null, timeoutAt: null })
+        expect(ended.result?.error).toEqual({
+            code: 'dispatch_template_failed',
+            message: expect.stringContaining('`mapping.tag`')
+        })
+        expect(issued).toEqual([])
+    })
+
+    it('ends a run the preflight refuses', async () => {
+        const runId = await queuedFor('github')
+        exec("UPDATE release SET status = 'superseded', row_version = row_version + 1")
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { code: 'dispatch_release_unavailable' } }
+        })
+        expect(sends('github')).toBe(0)
+    })
+
+    it('leaves a run that is no longer queued', async () => {
+        const runId = await queuedFor('github')
+        exec("UPDATE run SET status = 'cancelled'")
+
+        await deliver()
+
+        expect(await job()).toMatchObject(succeeded)
+        expect(await run(runId)).toMatchObject({ status: 'cancelled', version: 1 })
+        expect(sends('github')).toBe(0)
+    })
+
+    it('ends a run of a kind this Grant cannot run', async () => {
+        const runId = await queuedRun({ executor: { kind: 'manual.checklist' } })
+
+        await deliver()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { code: 'dispatch_executor_unavailable' } }
+        })
+    })
+
+    it('takes a connector that throws while it is created as one that sent nothing', async () => {
+        const runId = await queuedFor('github')
+        const broken: ConnectorModule = {
+            ...githubModule,
+            create: () => {
+                throw new Error(`cannot start with ${SECRET}`)
+            }
+        }
+
+        await deliver({ modules: new Map([['github', broken]]) })
+
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            callbackTokenHash: null,
+            result: { error: { code: 'dispatch_executor_unavailable' } }
+        })
+        expect(logs).toContainEqual({
+            fields: expect.objectContaining({ runId, errorName: 'Error' }),
+            message: 'a connector could not be started'
+        })
+        expect(JSON.stringify(logs)).not.toContain(SECRET)
+    })
+
+    it('dies when it names no run', async () => {
+        await queuedFor('github')
+        exec("UPDATE job SET payload = '{}'")
+
+        await deliver()
+
+        expect(await job()).toMatchObject({ status: 'dead', lastError: { code: 'invalid_payload' } })
+        // There is no run for its lines to name.
+        logs.length = 0
+    })
+})

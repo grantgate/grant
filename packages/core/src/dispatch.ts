@@ -98,6 +98,22 @@ export interface DispatchInput {
     evidence?: DispatchEvidence
     timeoutMs?: number
     fireAndForget?: boolean
+    /**
+     * Whether Grant is itself shutting this send down. A failure that then certainly never left is no attempt
+     * of the run's: the claim is given back, however many there have been.
+     */
+    stopping?: () => boolean
+}
+
+/** The claims of a run that count against its attempts: not those given back because Grant was stopping. */
+export function spentDispatchAttempts(events: readonly { type: string; payload?: unknown }[]): number {
+    let spent = 0
+    for (const { type, payload } of events) {
+        if (type === 'dispatch_attempt') spent++
+        else if (type === 'dispatch_result' && (payload as { stopped?: unknown } | null)?.stopped === true)
+            spent--
+    }
+    return spent
 }
 
 const isFailure = (error: unknown): error is DispatchFailure =>
@@ -290,7 +306,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     try {
         accepted = await target.dispatch(token)
     } catch (error) {
-        return handleFailure(ports, run, { attempt, limit }, error, now)
+        return handleFailure(ports, run, { attempt, limit, stopping: input.stopping }, error, now)
     }
 
     const at = await readClockOr(ports, now)
@@ -328,7 +344,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
 async function handleFailure(
     ports: DispatchPorts,
     run: RunDetail,
-    { attempt, limit }: { attempt: number; limit: number },
+    { attempt, limit, stopping }: { attempt: number; limit: number; stopping: DispatchInput['stopping'] },
     error: unknown,
     claimedAt: Date
 ): Promise<DispatchOutcome> {
@@ -348,7 +364,8 @@ async function handleFailure(
         )
     }
 
-    const retryAfterMs =
+    const stopped = error.options.sentToProvider === 'no' && stopping?.() === true
+    const askedMs =
         error.code === 'rate_limited'
             ? error.options.retryAfterMs === undefined
                 ? DEFAULT_RATE_LIMIT_WAIT_MS
@@ -356,8 +373,10 @@ async function handleFailure(
             : error.options.sentToProvider === 'no' && error.options.retryable
               ? 1000 * 2 ** (attempt - 1)
               : undefined
+    // Not `??`: an invalid delay a provider asked for, `null` included, is still refused below.
+    const retryAfterMs = askedMs === undefined && stopped ? 0 : askedMs
 
-    if (retryAfterMs !== undefined && attempt < limit) {
+    if (retryAfterMs !== undefined && (stopped || attempt < limit)) {
         const until =
             Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0
                 ? retryDeadline(at.getTime() + retryAfterMs + RETRY_CLOCK_SKEW_MS)
@@ -393,7 +412,13 @@ async function handleFailure(
                 timeoutAt: null,
                 nextReconcileAt: null
             },
-            events: [{ type: 'dispatch_result', actor, payload: { retry: true, code: error.code } }]
+            events: [
+                {
+                    type: 'dispatch_result',
+                    actor,
+                    payload: { retry: true, code: error.code, ...(stopped && { stopped }) }
+                }
+            ]
         })
 
         return released
