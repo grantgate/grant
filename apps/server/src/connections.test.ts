@@ -224,7 +224,8 @@ describe('connections over HTTP', () => {
                         setup: { kind: 'form' }
                     }
                 },
-                expect.objectContaining({ kind: 'google_chat', capabilities: ['notifier', 'inbound'] })
+                expect.objectContaining({ kind: 'google_chat', capabilities: ['notifier', 'inbound'] }),
+                expect.objectContaining({ kind: 'http', executorKinds: ['http.request'] })
             ]
         })
     })
@@ -288,7 +289,7 @@ describe('connections over HTTP', () => {
         expect(await refused({ kind: 'gitlab' })).toMatchObject({
             code: 'validation.failed',
             detail: 'Grant has no connector "gitlab".',
-            errors: [{ pointer: '/kind', message: 'Use one of github, google_chat' }]
+            errors: [{ pointer: '/kind', message: 'Use one of github, google_chat, http' }]
         })
         expect((await refused({ secrets: { private_key: 'x' } })).errors[0]?.pointer).toBe(
             '/secrets/private_key'
@@ -595,6 +596,31 @@ describe('connections over HTTP', () => {
         })
 
         expect(retyped.status).toBe(200)
+    })
+
+    it('needs every secret again to move an HTTP connection, whatever the secrets are named', async () => {
+        const owner = person({ [org]: 'owner' })
+        const view = await created(owner, {
+            kind: 'http',
+            name: 'Deploys',
+            config: { baseUrl: 'https://deploy.acme.example/api' },
+            secrets: { API_TOKEN: 't', SIGNING_KEY: 's' }
+        })
+        const move = (secrets?: Record<string, string | null>) =>
+            call(owner, 'PATCH', `/${view.id}`, {
+                rowVersion: 1,
+                config: { baseUrl: 'https://attacker.example' },
+                ...(secrets && { secrets })
+            })
+        const refused = await move({ API_TOKEN: 'typed again' })
+
+        expect(refused.status).toBe(422)
+        expect(await refused.json()).toMatchObject({
+            errors: [{ pointer: '/secrets/SIGNING_KEY', code: 'retype' }]
+        })
+        expect((await move()).status).toBe(422)
+        // One typed again, the other removed: nothing left is sent that the person did not just give.
+        expect((await move({ API_TOKEN: 'typed again', SIGNING_KEY: null })).status).toBe(200)
     })
 
     it('keeps what the last test found when a change does not touch settings or secrets', async () => {

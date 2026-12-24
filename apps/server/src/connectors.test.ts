@@ -17,6 +17,12 @@ describe('the connector registry', () => {
             executorKinds: ['github.workflow_dispatch'],
             offered: true
         })
+        expect(orgConnectionOf('http', CONNECTORS)).toEqual({
+            kind: 'http',
+            capabilities: ['executor'],
+            executorKinds: ['http.request'],
+            offered: true
+        })
         expect(orgConnectionOf('google_chat', CONNECTORS)).toEqual({
             kind: 'google_chat',
             capabilities: ['notifier', 'inbound'],

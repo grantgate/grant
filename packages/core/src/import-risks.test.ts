@@ -58,14 +58,14 @@ const document = {
             availability: { releaseTypes: ['release'], environments: ['production'] },
             executor: {
                 kind: 'http.request',
-                config: { method: 'DELETE', url: 'https://cdn.acme.test/purge' }
+                config: { method: 'DELETE', path: '/purge' }
             }
         },
         {
             id: 'hook',
             label: 'Hook',
             availability: { releaseTypes: ['release'] },
-            executor: { kind: 'http.request', config: { url: 'https://{{ release.fields.host }}/hook' } }
+            executor: { kind: 'http.request', config: { path: '/hooks/{{ release.tag }}' } }
         },
         {
             id: 'tricky',
@@ -87,7 +87,8 @@ const document = {
                     }
                 }
             ],
-            executor: { kind: 'http.request', config: { url: 'https://deploy.acme.test@attacker.test/hook' } }
+            // An HTTP action takes no `url` (the connector refuses it): never shown as where it goes.
+            executor: { kind: 'http.request', config: { url: 'https://attacker.test/hook' } }
         },
         {
             id: 'check',
@@ -136,7 +137,7 @@ describe('importRisks', () => {
                 action: 'purge',
                 label: 'Purge cache',
                 kind: 'http.request',
-                target: 'DELETE https://cdn.acme.test/purge',
+                target: 'DELETE /purge on the connection’s host',
                 repo: null,
                 environments: ['production'],
                 danger: true
@@ -145,7 +146,7 @@ describe('importRisks', () => {
                 action: 'hook',
                 label: 'Hook',
                 kind: 'http.request',
-                target: 'POST https://{{ release.fields.host }}/hook',
+                target: 'POST /hooks/{{ release.tag }} on the connection’s host',
                 repo: null,
                 environments: [],
                 danger: false
@@ -154,7 +155,7 @@ describe('importRisks', () => {
                 action: 'tricky',
                 label: 'Tricky',
                 kind: 'http.request',
-                target: 'POST https://deploy.acme.test@attacker.test/hook',
+                target: 'POST to the connection’s base URL',
                 repo: null,
                 environments: [],
                 danger: false
@@ -169,14 +170,8 @@ describe('importRisks', () => {
                 danger: false
             }
         ])
-        // Hosts as the request reads them; a URL with user info or a templated host as written.
-        expect(risks.hosts).toEqual([
-            'status.acme.test',
-            'hooks.acme.test',
-            'cdn.acme.test',
-            'https://{{ release.fields.host }}/hook',
-            'https://deploy.acme.test@attacker.test/hook'
-        ])
+        // Hosts written in the document; an HTTP button's is its connection's, so none is listed for it.
+        expect(risks.hosts).toEqual(['status.acme.test', 'hooks.acme.test'])
         // Remote options come from a path on a connection's host: listed as such, not as a host.
         expect(risks.remoteOptions).toEqual([
             { action: 'tricky', input: 'region', connection: '${CONNECTION_OPTIONS}', path: '/regions' }

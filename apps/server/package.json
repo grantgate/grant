@@ -18,6 +18,7 @@
         "@grantgate/config-model": "workspace:*",
         "@grantgate/connector-github": "workspace:*",
         "@grantgate/connector-google-chat": "workspace:*",
+        "@grantgate/connector-http": "workspace:*",
         "@grantgate/connector-sdk": "workspace:*",
         "@grantgate/core": "workspace:*",
         "@grantgate/db": "workspace:*",
@@ -28,6 +29,7 @@
     },
     "devDependencies": {
         "@grantgate/cli": "workspace:*",
-        "@grantgate/connector-manual": "workspace:*"
+        "@grantgate/connector-manual": "workspace:*",
+        "@grantgate/expression": "workspace:*"
     }
 }

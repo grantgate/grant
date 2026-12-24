@@ -1,0 +1,85 @@
+---
+
+title: HTTP connection
+description: Send one HTTP request from a release button.
+---
+
+An HTTP connection is for anything that starts a deploy with a request: a webhook, a CI server's API, a
+script behind a proxy.
+
+You can create and test one today. Running an action is not wired in yet: queued runs do not send the
+request, and publishing does not check an action's `http.request` settings.
+
+## Create a connection
+
+- **Base URL**: `https`, on port 443 or 8443, without a user, query or `#fragment`, and without spaces,
+  backslashes or `.` and `..` segments. A private address must be listed in `GRANT_EGRESS_ALLOW_PRIVATE` by
+  whoever runs Grant.
+- **Secrets**: the values actions send in headers or auth, under upper-case names such as `API_TOKEN`.
+  Changing the base URL needs every secret typed again, because they are sent there.
+- **Test** asks the base URL for its headers, without credentials.
+
+## Action settings
+
+```json
+{
+    "method": "POST",
+    "path": "/apps/{{ project.slug }}/deploys",
+    "auth": { "type": "bearer", "secret": "{{ secrets.API_TOKEN }}" },
+    "runRef": { "pointer": "/id", "urlPointer": "/url" },
+    "links": [{ "label": "Logs", "pointer": "/logs_url" }]
+}
+```
+
+| Setting               | Default   | Meaning                                                                              |
+| --------------------- | --------- | ------------------------------------------------------------------------------------ |
+| `method`              | `POST`    | `GET`, `POST`, `PUT`, `PATCH` or `DELETE`. `GET` sends no body.                      |
+| `path`                | none      | Added to the base URL, which is called as it is without one. Percent-encode spaces.  |
+| `headers`             | none      | A map of names to values. Values may use secrets.                                    |
+| `auth`                | `none`    | `bearer` (`secret`), `basic` (`username`, `secret`) or `header` (`name`, `secret`).  |
+| `contentType`         | `json`    | `json`, or `form` for a flat map of fields.                                          |
+| `timeoutMs`           | `10000`   | Up to `30000`. The server also gives up if no response headers arrive in 10 seconds. |
+| `success.statusCodes` | `200-299` | A range, or a list such as `[200, 202]`.                                             |
+| `runRef`              | none      | JSON Pointers to the run's id (`pointer`) and address (`urlPointer`) in the answer.  |
+| `links`               | none      | Up to 10 links from the answer, each a `label` and a JSON Pointer.                   |
+| `includeGrantContext` | `true`    | Sends `X-Grant-Context`. The `callback` result mode needs it.                        |
+| `retryOnConnectError` | `true`    | Tries again when the request certainly never left.                                   |
+
+Secrets are used in `headers` and `auth` only, never in the path or the body.
+
+A `path` cannot leave the base URL's own path. Before the `?`, Grant refuses `.` and `..` segments however
+they are encoded, encoded control characters, and percent-encoded bytes that are not UTF-8.
+
+## What Grant sends
+
+The body is the action's mapping. Grant adds `Idempotency-Key` and `X-Grant-Run-Id` (both the run's id),
+`User-Agent: Grant/<version>`, and `X-Grant-Context`: base64url JSON with the run's address, callback URL and
+run token. It asks for an uncompressed answer with `Accept-Encoding: identity`. Your headers cannot set
+these, `Host`, `Content-Type`, `Content-Length` or the other headers of the connection itself, nor
+`Content-Encoding`, `Content-Range` and `Range`.
+
+## Results
+
+Use `callback`, `manual` or `fire_and_forget`. Grant cannot read a status from an HTTP target.
+
+A link or run address from an answer is kept only when it is `https` (or on the origin of an `http` base URL)
+and holds no backslash. Nothing is kept that holds a secret or the run token, the base URL's own host aside,
+so a short value kept as a secret, such as a user name, can cost you a link. When a value is missing or
+withheld, the run still counts as accepted, keeps Grant's run id if it has no other, and its note names the
+value.
+
+## When it fails
+
+Grant does not send a request again if the target may have received it.
+
+| What happened                                       | What it means                                                 |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| Could not resolve or connect                        | Never sent: tried again, unless `retryOnConnectError` is off. |
+| A private or blocked address                        | Never sent: fix the base URL or the server's egress settings. |
+| `4xx`                                               | The target refused it. Fix the settings, then run again.      |
+| `5xx`, a time-out, a broken answer or one over 1 MB | Grant cannot tell. Check the target first.                    |
+| A redirect, or a status not listed as success       | Grant cannot tell. Redirects are never followed.              |
+
+## Not available yet
+
+Status polling, Standard Webhooks signing, and requests to hosts other than the base URL's.

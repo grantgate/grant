@@ -232,7 +232,10 @@ export function checkSentSecrets(
             continue
         }
 
-        for (const name of field.sendsSecrets) {
+        // `*`: whatever their names, every secret the connection holds goes to this address.
+        const sent = field.sendsSecrets.includes('*') ? [...held] : field.sendsSecrets
+
+        for (const name of sent) {
             if (held.has(name) && !written.includes(name)) {
                 const label = connection.secrets.find((secret) => secret.name === name)?.label ?? name
 

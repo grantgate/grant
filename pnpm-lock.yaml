@@ -241,6 +241,9 @@ importers:
       '@grantgate/connector-google-chat':
         specifier: workspace:*
         version: link:../../packages/connector-google-chat
+      '@grantgate/connector-http':
+        specifier: workspace:*
+        version: link:../../packages/connector-http
       '@grantgate/connector-sdk':
         specifier: workspace:*
         version: link:../../packages/connector-sdk
@@ -269,6 +272,9 @@ importers:
       '@grantgate/connector-manual':
         specifier: workspace:*
         version: link:../../packages/connector-manual
+      '@grantgate/expression':
+        specifier: workspace:*
+        version: link:../../packages/expression
 
   apps/web:
     dependencies:
