@@ -11,25 +11,15 @@ import {
     permissionsOfProjectRoles,
     sessionValidUntil
 } from '@grantgate/auth'
-import {
-    type Action,
-    canonicalJson,
-    type Environment,
-    type ProjectRole,
-    parseConfig,
-    slug
-} from '@grantgate/config-model'
+import { canonicalJson, type Environment, parseConfig, slug } from '@grantgate/config-model'
 import {
     actionAvailability,
-    actionRuleVersion,
     type Clock,
     calendarAt,
     evaluateActionRules,
     type IdGenerator,
     matchesActionTarget,
     type NewJob,
-    projectNamespace,
-    releaseNamespace,
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
@@ -54,13 +44,17 @@ import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import {
+    asksApproval,
     calendarHold,
     calendarUnreadable,
     clockSkewAnswer,
     freezeRefusal,
+    inRunList,
     mayCancel,
     needsStepUp,
+    projectRolesOf,
     recheckAccess,
+    runRuleContext,
     runView,
     timeWindowOf
 } from './run-shared.ts'
@@ -111,18 +105,6 @@ const WINDOW_CLOSED = 'window_closed'
 /** How often one judged run is written, in all, while the store finds something busy. */
 const MAX_BUSY_WRITES = 3
 type RunContext = Context<{ Variables: { access: OrgAccess } }>
-const unavailableReleaseFacts = new Set([
-    'deployments',
-    'succeededEnvironments',
-    'changes',
-    'changesTruncated',
-    'changedPaths',
-    'authors',
-    'pullRequests',
-    'buildUrl',
-    'commit.message'
-])
-
 const keyUsed: Problem = {
     status: 422,
     code: 'idempotency.mismatch',
@@ -166,27 +148,6 @@ const stale = (c: Context) =>
         title: 'Release or configuration changed',
         detail: 'Reload the release and its published configuration before starting a run.'
     })
-
-function projectRoles(held: readonly ProjectRole[], orgAdmin: boolean): ProjectRole[] {
-    const roles = new Set(held)
-    if (orgAdmin) roles.add('project_admin')
-    if (roles.has('project_admin')) {
-        roles.add('builder').add('deployer').add('approver')
-    }
-    if (roles.size) roles.add('viewer')
-    return [...roles]
-}
-
-function isAllowed(action: Action, roles: readonly ProjectRole[], email: string | null) {
-    const allow = action.guards.run
-    if (!allow.roles.length && !allow.users.length && !allow.groups.length) {
-        return roles.includes('deployer') || roles.includes('project_admin')
-    }
-    return (
-        allow.roles.some((role) => roles.includes(role)) ||
-        (email !== null && allow.users.some((user) => user.toLowerCase() === email.toLowerCase()))
-    )
-}
 
 // Only under these does the calendar change with time, and so need the database's clock.
 const hasCalendarPolicy = (env: Environment | null) =>
@@ -373,7 +334,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             const requester = await readRequester()
             if (!requester.ok) return requester.response
             const { current, held, permissions } = requester
-            const roles = projectRoles(held, permissions.has('org.manage'))
+            const roles = projectRolesOf(held, permissions.has('org.manage'))
             const checkReplayAccess = async () => {
                 const renewed = await recheckAccess(c, auth, access, sessionChanged)
                 if (!renewed.ok) return renewed
@@ -599,7 +560,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Action or environment not found',
                     detail: 'Choose an action and environment from the current published configuration.'
                 })
-            if (!isAllowed(action, roles, current.verifiedEmail))
+            if (!inRunList(action, roles, current.verifiedEmail))
                 return refuse({
                     status: 403,
                     code: 'run.not_in_run_list',
@@ -645,35 +606,14 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         )
                     )
                 const now = clock.now()
-                const { commit, version, ...releaseFields } = releaseNamespace(release, config)
-                // Do not interpret unavailable history as an empty history, including in CEL presence checks.
-                const context = {
-                    unavailableReleaseFacts,
-                    release: {
-                        ...Object.fromEntries(
-                            Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
-                        ),
-                        type: release.releaseTypeId,
-                        status: release.status,
-                        revision: BigInt(release.revision),
-                        version: actionRuleVersion(version),
-                        commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
-                    },
-                    project: projectNamespace({ ...project, slug: config.project.slug }, config),
-                    environment: environment && {
-                        id: environment.id,
-                        name: environment.name,
-                        order: BigInt(environment.order ?? config.environments.indexOf(environment)),
-                        protected: environment.protected,
-                        frozen: calendar.state.frozen,
-                        freezeReason: calendar.state.freezeReason,
-                        locked: false,
-                        lockReason: null,
-                        // True where there are no business hours (07 §4.3).
-                        withinBusinessHours: calendar.state.withinBusinessHours ?? true
-                    },
+                const context = runRuleContext({
+                    release,
+                    config,
+                    project,
+                    environment,
+                    calendar: calendar.state,
                     now
-                }
+                })
                 const available = actionAvailability(action, context)
                 if (!available.visible) return unavailableAction(available.reason)
                 const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
@@ -781,8 +721,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
                     action,
                     environment,
-                    // Only `require_approval` gets this far outside hours: one approval, as a rule asks.
-                    effects.requiresApproval || calendar.state.withinBusinessHours === false,
+                    asksApproval(effects, calendar.state),
                     now
                 )
                 if (approvalsRequired > 0) {

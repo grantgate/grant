@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// What starting a run and deciding on one must answer alike.
+// What starting a run, deciding on one and sending one must judge and answer alike.
 
-import type { Action, Environment } from '@grantgate/config-model'
-import type { CalendarState } from '@grantgate/core'
-import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
+import type { Action, Environment, ProjectConfig, ProjectRole } from '@grantgate/config-model'
+import {
+    type ActionRuleEffects,
+    actionRuleVersion,
+    type CalendarState,
+    projectNamespace,
+    type ReleaseRecord,
+    releaseNamespace
+} from '@grantgate/core'
+import type { GuardedCallbackResultStore, ProjectRow, RunRow } from '@grantgate/db'
 import type { Context } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
@@ -97,3 +104,96 @@ export const timeWindowOf = ({ validFrom, validUntil }: CalendarState) => ({
     from: validFrom,
     until: validUntil
 })
+
+/** The roles held, with those that come with them (12 §12). */
+export function projectRolesOf(held: readonly ProjectRole[], orgAdmin: boolean): ProjectRole[] {
+    const roles = new Set(held)
+    if (orgAdmin) roles.add('project_admin')
+    if (roles.has('project_admin')) {
+        roles.add('builder').add('deployer').add('approver')
+    }
+    if (roles.size) roles.add('viewer')
+    return [...roles]
+}
+
+/** Whether the action's run list names someone with these roles and this verified email. */
+export function inRunList(
+    action: Pick<Action, 'guards'>,
+    roles: readonly ProjectRole[],
+    email: string | null
+) {
+    const allow = action.guards.run
+    if (!allow.roles.length && !allow.users.length && !allow.groups.length) {
+        return roles.includes('deployer') || roles.includes('project_admin')
+    }
+    return (
+        allow.roles.some((role) => roles.includes(role)) ||
+        (email !== null && allow.users.some((user) => user.toLowerCase() === email.toLowerCase()))
+    )
+}
+
+const unavailableReleaseFacts = new Set([
+    'deployments',
+    'succeededEnvironments',
+    'changes',
+    'changesTruncated',
+    'changedPaths',
+    'authors',
+    'pullRequests',
+    'buildUrl',
+    'commit.message'
+])
+
+/** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */
+export function runRuleContext({
+    release,
+    config,
+    project,
+    environment,
+    calendar,
+    now
+}: {
+    release: ReleaseRecord
+    config: ProjectConfig
+    project: ProjectRow
+    environment: Environment | null
+    calendar: CalendarState
+    now: Date
+}) {
+    const { commit, version, ...releaseFields } = releaseNamespace(release, config)
+    // Do not interpret unavailable history as an empty history, including in CEL presence checks.
+    return {
+        unavailableReleaseFacts,
+        release: {
+            ...Object.fromEntries(
+                Object.entries(releaseFields).filter(([key]) => !unavailableReleaseFacts.has(key))
+            ),
+            type: release.releaseTypeId,
+            status: release.status,
+            revision: BigInt(release.revision),
+            version: actionRuleVersion(version),
+            commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
+        },
+        project: projectNamespace({ ...project, slug: config.project.slug }, config),
+        environment: environment && {
+            id: environment.id,
+            name: environment.name,
+            order: BigInt(environment.order ?? config.environments.indexOf(environment)),
+            protected: environment.protected,
+            frozen: calendar.frozen,
+            freezeReason: calendar.freezeReason,
+            locked: false,
+            lockReason: null,
+            // True where there are no business hours (07 §4.3).
+            withinBusinessHours: calendar.withinBusinessHours ?? true
+        },
+        now
+    }
+}
+
+/**
+ * Whether one approval is asked for beside the guards: by a rule, or outside business hours, where only
+ * `require_approval` lets a run get this far.
+ */
+export const asksApproval = (effects: ActionRuleEffects, calendar: CalendarState) =>
+    effects.requiresApproval || calendar.withinBusinessHours === false

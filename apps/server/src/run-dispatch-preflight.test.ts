@@ -3,15 +3,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     answer,
+    approver,
+    evaluate,
     exec,
+    grant,
     ids,
     orgId,
+    person,
     projectId,
     publish,
     releaseId,
     requester,
     requestTime,
     rev,
+    rows,
     type Store,
     scope,
     setUp,
@@ -21,7 +26,16 @@ import {
 } from './run-decision.fixtures.ts'
 import { preflightRunDispatch } from './run-dispatch-preflight.ts'
 
-type Patch = { action?: object; environment?: object }
+const rule = (id: string, when: string, outcomes: object) => ({
+    id,
+    name: id,
+    when,
+    // biome-ignore lint/suspicious/noThenProperty: Canonical config field; a rule is not a promise.
+    then: outcomes,
+    reason: 'Release rule'
+})
+
+type Patch = { action?: object; environment?: object; project?: object; rules?: object[] }
 /** A publish of the settings the runs here are admitted under, with `patch` changed. */
 const republish = ({ action, environment, ...rest }: Patch = {}) =>
     publish({
@@ -41,6 +55,7 @@ async function queued(patch: Patch = {}, by = requester, body: object = {}) {
 
 const judge = (runId: string, override: Partial<Store> = {}) =>
     preflightRunDispatch({ store: { ...store, ...override } }, scope, runId)
+const databaseAt = (instant: string | number) => ({ databaseTime: async () => new Date(instant) })
 const refused = (runId: string, code: string, message: string) => ({
     kind: 'refused',
     runId,
@@ -49,6 +64,7 @@ const refused = (runId: string, code: string, message: string) => ({
     message
 })
 const sends = expect.objectContaining({ kind: 'send' })
+const refusedAs = (code: string) => expect.objectContaining({ kind: 'refused', code })
 
 async function updateRelease(set: Parameters<Store['updateRelease']>[1]['set']) {
     const current = await store.getRelease(scope, releaseId)
@@ -61,6 +77,30 @@ async function updateRelease(set: Parameters<Store['updateRelease']>[1]['set']) 
     expect(await store.updateRelease(scope, update, { events: [], jobs: [] })).toBeDefined()
 }
 
+async function connection(overrides: Partial<Parameters<Store['createConnection']>[0]> = {}) {
+    const id = ids.next()
+    await store.createConnection({
+        id,
+        orgId,
+        kind: 'github',
+        name: 'Acme GitHub',
+        config: {},
+        connectorVersion: '0.0.0',
+        createdBy: requester,
+        now: requestTime,
+        secrets: [],
+        ...overrides
+    })
+    return id
+}
+const onGitHub = (connectionId?: string) => ({
+    executor: {
+        kind: 'github.workflow_dispatch',
+        ...(connectionId && { connection: connectionId }),
+        config: { workflow: 'deploy.yml' }
+    }
+})
+
 beforeEach(setUp)
 afterEach(tearDown)
 
@@ -71,7 +111,9 @@ describe('a queued run that may be sent', () => {
         // Cosmetic changes are not run settings.
         await republish({ action: { label: 'Ship it', description: 'Now with words' } })
 
-        expect(await judge(runId)).toEqual({
+        // No calendar policy here: the claim is bound to the minute judged all the same, since a rule may
+        // read the time.
+        expect(await judge(runId, databaseAt('2030-01-07T09:00:30.500Z'))).toEqual({
             kind: 'send',
             run: expect.objectContaining({ id: runId, number: 1, version: 1 }),
             snapshot: expect.objectContaining({
@@ -80,8 +122,13 @@ describe('a queued run that may be sent', () => {
             }),
             project: expect.objectContaining({ id: projectId, publishedRevisionId: rev }),
             release: expect.objectContaining({ id: releaseId, revision: 1 }),
+            connection: null,
             claim: {
                 expectedVersion: 1,
+                timeWindow: {
+                    from: Date.parse('2030-01-07T09:00:00Z'),
+                    until: Date.parse('2030-01-07T09:01:00Z')
+                },
                 evidence: {
                     orgId,
                     projectId,
@@ -98,14 +145,37 @@ describe('a queued run that may be sent', () => {
         })
     })
 
+    it('sends an approved run with the approvals it got', async () => {
+        const action = { guards: { approvals: { required: 1 } } }
+        await republish({ action })
+        const started = await answer(start())
+        const runId = started.run?.id as string
+        const judged = await evaluate(approver, runId, 'approved')
+        if (judged.kind !== 'ready' || judged.status !== 'queued') throw new Error(judged.kind)
+        const timeWindow = { from: 0, until: Number.MAX_SAFE_INTEGER }
+        const completion = { ...judged.completion, timeWindow, dispatchJobId: ids.next() }
+        expect(await store.completeRunApproval(scope, { ...judged.evidence, ...completion })).toBe('recorded')
+        // A rule that asks for an approval asks no more than the run already has.
+        await republish({ action, rules: [rule('gate', 'true', { requireApproval: ['ship'] })] })
+
+        expect(await judge(runId)).toMatchObject({ kind: 'send', claim: { expectedVersion: 2 } })
+    })
+
     it('sends a run of an action without an environment', async () => {
         const availability = { releaseTypes: ['web'], environments: [] }
         const runId = await queued({ action: { availability } }, requester, { environmentId: null })
 
         expect(await judge(runId)).toMatchObject({
             kind: 'send',
-            claim: { evidence: { environmentId: null } }
+            claim: { timeWindow: { until: expect.any(Number) }, evidence: { environmentId: null } }
         })
+    })
+
+    it('sends under a rule that only warns or recommends', async () => {
+        const runId = await queued()
+        await republish({ rules: [rule('careful', 'true', { warn: ['ship'], recommend: 'ship' })] })
+
+        expect(await judge(runId)).toEqual(sends)
     })
 })
 
@@ -139,9 +209,12 @@ describe('a read that fails', () => {
         'getRunAdmission',
         'getRevision',
         'getDispatchState',
-        'getRelease'
+        'getRelease',
+        'databaseTime',
+        'listApprovalCandidates',
+        'getConnection'
     ] as const)('gives no verdict when %s fails, and keeps its text out of the log', async (read) => {
-        const runId = await queued()
+        const runId = await queued({ action: onGitHub(await connection()) })
         const before = await store.getRunDetail(runId)
         const log = { error: vi.fn() }
         const override = {
@@ -371,10 +444,388 @@ describe('the live release', () => {
     })
 })
 
+describe('the calendar of the environment now', () => {
+    const holiday = { id: 'd', reason: 'Holiday', start: '2030-01-07T10:00:00Z', end: '2030-01-07T11:00:00Z' }
+    const weekly = { id: 'w', reason: 'Weekly', cron: '0 9 * * MON', duration: '1h' }
+    const officeHours = { days: { mon: [['09:00', '17:00']] } }
+    const governed = async (policies: object, patch: Patch = {}) => {
+        const runId = await queued()
+        await republish({ ...patch, environment: { policies } })
+        return runId
+    }
+    const frozen = (runId: string, reason: string, until: string) =>
+        refused(
+            runId,
+            'dispatch_frozen',
+            `The environment \`staging\` is frozen until ${until} (${reason}), so this run was not sent. Start a new run after the freeze ends.`
+        )
+    const closed = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_outside_business_hours',
+            'It is outside the business hours of the environment `staging`, so this run was not sent. Start a new run during its business hours.'
+        )
+
+    it.each([
+        ['2030-01-07T09:59:59.999Z', false],
+        ['2030-01-07T10:00:00.000Z', true],
+        ['2030-01-07T10:59:59.999Z', true],
+        ['2030-01-07T11:00:00.000Z', false]
+    ])('holds a freeze date from its start to its end: %s', async (at, held) => {
+        const runId = await governed({ freezeDates: [holiday] })
+
+        expect(await judge(runId, databaseAt(at))).toEqual(
+            held ? frozen(runId, 'Holiday', '2030-01-07T11:00:00.000Z') : sends
+        )
+    })
+
+    it.each([
+        ['2030-01-07T08:59:59.999Z', false],
+        ['2030-01-07T09:00:00.000Z', true],
+        ['2030-01-07T09:59:59.999Z', true],
+        ['2030-01-07T10:00:00.000Z', false]
+    ])('holds a weekly freeze from its start to its end: %s', async (at, held) => {
+        const runId = await governed({ freeze: [weekly] })
+
+        expect(await judge(runId, databaseAt(at))).toEqual(
+            held ? frozen(runId, 'Weekly', '2030-01-07T10:00:00.000Z') : sends
+        )
+    })
+
+    it.each([
+        ['2030-01-07T08:59:59.999Z', true],
+        ['2030-01-07T09:00:00.000Z', false],
+        ['2030-01-07T16:59:59.999Z', false],
+        ['2030-01-07T17:00:00.000Z', true]
+    ])('holds a run outside business hours: %s', async (at, held) => {
+        const runId = await governed({ businessHours: officeHours })
+
+        expect(await judge(runId, databaseAt(at))).toEqual(held ? closed(runId) : sends)
+    })
+
+    it('reads them in the time zone of the project', async () => {
+        const runId = await governed(
+            { businessHours: officeHours },
+            { project: { timezone: 'Asia/Bangkok' } }
+        )
+
+        expect(await judge(runId, databaseAt('2030-01-07T02:00:00Z'))).toEqual(sends)
+        expect(await judge(runId, databaseAt('2030-01-07T10:00:00Z'))).toEqual(closed(runId))
+    })
+
+    it('binds the claim to the time for which the answer holds', async () => {
+        const runId = await governed({ businessHours: officeHours })
+
+        expect(await judge(runId, databaseAt('2030-01-07T09:00:30Z'))).toMatchObject({
+            kind: 'send',
+            claim: {
+                timeWindow: {
+                    from: Date.parse('2030-01-07T09:00:00Z'),
+                    until: Date.parse('2030-01-07T09:01:00Z')
+                }
+            }
+        })
+    })
+
+    it('is not read as open when it cannot be read', async () => {
+        const runId = await governed({ freeze: [weekly] })
+
+        // No recurring window can be evaluated before the year 1.
+        expect(await judge(runId, databaseAt('0000-06-01T00:00:00Z'))).toEqual(
+            refused(
+                runId,
+                'dispatch_calendar_unreadable',
+                'The calendar of the environment `staging` could not be read, so this run was not sent. Ask a project builder to check its freeze windows and business hours, then start a new run.'
+            )
+        )
+    })
+})
+
+describe('the policy now', () => {
+    const askApproval = { days: { mon: [['09:00', '17:00']] }, outside: 'require_approval' }
+    const needsApproval = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_approvals_required',
+            'This run now needs 1 approval and was admitted with 0, so it was not sent. Start a new run so that it can be approved.'
+        )
+
+    it.each([
+        ['2030-01-07T08:59:59.999Z', true],
+        ['2030-01-07T09:00:00.000Z', false],
+        ['2030-01-07T17:00:00.000Z', true]
+    ])('asks an approval outside business hours under require_approval: %s', async (at, asked) => {
+        const runId = await queued()
+        await republish({ environment: { policies: { businessHours: askApproval } } })
+
+        expect(await judge(runId, databaseAt(at))).toEqual(asked ? needsApproval(runId) : sends)
+    })
+
+    it('counts the approval a rule now asks for', async () => {
+        const runId = await queued()
+        await republish({ rules: [rule('gate', 'true', { requireApproval: ['ship'] })] })
+
+        expect(await judge(runId)).toEqual(needsApproval(runId))
+    })
+
+    it.each(['disable', 'hide'])('refuses a run of an action a rule now %ss', async (outcome) => {
+        const runId = await queued()
+        await republish({ rules: [rule('gate', 'true', { [outcome]: ['ship'] })] })
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_rule_blocked',
+                'A project rule now blocks the action `ship` (rule `gate`), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.'
+            )
+        )
+    })
+
+    it('judges rules at the database’s time', async () => {
+        const runId = await queued()
+        const after = 'now >= timestamp("2030-01-07T00:00:00Z")'
+        await republish({ rules: [rule('later', after, { disable: ['ship'] })] })
+
+        expect(await judge(runId, databaseAt('2030-01-06T23:59:59.999Z'))).toEqual(sends)
+        expect(await judge(runId, databaseAt('2030-01-07T00:00:00Z'))).toEqual(
+            refusedAs('dispatch_rule_blocked')
+        )
+    })
+
+    it('refuses a run whose action is no longer offered by its visibility condition', async () => {
+        const availability = {
+            releaseTypes: ['web'],
+            environments: ['staging'],
+            visibleWhen: 'now < timestamp("2030-01-07T00:00:00Z")'
+        }
+        const runId = await queued({ action: { availability } })
+
+        expect(await judge(runId, databaseAt('2030-01-06T23:59:59.999Z'))).toEqual(sends)
+        expect(await judge(runId, databaseAt('2030-01-07T00:00:00Z'))).toEqual(
+            refused(
+                runId,
+                'dispatch_action_hidden',
+                'The action `ship` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.'
+            )
+        )
+    })
+})
+
+describe('a condition that cannot be evaluated', () => {
+    // The tag of the release is `v1.0.0`, which is no number.
+    const broken = 'int(release.tag) > 0'
+
+    it.each(['disable', 'hide'])('is named as the reason a rule %ss the action', async (outcome) => {
+        const runId = await queued()
+        await republish({ rules: [rule('broken', broken, { [outcome]: ['ship'] })] })
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_rule_blocked',
+                'A project rule for the action `ship` could not be evaluated (rule `broken`, EXP-200), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.'
+            )
+        )
+    })
+
+    it('is left out of the reason when another rule did match', async () => {
+        const runId = await queued()
+        const rules = [
+            rule('broken', broken, { disable: ['ship'] }),
+            rule('gate', 'true', { disable: ['ship'] })
+        ]
+        await republish({ rules })
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_rule_blocked',
+                'A project rule now blocks the action `ship` (rule `gate`), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.'
+            )
+        )
+    })
+
+    it('is named as the reason the action is no longer offered', async () => {
+        const availability = {
+            releaseTypes: ['web'],
+            environments: ['staging'],
+            visibleWhen: `now < timestamp("2030-01-07T00:00:00Z") || ${broken}`
+        }
+        const runId = await queued({ action: { availability } })
+
+        expect(await judge(runId, databaseAt('2030-01-07T00:00:00Z'))).toEqual(
+            refused(
+                runId,
+                'dispatch_action_hidden',
+                'The visibility condition of the action `ship` could not be evaluated (EXP-200), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.'
+            )
+        )
+    })
+})
+
+describe('the person who asked for the run', () => {
+    const denied = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_requester_not_allowed',
+            'The person who asked for this run may no longer run the action `ship`, so it was not sent. Ask someone who may to start a new run.'
+        )
+    async function queuedByMember(expiresAt: Date | null = null) {
+        const member = person('member')
+        await grant(member, ['deployer'], expiresAt)
+        return { member, runId: await queued({}, member) }
+    }
+
+    it.each<[string, (member: string) => unknown]>([
+        ['left the organization', (member) => exec('DELETE FROM auth_member WHERE user_id = ?', member)],
+        ['lost the project role', (member) => grant(member, [])]
+    ])('is judged again: the run is refused when they %s', async (_case, change) => {
+        const { member, runId } = await queuedByMember()
+        expect(await judge(runId)).toEqual(sends)
+        await change(member)
+
+        expect(await judge(runId)).toEqual(denied(runId))
+    })
+
+    it.each([
+        ['may run actions but left the run list', 'approver', ['deployer', 'approver'], ['deployer']],
+        ['stayed on the run list but may run none', 'viewer', ['deployer'], ['viewer']]
+    ] as const)('is refused when they %s', async (_case, listed, before, after) => {
+        const member = person('member')
+        await grant(member, [...before])
+        const guards = { run: { roles: [listed] } }
+        const runId = await queued({ action: { guards } }, member)
+        expect(await judge(runId)).toEqual(sends)
+        await grant(member, [...after])
+
+        expect(await judge(runId)).toEqual(denied(runId))
+    })
+
+    it('holds their role until it expires, by the database’s time', async () => {
+        const expiresAt = new Date(requestTime.getTime() + 3_600_000)
+        const { runId } = await queuedByMember(expiresAt)
+
+        expect(await judge(runId, databaseAt(expiresAt.getTime() - 1))).toEqual(sends)
+        expect(await judge(runId, databaseAt(expiresAt.getTime()))).toEqual(denied(runId))
+    })
+
+    it('is refused when the run was asked for by no person', async () => {
+        const runId = await queued()
+        exec("UPDATE run SET actor_id = 'token:ci'")
+
+        expect(await judge(runId)).toEqual(denied(runId))
+    })
+})
+
+describe('the connection of the executor', () => {
+    const queuedOnGitHub = async () => {
+        const id = await connection()
+        return { id, runId: await queued({ action: onGitHub(id) }) }
+    }
+    const missing = (runId: string) =>
+        refused(
+            runId,
+            'dispatch_connection_missing',
+            'The connection of the action `ship` no longer exists, so this run was not sent. Choose a connection for the action, publish, then start a new run.'
+        )
+    /** A published usage keeps its connection, so it has to go first. */
+    const forget = () => exec('DELETE FROM project_connection_usage')
+
+    it('is read and bound to the claim', async () => {
+        const { id, runId } = await queuedOnGitHub()
+
+        expect(await judge(runId)).toMatchObject({
+            kind: 'send',
+            connection: { id, kind: 'github', rowVersion: 1 },
+            claim: { evidence: { connection: { id, rowVersion: 1 } } }
+        })
+    })
+
+    it('has to exist still', async () => {
+        const { runId } = await queuedOnGitHub()
+        forget()
+        exec('DELETE FROM connection')
+
+        expect(await judge(runId)).toEqual(missing(runId))
+    })
+
+    it('has to belong to the organization', async () => {
+        const { runId } = await queuedOnGitHub()
+        forget()
+        exec('UPDATE connection SET org_id = ?', ids.next())
+
+        expect(await judge(runId)).toEqual(missing(runId))
+    })
+
+    it('has to be named when the executor needs one', async () => {
+        const runId = await queued({ action: onGitHub() })
+
+        expect(await judge(runId)).toEqual(missing(runId))
+    })
+
+    it('may not be turned off', async () => {
+        const { runId } = await queuedOnGitHub()
+        exec("UPDATE connection SET status = 'disabled'")
+
+        expect(await judge(runId)).toEqual(
+            refused(
+                runId,
+                'dispatch_connection_disabled',
+                'The connection `Acme GitHub` is turned off, so this run was not sent. Turn it on, then start a new run.'
+            )
+        )
+    })
+
+    it.each(['google_chat', 'no-longer-offered'])(
+        'has to run this executor kind, unlike %s',
+        async (kind) => {
+            const { runId } = await queuedOnGitHub()
+            exec('UPDATE connection SET kind = ?', kind)
+
+            expect(await judge(runId)).toEqual(
+                refused(
+                    runId,
+                    'dispatch_connection_unusable',
+                    'The connection `Acme GitHub` can no longer run `github.workflow_dispatch`, so this run was not sent. Choose another connection for the action, publish, then start a new run.'
+                )
+            )
+        }
+    )
+})
+
+describe('the rerun rule now', () => {
+    const taken = (runId: string) =>
+        expect.objectContaining({
+            kind: 'refused',
+            runId,
+            code: 'dispatch_rerun_not_allowed',
+            message:
+                'The rerun policy of the action `ship` no longer allows this run: another run of this release revision and environment has succeeded or is still active. Check that run.'
+        })
+
+    it.each(['after_failure', 'never_after_success', 'always'])(
+        'judges a success that was reported late, under %s',
+        async (rerun) => {
+            const first = await queued({ action: { rerun } })
+            exec("UPDATE run SET status = 'timed_out' WHERE id = ?", first)
+            const second = await answer(start())
+            const runId = second.run?.id as string
+            expect(await judge(runId)).toEqual(sends)
+            exec("UPDATE run SET status = 'succeeded' WHERE id = ?", first)
+
+            expect(await judge(runId)).toEqual(rerun === 'always' ? sends : taken(runId))
+            expect(rows('SELECT status FROM run ORDER BY number')).toEqual([
+                { status: 'succeeded' },
+                { status: 'queued' }
+            ])
+        }
+    )
+})
+
 describe('a refusal from what was replaced meanwhile', () => {
     /** The store, in which `change` lands once `read` has answered `times` times. */
     function landing(
-        read: 'getRevision' | 'getRelease',
+        read: 'getRevision' | 'getRelease' | 'getConnection',
         times: number,
         change: () => unknown
     ): Partial<Store> {
@@ -388,6 +839,13 @@ describe('a refusal from what was replaced meanwhile', () => {
         return { [read]: replaced }
     }
     const moved = { kind: 'retry', reason: 'changed' }
+    /** A freeze that holds at `instant`. */
+    const around = (instant: number) => ({
+        id: 'd',
+        reason: 'Audit',
+        start: new Date(instant - 60_000).toISOString(),
+        end: new Date(instant + 3_600_000).toISOString()
+    })
 
     it.each<[string, object]>([
         ['removed the action', { action: { id: 'other' } }],
@@ -399,7 +857,19 @@ describe('a refusal from what was replaced meanwhile', () => {
             }
         ],
         ['changed the action', { action: { style: 'danger' } }],
-        ['changed the environment', { environment: { policies: { approvals: { required: 1 } } } }]
+        ['changed the environment', { environment: { policies: { approvals: { required: 1 } } } }],
+        [
+            'froze the environment',
+            {
+                environment: {
+                    policies: {
+                        freezeDates: [around(Date.now())]
+                    }
+                }
+            }
+        ],
+        ['blocked the action by a rule', { rules: [rule('gate', 'true', { disable: ['ship'] })] }],
+        ['asked for an approval', { rules: [rule('gate', 'true', { requireApproval: ['ship'] })] }]
     ])('gives no verdict when the configuration that %s was published over', async (_case, patch) => {
         const runId = await queued()
         await republish(patch)
@@ -421,5 +891,26 @@ describe('a refusal from what was replaced meanwhile', () => {
         const ready = () => updateRelease({ status: 'ready' })
         expect(await judge(runId, landing('getRelease', 1, ready))).toEqual(moved)
         expect(await judge(runId)).toEqual(sends)
+    })
+    it.each<[string, () => unknown]>([
+        ['turned off', () => exec("UPDATE connection SET status = 'disabled'")],
+        ['of a kind that cannot run it', () => exec("UPDATE connection SET kind = 'google_chat'")]
+    ])('gives no verdict when the connection that was %s has been written since', async (_case, spoil) => {
+        const runId = await queued({ action: onGitHub(await connection()) })
+        spoil()
+        const restore = () =>
+            exec("UPDATE connection SET status = 'ok', kind = 'github', row_version = row_version + 1")
+
+        expect(await judge(runId, landing('getConnection', 1, restore))).toEqual(moved)
+        expect(await judge(runId)).toEqual(sends)
+    })
+
+    it('gives no verdict when a connection that was not found is there on a second look', async () => {
+        const runId = await queued({ action: onGitHub(await connection()) })
+        let looks = 0
+        const getConnection: Store['getConnection'] = async (...args) =>
+            ++looks === 1 ? undefined : store.getConnection(...args)
+
+        expect(await judge(runId, { getConnection })).toEqual(moved)
     })
 })
