@@ -60,6 +60,7 @@ export {
     reconcileUncertainDispatch,
     TOKEN_GRACE_MS
 } from './dispatch.ts'
+export { executorFieldPolicy } from './executor-fields.ts'
 export { type FixedDateFreezeOutcome, fixedDateFreezeAt } from './fixed-date-freeze.ts'
 export { uuidv7, uuidv7Generator } from './ids.ts'
 export { type ImportRisks, importRisks } from './import-risks.ts'
@@ -158,7 +159,12 @@ export {
     isStorableText
 } from './run-callback.ts'
 export { finishedRunCardTiming } from './run-card-timing.ts'
-export { type RunInputIssue, type RunInputValue, validateRunInputs } from './run-inputs.ts'
+export {
+    inputsActivation,
+    type RunInputIssue,
+    type RunInputValue,
+    validateRunInputs
+} from './run-inputs.ts'
 export {
     type CompleteSetupInput,
     checkSetupToken,

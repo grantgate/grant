@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+// The request a run is sent with (.plan/11 §7), made from what the dispatch preflight judged: the settings
+// selected at admission with their `{{ }}` templates rendered (07 §11). Secrets stay references by name: the
+// executor reads them last. Pure; reading and sending are the caller's.
+
+import type { OrgRole } from '@grantgate/auth'
+import {
+    EXECUTOR_CAPABILITIES,
+    type ProjectRole,
+    parseDuration,
+    type ResultMode
+} from '@grantgate/config-model'
+import type { DispatchRequest, JsonValue, RenderedMapping } from '@grantgate/connector-sdk'
+import {
+    type CalendarState,
+    DEFAULT_RUN_TIMEOUT_MS,
+    executorFieldPolicy,
+    inputsActivation,
+    type ReleaseRecord
+} from '@grantgate/core'
+import type { NewRun, ProjectRow } from '@grantgate/db'
+import { type RenderOptions, render } from '@grantgate/expression'
+import type { RunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+import { runRuleContext } from './run-shared.ts'
+
+/** A person as templates name one. The email is a verified one, or null. */
+export interface DispatchPerson {
+    name: string | null
+    email: string | null
+}
+
+export interface DispatchActor extends DispatchPerson {
+    id: string
+    orgRole: OrgRole | null
+    roles: ProjectRole[]
+}
+
+export interface DispatchFacts {
+    run: { id: string; number: number }
+    snapshot: RunDispatchSnapshot
+    project: ProjectRow
+    release: ReleaseRecord
+    /** What the preflight judged the environment's calendar to be, and when. */
+    calendar: CalendarState
+    now: Date
+    source: NewRun['source']
+    actor: DispatchActor
+    approvers: DispatchPerson[]
+    /** 1 the first time the run is offered to its executor. */
+    attempt: number
+    /** GRANT_BASE_URL. */
+    baseUrl: string
+}
+
+export type BuiltDispatch =
+    | {
+          ok: true
+          /** `token` is the run token of this claim. It goes into grant_context and nowhere else. */
+          request(token: string): DispatchRequest
+          timeoutMs: number
+          fireAndForget: boolean
+      }
+    /** A template cannot be rendered. It says which and what to do, and quotes no value. */
+    | { ok: false; message: string }
+
+/** Why a template failed, in words that hold nothing of the values it read (07 §11.7). */
+const FAILURES: Record<string, string> = {
+    'TPL-111':
+        'reads a value this run does not have: give it a `default` filter, or correct the name it reads',
+    'TPL-120': 'refers to a secret where none may be used',
+    'TPL-130': 'would put a line break or a control character into a header',
+    'TPL-131': 'does not make a usable URL path',
+    'TPL-132': 'renders to more than is allowed',
+    'TPL-133': 'gives a kind of value that cannot be used there'
+}
+
+const MAX_NAME = 60
+
+class TemplateFailure extends Error {
+    readonly field: string
+    readonly code: string
+
+    constructor(field: string, code: string) {
+        super(code)
+        this.field = field
+        this.code = code
+    }
+}
+
+const isMap = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const within = (field: string, key: string | number) =>
+    typeof key === 'number' ? `${field}[${key}]` : `${field}.${Array.from(key).slice(0, MAX_NAME).join('')}`
+
+type Activation = Record<string, unknown>
+
+/** The first string under `node` that fails alone, or `node` itself: together they may be too large. */
+function failing(node: unknown, field: string, activation: Activation, options: RenderOptions): string {
+    const entries: [string | number, unknown][] = Array.isArray(node)
+        ? [...node.entries()]
+        : isMap(node)
+          ? Object.entries(node)
+          : []
+
+    for (const [key, child] of entries) {
+        if (render(child as never, activation, options).error) {
+            return failing(child, within(field, key), activation, options)
+        }
+    }
+
+    return field
+}
+
+function rendered(node: unknown, field: string, activation: Activation, options: RenderOptions) {
+    const { value, error } = render(node as never, activation, options)
+
+    if (error) throw new TemplateFailure(failing(node, field, activation, options), error.code)
+
+    return value
+}
+
+/** The executor's settings, each rendered for where it stands (07 §11.6). */
+function configOf({ action }: RunDispatchSnapshot, activation: Activation) {
+    const { kind, config } = action.executor
+    const setting = (value: unknown, path: string[]) => {
+        const { target, secrets } = executorFieldPolicy(kind, path)
+
+        return rendered(value, path.reduce(within, 'executor.config'), activation, {
+            context: 'executor.config',
+            target,
+            field: { secrets }
+        })
+    }
+
+    return Object.fromEntries(
+        Object.entries((config ?? {}) as Record<string, unknown>).map(([key, value]) => [
+            key,
+            // Each header and each credential stands for itself: one may hold a secret, the next may not.
+            (key === 'headers' || key === 'auth') && isMap(value)
+                ? Object.fromEntries(
+                      Object.entries(value).map(([name, each]) => [name, setting(each, [key, name])])
+                  )
+                : setting(value, [key])
+        ])
+    )
+}
+
+/** A workflow without a repository or ref of its own takes them from the project's source (03 §8.4). */
+function withSourceDefaults(config: Record<string, unknown>, { config: project }: RunDispatchSnapshot) {
+    const github = project.sources.filter((source) => source.kind === 'github')
+    const repo = config.repo ?? github[0]?.repo
+    // Only the branch of the repository being dispatched to: another's would be a guess.
+    const source = github.find((each) => each.repo.toLowerCase() === String(repo).toLowerCase())
+    const ref = config.ref ?? source?.defaultBranch
+
+    return { ...config, ...(repo !== undefined && { repo }), ...(ref !== undefined && { ref }) }
+}
+
+function mappingOf({ action }: RunDispatchSnapshot, activation: Activation): RenderedMapping {
+    const target = EXECUTOR_CAPABILITIES[action.executor.kind].mapping
+
+    if (target === null || Object.keys(action.mapping).length === 0) return { kind: 'none' }
+
+    const value = rendered(action.mapping, 'mapping', activation, {
+        context: 'mapping',
+        target: target === 'body' ? 'body-json' : target
+    })
+
+    // A body keeps what each value is, a whole number as a bigint and a time as a Date (07 §11.5).
+    return target === 'body'
+        ? { kind: 'json', value: value as JsonValue }
+        : { kind: 'inputs', values: value as Record<string, string> }
+}
+
+/** What templates read (07 §4): the same release, project and environment names rules read. */
+function activationOf(facts: DispatchFacts, url: string): Activation {
+    const { run, snapshot, project, release, calendar, now, actor, source } = facts
+    const { admission, config, action, environment } = snapshot
+    const { unavailableReleaseFacts: _, ...context } = runRuleContext({
+        release,
+        config,
+        project,
+        environment,
+        calendar,
+        now
+    })
+    const person = ({ name, email }: DispatchPerson) => ({ email, name })
+
+    return {
+        ...context,
+        action: {
+            id: action.id,
+            label: action.label,
+            style: action.style,
+            executorKind: action.executor.kind
+        },
+        inputs: inputsActivation(action.inputs, admission.inputs),
+        actor: { ...actor, groups: [], source },
+        run: {
+            id: run.id,
+            number: run.number,
+            url,
+            status: 'queued',
+            attempt: facts.attempt,
+            reason: admission.reason,
+            requestedBy: person(actor),
+            approvedBy: facts.approvers.map(person),
+            // Not known yet. Publishing refuses a template that reads one.
+            startedAt: null,
+            finishedAt: null,
+            durationSeconds: null,
+            externalUrl: null
+        }
+    }
+}
+
+export function buildDispatchRequest(facts: DispatchFacts): BuiltDispatch {
+    const { run, snapshot, project, release, actor, source } = facts
+    const { action, environment } = snapshot
+    const base = facts.baseUrl.replace(/\/+$/, '')
+    const url = `${base}/projects/${encodeURIComponent(project.slug)}/runs/${run.number}`
+    const activation = activationOf(facts, url)
+    const { kind } = action.executor
+    let config: Record<string, unknown>
+    let mapping: RenderedMapping
+
+    try {
+        config = configOf(snapshot, activation)
+        mapping = mappingOf(snapshot, activation)
+    } catch (error) {
+        if (!(error instanceof TemplateFailure)) throw error
+
+        const why = FAILURES[error.code] ?? 'cannot be rendered'
+
+        return {
+            ok: false,
+            message: `The template in \`${error.field}\` of the action \`${action.id}\` ${why}, so this run was not sent. Correct the action, publish, then start a new run.`
+        }
+    }
+
+    if (kind === 'github.workflow_dispatch') config = withSourceDefaults(config, snapshot)
+
+    const resultMode: ResultMode = action.result.mode ?? (EXECUTOR_CAPABILITIES[kind].modes[0] as ResultMode)
+
+    return {
+        ok: true,
+        timeoutMs: parseDuration(action.result.timeout) ?? DEFAULT_RUN_TIMEOUT_MS,
+        fireAndForget: resultMode === 'fire_and_forget',
+        request: (token) => ({
+            run: {
+                id: run.id,
+                number: run.number,
+                url,
+                actor: { id: actor.id, label: actor.name || actor.email || actor.id },
+                ...(environment && { environmentId: environment.id }),
+                source
+            },
+            release: {
+                tag: release.tag,
+                ...(release.version.raw && { version: release.version.raw }),
+                ...(release.commitSha && { commitSha: release.commitSha })
+            },
+            action: { id: action.id, label: action.label },
+            config,
+            mapping,
+            ...(config.includeGrantContext !== false && {
+                grantContext: {
+                    v: 1,
+                    runId: run.id,
+                    runUrl: url,
+                    callbackUrl: `${base}/api/v1/runs/${run.id}`,
+                    token
+                }
+            }),
+            resultMode,
+            idempotencyKey: run.id
+        })
+    }
+}

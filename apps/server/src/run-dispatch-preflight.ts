@@ -10,6 +10,7 @@ import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth
 import { type Action, EXECUTOR_CAPABILITIES, parseConfig } from '@grantgate/config-model'
 import {
     actionAvailability,
+    type CalendarState,
     calendarAt,
     type DispatchInput,
     evaluateActionRules,
@@ -100,6 +101,9 @@ export type DispatchPreflight =
           project: ProjectRow
           release: ReleaseRecord
           connection: ConnectionRow | null
+          /** The database's time it was judged at, and what the environment's calendar said then. */
+          now: Date
+          calendar: CalendarState
           /** Give these to dispatchRun unchanged. */
           claim: Required<Pick<DispatchInput, 'expectedVersion' | 'evidence'>> &
               Pick<DispatchInput, 'timeWindow'>
@@ -353,6 +357,8 @@ async function judge(
         project,
         release,
         connection,
+        now,
+        calendar: calendar.state,
         claim: {
             expectedVersion: run.version,
             // With or without a calendar policy: a rule or `visibleWhen` may read the time.
