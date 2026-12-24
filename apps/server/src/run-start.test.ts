@@ -12,7 +12,7 @@ import {
 } from '@grantgate/config-model'
 import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
@@ -20,7 +20,10 @@ import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 type Store = ReturnType<typeof openSqlite>
 
 const BASE = 'https://grant.test'
-const now = new Date('2026-12-14T10:00:00Z')
+// The write judges sessions and approval deadlines by the database's clock, so the app's starts beside it.
+const wholeSecond = () => new Date(Math.floor(Date.now() / 1000) * 1000)
+let now = wholeSecond()
+const later = (ms: number) => new Date(now.getTime() + ms).toISOString()
 let requestTime = now
 const clock = { now: () => requestTime }
 const ids = uuidv7Generator(clock)
@@ -70,6 +73,13 @@ function pastApprovalDeadline() {
     sessionAt = requestTime
     sessionExpiry = new Date(dbNow + 3_600_000)
     return new Date(requestTime.getTime() + 60_000)
+}
+
+/** Puts the approval deadline of a waiting run behind the database's clock, which no sweep has met. */
+function overdue(runId: string) {
+    authDb()
+        .$client.prepare('UPDATE run SET expires_at = ? WHERE id = ?')
+        .run(new Date(Date.now() - 1000).toISOString(), runId)
 }
 
 function person(role: string, org = orgId) {
@@ -197,9 +207,15 @@ async function publish(
     rev = id
 }
 
-function start(user?: string, patch: object = {}, headers: Record<string, string> = {}) {
+function start(
+    user?: string,
+    patch: object = {},
+    headers: Record<string, string> = {},
+    signal?: AbortSignal
+) {
     return app.request(`${BASE}/api/v1/runs`, {
         method: 'POST',
+        signal,
         headers: {
             origin: BASE,
             'content-type': 'application/json',
@@ -224,6 +240,7 @@ const json = (response: Response) =>
 beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'grant-start-'))
     store = openSqlite(join(dir, 'grant.db'))
+    now = wholeSecond()
     requestTime = now
     sessionAt = now
     sessionExpiry = new Date(now.getTime() + 86_400_000)
@@ -881,7 +898,7 @@ describe('POST /api/v1/runs', () => {
 
     it('replays a concurrent winner even when the time-dependent rule now blocks a fresh press', async () => {
         await publish({
-            rules: [operation({ disable: ['ship'] }, 'now >= timestamp("2026-12-14T10:01:00Z")')]
+            rules: [operation({ disable: ['ship'] }, `now >= timestamp("${later(60_000)}")`)]
         })
         const owner = person('owner')
         const key = ids.next()
@@ -987,7 +1004,7 @@ describe('POST /api/v1/runs', () => {
 
     it('rechecks the approval requirement even if candidate lookup failed', async () => {
         await publish({
-            rules: [operation({ requireApproval: ['ship'] }, 'now < timestamp("2026-12-14T10:01:00Z")')]
+            rules: [operation({ requireApproval: ['ship'] }, `now < timestamp("${later(60_000)}")`)]
         })
         const owner = person('owner')
         app = build({
@@ -1026,7 +1043,7 @@ describe('POST /api/v1/runs', () => {
             rules: [
                 operation({ requireApproval: ['ship'] }),
                 {
-                    ...operation({ disable: ['ship'] }, 'now >= timestamp("2026-12-14T10:01:00Z")'),
+                    ...operation({ disable: ['ship'] }, `now >= timestamp("${later(60_000)}")`),
                     id: 'later'
                 }
             ]
@@ -1290,7 +1307,7 @@ describe('POST /api/v1/runs', () => {
         'uses the current binding if it was %s during a replay read',
         async (change) => {
             const requester = person('member')
-            const deadline = new Date(now.getTime() + 1_000)
+            const deadline = new Date(now.getTime() + 60_000)
             const binding = { projectId, userId: requester, by: requester, now }
             await store.setProjectRoles(scope, {
                 ...binding,
@@ -1491,10 +1508,17 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toHaveLength(1)
     })
 
-    it('can replay a queued run when the local clock is slightly behind the session clock', async () => {
-        sessionAt = new Date(now.getTime() + 1_000)
+    it('can replay a queued run when the local clock is behind the session clock', async () => {
+        // Ahead of the local clock and, for a moment, of the database's: the write waits for that one.
+        sessionAt = new Date(Date.now() + 1_500)
         const owner = person('owner')
         const headers = { 'idempotency-key': ids.next() }
+        const early = await start(owner, {}, headers)
+        expect(early.status).toBe(503)
+        expect(early.headers.get('retry-after')).toBe('5')
+        expect(await json(early)).toMatchObject({ code: 'auth.clock_skew' })
+        expect(await store.listJobs()).toEqual([])
+        await new Promise((resolve) => setTimeout(resolve, 1_600))
         const accepted = await start(owner, {}, headers)
         expect(accepted.status).toBe(201)
         const replayed = await start(owner, {}, headers)
@@ -1853,7 +1877,7 @@ describe('POST /api/v1/runs', () => {
         expect(await json(await start(person('owner')))).toMatchObject({ code: 'run.rule_blocked' })
     })
 
-    it('expires the overdue holder and admits a new approval request at the deadline', async () => {
+    it('expires the overdue holder and admits a new approval request by the database clock', async () => {
         person('admin')
         await publish({ action: { guards: { approvals: { required: 1, expiresAfter: '1m' } } } })
         const owner = person('owner')
@@ -1861,10 +1885,11 @@ describe('POST /api/v1/runs', () => {
         const accepted = await start(owner, {}, headers)
         expect(accepted.status).toBe(201)
         const { run: first } = await json(accepted)
-        requestTime = new Date(now.getTime() + 59_999)
+        // Past the deadline for the app's clock only.
+        requestTime = new Date(now.getTime() + 60_000)
         expect(await json(await start(owner))).toMatchObject({ code: 'run.lock_conflict' })
         expect((await store.getRun(first.id))?.status).toBe('awaiting_approval')
-        requestTime = new Date(now.getTime() + 60_000)
+        overdue(first.id)
         const next = await start(owner)
         expect(next.status).toBe(201)
         expect(await json(next)).toMatchObject({ run: { status: 'awaiting_approval' } })
@@ -2101,8 +2126,8 @@ describe('POST /api/v1/runs', () => {
                     freezeDates: [
                         {
                             id: 'freeze',
-                            start: '2026-12-14T09:00:00Z',
-                            end: '2026-12-14T11:00:00Z',
+                            start: later(-3_600_000),
+                            end: later(3_600_000),
                             reason: 'Maintenance'
                         }
                     ]
@@ -2116,7 +2141,7 @@ describe('POST /api/v1/runs', () => {
         expect(await json(window)).toMatchObject({
             code: 'run.freeze_active',
             freezeReason: 'Maintenance',
-            freezeEndsAt: '2026-12-14T11:00:00.000Z'
+            freezeEndsAt: later(3_600_000)
         })
         expect(await store.listJobs()).toEqual([])
     })
@@ -2136,8 +2161,8 @@ describe('POST /api/v1/runs', () => {
                         freezeDates: [
                             {
                                 id: 'maintenance',
-                                start: '2026-12-14T09:00:00Z',
-                                end: '2026-12-14T11:00:00Z',
+                                start: later(-3_600_000),
+                                end: later(3_600_000),
                                 reason: 'Maintenance'
                             }
                         ]
@@ -2185,8 +2210,8 @@ describe('POST /api/v1/runs', () => {
                         freezeDates: [
                             {
                                 id: 'maintenance',
-                                start: '2026-12-14T09:00:00Z',
-                                end: '2026-12-14T11:00:00Z',
+                                start: later(-3_600_000),
+                                end: later(3_600_000),
                                 reason: 'Maintenance'
                             }
                         ]
@@ -2298,7 +2323,8 @@ describe('POST /api/v1/runs', () => {
 
     it('refuses a project role that expires between evaluation and admission', async () => {
         const userId = person('member')
-        const deadline = new Date(now.getTime() + 1000)
+        // Still ahead for the app's clock, which is not the one the write asks.
+        const deadline = new Date(Date.now() + 200)
         await store.setProjectRoles(scope, {
             projectId,
             userId,
@@ -2309,8 +2335,8 @@ describe('POST /api/v1/runs', () => {
             now
         })
         app = build({
-            createRun: (run, jobs) => {
-                requestTime = deadline
+            createRun: async (run, jobs) => {
+                await new Promise((resolve) => setTimeout(resolve, 300))
                 return store.createRun(run, jobs)
             }
         })
@@ -2374,5 +2400,263 @@ describe('POST /api/v1/runs', () => {
         expect(await store.getRun(attempted)).toBeUndefined()
         expect(await store.listRunEvents(attempted)).toEqual([])
         expect(await store.listJobs()).toEqual([])
+    })
+})
+
+describe('POST /api/v1/runs holds the write to the session', () => {
+    const sql = (text: string, ...args: unknown[]) =>
+        authDb()
+            .$client.prepare(text)
+            .run(...args)
+    const written = () =>
+        authDb()
+            .$client.prepare(
+                'SELECT (SELECT count(*) FROM run) AS runs, (SELECT count(*) FROM run_event) AS events, (SELECT count(*) FROM job) AS jobs'
+            )
+            .get()
+
+    it.each([
+        ['without step-up', false, 86_400_000],
+        ['for a run that needed step-up', true, 300_001]
+    ])('sends the session it judged, %s', async (_what, stepUp, lasts) => {
+        await publish({ action: { guards: { stepUp } } })
+        const createRun = vi.fn(store.createRun)
+        app = build({ createRun })
+        const owner = person('owner')
+        expect((await start(owner)).status).toBe(201)
+        expect(createRun.mock.calls[0]?.[0].admission?.session).toEqual({
+            sessionId: sessionIds.get(owner),
+            userId: owner,
+            createdAt: sessionAt,
+            validUntil: now.getTime() + lasts
+        })
+    })
+
+    const signOut = (user: string) => sql('DELETE FROM auth_session WHERE user_id = ?', user)
+    const switchOrganization = (user: string) => {
+        const other = ids.next()
+        person('owner', other)
+        sql(
+            'INSERT INTO auth_member (id, organization_id, user_id, role, created_at) SELECT ?, ?, id, ?, created_at FROM auth_user WHERE id = ?',
+            ids.next(),
+            other,
+            'member',
+            user
+        )
+        sql('UPDATE auth_session SET active_organization_id = ? WHERE user_id = ?', other, user)
+    }
+    const leave = (user: string) => sql('DELETE FROM auth_member WHERE user_id = ?', user)
+
+    it.each([
+        ['the session is deleted', signOut],
+        ['the session switches organization', switchOrganization],
+        ['the membership is removed', leave]
+    ])('stores and expires nothing when %s between the checks and the write', async (_what, revoke) => {
+        await publish({ action: { guards: { approvals: { required: 1 } } } })
+        const admin = person('admin')
+        const owner = person('owner')
+        const holder = (await json(await start(admin))).run
+        overdue(holder.id)
+        const before = written()
+        app = build({
+            createRun: (run, jobs) => {
+                revoke(owner)
+                return store.createRun(run, jobs)
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(409)
+        const body = await json(response)
+        expect(body).toMatchObject({ code: 'auth.session_changed' })
+        expect(body).not.toHaveProperty('run')
+        expect(written()).toEqual(before)
+        expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+    })
+
+    it('does not hand a concurrent winner to a session revoked before the write', async () => {
+        const owner = person('owner')
+        app = build({
+            createRun: async (run, jobs) => {
+                expect(await store.createRun(run, jobs)).toMatchObject({ created: true })
+                signOut(owner)
+                return store.createRun({ ...run, id: ids.next() })
+            }
+        })
+        const response = await start(owner)
+        expect(response.status).toBe(409)
+        const body = await json(response)
+        expect(body).toMatchObject({ code: 'auth.session_changed' })
+        expect(body).not.toHaveProperty('run')
+    })
+
+    it('refuses before the write a session already over by the database clock', async () => {
+        // A calendar, so that the route has the database's time at hand.
+        const past = { id: 'past', reason: 'Past', start: later(-7_200_000), end: later(-3_600_000) }
+        await publish({ environment: { policies: { freezeDates: [past] } } })
+        const createRun = vi.fn(store.createRun)
+        app = build({ createRun, databaseTime: async () => sessionExpiry })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(409)
+        expect(await json(response)).toMatchObject({ code: 'auth.session_changed' })
+        expect(createRun).not.toHaveBeenCalled()
+    })
+
+    it('asks to sign in again when step-up freshness is over by the database clock', async () => {
+        await publish({ action: { guards: { stepUp: true } } })
+        // Ten minutes old for the database, while the app's clock, far behind, still calls it fresh.
+        sessionAt = new Date(now.getTime() - 600_000)
+        requestTime = new Date(sessionAt.getTime() + 1_000)
+        const createRun = vi.fn(store.createRun)
+        app = build({ createRun })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(403)
+        expect(await json(response)).toMatchObject({ code: 'auth.step_up_required' })
+        expect(createRun).not.toHaveBeenCalled()
+    })
+
+    it('refuses at the write a step-up that stopped being fresh after the checks', async () => {
+        await publish({ action: { guards: { stepUp: true } } })
+        // Two seconds of freshness left.
+        sessionAt = new Date(Date.now() - 298_000)
+        app = build({
+            createRun: async (run, jobs) => {
+                await new Promise((resolve) => setTimeout(resolve, 2_100))
+                return store.createRun(run, jobs)
+            }
+        })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(409)
+        expect(await json(response)).toMatchObject({ code: 'auth.session_changed' })
+        expect(written()).toEqual({ runs: 0, events: 0, jobs: 0 })
+    })
+
+    it('sends the session read last when it judges a run again', async () => {
+        const bounds: (number | undefined)[] = []
+        app = build({
+            createRun: async (run, jobs) => {
+                bounds.push(run.admission?.session?.validUntil)
+                if (bounds.length > 1) return store.createRun(run, jobs)
+                // The session was renewed while the first attempt ran.
+                sessionExpiry = new Date(now.getTime() + 3_600_000)
+                return { created: false, reason: 'outside_window' }
+            }
+        })
+        expect((await start(person('owner'))).status).toBe(201)
+        expect(bounds).toEqual([now.getTime() + 86_400_000, now.getTime() + 3_600_000])
+    })
+
+    type Write = Parameters<Store['createRun']>[0]
+    const other = (run: Write) => ({ ...run, id: ids.next(), idempotencyKey: ids.next() })
+    it.each([
+        ['a duplicate', 200, {}, (run: Write) => store.createRun({ ...run, id: ids.next() })],
+        [
+            'a key used in another project',
+            422,
+            { code: 'idempotency.mismatch', title: 'Idempotency key already used' },
+            (run: Write) =>
+                store.createRun({ ...run, id: ids.next(), projectId: ids.next(), admission: undefined })
+        ],
+        ['a lock', 409, { code: 'run.lock_conflict' }, (run: Write) => store.createRun(other(run))],
+        [
+            'a refused rerun',
+            409,
+            { code: 'run.rerun_not_allowed' },
+            async (run: Write) => {
+                await store.createRun(other(run))
+                sql("UPDATE run SET status = 'succeeded'")
+            }
+        ]
+    ] as const)(
+        'answers a live session as before when the write meets %s',
+        async (_what, status, body, first) => {
+            app = build({
+                createRun: async (run, jobs) => {
+                    await first(run)
+                    return store.createRun(run, jobs)
+                }
+            })
+            const response = await start(person('owner'))
+            expect(response.status).toBe(status)
+            expect(await json(response)).toMatchObject(body)
+            expect(written()).toMatchObject({ runs: 1, jobs: 0 })
+        }
+    )
+
+    const busy = async () => ({ created: false, reason: 'access_busy' }) as const
+
+    it('tries a busy write three times in all, then says it created no run', async () => {
+        const createRun = vi.fn(busy)
+        app = build({ createRun })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('1')
+        expect(await response.json()).toMatchObject({
+            code: 'run.access_unavailable',
+            detail: expect.stringMatching(/^This attempt created no run.*same idempotency key again\.$/)
+        })
+        expect(createRun).toHaveBeenCalledTimes(3)
+    })
+
+    it('sends the very same write again after a pause, and stores one run', async () => {
+        const sent: { input: string; at: number }[] = []
+        app = build({
+            createRun: async (run, jobs) => {
+                sent.push({ input: JSON.stringify([run, jobs]), at: performance.now() })
+                return sent.length < 3 ? busy() : store.createRun(run, jobs)
+            }
+        })
+        expect((await start(person('owner'))).status).toBe(201)
+        expect(sent).toHaveLength(3)
+        expect(new Set(sent.map(({ input }) => input)).size).toBe(1)
+        // Timers may fire a moment early; the pause is 50 ms or more.
+        const pauses = sent.slice(1).map(({ at }, i) => at - (sent[i]?.at ?? at))
+        expect(Math.min(...pauses)).toBeGreaterThanOrEqual(45)
+        expect(written()).toEqual({ runs: 1, events: 1, jobs: 1 })
+    })
+
+    it('never repeats a write that may have been saved', async () => {
+        const createRun = vi.fn(store.createRun).mockImplementationOnce(busy)
+        createRun.mockImplementationOnce(async (run, jobs) => {
+            await store.createRun(run, jobs)
+            throw new Error('connection lost')
+        })
+        app = build({ createRun })
+        const response = await start(person('owner'))
+        expect(response.status).toBe(503)
+        expect(await json(response)).toMatchObject({ code: 'run.write_unconfirmed' })
+        expect(createRun).toHaveBeenCalledTimes(2)
+    })
+
+    it('stops trying once the request is aborted', async () => {
+        const request = new AbortController()
+        const createRun = vi.fn(async () => {
+            request.abort()
+            return busy()
+        })
+        app = build({ createRun })
+        const response = await start(person('owner'), {}, {}, request.signal)
+        expect(response.status).toBe(503)
+        expect(createRun).toHaveBeenCalledTimes(1)
+    })
+
+    const unread = async () => Promise.reject(new Error('down'))
+    it.each([
+        ['for a step-up sign-in', true, {}, 503, 'auth.clock_skew'],
+        [
+            'unless the database time cannot be read',
+            false,
+            { databaseTime: unread },
+            409,
+            'auth.session_changed'
+        ]
+    ])('says the clocks differ, %s', async (_what, stepUp, reads, status, code) => {
+        await publish({ action: { guards: { stepUp } } })
+        // Signed in a minute ahead of the database's clock.
+        sessionAt = new Date(Date.now() + 60_000)
+        app = build(reads)
+        const response = await start(person('owner'))
+        expect(response.status).toBe(status)
+        expect(await json(response)).toMatchObject({ code })
+        expect(written()).toEqual({ runs: 0, events: 0, jobs: 0 })
     })
 })

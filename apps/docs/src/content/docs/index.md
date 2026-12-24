@@ -32,7 +32,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   support roles and verified email addresses, not team membership.
   For new runs, Grant verifies the published revision document against its stored hash before admission.
   At the write it compares the stored hash to the verified value without hashing the document again.
-  When step-up is required, freshness is checked before, not during, the write.
+  A new run is saved only while the session is still live in the organization and, when step-up is required,
+  still fresh: a session that ends or changes organization during the request gets `409 auth.session_changed`
+  and no run. If something the save needs stays busy, Grant tries three times and then returns
+  `503 run.access_unavailable` without creating a run; send the same request with the same idempotency key again.
+  If the database's clock is behind the server's and has not reached the start of a new sign-in, starting,
+  approving or rejecting a run returns `503 auth.clock_skew`: try again in a few seconds, and synchronise the
+  two clocks.
   If Grant finds an authorized replay before checking a new request, it returns the existing run without
   repeating these checks.
   Freeze windows, freeze dates and business hours are enforced when a run is requested, by the database's clock.
