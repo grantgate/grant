@@ -9,6 +9,8 @@ type SnapshotStore = Pick<RunStore, 'getRunAdmission'> & Pick<ConfigStore, 'getR
 
 export interface RunDispatchSnapshot {
     admission: RunAdmissionSnapshot
+    /** The admitted revision's document as stored, to compare with a later publish. */
+    document: unknown
     config: ProjectConfig
     action: Action
     environment: Environment | null
@@ -57,5 +59,5 @@ export async function readRunDispatchSnapshot(
     for (const input of action.inputs) {
         if (input.type === 'secret') delete inputs[input.key]
     }
-    return { admission: { ...admission, inputs }, config, action, environment }
+    return { admission: { ...admission, inputs }, document: revision.document, config, action, environment }
 }
