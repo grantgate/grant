@@ -12,9 +12,10 @@ import { parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
+import { lockWaits } from './pg-lock.fixtures.ts'
 import { createPgStore, lockProjectRuns, type PgDb } from './pg-store.ts'
 import {
     approvalEligibilityParameters,
@@ -2445,73 +2446,16 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
 
     describe.runIf(dialect === 'postgres')('serializing a new success with admission', () => {
         const pool = () => (store.authDatabase.db as PgDb).$client
-        const clients: PoolClient[] = []
-        const writes: Promise<unknown>[] = []
+        const locks = lockWaits(pool)
+        const { start, waitsFor } = locks
 
-        /** A connection of its own, on which no statement waits forever, and a store that writes on it. */
+        /** A connection of its own, and a store that writes on it. */
         async function connect() {
-            const client = await pool().connect()
-            try {
-                await client.query("SET statement_timeout = '10s'")
-                const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-                const own = createPgStore(drizzle({ client }) as unknown as PgDb)
-                clients.push(client)
-                return { client, pid: rows[0]?.pid ?? 0, store: own }
-            } catch (error) {
-                client.release(true)
-                throw error
-            }
+            const own = await locks.connect()
+            return { ...own, store: createPgStore(own.db) }
         }
 
-        // The first connection of a test holds the lock: roll it back first, so what it blocked can end.
-        afterEach(async function cleanUp() {
-            const opened = clients.splice(0)
-            const pending = writes.splice(0)
-            try {
-                await opened[0]?.query('ROLLBACK')
-                await Promise.allSettled(pending)
-            } finally {
-                for (const client of opened) client.release(true)
-            }
-        })
-
-        /** A write that is to wait: `waitsFor` watches it, and cleanup lets it end. */
-        function start<T>(write: Promise<T>) {
-            writes.push(write)
-            return write
-        }
-
-        /** Returns once `waiter` waits for `holder`. Fails at once if a started write ends instead. */
-        async function waitsFor(waiter: number, holder: number) {
-            let ended = false
-            const early = writes.map((write) =>
-                write
-                    .finally(() => {
-                        ended = true
-                    })
-                    .then((answer) => {
-                        throw new Error(`A write ended instead of waiting: ${JSON.stringify(answer)}`)
-                    })
-            )
-            const blocked = vi.waitFor(
-                async () => {
-                    if (ended) return
-                    const { rows } = await pool().query<{ waits: boolean }>(
-                        'SELECT $2::integer = ANY(pg_blocking_pids($1::integer)) AS waits',
-                        [waiter, holder]
-                    )
-                    expect(rows[0]?.waits).toBe(true)
-                },
-                { timeout: 10_000, interval: 10 }
-            )
-            await Promise.race([...early, blocked])
-        }
-
-        /** Holds the project's run lock in an open transaction, by the key the writers use. */
-        async function holdRunLock({ client }: Awaited<ReturnType<typeof connect>>) {
-            await client.query('BEGIN')
-            await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`run:${projectId}`])
-        }
+        const holdRunLock = (holder: { client: PoolClient }) => locks.holdRunLock(holder, projectId)
 
         async function expectUnwritten({ id }: NewRun) {
             expect(await store.getRun(id)).toMatchObject({ status: 'queued', version: 1 })

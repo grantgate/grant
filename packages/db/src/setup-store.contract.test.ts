@@ -3,13 +3,17 @@
 // Setup happens once per instance, so every scenario gets a database of its own.
 
 import { MAX_SETUP_TOKENS, type SetupTokenRecord } from '@grantgate/core'
-import { describe, expect, it } from 'vitest'
-import { clock, harnesses, ids } from './harness.fixtures.ts'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { lockWaits } from './pg-lock.fixtures.ts'
+import { createPgSetupStore } from './pg-setup-store.ts'
+import type { PgDb } from './pg-store.ts'
+import { instanceSetting } from './schema/pg.ts'
 import type { Store } from './store.ts'
 
 const HOUR = 60 * 60 * 1000
 
-describe.each(harnesses)('SetupRepository on %s', (_name, make) => {
+describe.each(harnesses)('SetupRepository on %s', (dialect, make) => {
     const scenario = (title: string, body: (store: Store) => Promise<void>) =>
         it(title, async () => {
             const harness = make()
@@ -51,7 +55,7 @@ describe.each(harnesses)('SetupRepository on %s', (_name, make) => {
         expiresAt: new Date(clock.now().getTime() + hours * HOUR)
     })
 
-    const finish = (store: Store, userId: string, tokenHash: string, slug = 'acme') =>
+    const finish = (store: Pick<Store, 'completeSetup'>, userId: string, tokenHash: string, slug = 'acme') =>
         store.completeSetup({
             tokenHash,
             now: clock.now(),
@@ -59,6 +63,57 @@ describe.each(harnesses)('SetupRepository on %s', (_name, make) => {
             organization: { id: ids.next(), name: 'Acme', slug },
             memberId: ids.next()
         })
+
+    describe.runIf(dialect === 'postgres')('under a repeatable read default', () => {
+        let harness: Harness
+        let store: Store
+
+        beforeEach(async () => {
+            harness = make()
+            store = await harness.open()
+        })
+        afterEach(async () => {
+            await store.close()
+            await harness.dispose()
+        })
+        // Registered after the close above, so it releases its connections first (hooks stack).
+        const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+        /** Starts `write` while another connection holds the setup lock, then completes setup there. */
+        async function completedDuringWait<T>(
+            write: (setup: ReturnType<typeof createPgSetupStore>) => Promise<T>
+        ) {
+            const holder = await locks.connect()
+            const writer = await locks.connect('repeatable read')
+            await holder.client.query('BEGIN')
+            await holder.client.query(
+                "SELECT pg_advisory_xact_lock(hashtextextended('instance_setting:setup', 0))"
+            )
+            const writing = locks.start(write(createPgSetupStore(writer.db)))
+            await locks.waitsFor(writer.pid, holder.pid)
+            await holder.client.query(
+                "INSERT INTO instance_setting (key, value, updated_at) VALUES ('setup_completed', '{}', $1)",
+                [clock.now()]
+            )
+            await holder.client.query('COMMIT')
+            return writing
+        }
+
+        it('saves no token once setup completed while it waited', async () => {
+            expect(await completedDuringWait((setup) => setup.saveSetupToken(token('late')))).toBe(false)
+            // Not through `select`: authDatabase.schema holds only the auth_* tables on PostgreSQL.
+            const db = store.authDatabase.db as PgDb
+            const rows = await db.select({ key: instanceSetting.key }).from(instanceSetting)
+            expect(rows).toEqual([{ key: 'setup_completed' }])
+        })
+
+        it('refuses a token when setup completed while it waited', async () => {
+            const owner = await user(store)
+            await store.saveSetupToken(token('hash-1'))
+            expect(await completedDuringWait((setup) => finish(setup, owner, 'hash-1'))).toBe('invalid_token')
+            expect(await select(store, 'auth_organization')).toEqual([])
+        })
+    })
 
     scenario('keeps the token of each start, newest first, one row per hash', async (store) => {
         expect(await store.getSetupState()).toEqual({ completed: false, tokens: [] })

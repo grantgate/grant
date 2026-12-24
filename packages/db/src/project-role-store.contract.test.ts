@@ -3,10 +3,13 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { lockWaits } from './pg-lock.fixtures.ts'
+import { createPgProjectRoleStore } from './pg-project-role-store.ts'
+import type { PgDb } from './pg-store.ts'
 import type { ProjectRolesWrite } from './project-role-store.ts'
 import type { Store } from './store.ts'
 
-describe.each(harnesses)('ProjectRoleStore on %s', (_name, make) => {
+describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
     let harness: Harness
     let store: Store
     let org: string
@@ -37,6 +40,29 @@ describe.each(harnesses)('ProjectRoleStore on %s', (_name, make) => {
         ids: roles.map(() => ids.next()),
         by: 'admin-1',
         now: clock.now()
+    })
+
+    describe.runIf(dialect === 'postgres')('under a repeatable read default', () => {
+        const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+        scenario('revokes a role granted while the revocation waited', async () => {
+            await store.createProject({ id: project, orgId: org, slug: 'web', name: 'Web', now: clock.now() })
+            const holder = await locks.connect()
+            const writer = await locks.connect('repeatable read')
+            await holder.client.query('BEGIN')
+            await holder.client.query('SELECT id FROM project WHERE id = $1 FOR UPDATE', [project])
+            const roles = createPgProjectRoleStore(writer.db)
+            const revoking = locks.start(roles.setProjectRoles({ orgId: org }, write('alice', [])))
+            await locks.waitsFor(writer.pid, holder.pid)
+            await holder.client.query(
+                `INSERT INTO role_binding (id, org_id, project_id, subject_type, subject_id, role, created_by, created_at)
+                VALUES ($1, $2, $3, 'user', 'alice', 'deployer', 'admin-1', $4)`,
+                [ids.next(), org, project, clock.now()]
+            )
+            await holder.client.query('COMMIT')
+            await revoking
+            expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
+        })
     })
 
     scenario('replaces a user’s roles in a project, all at once', async () => {
