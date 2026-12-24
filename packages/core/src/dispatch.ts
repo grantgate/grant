@@ -122,6 +122,17 @@ const isFailure = (error: unknown): error is DispatchFailure =>
     typeof (error as DispatchFailure).code === 'string' &&
     typeof (error as DispatchFailure).options?.sentToProvider === 'string'
 
+/** A claim whose write was not answered: nothing was sent from it, so it is given back like any such failure. */
+const UNCONFIRMED_CLAIM: DispatchFailure = {
+    code: 'dispatch_claim_unconfirmed',
+    message: 'The database did not confirm that this run could be sent, so it was not sent.',
+    options: {
+        retryable: true,
+        sentToProvider: 'no',
+        hint: 'Check the database, then request the run again.'
+    }
+}
+
 const failureResult = (failure: DispatchFailure): RunResult => ({
     error: {
         code: failure.code,
@@ -271,7 +282,7 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     // as possibly dispatched before the request leaves. A second worker (a job delivered twice, or retried
     // after its lease expired) then skips it, and if this worker dies mid-request the reconciler looks for
     // the run instead of anyone dispatching again.
-    const prepared = await ports.runs.transition({
+    const claiming = ports.runs.transition({
         id: run.id,
         from: ['queued'],
         to: 'queued',
@@ -289,6 +300,19 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
         },
         events: [{ type: 'dispatch_attempt', actor, payload: { attempt } }]
     })
+    let prepared: boolean
+
+    try {
+        prepared = await claiming
+    } catch (error) {
+        // The write may have landed with only its answer lost. This call has sent nothing and now will not, so
+        // a claim that is its own, by the token's hash, is given back: nothing else would ever send the run.
+        const current = await ports.runs.getRunDetail(run.id)
+        if (current?.status !== 'queued' || current.callbackTokenHash !== hash) throw error
+
+        const claim = { attempt, limit, stopping: input.stopping, version: current.version }
+        return handleFailure(ports, run, claim, UNCONFIRMED_CLAIM, now)
+    }
 
     if (!prepared) {
         const current = await ports.runs.getRunDetail(run.id)
@@ -341,10 +365,18 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
     })
 }
 
+interface Claim {
+    attempt: number
+    limit: number
+    stopping: DispatchInput['stopping']
+    /** The version the run was read at, to write only over that: given where the claim was read back. */
+    version?: number
+}
+
 async function handleFailure(
     ports: DispatchPorts,
     run: RunDetail,
-    { attempt, limit, stopping }: { attempt: number; limit: number; stopping: DispatchInput['stopping'] },
+    { attempt, limit, stopping, version }: Claim,
     error: unknown,
     claimedAt: Date
 ): Promise<DispatchOutcome> {
@@ -404,6 +436,7 @@ async function handleFailure(
             from: ['queued'],
             to: 'queued',
             now: at,
+            expectedVersion: version,
             patch: {
                 dispatchUncertain: false,
                 executorState: { ...previousState, retryNotBeforeMs: until.getTime() },
@@ -426,7 +459,7 @@ async function handleFailure(
             : { kind: 'skipped', status: 'changed' }
     }
 
-    return finish(ports, run, 'dispatch_failed', at, {
+    const ended = {
         finishedAt: at,
         result: failureResult(error),
         // Never sent, whatever status came with that: nothing holds the run token, and the after_failure
@@ -437,7 +470,9 @@ async function handleFailure(
             timeoutAt: null,
             nextReconcileAt: null
         })
-    })
+    }
+
+    return finish(ports, run, 'dispatch_failed', at, ended, version)
 }
 
 async function finish(

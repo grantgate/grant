@@ -29,9 +29,37 @@ export interface RecordingOptions {
  */
 export function recording(runs: RunRepository, { log, left, pause }: RecordingOptions): RunRepository {
     let claimed: number | undefined
+    /** Whether the claim's write threw: the read that tells whether it landed is then tried like a write. */
+    let unanswered = false
+
+    /** Tries again, with longer waits, for as long as there is time. */
+    async function persist<T>(act: (again: boolean) => Promise<T>, gaveUp: (error: unknown) => void) {
+        for (let tried = 1; ; tried++) {
+            try {
+                return await act(tried > 1)
+            } catch (error) {
+                const next = Math.min(FIRST_WAIT_MS * 2 ** (tried - 1), LONGEST_WAIT_MS)
+                if (tried >= TRIES_ANYWAY && left() <= next) {
+                    gaveUp(error)
+                    throw error
+                }
+                await pause(next)
+            }
+        }
+    }
 
     return {
-        getRunDetail: (id) => runs.getRunDetail(id),
+        getRunDetail: (id) =>
+            unanswered
+                ? persist(
+                      () => runs.getRunDetail(id),
+                      (error) =>
+                          log.error(
+                              { runId: id, ...logFields(error) },
+                              'nothing was sent, but whether the run is marked as possibly sent could not be read: check the database'
+                          )
+                  )
+                : runs.getRunDetail(id),
         appendRunEvent: (id, event, now) => runs.appendRunEvent(id, event, now),
         async transition(change) {
             const accepted =
@@ -39,33 +67,33 @@ export function recording(runs: RunRepository, { log, left, pause }: RecordingOp
             const unstarted = !accepted && change.patch?.dispatchUncertain === false
 
             if (!accepted && !unstarted) {
-                const won = await runs.transition(change)
-                if (won && change.patch?.callbackTokenHash && change.expectedVersion !== undefined)
-                    claimed = change.expectedVersion + 1
-                return won
-            }
-
-            for (let tried = 1; ; tried++) {
+                const claim = !!change.patch?.callbackTokenHash
                 try {
-                    return await runs.transition(
-                        unstarted && tried > 1
-                            ? { ...change, expectedVersion: change.expectedVersion ?? claimed }
-                            : change
-                    )
+                    const won = await runs.transition(change)
+                    if (won && claim && change.expectedVersion !== undefined)
+                        claimed = change.expectedVersion + 1
+                    return won
                 } catch (error) {
-                    const next = Math.min(FIRST_WAIT_MS * 2 ** (tried - 1), LONGEST_WAIT_MS)
-                    if (tried >= TRIES_ANYWAY && left() <= next) {
-                        log.error(
-                            { runId: change.id, externalRef: change.patch?.externalRef, ...logFields(error) },
-                            accepted
-                                ? 'an accepted run could not be recorded: look for it at the provider before it is run again'
-                                : 'a run that was not started could not be recorded as such, so it stays marked as possibly sent: check the database'
-                        )
-                        throw error
-                    }
-                    await pause(next)
+                    unanswered ||= claim
+                    throw error
                 }
             }
+
+            return persist(
+                (again) =>
+                    runs.transition(
+                        unstarted && again
+                            ? { ...change, expectedVersion: change.expectedVersion ?? claimed }
+                            : change
+                    ),
+                (error) =>
+                    log.error(
+                        { runId: change.id, externalRef: change.patch?.externalRef, ...logFields(error) },
+                        accepted
+                            ? 'an accepted run could not be recorded: look for it at the provider before it is run again'
+                            : 'a run that was not started could not be recorded as such, so it stays marked as possibly sent: check the database'
+                    )
+            )
         }
     }
 }

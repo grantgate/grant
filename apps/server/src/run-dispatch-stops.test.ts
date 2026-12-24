@@ -99,19 +99,49 @@ describe.each(PROVIDERS)('a delivery to %s that dies', (provider) => {
 
     it('after the claim sends nothing, now or later', async () => {
         const runId = await queuedFor(provider)
+        let dead = false
+        const claiming = writing(async (change, real) => {
+            if (dead) throw died()
+            const written = await real()
+            dead = isClaim(change)
+            if (dead) throw died()
+            return written
+        })
 
-        await deliver(
-            writing(async (change, real) => {
-                const written = await real()
-                if (isClaim(change)) throw died()
-                return written
-            })
-        )
+        // A dead process reads nothing either.
+        const getRunDetail = async (id: string) => {
+            if (dead) throw died()
+            return store.getRunDetail(id)
+        }
+        await deliver({ ...claiming, store: { ...(claiming.store as typeof store), getRunDetail } })
         await next()
 
         expect(sends(provider)).toBe(0)
         // The reconciler's: it looks for the run, and says it never found one.
         expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+    })
+
+    it('after a claim that was written and not answered, gives it back and sends once', async () => {
+        const runId = await queuedFor(provider)
+        let lost = false
+
+        await deliver(
+            writing(async (change, real) => {
+                const written = await real()
+                if (!isClaim(change) || lost) return written
+                lost = true
+                throw died()
+            })
+        )
+
+        expect(sends(provider)).toBe(0)
+        const released = { status: 'queued', dispatchUncertain: false, callbackTokenHash: null }
+        expect(await run(runId)).toMatchObject(released)
+        forgetRetryDeadline()
+        await next()
+        await next()
+        expect(sends(provider)).toBe(1)
+        expect(await run(runId)).toMatchObject({ status: 'running' })
     })
 
     it('after sending, before the answer is recorded, never sends again', async () => {
@@ -806,6 +836,29 @@ describe('a write that records what a send led to, when the database drops it', 
         })
         const types = (await eventsOf(runId)).map(([type]) => type)
         expect(types).toEqual(['status_changed', 'dispatch_attempt', 'status_changed'])
+    })
+
+    it('reads an unanswered claim back once a database that was away is back', async () => {
+        const runId = await queuedFor('http')
+        const back = queueClock.now().getTime() + 8_000
+        let down = false
+        const away = () => down && queueClock.now().getTime() < back
+        const claiming = writing(async (change, real) => {
+            if (away()) throw died()
+            const written = await real()
+            if (!isClaim(change)) return written
+            down = true
+            throw died()
+        })
+        const getRunDetail = async (id: string) => {
+            if (away()) throw died()
+            return store.getRunDetail(id)
+        }
+
+        await deliver({ ...claiming, store: { ...(claiming.store as typeof store), getRunDetail } })
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: false })
+        expect(sends('http')).toBe(0)
     })
 
     it('leaves a run that was written since the claim as it is', async () => {
