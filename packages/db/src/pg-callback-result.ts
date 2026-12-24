@@ -7,7 +7,8 @@ import {
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
     isCallbackResultBusy,
-    prepareCallbackResult
+    prepareCallbackResult,
+    sqlState
 } from './run-callback-result.ts'
 
 const refused = new Error('Callback result write was refused')
@@ -121,7 +122,10 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
         if (error === refused) return false
         if (error instanceof CallbackResultBusyError || isCallbackResultBusy(error))
             throw new CallbackResultBusyError()
-        // Neither the credential hash nor callback payload belongs in an error or log message.
-        throw new Error('Could not commit the callback result. Retry or contact an administrator.')
+        // Neither the credential hash nor callback payload belongs in an error or log message, so only the
+        // SQLSTATE of the driver error is passed on.
+        const state = sqlState(error)
+        const code = state === undefined ? '' : ` (SQLSTATE ${state})`
+        throw new Error(`Could not commit the callback result${code}. Retry or contact an administrator.`)
     }
 }

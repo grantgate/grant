@@ -9,7 +9,8 @@ import {
     CALLBACK_STATUSES,
     type CallbackPorts,
     type CallbackResult,
-    finishRunByCallback
+    finishRunByCallback,
+    isStorableText
 } from '@grantgate/core'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -30,13 +31,16 @@ export const MAX_LINK_URL = 2000
  */
 export const CALLBACK_BODY_LIMIT = 6 * (MAX_NOTE_LENGTH + MAX_LINKS * (MAX_LINK_LABEL + MAX_LINK_URL)) + 1024
 
+// No database stores NUL or unpaired surrogates in JSON. Name the field here, not as a failed write later.
+const UNSTORED_TEXT = 'Use text without NUL or unpaired surrogate characters.'
+const storable = <T extends z.ZodType<string>>(text: T) => text.refine(isStorableText, UNSTORED_TEXT)
 const link = z.strictObject({
     // max before trim: the limit is on what was sent, which is what the body limit is sized for.
-    label: z.string().max(MAX_LINK_LABEL).trim().min(1),
-    url: z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL)
+    label: storable(z.string().max(MAX_LINK_LABEL)).trim().min(1),
+    url: storable(z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL))
 })
 const details = {
-    note: z.string().max(MAX_NOTE_LENGTH).optional(),
+    note: storable(z.string().max(MAX_NOTE_LENGTH)).optional(),
     links: z.array(link).max(MAX_LINKS).optional()
 }
 const finishBody = z.strictObject({ status: z.enum(CALLBACK_STATUSES), ...details })
@@ -72,7 +76,7 @@ function answer(c: Context, result: CallbackResult) {
                 {
                     status: 503,
                     code: result.code,
-                    title: 'Run is changing, try again',
+                    title: 'Send the result again',
                     detail: result.detail
                 },
                 { 'retry-after': '1' }

@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { CALLBACK_STATUSES, type CallbackStatus, type RunLink, type RunResult } from '@grantgate/core'
+import {
+    CALLBACK_STATUSES,
+    type CallbackResultEvidence,
+    isStorableText,
+    type RunResult
+} from '@grantgate/core'
 import { isUuid } from './config-store.ts'
 
-/** Trusted evidence from callback authentication and result policy, never from the callback body. */
-export interface EvaluatedCallbackResult {
-    runId: string
-    orgId: string
-    projectId: string
-    releaseId: string
-    version: number
-    from: 'queued' | 'running' | 'timed_out' | 'dispatch_failed'
-    to: CallbackStatus
-    /** Exact stored hash, not the normalized comparison key. */
-    hash: string
-    /** The non-null guardedCallbackDeadline from the same stored run detail as the other evidence. */
-    expiresAt: Date
-    note?: string
-    links?: readonly RunLink[]
-}
+/**
+ * Trusted evidence from callback authentication and result policy, never from the callback body: the
+ * database checks all of it again when it writes. `expiresAt` is the non-null guardedCallbackDeadline from
+ * the same stored run detail as the other evidence.
+ */
+export type EvaluatedCallbackResult = CallbackResultEvidence
 
 export class CallbackResultBusyError extends Error {
     readonly code = 'run.busy'
@@ -36,6 +31,19 @@ export function isCallbackResultBusy(error: unknown): boolean {
         // A cancelled statement (including statement_timeout) rolls back the transaction too.
         return code === '55P03' || code === '40P01' || code === '57014'
     })
+}
+
+/**
+ * The SQLSTATE of a driver error, or of the one Drizzle wraps. Nothing else of the error is returned. The
+ * digit every SQLSTATE PostgreSQL raises has keeps out Node codes of the same length, such as `EPIPE`.
+ */
+export function sqlState(error: unknown): string | undefined {
+    const cause = (error as { cause?: unknown } | null | undefined)?.cause
+    for (const candidate of [error, cause]) {
+        const code = (candidate as { code?: unknown } | null | undefined)?.code
+        if (typeof code === 'string' && /^(?=.*[0-9])[0-9A-Z]{5}$/.test(code)) return code
+    }
+    return undefined
 }
 
 /** Validate and capture the values before acquiring a database lock. */
@@ -63,9 +71,8 @@ export function prepareCallbackResult(input: EvaluatedCallbackResult) {
     }
     // All supported writers use four-digit UTC ISO deadlines. Compare the exact value, not a coerced date.
     if (deadline.length !== 24 || deadline.startsWith('0000-')) return undefined
-    // Match PostgreSQL JSONB's text domain on every dialect and reject sparse link arrays.
-    const validText = (value: unknown): value is string =>
-        typeof value === 'string' && !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value)
+    // The route refuses such text first; keep the store's own check for any other caller.
+    const validText = (value: unknown): value is string => typeof value === 'string' && isStorableText(value)
     const result: RunResult = { conclusion: to }
     if (note !== undefined) {
         if (!validText(note)) throw new Error('Callback note must be valid Unicode text without NUL.')

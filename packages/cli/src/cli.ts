@@ -26,7 +26,7 @@ export interface CliIo {
     sleep?: (ms: number) => Promise<void>
 }
 
-/** Attempts at `finish` while Grant answers that the run is changing (503 `run.busy`). */
+/** Attempts at `finish` while Grant answers that it has not confirmed the result (503 `run.busy`). */
 export const FINISH_ATTEMPTS = 4
 
 const isBusy = (error: unknown) =>
@@ -413,7 +413,8 @@ export async function runCli(
         if (status !== undefined) {
             let run: Awaited<ReturnType<typeof reportRunFinish>> | undefined
 
-            // Nothing is recorded on a busy answer, so sending the same result again is safe.
+            // A busy answer means the result was not confirmed. Sending it again is safe: a recorded result is
+            // kept, and the resend then answers 409, handled below.
             for (let attempt = 1; !run; attempt++) {
                 try {
                     run = await reportRunFinish(context, { status, ...details }, io.fetch)
