@@ -8,6 +8,7 @@ import { createPgRunDecisionStore } from './pg-run-decision.ts'
 import type { PgDb } from './pg-store.ts'
 import {
     type EvaluatedApproval,
+    type EvaluatedCancellation,
     type EvaluatedCompletion,
     type EvaluatedRejection,
     RunDecisionBusyError,
@@ -15,6 +16,7 @@ import {
 } from './run-decision.ts'
 import {
     commitSqliteRunApproval,
+    commitSqliteRunCancellation,
     commitSqliteRunRejection,
     completeSqliteRunApproval
 } from './sqlite-run-decision.ts'
@@ -63,7 +65,20 @@ const completion: EvaluatedCompletion = {
     dispatchJobId: id
 }
 
+const cancellation: EvaluatedCancellation = {
+    runId: id,
+    projectId: id,
+    runVersion: 1,
+    status: 'queued',
+    requesterActorId: input.requesterActorId,
+    session: input.session,
+    access: { userId: id, orgRole: 'owner', verifiedEmail: null, roles: [] },
+    qualifyingRoles: null,
+    comment: 'A private comment'
+}
+
 const sqliteWriter = (driver: SqliteDriver): Omit<RunDecisionStore, 'getRunDecisionRevision'> => ({
+    commitRunCancellation: (org, evidence) => commitSqliteRunCancellation(driver, org, evidence),
     commitRunRejection: (org, evidence) => commitSqliteRunRejection(driver, org, evidence),
     commitRunApproval: (org, evidence) => commitSqliteRunApproval(driver, org, evidence),
     completeRunApproval: (org, evidence) => completeSqliteRunApproval(driver, org, evidence)
@@ -79,7 +94,8 @@ const decisions = [
         'completing approval',
         'approval',
         async (writer: Writer) => (await writer.completeRunApproval(scope, completion)) === 'recorded'
-    ]
+    ],
+    ['cancellation', 'cancellation', (writer: Writer) => writer.commitRunCancellation(scope, cancellation)]
 ] as const
 
 /** A driver error as Drizzle wraps it: its message quotes the bound values. */
@@ -97,7 +113,7 @@ function expectOnly(thrown: unknown, expected: Error) {
     expect((thrown as Error).cause).toBeUndefined()
 }
 
-it.each(['rejection', 'approval'] as const)(
+it.each(['rejection', 'approval', 'cancellation'] as const)(
     'names the busy %s error run.busy and says what to do',
     (sent) => {
         expect(new RunDecisionBusyError(sent)).toMatchObject({

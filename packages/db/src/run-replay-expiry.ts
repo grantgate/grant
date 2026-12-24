@@ -20,6 +20,33 @@ export interface EvaluatedReplayExpiry {
     qualifyingRoles?: readonly ProjectRole[] | null
 }
 
+/**
+ * A copy of the access the caller evaluated for `userId`, or undefined when a write could not compare it with
+ * the stored rows. `offered` are the roles one of which must still be held: null when membership is enough.
+ */
+export function projectAccessEvidence(
+    userId: string,
+    access: ProjectAccessSnapshot,
+    offered: readonly ProjectRole[] | null | undefined
+) {
+    const roles = Array.isArray(access?.roles) ? [...access.roles] : undefined
+    const qualifyingRoles = Array.isArray(offered) ? [...offered] : offered
+    if (
+        !roles ||
+        userId !== access.userId ||
+        typeof access.orgRole !== 'string' ||
+        (access.verifiedEmail !== null && typeof access.verifiedEmail !== 'string') ||
+        !roles.every((role) => PROJECT_ROLES.includes(role)) ||
+        (qualifyingRoles !== undefined &&
+            qualifyingRoles !== null &&
+            (!Array.isArray(qualifyingRoles) ||
+                !qualifyingRoles.length ||
+                !qualifyingRoles.every((role) => roles.includes(role))))
+    )
+        return undefined
+    return { access: { ...access, roles }, qualifyingRoles }
+}
+
 export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpiry) {
     const {
         runId,
@@ -30,28 +57,17 @@ export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpir
         requestHash,
         access,
         session,
-        qualifyingRoles: offeredRoles
+        qualifyingRoles
     } = input
     const observed = session && approvalSessionParameters(scope, session)
-    const roles = Array.isArray(access?.roles) ? [...access.roles] : undefined
-    const qualifyingRoles = Array.isArray(offeredRoles) ? [...offeredRoles] : offeredRoles
+    const held = observed && projectAccessEvidence(observed.userId, access, qualifyingRoles)
     if (
         !observed ||
-        !access ||
+        !held ||
         !Number.isInteger(runVersion) ||
         runVersion < 1 ||
         runVersion >= 2_147_483_647 ||
         ![runId, projectId, releaseId].every((id) => typeof id === 'string' && isUuid(id)) ||
-        observed.userId !== access.userId ||
-        typeof access.orgRole !== 'string' ||
-        (access.verifiedEmail !== null && typeof access.verifiedEmail !== 'string') ||
-        !roles ||
-        !roles.every((role) => PROJECT_ROLES.includes(role)) ||
-        (qualifyingRoles !== undefined &&
-            qualifyingRoles !== null &&
-            (!Array.isArray(qualifyingRoles) ||
-                !qualifyingRoles.length ||
-                !qualifyingRoles.every((role) => roles.includes(role)))) ||
         typeof requestKey !== 'string' ||
         !requestKey.startsWith(`user:${observed.userId}:`) ||
         !isUuid(requestKey.slice(`user:${observed.userId}:`.length)) ||
@@ -68,8 +84,7 @@ export function prepareReplayExpiry(scope: OrgScope, input: EvaluatedReplayExpir
         requestKey,
         requestHash,
         actorId: `user:${observed.userId}`,
-        access: { ...access, roles },
-        qualifyingRoles,
+        ...held,
         session: observed
     }
 }

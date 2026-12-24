@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Conditions SQLite and D1 writes on runs share: admission, transitions and the completing approval.
 
-import { sql } from 'drizzle-orm'
+import { type SQL, sql } from 'drizzle-orm'
 import type { NewRun, RunAdmission } from './store.ts'
 
 export const sameRunTarget = (
@@ -17,3 +17,16 @@ export const databaseClock = sql`CAST(strftime('%s', 'now') AS INTEGER) * 1000 +
 /** True only while the database's clock is in [from, until). */
 export const withinTimeWindow = (window: { from: number; until: number }) => sql`
     (${databaseClock}) >= ${window.from} AND (${databaseClock}) < ${window.until}`
+
+/**
+ * The time an expiry or a cancellation records on `run`: `at`, or the run's creation or last update when that
+ * is later. Imported text is compared as the instant it names, in canonical form. It is left out when it does
+ * not start with a date or strftime cannot read it, as with a short offset such as +07.
+ */
+export const expiryTime = (at: SQL) => {
+    // strftime also reads 'now', 'subsec' and bare numbers (Julian days) as times, so only dates reach it.
+    const usable = (column: SQL) => sql`COALESCE(CASE
+        WHEN ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') END, '')`
+    return sql`MAX(${at}, ${usable(sql`run.created_at`)}, ${usable(sql`run.updated_at`)})`
+}

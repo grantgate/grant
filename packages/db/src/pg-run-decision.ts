@@ -1,16 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { OrgScope } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { limitWriteWaits } from './pg-callback-result.ts'
-import { clockMillis, lockProjectRuns, type PgDb, sameRunTarget, type Tx, windowAt } from './pg-store.ts'
+import { pgProjectMemberCurrent, pgProjectRolesCurrent } from './pg-project-access.ts'
+import {
+    clockMillis,
+    expiryTime,
+    lockProjectRuns,
+    type PgDb,
+    sameRunTarget,
+    type Tx,
+    windowAt
+} from './pg-store.ts'
 import { pgApprovalEligibilityMatches } from './run-approval-eligibility.ts'
 import { pgApprovalHistoryMatches } from './run-approval-history.ts'
 import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-session.ts'
 import { isPgWriteBusy, sqlState } from './run-callback-result.ts'
 import {
+    CANCELLED_JOB_ERROR,
+    type EvaluatedCancellation,
     type PreparedDecision,
     prepareRunApproval,
+    prepareRunCancellation,
     prepareRunCompletion,
     prepareRunRejection,
     type RunCompletion,
@@ -49,6 +62,83 @@ async function lockHistoricalVoters(tx: Tx, ids: readonly string[]) {
     // User locks block new memberships via FK. Lock existing memberships in all organizations:
     // changing only organization_id can move one into this scope without taking the user FK lock.
     await tx.execute(sql`SELECT id FROM auth_member WHERE user_id IN ${users} ORDER BY id FOR SHARE NOWAIT`)
+}
+
+/** Call first: release and admission writers take the run lock first, so this waits briefly for it. */
+async function lockRunWrites(tx: Tx, projectId: string) {
+    // Nothing is locked yet: no writer can be waiting for this one, so no deadlock.
+    await limitWriteWaits(tx)
+    await lockProjectRuns(tx, projectId.toLowerCase())
+    // Config and role writers lock the project before touching their rows. With the run
+    // lock held, do not queue behind them or any other writer.
+    await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`)
+}
+
+/** What a failed write means: a refusal to answer with, or the error to pass on. */
+function refusalOf(error: unknown, sent: Parameters<typeof runDecisionFailure>[0]): 'stale' | 'rerun' {
+    if (error === stale) return 'stale'
+    if (error === rerunRefused) return 'rerun'
+    if (error instanceof RunDecisionBusyError || isPgWriteBusy(error)) throw new RunDecisionBusyError(sent)
+    // Driver errors can include the bound config documents, eligibility and comment.
+    const state = sqlState(error)
+    throw runDecisionFailure(sent, state && `SQLSTATE ${state}`)
+}
+
+/** One UPDATE decides: a dispatch claim marks the run `dispatch_uncertain` before anything is sent. */
+async function cancel(db: PgDb, scope: OrgScope, input: EvaluatedCancellation): Promise<boolean> {
+    const prepared = prepareRunCancellation(scope, input)
+    if (!prepared) return false
+    const { orgId, runId, projectId, runVersion, status, requesterActorId } = prepared
+    const { session, access, qualifyingRoles, actor, jobKey, payload } = prepared
+    const texts = [requesterActorId, access.orgRole, access.verifiedEmail]
+    if (runVersion >= 2_147_483_647 || texts.some((value) => value !== null && !acceptsPgText(value)))
+        return false
+    const write = async (tx: Tx) => {
+        await lockRunWrites(tx, projectId)
+        const owner = await tx.execute<{ id: string }>(sql`
+            SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid FOR SHARE NOWAIT`)
+        if (!owner.rows.length) return false
+        const locked = await lockPgApprovalSession(tx, session)
+        if (locked === 'busy') throw new RunDecisionBusyError('cancellation')
+        if (locked !== 'locked') return false
+        const instant = sql`decision_clock.instant`
+        const current = sql`${pgApprovalSessionCurrent(session, instant)}
+            AND ${pgProjectRolesCurrent({ orgId, projectId }, access, instant, qualifyingRoles)}
+            AND ${pgProjectMemberCurrent(orgId, access)}`
+        const sampled = sql`SELECT clock_timestamp() AS instant OFFSET 0`
+        // Unlike a vote, this must also free the lock of a run with imported times.
+        const finished = expiryTime(sql`date_trunc('milliseconds', ${instant})`)
+        const update = await tx.execute<{ id: string }>(sql`
+            UPDATE run SET status = 'cancelled', finished_at = ${finished}, updated_at = ${finished},
+                           version = version + 1
+            FROM (${sampled}) AS decision_clock
+            WHERE id = ${runId}::uuid AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
+                AND status = ${status} AND version = ${runVersion} AND NOT dispatch_uncertain
+                AND actor_id = ${requesterActorId} AND ${current}
+            RETURNING id`)
+        if (!update.rows.length) return false
+        const event = await tx.execute<never>(sql`
+            INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+            SELECT org_id, id, 'status_changed', ${status}, 'cancelled', ${payload}::jsonb, ${actor}, updated_at
+            FROM run WHERE id = ${runId}::uuid`)
+        if (event.rowCount !== 1) throw runDecisionFailure('cancellation')
+        await tx.execute(sql`
+            UPDATE job SET status = 'dead', finished_at = run.finished_at, updated_at = run.finished_at,
+                           last_error = ${CANCELLED_JOB_ERROR}::jsonb
+            FROM run WHERE run.id = ${runId}::uuid
+                AND job.dedupe_key = ${jobKey} AND job.status = 'pending'`)
+        // A role or the session can lapse while the event and job are written.
+        const checked = await tx.execute<{ current: boolean }>(sql`
+            SELECT ${current} AS current FROM (${sampled}) AS decision_clock`)
+        if (checked.rows[0]?.current !== true) throw stale
+        return true
+    }
+    try {
+        return await db.transaction(write, { isolationLevel: 'read committed' })
+    } catch (error) {
+        refusalOf(error, 'cancellation')
+        return false
+    }
 }
 
 /** One evaluated vote and what it changes, in one transaction. */
@@ -97,13 +187,7 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
     try {
         return await db.transaction(
             async (tx) => {
-                // Release and admission writers take the run lock first, so wait briefly for it.
-                // Nothing is locked yet: no writer can be waiting for this one, so no deadlock.
-                await limitWriteWaits(tx)
-                await lockProjectRuns(tx, projectId.toLowerCase())
-                // Config and role writers lock the project before touching their rows. With the run
-                // lock held, do not queue behind them or any other writer.
-                await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`)
+                await lockRunWrites(tx, projectId)
                 const owner = await tx.execute<{ id: string }>(sql`
                         SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
                             AND archived_at IS NULL AND published_revision_id = ${policyRevisionId}::uuid
@@ -199,13 +283,7 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
             { isolationLevel: 'read committed' }
         )
     } catch (error) {
-        if (error === stale) return 'stale'
-        if (error === rerunRefused) return 'rerun'
-        if (error instanceof RunDecisionBusyError || isPgWriteBusy(error))
-            throw new RunDecisionBusyError(sent)
-        // Driver errors can include the bound config documents, eligibility and vote comment.
-        const state = sqlState(error)
-        throw runDecisionFailure(sent, state && `SQLSTATE ${state}`)
+        return refusalOf(error, sent)
     }
 }
 
@@ -227,6 +305,7 @@ export function createPgRunDecisionStore(db: PgDb): RunDecisionStore {
         commitRunApproval: async (scope, input) =>
             (await commit(db, prepareRunApproval(scope, input, acceptsPgText))) === 'recorded',
         completeRunApproval: async (scope, input) =>
-            commit(db, prepareRunCompletion(scope, input, acceptsPgText))
+            commit(db, prepareRunCompletion(scope, input, acceptsPgText)),
+        commitRunCancellation: (scope, input) => cancel(db, scope, input)
     }
 }

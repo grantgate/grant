@@ -33,6 +33,17 @@ export const UNSTARTED_RUN_STATUSES = [
     'blocked'
 ] as const satisfies readonly RunStatus[]
 
+/** A person may cancel a run in one of these: `queued` only while it has certainly not been sent. */
+export const CANCELLABLE_RUN_STATUSES = [
+    'awaiting_approval',
+    'blocked',
+    'queued'
+] as const satisfies readonly RunStatus[]
+
+/** Why a person cancelled a run (10 `cancel_reason`): they had asked for it, or were allowed to cancel it. */
+export const CANCEL_REASONS = ['requester', 'admin'] as const
+export type CancelReason = (typeof CANCEL_REASONS)[number]
+
 /** Terminal statuses; `timed_out` still accepts a late result (D-10.6). */
 export const TERMINAL_RUN_STATUSES = [
     'rejected',

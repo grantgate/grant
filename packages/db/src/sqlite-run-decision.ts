@@ -7,11 +7,14 @@ import { sqliteApprovalHistoryMatches } from './run-approval-history.ts'
 import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import {
+    CANCELLED_JOB_ERROR,
     type EvaluatedApproval,
+    type EvaluatedCancellation,
     type EvaluatedCompletion,
     type EvaluatedRejection,
     type PreparedDecision,
     prepareRunApproval,
+    prepareRunCancellation,
     prepareRunCompletion,
     prepareRunRejection,
     type RunCompletion,
@@ -19,7 +22,8 @@ import {
     rerunStillAllows,
     runDecisionFailure
 } from './run-decision.ts'
-import { sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
+import { currentProjectAccess } from './sqlite-project-access.ts'
+import { expiryTime, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
 import type { SqliteDriver, Statement } from './sqlite-store.ts'
 
 /** The job admission queues (apps/server run-start), here due at the queued run's dispatch time. */
@@ -29,6 +33,24 @@ const dispatchJob = (jobId: string, won: SQL) => sql`
     SELECT ${jobId}, org_id, 'run.dispatch', json_object('runId', id), 'pending', 10, dispatch_at, 5,
            'run:' || id || ':dispatch', dispatch_at, dispatch_at
     FROM run WHERE ${won}`
+
+const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+const changedAt = sql`MAX(${instant}, created_at, updated_at)`
+
+/** An ignored insert raises nothing: fail the whole group unless it wrote the winner's row. */
+const inserted = (insert: SQL, won: SQL): Statement[] => [
+    (db) => db.run(insert),
+    (db) =>
+        db.run(sql`
+            SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${won})
+            THEN json('run decision row was not recorded') END`)
+]
+
+function writeFailure(error: unknown, sent: Parameters<typeof runDecisionFailure>[0]) {
+    const code = sqliteCode(error)
+    // Driver errors can include the bound config documents, eligibility and comment.
+    return isSqliteBusy(code) ? new RunDecisionBusyError(sent) : runDecisionFailure(sent, code)
+}
 
 /**
  * Commit an evaluated vote; only the completing one enqueues a job. Not an authorization API: a trusted
@@ -68,8 +90,6 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
         payload
     } = prepared
     const { orgId, approverId } = history
-    const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
-    const changedAt = sql`MAX(${instant}, created_at, updated_at)`
     const change = effect(changedAt)
     // Carry the winning statement's clock sample to the vote insert, separately from run timestamps.
     const token = `${crypto.randomUUID()}:`
@@ -109,31 +129,29 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
               sameRunTarget({ orgId, projectId, releaseId, actionId, environmentId }, { releaseRevision })
           )
         : sql`TRUE`
-    // An ignored insert raises nothing: fail the whole group unless each one wrote the winner's row.
-    const inserted = (insert: SQL): Statement[] => [
-        (db) => db.run(insert),
-        (db) =>
-            db.run(sql`
-                SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${won})
-                THEN json('run decision row was not recorded') END`)
-    ]
     const statements: Statement[] = [
         (db) =>
             db.run(sql`
                 UPDATE run SET ${change.run} updated_at = ${changedAt},
                                version = version + 1, op_token = ${token} || ${instant}
                 WHERE ${evidence} AND ${rerun}`),
-        ...inserted(sql`
+        ...inserted(
+            sql`
                 INSERT INTO approval (id, org_id, subject_type, subject_id, kind, decision, approver_id,
                                       comment, source, step_up_at, created_at)
                 SELECT ${voteId}, org_id, 'run', id, 'standard', ${decision}, ${approverId}, ${comment}, 'web',
                        ${stepUpAt}, substr(op_token, ${token.length + 1})
-                FROM run WHERE ${won}`),
-        ...inserted(sql`
+                FROM run WHERE ${won}`,
+            won
+        ),
+        ...inserted(
+            sql`
                 INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
                 SELECT org_id, id, ${change.event}, ${payload}, ${`user:${approverId}`}, updated_at
-                FROM run WHERE ${won}`),
-        ...(completion ? inserted(dispatchJob(completion.dispatchJobId, won)) : [])
+                FROM run WHERE ${won}`,
+            won
+        ),
+        ...(completion ? inserted(dispatchJob(completion.dispatchJobId, won), won) : [])
     ]
     try {
         if (!completion) {
@@ -149,10 +167,52 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
                 ELSE 'stale' END AS changed`
         )) as RunCompletion
     } catch (error) {
-        const code = sqliteCode(error)
-        if (isSqliteBusy(code)) throw new RunDecisionBusyError(sent)
-        // Driver errors can include the bound config documents, eligibility and vote comment.
-        throw runDecisionFailure(sent, code)
+        throw writeFailure(error, sent)
+    }
+}
+
+/** One UPDATE decides: a dispatch claim marks the run `dispatch_uncertain` before anything is sent. */
+export async function commitSqliteRunCancellation(
+    driver: SqliteDriver,
+    scope: OrgScope,
+    input: EvaluatedCancellation
+): Promise<boolean> {
+    const prepared = prepareRunCancellation(scope, input)
+    if (!prepared) return false
+    const { orgId, runId, projectId, runVersion, status, requesterActorId } = prepared
+    const { session, access, qualifyingRoles, actor, jobKey, payload } = prepared
+    const token = crypto.randomUUID()
+    const won = sql`id = ${runId} AND op_token = ${token}`
+    // Unlike a vote, this must also free the lock of a run with imported times.
+    const finished = expiryTime(instant)
+    try {
+        const [cancelled] = await driver.atomic([
+            (db) =>
+                db.run(sql`
+                    UPDATE run SET status = 'cancelled', finished_at = ${finished}, updated_at = ${finished},
+                                   version = version + 1, op_token = ${token}
+                    WHERE id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
+                        AND status = ${status} AND version = ${runVersion} AND dispatch_uncertain = 0
+                        AND actor_id = ${requesterActorId}
+                        AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId})
+                        AND ${sqliteApprovalSessionCurrent(session)}
+                        AND ${currentProjectAccess({ orgId, projectId }, access, instant, qualifyingRoles)}`),
+            ...inserted(
+                sql`INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+                    SELECT org_id, id, 'status_changed', ${status}, 'cancelled', ${payload}, ${actor}, updated_at
+                    FROM run WHERE ${won}`,
+                won
+            ),
+            (db) =>
+                db.run(sql`
+                    UPDATE job SET status = 'dead', finished_at = run.finished_at, updated_at = run.finished_at,
+                                   last_error = ${CANCELLED_JOB_ERROR}
+                    FROM run WHERE run.id = ${runId} AND run.op_token = ${token}
+                        AND job.dedupe_key = ${jobKey} AND job.status = 'pending'`)
+        ])
+        return cancelled === 1
+    } catch (error) {
+        throw writeFailure(error, 'cancellation')
     }
 }
 
