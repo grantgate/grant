@@ -34,8 +34,8 @@ export const SECRET = 'sentinel-secret-5c1f'
 export let github: FakeGitHub
 /** The dispatches GitHub was asked for, whether it took them or not. */
 export let asked: Request[]
-/** Acts on a dispatch request before GitHub sees it. */
-export let beforeGitHub: { act: (request: Request) => void | Promise<void> }
+/** Acts on a dispatch request before GitHub sees it; a Response it gives is answered in GitHub's place. */
+export let beforeGitHub: { act: (request: Request) => unknown }
 /** The requests the HTTP target got, and what it answers. */
 export let received: Request[]
 export let target: { answer: (request: Request) => Response | Promise<Response> }
@@ -69,6 +69,10 @@ export const tokens: RunTokens = {
 
 /** After `setUp` of the run fixtures: the providers and the runtime the connectors are given. */
 export async function startProviders() {
+    // A claim holds for the minute its run was judged in. A minute that turns in between costs a test one.
+    const transition = store.transition.bind(store)
+    const timeWindow = { from: 0, until: Number.MAX_SAFE_INTEGER }
+    store.transition = (change) => transition(change.timeWindow ? { ...change, timeWindow } : change)
     queueNow = Date.now() + 10_000
     logs = []
     issued = []
@@ -99,7 +103,8 @@ export async function startProviders() {
                 async fetch(request) {
                     if (request.method === 'POST' && new URL(request.url).pathname.endsWith('/dispatches')) {
                         asked.push(request.clone())
-                        await beforeGitHub.act(request)
+                        const instead = await beforeGitHub.act(request)
+                        if (instead instanceof Response) return instead
                     }
                     return github.fetch(request)
                 }
@@ -115,7 +120,9 @@ export async function startProviders() {
     })
     const secrets: Record<string, string> = {
         PRIVATE_KEY: github.privateKeyPkcs1Pem,
-        API_TOKEN: SECRET
+        API_TOKEN: SECRET,
+        // A basic auth user name that is also part of the HTTP target's address.
+        API_USER: 'acme'
     }
     runtime = {
         store: {
