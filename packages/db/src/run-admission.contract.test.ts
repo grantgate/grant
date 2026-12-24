@@ -52,6 +52,41 @@ const scope = { orgId }
 const version = parseVersion('v1.0.0', { scheme: 'semver' })
 if (!version) throw new Error('test tag is not valid semver')
 
+/**
+ * How a run of a target ended. `not sent`, `token refused` and `refused` are dispatch_failed: the request
+ * never left, the connector was refused its sign-in first, or the provider refused the request itself.
+ * `stopped` was sent and then reported cancelled by its workflow.
+ */
+type Ending =
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled'
+    | 'rejected'
+    | 'expired'
+    | 'not sent'
+    | 'token refused'
+    | 'refused'
+    | 'stopped'
+    | 'stopped, token since cleared'
+
+/** Ended runs of one target in number order, and whether after_failure then allows another. */
+const HISTORIES: [Ending[], boolean][] = [
+    [['cancelled'], true],
+    [['rejected', 'expired', 'cancelled', 'not sent'], true],
+    [['failed', 'cancelled'], true],
+    [['succeeded', 'failed', 'rejected'], true],
+    [['succeeded', 'cancelled'], false],
+    [['succeeded', 'rejected'], false],
+    [['succeeded', 'expired'], false],
+    [['succeeded', 'not sent'], false],
+    [['succeeded', 'token refused'], false],
+    [['succeeded', 'cancelled', 'rejected', 'expired', 'not sent'], false],
+    [['succeeded', 'refused'], true],
+    [['succeeded', 'stopped'], true],
+    [['succeeded', 'stopped', 'cancelled'], true],
+    [['succeeded', 'stopped, token since cleared'], true]
+]
+
 describe.each(harnesses)('run admission on %s', (dialect, make) => {
     let harness: Harness
     let store: Store
@@ -237,6 +272,92 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     })
     const cancelRun = (input: EvaluatedCancellation, org = scope) =>
         (store as Store & RunDecisionStore).commitRunCancellation(org, input)
+    /** A run of the target waiting for one approval, and when that expires. */
+    async function waitingRun(rerun: 'always' | 'after_failure' = 'always', lockKey: string | null = null) {
+        const due = new Date(clock.now().getTime() + 60_000)
+        const run: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null, rerun }),
+            lockKey,
+            status: 'awaiting_approval'
+        }
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        return { run, due }
+    }
+
+    /** Ends a run that still waits, as a person cancelling, the expiry sweep or a veto does. */
+    async function endWaiting(
+        { run, due }: Awaited<ReturnType<typeof waitingRun>>,
+        ending: 'cancelled' | 'expired' | 'rejected'
+    ) {
+        if (ending === 'cancelled') {
+            expect(await cancelRun(cancellationOf(run, await liveSession()))).toBe(true)
+        } else if (ending === 'expired') {
+            expect(await store.expireRunApproval(scope, run.id, due)).toBe(true)
+        } else {
+            const veto = { id: run.id, from: ['awaiting_approval' as const], to: 'rejected' as const }
+            expect(await store.transition({ ...veto, now: run.now })).toBe(true)
+        }
+    }
+
+    /** Admits another run of the target and ends it, through the writers and engine that end one so. */
+    async function endedRun(ending: Ending) {
+        if (ending === 'cancelled' || ending === 'expired' || ending === 'rejected') {
+            const waiting = await waitingRun()
+            await endWaiting(waiting, ending)
+            return waiting.run
+        }
+        const run = press({ rerun: 'always' })
+        expect(await store.createRun(run)).toMatchObject({ created: true })
+        const { id, now } = run
+        if (ending === 'succeeded' || ending === 'failed') {
+            expect(await store.transition({ id, from: ['queued'], to: ending, now })).toBe(true)
+            return run
+        }
+        const sent = ending.startsWith('stopped')
+        const dispatch = async () => {
+            if (sent) return { externalRef: { id } }
+            const answered = {
+                'not sent': { sentToProvider: 'no' as const },
+                'token refused': { sentToProvider: 'no' as const, providerStatus: 401 },
+                refused: { sentToProvider: 'yes' as const, providerStatus: 422 }
+            }[ending as 'not sent' | 'token refused' | 'refused']
+            const options = { retryable: false, ...answered }
+            throw Object.assign(new Error(ending), { code: 'invalid', options })
+        }
+        const ports = {
+            runs: store,
+            clock: { now: async () => new Date(await databaseNow()) },
+            tokens: { issue: async () => ({ token: 't', hash: 'a'.repeat(64) }), verify: async () => false }
+        }
+        await dispatchRun(ports, { runId: id, target: { dispatch }, attempt: 1 })
+        if (sent) {
+            const callbacks = store as unknown as GuardedCallbackResultStore
+            const detail = await callbacks.getRunDetail(id)
+            if (!detail?.callbackTokenHash || !detail.guardedCallbackDeadline) throw new Error('not sent')
+            const reported = await callbacks.commitCallbackResult({
+                runId: id,
+                orgId,
+                projectId,
+                releaseId,
+                version: detail.version,
+                from: 'running',
+                to: 'cancelled',
+                hash: detail.callbackTokenHash,
+                expiresAt: detail.guardedCallbackDeadline
+            })
+            expect(reported).toBe(true)
+        }
+        // No writer clears a sent run's token today: its start must be enough on its own.
+        if (ending === 'stopped, token since cleared') {
+            const patch = { callbackTokenHash: null }
+            expect(await store.transition({ id, from: ['cancelled'], to: 'cancelled', now, patch })).toBe(
+                true
+            )
+        }
+        expect((await store.getRun(id))?.status).toBe(sent ? 'cancelled' : 'dispatch_failed')
+        return run
+    }
+
     /** Open now by the database's clock, which the harness Clock cannot stand in for. */
     const openWindow = () => ({ from: Date.now() - 60_000, until: Date.now() + 60_000 })
 
@@ -1268,12 +1389,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 const change = { id: other.id, from: ['queued' as const], to: status, now: other.now }
                 expect(await store.transition(change)).toBe(true)
             }
-            // Before it by number: the pending run moves past every other, which keep their order.
-            if (admitted === 'before') {
-                const next = sql`(SELECT MAX(number) + 1 FROM run WHERE project_id = ${projectId})`
-                await execute(sql`UPDATE run SET number = ${next} WHERE id = ${pending.id}`)
-            }
+            if (admitted === 'before') await moveLast()
             return other
+        }
+
+        /** Before it by number: the pending run moves past every other, which keep their order. */
+        async function moveLast() {
+            const next = sql`(SELECT MAX(number) + 1 FROM run WHERE project_id = ${projectId})`
+            await execute(sql`UPDATE run SET number = ${next} WHERE id = ${pending.id}`)
         }
 
         /** Ends the pending run, lets another one time out, and asks again: the vote is then for that. */
@@ -1651,6 +1774,16 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 if (answer === 'rerun') await expectUnwritten()
                 else expect(await jobsOf(pending.id)).toHaveLength(1)
             })
+
+            it.runIf(completing).each(HISTORIES)(
+                'under after_failure, after %j, queues the waiting run: %s',
+                async (endings, allowed) => {
+                    for (const ending of endings) await endedRun(ending)
+                    await moveLast()
+                    expect(await complete({ rerun: 'after_failure' })).toBe(allowed ? 'recorded' : 'rerun')
+                    if (!allowed) await expectUnwritten()
+                }
+            )
 
             it.runIf(completing).each(['after_failure', 'never_after_success'] as const)(
                 'under %s, refuses once the run it was admitted after succeeds late',
@@ -3715,6 +3848,47 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
         expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
     })
+
+    it.each(HISTORIES)('under after_failure, after %j, admits another run: %s', async (endings, allowed) => {
+        for (const ending of endings) await endedRun(ending)
+        const answer = allowed ? { created: true } : { created: false, reason: 'rerun' }
+        expect(await store.createRun(press())).toMatchObject(answer)
+    })
+
+    it.each(['cancelled', 'rejected', 'expired'] as const)(
+        'refuses a rerun when the run before a %s one, never sent, succeeds late',
+        async (ending) => {
+            const first = await timedOutRun()
+            const second = await waitingRun('after_failure')
+            expect(await store.transition(success(first, 'timed_out'))).toBe(true)
+            await endWaiting(second, ending)
+            expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+        }
+    )
+
+    it.each(['no lock', 'the lock'])(
+        'judges the success behind an overdue run the sweep has not reached, holding %s',
+        async (holding) => {
+            await endedRun('succeeded')
+            const lockKey = holding === 'the lock' ? `run:${releaseId}` : null
+            const { run, due } = await waitingRun('always', lockKey)
+            const next = { ...press({ clock: { now: () => due } }), lockKey }
+            expect(await store.createRun(next)).toEqual({ created: false, reason: 'rerun' })
+            expect((await store.getRun(run.id))?.status).toBe('expired')
+        }
+    )
+
+    it.each(['environment_id', 'release_revision', 'action_id', 'release_id'])(
+        'keeps a success with another %s out of what it judges',
+        async (column) => {
+            const other = await endedRun('succeeded')
+            await endedRun('cancelled')
+            const value = column === 'release_revision' ? 2 : ids.next()
+            const move = sql`UPDATE run SET ${sql.identifier(column)} = ${value} WHERE id = ${other.id}`
+            await (dialect === 'postgres' ? authDb().execute(move) : authDb().run(move))
+            expect(await store.createRun(press())).toMatchObject({ created: true })
+        }
+    )
 
     it.runIf(dialect === 'postgres')(
         'uses the same project run lock for alternate UUID spellings',

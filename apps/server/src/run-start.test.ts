@@ -2560,7 +2560,12 @@ describe('POST /api/v1/runs holds the write to the session', () => {
         [
             'a refused rerun',
             409,
-            { code: 'run.rerun_not_allowed' },
+            {
+                code: 'run.rerun_not_allowed',
+                detail: expect.stringContaining(
+                    'Runs that ended without being sent to a provider do not count.'
+                )
+            },
             async (run: Write) => {
                 await store.createRun(other(run))
                 sql("UPDATE run SET status = 'succeeded'")

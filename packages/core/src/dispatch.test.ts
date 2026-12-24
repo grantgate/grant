@@ -225,14 +225,33 @@ describe('dispatchRun', () => {
         expect(run()).toMatchObject({ status: 'dispatch_failed', dispatchUncertain: false })
     })
 
-    it('leaves credential handling unchanged for a terminal HTTP rejection', async () => {
-        const rejected = target(async () => {
+    it('revokes the credential of a failure that was never sent, whatever status it carries', async () => {
+        // A connector that was refused its own sign-in keeps the status, and says nothing was dispatched.
+        const refused = target(async () => {
             throw failure('auth_failed', 'no', { providerStatus: 401 })
         })
         expect(
-            await dispatchRun(ports, { runId: 'r1', target: rejected, attempt: 1, maxAttempts: 1 })
+            await dispatchRun(ports, { runId: 'r1', target: refused, attempt: 1, maxAttempts: 1 })
         ).toEqual({ kind: 'dispatch_failed' })
-        expect(run()?.callbackTokenHash).toBe(`hash(${tokens.issued[0]})`)
+        expect(run()).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { providerStatus: 401 } },
+            callbackTokenHash: null,
+            callbackTokenExpiresAt: null,
+            timeoutAt: null,
+            nextReconcileAt: null
+        })
+    })
+
+    it('keeps the credential of a dispatch the provider itself refused', async () => {
+        const rejected = target(async () => {
+            throw failure('invalid_request', 'yes', { providerStatus: 422, retryable: false })
+        })
+        await dispatchRun(ports, { runId: 'r1', target: rejected, attempt: 1 })
+        expect(run()).toMatchObject({
+            status: 'dispatch_failed',
+            callbackTokenHash: `hash(${tokens.issued[0]})`
+        })
     })
 
     it('waits as long as the provider asks after a rate limit', async () => {

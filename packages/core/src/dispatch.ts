@@ -377,13 +377,14 @@ async function handleFailure(
     return finish(ports, run, 'dispatch_failed', at, {
         finishedAt: at,
         result: failureResult(error),
-        ...(error.options.sentToProvider === 'no' &&
-            error.options.providerStatus === undefined && {
-                callbackTokenHash: null,
-                callbackTokenExpiresAt: null,
-                timeoutAt: null,
-                nextReconcileAt: null
-            })
+        // Never sent, whatever status came with that: nothing holds the run token, and the after_failure
+        // rerun rule passes over a run that keeps none.
+        ...(error.options.sentToProvider === 'no' && {
+            callbackTokenHash: null,
+            callbackTokenExpiresAt: null,
+            timeoutAt: null,
+            nextReconcileAt: null
+        })
     })
 }
 

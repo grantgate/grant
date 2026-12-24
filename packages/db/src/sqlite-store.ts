@@ -17,7 +17,7 @@ import {
     type SessionParameters,
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
-import type { RunDecisionStore } from './run-decision.ts'
+import { lastRunAllows, type RunDecisionStore } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
@@ -245,10 +245,7 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
         return sql`NOT EXISTS (SELECT 1 FROM run WHERE ${sameTarget} AND status = 'succeeded')`
     }
 
-    return admission.rerun === 'after_failure'
-        ? sql`COALESCE((SELECT status != 'succeeded' AND status NOT IN (${lockHoldingList})
-                        FROM run WHERE ${sameTarget} ORDER BY number DESC LIMIT 1), 1)`
-        : sql`1 = 1`
+    return admission.rerun === 'after_failure' ? lastRunAllows(sameTarget) : sql`1 = 1`
 }
 
 /** SQLite and D1 use a write token to keep the events in the same atomic batch as their transitions. */
