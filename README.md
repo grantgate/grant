@@ -38,9 +38,23 @@ Grant is not feature-complete. On `main` you can:
 `POST /api/v1/runs` requires a signed-in session, an `Origin` matching the Grant instance, and a UUID
 `Idempotency-Key`. Reuse the same key and body when retrying the same request. Grant checks the current release
 and published configuration, permissions, action rules and inputs. Run allowlists support roles and verified
-email addresses, not team membership. Grant rejects new run requests for environments with freeze windows, freeze dates
-or business hours because those policies are not yet enforced at the write. When the API can identify a blocking
-freeze without evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
+email addresses, not team membership.
+
+Freeze windows, freeze dates and business hours are enforced when a run is requested, by the database's clock.
+Recurring freezes and business hours use their own time zone, else the project's, else UTC when the project
+sets none; freeze dates carry their own offset.
+
+- A freeze returns `423 run.freeze_active` with its reason and end time, whatever `freezeBehavior` or
+  `guards.freeze` say, because break-glass is not available yet.
+- Outside business hours, `block` and `break_glass` return `423 run.freeze_active` with neither, and
+  `require_approval` admits the run with at least one approval required.
+- A calendar that cannot be evaluated returns `409 run.policy_unavailable`.
+
+Availability, `visibleWhen`, rules and the run allowlist are checked before a freeze or closed hours are
+reported, and `visibleWhen`, rules and input conditions can read `environment.frozen`,
+`environment.freezeReason` and `environment.withinBusinessHours`. Approvals, confirmation and step-up are asked
+for only when the calendar allows the run. If the calendar answer stops holding before the run is saved, Grant
+checks the request again, and after three attempts returns `503 run.outside_window` without creating a run.
 
 For new runs, Grant reads the published revision within the run's organization and project and computes its
 hash to verify the stored document before admission. At the write, it compares the stored hash to the value

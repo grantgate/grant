@@ -126,7 +126,9 @@ export const appFor = (
         }
     })
 
-export async function publish(patch: { action?: object; environment?: object; project?: object } = {}) {
+export async function publish(
+    patch: { action?: object; environment?: object; project?: object; rules?: object[] } = {}
+) {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
         project: { slug: 'web', name: 'Web', ...patch.project },
@@ -140,7 +142,7 @@ export async function publish(patch: { action?: object; environment?: object; pr
             }
         ],
         actions: [{ ...action, guards: oneApproval, ...patch.action }],
-        rules: []
+        rules: patch.rules ?? []
     })
     if (!config) throw new Error(JSON.stringify(issues))
     const id = ids.next()

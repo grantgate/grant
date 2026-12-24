@@ -37,6 +37,7 @@ import {
 import type {
     ConfigStore,
     EvaluatedReplayExpiry,
+    GuardedCallbackResultStore,
     ProjectRoleStore,
     ReleaseStore,
     RunRow,
@@ -48,10 +49,18 @@ import { z } from 'zod'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
-import { problem } from './problem.ts'
+import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
-import { needsStepUp, runView } from './run-shared.ts'
+import {
+    calendarHold,
+    calendarUnreadable,
+    freezeRefusal,
+    needsStepUp,
+    recheckAccess,
+    runView,
+    timeWindowOf
+} from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
@@ -59,7 +68,8 @@ export interface RunStartOptions {
     store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
         Pick<ReleaseStore, 'getRelease'> &
-        Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest'>
+        Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest'> &
+        Pick<GuardedCallbackResultStore, 'databaseTime'>
     clock: Clock
     ids: IdGenerator
     log?: { error(message: string): void }
@@ -91,6 +101,11 @@ const bodySchema = z.strictObject({
 
 const UNDO_MS = 5000
 const MIN_REASON = 10
+/** How often one request is judged, in all, while its calendar window closes before the write. */
+const MAX_ADMISSIONS = 3
+/** A judgement whose calendar window closed before its write, so that nothing was stored. */
+const WINDOW_CLOSED = 'window_closed'
+type RunContext = Context<{ Variables: { access: OrgAccess } }>
 const unavailableReleaseFacts = new Set([
     'deployments',
     'succeededEnvironments',
@@ -112,6 +127,13 @@ function replay(c: Context, existing: RunRow, expected: string | null | undefine
               title: 'Idempotency key already used',
               detail: 'Retry the original request unchanged, or use a new Idempotency-Key for a different run.'
           })
+}
+
+const sessionChanged: Problem = {
+    status: 409,
+    code: 'auth.session_changed',
+    title: 'The current session changed',
+    detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
 }
 
 const stale = (c: Context) =>
@@ -143,7 +165,7 @@ function isAllowed(action: Action, roles: readonly ProjectRole[], email: string 
     )
 }
 
-// Until calendar boundaries are guarded at the write, never admit an action under these policies.
+// Only under these does the calendar change with time, and so need the database's clock.
 const hasCalendarPolicy = (env: Environment | null) =>
     env !== null &&
     (env.policies.freeze.length > 0 ||
@@ -163,6 +185,35 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 detail: 'Send no more than 64 KB of run inputs and metadata.'
             })
     })
+
+    /** Judge the request again from the start while the window of each judgement closes before its write. */
+    const retried =
+        (admit: (c: RunContext, last: boolean) => Promise<Response | typeof WINDOW_CLOSED>) =>
+        async (c: RunContext) => {
+            const first = c.get('access')
+            for (let attempt = 1; ; attempt++) {
+                const answer = await admit(c, attempt === MAX_ADMISSIONS)
+                if (answer !== WINDOW_CLOSED) return answer
+                let renewed: Awaited<ReturnType<typeof recheckAccess>>
+                try {
+                    renewed = await recheckAccess(c, auth, first, sessionChanged)
+                } catch {
+                    log?.error('access recheck for run admission failed')
+                    return problem(
+                        c,
+                        {
+                            status: 503,
+                            code: 'run.snapshot_unavailable',
+                            title: 'Could not check your access again',
+                            detail: 'This attempt created no run. Send the same request with the same idempotency key again: it returns the run if there is one.'
+                        },
+                        { 'retry-after': '1' }
+                    )
+                }
+                if (!renewed.ok) return renewed.response
+                c.set('access', renewed.access)
+            }
+        }
 
     app.post(
         '/',
@@ -185,7 +236,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             await next()
         },
         limit,
-        async (c) => {
+        retried(async (c, last) => {
             const access = c.get('access')
             const body = await readBody(c, bodySchema)
             if (!body.ok)
@@ -300,28 +351,13 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             if (!requester.ok) return requester.response
             const { current, held, permissions } = requester
             const roles = projectRoles(held, permissions.has('org.manage'))
-            const sessionChanged = () =>
-                problem(c, {
-                    status: 409,
-                    code: 'auth.session_changed',
-                    title: 'The current session changed',
-                    detail: 'Sign in again or reopen the project in your current organization, then retry with the same idempotency key.'
-                })
             const checkReplayAccess = async () => {
-                const renewed = await orgAccess(c, auth)
+                const renewed = await recheckAccess(c, auth, access, sessionChanged)
                 if (!renewed.ok) return renewed
                 const next = renewed.access.session
-                const from = next.session.createdAt.getTime()
                 const until = sessionValidUntil(next, false)
-                if (
-                    renewed.access.orgId !== scope.orgId ||
-                    next.user.id !== user.id ||
-                    next.session.id !== access.session.session.id ||
-                    from !== access.session.session.createdAt.getTime() ||
-                    until === undefined ||
-                    !(clock.now().getTime() < until)
-                )
-                    return { ok: false as const, response: sessionChanged() }
+                if (until === undefined || !(clock.now().getTime() < until))
+                    return { ok: false as const, response: problem(c, sessionChanged) }
                 const read = await readRequester()
                 return read.ok ? { ...read, next, until } : read
             }
@@ -364,11 +400,11 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     const latest = await checkReplayAccess()
                     if (!latest.ok) return { response: latest.response }
                     const checkedAt = clock.now()
-                    if (!(checkedAt.getTime() < latest.until)) return { response: sessionChanged() }
+                    if (!(checkedAt.getTime() < latest.until)) return { response: problem(c, sessionChanged) }
                     const stored = await readScoped(latest, checkedAt)
                     if (!stored || !matches(stored)) return { response: replayUnavailable() }
                     const now = clock.now()
-                    if (!(now.getTime() < latest.until)) return { response: sessionChanged() }
+                    if (!(now.getTime() < latest.until)) return { response: problem(c, sessionChanged) }
                     const observedAccess = accessEvidence(latest, now)
                     const qualifyingRoles = latest.permissions.has('action.run')
                         ? null
@@ -557,40 +593,33 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 })
             if (!matchesActionTarget(action, release.releaseTypeId, release.status, environment?.id ?? null))
                 return unavailableAction('AVAILABILITY')
-            if (hasCalendarPolicy(environment)) {
-                return refuseUnlessReplayed(() => {
-                    // Do not claim freeze took precedence over a visibility or rule check we have not run.
-                    const calendar =
-                        action.availability.visibleWhen === null && config.rules.length === 0
-                            ? calendarAt(environment, clock.now(), config.project.timezone)
-                            : null
-                    if (
-                        calendar?.kind === 'known' &&
-                        calendar.state.frozen &&
-                        (action.guards.freeze === 'block' || environment?.policies.freezeBehavior === 'block')
-                    ) {
-                        return problem(c, {
-                            status: 423,
-                            code: 'run.freeze_active',
-                            title: 'The environment is frozen',
-                            detail: 'Use your approved release process. This API cannot admit runs under calendar policies yet, even after the freeze ends.',
-                            freezeReason: calendar.state.freezeReason,
-                            freezeEndsAt: calendar.state.freezeEndsAt?.toISOString() ?? null
-                        })
-                    }
-                    return problem(c, {
-                        status: 409,
-                        code: 'run.policy_unavailable',
-                        title: 'Environment calendar policy cannot be enforced at admission',
-                        detail: 'Do not remove the policy to retry; use your approved release process.'
-                    })
-                })
-            }
-
             let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>> | null | undefined
             let refreshedCandidates = false
+            const governed = hasCalendarPolicy(environment)
             // Re-evaluate time-sensitive validation after the candidate query, without an unbounded retry.
             for (;;) {
+                // The store holds the write to the calendar's window by the database's own clock, so that
+                // clock judges the calendar. Everything else here stays on the app's clock.
+                let calendarTime: Date
+                try {
+                    calendarTime = governed ? await store.databaseTime() : clock.now()
+                } catch {
+                    log?.error('database time read for run admission failed')
+                    return refuse({
+                        status: 503,
+                        code: 'run.snapshot_unavailable',
+                        title: 'Could not check the calendar',
+                        detail: 'Try again with the same idempotency key and request body.'
+                    })
+                }
+                const calendar = calendarAt(environment, calendarTime, config.project.timezone)
+                // visibleWhen and rules would have no facts to read, so this comes before them.
+                if (calendar.kind === 'unavailable')
+                    return refuse(
+                        calendarUnreadable(
+                            'Ask a Grant administrator to check the calendar of the environment, then try again.'
+                        )
+                    )
                 const now = clock.now()
                 const { commit, version, ...releaseFields } = releaseNamespace(release, config)
                 // Do not interpret unavailable history as an empty history, including in CEL presence checks.
@@ -612,11 +641,12 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         name: environment.name,
                         order: BigInt(environment.order ?? config.environments.indexOf(environment)),
                         protected: environment.protected,
-                        frozen: false,
-                        freezeReason: null,
+                        frozen: calendar.state.frozen,
+                        freezeReason: calendar.state.freezeReason,
                         locked: false,
                         lockReason: null,
-                        withinBusinessHours: true
+                        // True where there are no business hours (07 §4.3).
+                        withinBusinessHours: calendar.state.withinBusinessHours ?? true
                     },
                     now
                 }
@@ -631,6 +661,18 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: 'Choose another action, or ask a project builder to review the matching rules.',
                         reasons: effects.reasons.map(({ ruleId, reason }) => ({ ruleId, reason }))
                     })
+                // Policies come before approvals, confirmation and step-up (12 §13.2), so that nobody
+                // answers those for nothing.
+                const hold = calendarHold(calendar.state)
+                if (hold)
+                    return refuse(
+                        freezeRefusal(
+                            hold,
+                            hold.ends
+                                ? 'Start the run again after the freeze ends. Grant cannot override a freeze yet.'
+                                : 'Start the run again during the business hours of the environment. Grant cannot override them yet.'
+                        )
+                    )
                 const protectedEnvironment = environment?.protected === true
                 const typed =
                     effects.visibility === 'warned' ||
@@ -711,7 +753,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const { required: approvalsRequired, expiresAt } = runApprovalPolicy(
                     action,
                     environment,
-                    effects.requiresApproval,
+                    // Only `require_approval` gets this far outside hours: one approval, as a rule asks.
+                    effects.requiresApproval || calendar.state.withinBusinessHours === false,
                     now
                 )
                 if (approvalsRequired > 0) {
@@ -843,7 +886,9 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         queuedAt: runAt ? now : null,
                         dispatchAt: runAt,
                         requestHash: hash,
-                        rerun: action.rerun
+                        rerun: action.rerun,
+                        // Without a calendar policy nothing judged here ends with the minute.
+                        timeWindow: governed ? timeWindowOf(calendar.state) : undefined
                     }
                 }
                 let created: Awaited<ReturnType<RunStore['createRun']>>
@@ -897,13 +942,23 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: 'Reload the release and check your project roles and verified email before trying again.'
                     })
                 if (created.reason === 'duplicate') return checkReplay(created.existing, created.requestHash)
-                if (created.reason === 'outside_window')
-                    return problem(c, {
-                        status: 409,
-                        code: 'run.outside_window',
-                        title: 'The run request window changed',
-                        detail: 'Reload the release and retry when this action is available.'
+                if (created.reason === 'outside_window') {
+                    // Nothing was stored, and what was judged may no longer hold.
+                    if (!last) return WINDOW_CLOSED
+                    return refuseUnlessReplayed(() => {
+                        log?.error('gave up on a run admission after its calendar window kept closing')
+                        return problem(
+                            c,
+                            {
+                                status: 503,
+                                code: 'run.outside_window',
+                                title: 'The run request window changed',
+                                detail: 'No run was created, because it could not be saved while its calendar check still held. Try again with the same idempotency key and request body.'
+                            },
+                            { 'retry-after': '1' }
+                        )
                     })
+                }
                 if (created.reason === 'lock_conflict')
                     return problem(c, {
                         status: 409,
@@ -926,7 +981,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     detail: 'The action’s rerun policy does not allow another run for this release revision and environment. Check the last run or choose an eligible release revision.'
                 })
             }
-        }
+        })
     )
 
     return app

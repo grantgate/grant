@@ -32,7 +32,14 @@ import type {
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
-import { needsStepUp, runView } from './run-shared.ts'
+import {
+    calendarHold,
+    calendarUnreadable,
+    freezeRefusal,
+    needsStepUp,
+    runView,
+    timeWindowOf
+} from './run-shared.ts'
 
 /** What an evaluation reads. Writing the decision is left to the route. */
 export type RunDecisionReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
@@ -121,11 +128,6 @@ const revisionChanged = refusal(
     'This run can no longer be decided on. Start a new run for the current release; if this one still holds the lock, wait for its approval deadline to pass.'
 )
 
-const freezeRefusal = (title: string, next: string, freezeReason: string | null, ends?: Date): Problem => ({
-    ...refusal(423, 'run.freeze_active', title, `This approval was not recorded. ${next}`),
-    freezeReason,
-    freezeEndsAt: ends?.toISOString() ?? null
-})
 const byDeadline = (deadline: Date) => `before its approval deadline at ${deadline.toISOString()}`
 const releaseUnavailable = (status: ReleaseStatus, deadline: Date): Problem => ({
     ...refusal(
@@ -136,13 +138,6 @@ const releaseUnavailable = (status: ReleaseStatus, deadline: Date): Problem => (
     ),
     reason: 'AVAILABILITY'
 })
-const calendarUnreadable = refusal(
-    409,
-    'run.policy_unavailable',
-    'Calendar policy could not be evaluated',
-    'This approval was not recorded. Ask a Grant administrator to check the calendar of the environment.'
-)
-
 /** Whether a run may be queued at `now` (12 §14.3, §15): the window that answer holds for, or why not. */
 function judgeCalendar(
     environment: Environment | null,
@@ -151,24 +146,24 @@ function judgeCalendar(
     deadline: Date
 ) {
     const calendar = calendarAt(environment, now, timezone)
-    if (calendar.kind === 'unavailable') return { refusal: calendarUnreadable }
-    const { state } = calendar
-    // There is no break-glass yet, so no freezeBehavior or guard opens a freeze.
-    if (state.frozen) {
-        const ends = state.freezeEndsAt as Date
-        // A deadline no later than the end leaves no time to approve after it.
-        const next =
-            deadline <= ends
-                ? 'The run expires before the freeze ends. Reject it to release its lock now.'
-                : `Approve the run again after the freeze ends, ${byDeadline(deadline)}.`
-        return { refusal: freezeRefusal('The environment is frozen', next, state.freezeReason, ends) }
-    }
+    if (calendar.kind === 'unavailable')
+        return {
+            refusal: calendarUnreadable(
+                'This approval was not recorded. Ask a Grant administrator to check the calendar of the environment.'
+            )
+        }
     // require_approval asks for an approval, which a reached quorum already has.
-    if (state.withinBusinessHours === false && state.outsideHoursPolicy !== 'require_approval') {
-        const next = `Approve the run again if the business hours of the environment open ${byDeadline(deadline)}, or reject it to release its lock.`
-        return { refusal: freezeRefusal('Outside business hours', next, null) }
+    const hold = calendarHold(calendar.state)
+    if (!hold) return { timeWindow: timeWindowOf(calendar.state) }
+    let next = `Approve the run again if the business hours of the environment open ${byDeadline(deadline)}, or reject it to release its lock.`
+    if (hold.ends) {
+        // A deadline no later than the end leaves no time to approve after it.
+        next =
+            deadline <= hold.ends
+                ? 'The run expires before the freeze ends. Reject it to release its lock now; if it is still needed, start a new run after the freeze ends.'
+                : `Approve the run again after the freeze ends, ${byDeadline(deadline)}.`
     }
-    return { timeWindow: { from: state.validFrom, until: state.validUntil } }
+    return { refusal: freezeRefusal(hold, `This approval was not recorded. ${next}`) }
 }
 
 /** The run, only while it and its project belong to the organization. */

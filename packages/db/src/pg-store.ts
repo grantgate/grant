@@ -349,6 +349,16 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
 
         if (conflict) return { created: false, reason: conflict }
 
+        // A closed window comes before the lock and the rerun rule: it kept the write from expiring an overdue
+        // approval, so the caller has to judge again what holds the run back.
+        const window = input.admission?.timeWindow
+        if (window) {
+            const clock = await (tx ?? db).execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
+            const now = clock.rows[0]?.now
+            if (typeof now !== 'number' || now < window.from || now >= window.until)
+                return { created: false, reason: 'outside_window' }
+        }
+
         const holders = await (tx ?? db).execute<RunRow>(sql`
             SELECT id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version FROM run
             WHERE status IN (${lockHoldingList})
@@ -368,14 +378,6 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
             if (!state.rows[0]?.allowed) return { created: false, reason: 'rerun' }
-        }
-        // Diagnose against the current clock after checking replay and other conflicts.
-        const window = input.admission?.timeWindow
-        if (window) {
-            const clock = await (tx ?? db).execute<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
-            const now = clock.rows[0]?.now
-            if (typeof now !== 'number' || now < window.from || now >= window.until)
-                return { created: false, reason: 'outside_window' }
         }
         return undefined
     }
@@ -774,12 +776,15 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                 if (revisionBusy) return 'revision_busy' as const
                                 if (!project.rows[0]?.current || !release.rows.length || !revisionMatches)
                                     return 'stale' as const
-                                if (!a.timeWindow && checkedAt)
+                                // Overdue approvals in the way expire with the write. A windowed one judges
+                                // their deadline by the database's clock, and only while its window is open.
+                                if (checkedAt)
                                     await expireApprovals(
                                         tx,
-                                        checkedAt,
+                                        a.timeWindow ? null : checkedAt,
                                         sql`org_id = ${input.orgId}::uuid AND project_id = ${input.projectId}::uuid
-                                AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))`
+                                AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
+                                AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}`
                                     )
                             }
 

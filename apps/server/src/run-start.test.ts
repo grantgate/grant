@@ -11,11 +11,13 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
-import { openSqlite, type Store } from '@grantgate/db'
+import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+
+type Store = ReturnType<typeof openSqlite>
 
 const BASE = 'https://grant.test'
 const now = new Date('2026-12-14T10:00:00Z')
@@ -2089,7 +2091,7 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
-    it('intersects the allowlist with role permission, and does not bypass unsupported environment policy', async () => {
+    it('intersects the allowlist with role permission, and then looks at the freeze of the environment', async () => {
         const owner = person('owner')
         await publish({ action: { guards: { run: { groups: ['release-team'] } } } })
         expect(await json(await start(owner))).toMatchObject({ code: 'run.not_in_run_list' })
@@ -2107,6 +2109,8 @@ describe('POST /api/v1/runs', () => {
                 }
             }
         })
+        // The calendar is judged at the database's time, which these fixtures do not otherwise set.
+        app = build({ databaseTime: async () => requestTime })
         const window = await start(owner)
         expect(window.status).toBe(423)
         expect(await json(window)).toMatchObject({
@@ -2114,18 +2118,16 @@ describe('POST /api/v1/runs', () => {
             freezeReason: 'Maintenance',
             freezeEndsAt: '2026-12-14T11:00:00.000Z'
         })
-        requestTime = new Date('2026-12-14T11:00:00Z')
-        expect(await json(await start(owner))).toMatchObject({ code: 'run.policy_unavailable' })
         expect(await store.listJobs()).toEqual([])
     })
 
     it.each([
-        ['block', 'break_glass', 423],
-        ['break_glass', 'block', 423],
-        ['break_glass', 'break_glass', 409]
+        ['block', 'break_glass'],
+        ['break_glass', 'block'],
+        ['break_glass', 'break_glass']
     ] as const)(
-        'uses the stricter freeze policy (%s action, %s environment)',
-        async (actionPolicy, environmentPolicy, status) => {
+        'holds a freeze while there is no break-glass (%s action, %s environment)',
+        async (actionPolicy, environmentPolicy) => {
             await publish({
                 action: { guards: { freeze: actionPolicy } },
                 environment: {
@@ -2142,20 +2144,19 @@ describe('POST /api/v1/runs', () => {
                     }
                 }
             })
+            app = build({ databaseTime: async () => requestTime })
             const owner = person('owner')
             const key = ids.next()
             const response = await start(owner, {}, { 'idempotency-key': key })
-            expect(response.status).toBe(status)
-            expect(await json(response)).toMatchObject({
-                code: status === 423 ? 'run.freeze_active' : 'run.policy_unavailable'
-            })
+            expect(response.status).toBe(423)
+            expect(await json(response)).toMatchObject({ code: 'run.freeze_active' })
             expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
             expect(await store.listJobs()).toEqual([])
         }
     )
 
     it.each(['environment', 'status', 'release type', 'expression'] as const)(
-        'checks static %s availability before refusing an unsupported calendar policy',
+        'checks %s availability before the freeze of the environment',
         async (criterion) => {
             await publish({
                 ...(criterion === 'release type' && {
@@ -2192,15 +2193,15 @@ describe('POST /api/v1/runs', () => {
                     }
                 }
             })
+            app = build({ databaseTime: async () => requestTime })
             const owner = person('owner')
             const key = ids.next()
             const response = await start(owner, {}, { 'idempotency-key': key })
             expect(response.status).toBe(409)
-            expect(await json(response)).toMatchObject(
-                criterion === 'expression'
-                    ? { code: 'run.policy_unavailable' }
-                    : { code: 'run.unavailable', reason: 'AVAILABILITY' }
-            )
+            expect(await json(response)).toMatchObject({
+                code: 'run.unavailable',
+                reason: criterion === 'expression' ? 'VISIBLE_WHEN' : 'AVAILABILITY'
+            })
             expect(await store.findRunRequest(scope, `user:${owner}:${key}`)).toBeUndefined()
             expect(await store.listJobs()).toEqual([])
         }
@@ -2324,7 +2325,7 @@ describe('POST /api/v1/runs', () => {
         ['session_changed', 409, 'auth.session_changed'],
         ['key_conflict', 422, 'idempotency.mismatch'],
         ['lock_conflict', 409, 'run.lock_conflict'],
-        ['outside_window', 409, 'run.outside_window']
+        ['outside_window', 503, 'run.outside_window']
     ] as const)(
         'supplies the verified hash and handles %s at the write boundary',
         async (reason, status, code) => {
