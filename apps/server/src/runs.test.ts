@@ -1,35 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 import { createRunTokens } from '@grantgate/auth'
-import { openSqlite, type Store } from '@grantgate/db'
+import type { CallbackResultIssue } from '@grantgate/core'
+import { openSqlite } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH } from './runs.ts'
 
+const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
+const PROJECT = '0193d1f2-0000-7000-8000-0000000000bb'
+const RELEASE = '0193d1f2-0000-7000-8000-0000000000cc'
 const RUN = '0193d1f2-7a00-7000-8000-0000000000c1'
 const clock = { now: () => new Date('2026-12-07T08:00:00Z') }
 
-let store: Store
+let store: ReturnType<typeof openSqlite>
 let app: Hono
+let tokens: ReturnType<typeof createRunTokens>
 let token: string
 
-beforeEach(async () => {
-    const tokens = createRunTokens()
+/** A test that expects issues takes them out; any other one must leave this empty. */
+const issues: CallbackResultIssue[] = []
+const onResultIssue = (issue: CallbackResultIssue) => {
+    issues.push(issue)
+}
+
+/** Opens a running run whose token expires at `expiresAt`, on a route clock fixed at 2026-12-07 08:00. */
+async function open(expiresAt: Date) {
+    tokens = createRunTokens()
     const issued = await tokens.issue()
 
     token = issued.token
     store = openSqlite(':memory:')
+    const stamp = clock.now().toISOString()
+    // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+    const db = (store.authDatabase.db as any).$client
+
+    // The guarded writer checks that the run's project and release still belong to its organization.
+    db.prepare(
+        'INSERT INTO project (id, org_id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(PROJECT, ORG, 'fixture', 'Fixture project', stamp, stamp)
+    db.prepare(`INSERT INTO release (id, org_id, project_id, release_type_id, tag, version, version_sort,
+            status, source, config_revision_id, announced_by, created_at, updated_at)
+        VALUES (?, ?, ?, 'web', 'v1', '{}', 'v1', 'ready', 'api', ?, 'test-user', ?, ?)`).run(
+        RELEASE,
+        ORG,
+        PROJECT,
+        '0193d1f2-0000-7000-8000-0000000000dd',
+        stamp,
+        stamp
+    )
     app = createApp({
         version: 'test',
         baseUrl: 'https://grant.example.com',
-        runs: { runs: store, tokens, clock }
+        runs: { runs: store, results: store, tokens, clock, onResultIssue }
     })
     await store.createRun({
         id: RUN,
-        orgId: '0193d1f2-0000-7000-8000-0000000000aa',
-        projectId: '0193d1f2-0000-7000-8000-0000000000bb',
+        orgId: ORG,
+        projectId: PROJECT,
         actionId: 'deploy',
-        releaseId: '0193d1f2-0000-7000-8000-0000000000cc',
+        releaseId: RELEASE,
         environmentId: null,
         lockKey: null,
         envKey: null,
@@ -44,11 +74,18 @@ beforeEach(async () => {
         from: ['queued'],
         to: 'running',
         now: clock.now(),
-        patch: { callbackTokenHash: issued.hash, callbackTokenExpiresAt: new Date('2026-12-07T11:00:00Z') }
+        patch: { callbackTokenHash: issued.hash, callbackTokenExpiresAt: expiresAt }
     })
-})
+}
 
-afterEach(() => store.close())
+// The guarded writer measures the deadline on the database clock, which is the real one here, so a live token
+// gets a fixed deadline far beyond it.
+beforeEach(() => open(new Date('2099-01-01T00:00:00Z')))
+
+afterEach(() => {
+    store.close()
+    expect(issues.splice(0)).toEqual([])
+})
 
 const post = (path: string, body: string, headers: Record<string, string> = {}) =>
     app.request(`/api/v1/runs/${RUN}/${path}`, {
@@ -105,6 +142,18 @@ describe('run callback routes', () => {
             JSON.stringify({ status: 'succeeded', links: [{ label: 'x', url: 'javascript:alert(1)' }] }),
             '/links/0/url',
             'invalid_format'
+        ],
+        [
+            'a NUL character in a note',
+            JSON.stringify({ status: 'succeeded', note: `done${String.fromCharCode(0)}soon` }),
+            '/note',
+            'custom'
+        ],
+        [
+            'an unpaired surrogate in a link label',
+            JSON.stringify({ status: 'succeeded', links: [{ label: '\ud800', url: 'https://ci/1' }] }),
+            '/links/0/label',
+            'custom'
         ]
     ])('refuses %s with the field to fix', async (_, body, pointer, code) => {
         const response = await post('finish', body)
@@ -176,23 +225,58 @@ describe('run callback routes', () => {
 
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({ run: { id: RUN, number: 1, status: 'succeeded' } })
+        expect(await store.listRunEvents(RUN)).toMatchObject([
+            { type: 'status_changed', fromStatus: 'running', toStatus: 'succeeded', actor: 'run_token' }
+        ])
     })
 
-    it('asks for the result again when the run keeps changing', async () => {
-        const busy = createApp({
+    it('answers 401 and records nothing when the database clock says the token expired', async () => {
+        // Live on the route's clock (08:00), expired on the database's.
+        await open(new Date('2026-12-07T09:00:00Z'))
+
+        const response = await post('finish', JSON.stringify({ status: 'succeeded' }))
+
+        expect(response.status).toBe(401)
+        expect(await store.getRunDetail(RUN)).toMatchObject({ status: 'running', version: 2 })
+        expect(await store.listRunEvents(RUN)).toEqual([])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', runId: RUN }])
+    })
+
+    it.each([
+        ['rolled back for contention', Object.assign(new Error('lock timeout'), { code: 'run.busy' })],
+        ['could not confirm the write', new Error('connect ECONNREFUSED 10.0.0.5:5432')]
+    ])('asks for the result again when the store %s', async (_case, error) => {
+        const failing = createApp({
             version: 'test',
             baseUrl: 'https://grant.example.com',
-            runs: { runs: { ...store, transition: async () => false }, tokens: createRunTokens(), clock }
+            runs: {
+                runs: store,
+                results: {
+                    getRunDetail: (id) => store.getRunDetail(id),
+                    commitCallbackResult: async () => {
+                        throw error
+                    }
+                },
+                tokens,
+                clock,
+                // The composition root logs this: the caller is never shown the driver's message.
+                onResultIssue
+            }
         })
-        const response = await busy.request(`/api/v1/runs/${RUN}/finish`, {
+        const response = await failing.request(`/api/v1/runs/${RUN}/finish`, {
             method: 'POST',
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
             body: JSON.stringify({ status: 'succeeded' })
         })
+        const body = await response.json()
 
         expect(response.status).toBe(503)
         expect(response.headers.get('retry-after')).toBe('1')
-        expect(await response.json()).toMatchObject({ code: 'run.busy' })
+        expect(body).toMatchObject({ code: 'run.busy', title: 'Send the result again' })
+        expect(JSON.stringify(body)).not.toContain(error.message)
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', runId: RUN, error }])
+        expect(await store.getRunDetail(RUN)).toMatchObject({ status: 'running', version: 2 })
+        expect(await store.listRunEvents(RUN)).toEqual([])
     })
 
     it('is not mounted without run ports', async () => {

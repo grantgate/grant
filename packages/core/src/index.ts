@@ -140,11 +140,16 @@ export {
     type CallbackError,
     type CallbackPorts,
     type CallbackResult,
+    type CallbackResultEvidence,
+    type CallbackResultIssue,
     type CallbackStatus,
     EVENTS_GRACE_MS,
     type EventInput,
     type FinishInput,
-    finishRunByCallback
+    finishRunByCallback,
+    type GuardedCallbackResults,
+    type GuardedRunDetail,
+    isStorableText
 } from './run-callback.ts'
 export { finishedRunCardTiming } from './run-card-timing.ts'
 export { type RunInputIssue, type RunInputValue, validateRunInputs } from './run-inputs.ts'

@@ -14,6 +14,7 @@ import {
     type TestContext
 } from '@grantgate/connector-sdk/testing'
 import {
+    type CallbackResultIssue,
     CORRELATION_WINDOW_MS,
     DEFAULT_RUN_TIMEOUT_MS,
     type DispatchTarget,
@@ -30,10 +31,11 @@ import { createApp } from './app.ts'
 
 const BASE_URL = 'https://grant.example.com'
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
+const PROJECT = '0193d1f2-0000-7000-8000-0000000000bb'
 
 let fake: FakeGitHub
 let ctx: TestContext
-let store: Store
+let store: ReturnType<typeof openSqlite>
 let app: Hono
 let executor: Executor
 let setBeforeProviderDispatch: (gate: (() => Promise<void>) | undefined) => void
@@ -42,14 +44,41 @@ let sequence = 0
 const ids: IdGenerator = {
     next: () => `0193d1f2-7a00-7000-8000-${(++sequence).toString(16).padStart(12, '0')}`
 }
-const ports = () => ({ runs: store, tokens: createRunTokens(), clock: ctx.clock })
+// No scenario here should leave anything for an operator: checked after each test.
+const issues: CallbackResultIssue[] = []
+const ports = () => ({
+    runs: store,
+    results: store,
+    tokens: createRunTokens(),
+    clock: ctx.clock,
+    onResultIssue: (issue: CallbackResultIssue) => {
+        issues.push(issue)
+    }
+})
+
+// biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+const database = () => (store.authDatabase.db as any).$client
+const databaseNow = () =>
+    new Date(Date.parse(database().prepare("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS at").get().at))
 
 async function setup(options: { returnRunDetails?: boolean } = {}) {
     let beforeProviderDispatch: (() => Promise<void>) | undefined
     setBeforeProviderDispatch = (gate) => {
         beforeProviderDispatch = gate
     }
-    ctx = createTestContext({ now: new Date('2026-12-07T08:00:00Z') })
+    store?.close()
+    store = openSqlite(':memory:')
+    // The guarded result writer measures the token deadline on the database clock, so start the app there.
+    const now = databaseNow()
+    const stamp = now.toISOString()
+
+    // That writer checks that the run's project and release still belong to the run's organization.
+    database()
+        .prepare(
+            'INSERT INTO project (id, org_id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(PROJECT, ORG, 'app', 'App', stamp, stamp)
+    ctx = createTestContext({ now })
     const clock = ctx.clock
 
     const provider = await fakeGitHub({
@@ -89,18 +118,28 @@ async function setup(options: { returnRunDetails?: boolean } = {}) {
         secrets: { PRIVATE_KEY: fake.privateKeyPkcs1Pem }
     })
     executor = github.create(ctx).executors?.['github.workflow_dispatch'] as Executor
-    store?.close()
-    store = openSqlite(':memory:')
     app = createApp({ version: 'test', baseUrl: BASE_URL, runs: ports() })
 }
 
+let releases = 0
+
 function queuedRequest(): NewRun {
+    const releaseId = ids.next()
+    const stamp = ctx.clock.now().toISOString()
+
+    database()
+        .prepare(`INSERT INTO release (id, org_id, project_id, release_type_id, tag, version, version_sort,
+                status, source, config_revision_id, announced_by, created_at, updated_at)
+            VALUES (?, ?, ?, 'web', ?, '{}', 'v1', 'ready', 'api', ?, 'alice', ?, ?)`)
+        // A project holds one release of a type per tag.
+        .run(releaseId, ORG, PROJECT, `v${++releases}`, ids.next(), stamp, stamp)
+
     return {
         id: ids.next(),
         orgId: ORG,
-        projectId: '0193d1f2-0000-7000-8000-0000000000bb',
+        projectId: PROJECT,
         actionId: 'deploy',
-        releaseId: ids.next(),
+        releaseId,
         environmentId: 'production',
         lockKey: null,
         envKey: null,
@@ -170,7 +209,10 @@ async function workflowReports(runIndex: number, args: string[]) {
 }
 
 beforeEach(() => setup())
-afterEach(() => store?.close())
+afterEach(() => {
+    store?.close()
+    expect(issues.splice(0)).toEqual([])
+})
 
 describe('workflow_dispatch with a callback, end to end', () => {
     it('dispatches, lets the workflow report success, and records it', async () => {
@@ -210,12 +252,16 @@ describe('workflow_dispatch with a callback, end to end', () => {
             ])
         ).toEqual({ code: 0, output: 'Grant recorded run #1 as succeeded.' })
 
-        expect(await store.getRunDetail(runId)).toMatchObject({
+        const finished = await store.getRunDetail(runId)
+
+        expect(finished).toMatchObject({
             status: 'succeeded',
-            finishedAt: ctx.clock.now(),
             nextReconcileAt: null,
             result: { conclusion: 'succeeded', links: [{ label: 'Logs', url: 'https://github.test/logs' }] }
         })
+        // The database clock stamps the finish; the app clock had moved 90 seconds on by then.
+        expect(finished?.finishedAt?.getTime()).toBeGreaterThanOrEqual(ctx.clock.now().getTime() - 90_000)
+        expect(finished?.finishedAt?.getTime()).toBeLessThanOrEqual(Date.now())
         expect(
             (await store.listRunEvents(runId)).map((event) => [event.type, event.toStatus, event.actor])
         ).toEqual([
