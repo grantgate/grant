@@ -130,14 +130,16 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         try {
             matches = evaluateCondition(route.when, activation, 'routing.when')
         } catch (error) {
+            const refusal = asExpressionError(error)
+
             if (readsAbsentPart(route.when, activation)) {
                 continue
             }
 
             failed.push({
                 routeId: route.id,
-                ...(error instanceof ExpressionError
-                    ? { code: error.code, message: error.message }
+                ...(refusal
+                    ? { code: refusal.code, message: refusal.message }
                     : // Not the engine's words: whatever it is, only its class is kept.
                       {
                           errorName: classOf(error),
@@ -174,6 +176,15 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
     return {
         channels: ids.flatMap((id) => config.channels.filter((channel) => channel.id === id)),
         failed
+    }
+}
+
+/** The engine's own error, or undefined. `instanceof` asks for the prototype, which a value can refuse. */
+function asExpressionError(error: unknown): ExpressionError | undefined {
+    try {
+        return error instanceof ExpressionError ? error : undefined
+    } catch {
+        return undefined
     }
 }
 

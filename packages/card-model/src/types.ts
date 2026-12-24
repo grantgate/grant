@@ -145,6 +145,11 @@ export type RenderedBlock =
 export interface CardIssue {
     code: string
     message: string
+    /**
+     * The expression engine's explanation, for whoever writes the card (the builder). It may quote what the
+     * expression was given, so it is not to be logged.
+     */
+    detail?: string
     /** Template path, such as `blocks[2].items[0].value`. */
     path?: string
 }

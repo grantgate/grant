@@ -34,8 +34,9 @@ export interface CardMessageRow {
     releaseRevision: number | null
     configRevisionId: string | null
     /**
-     * What a previous holder was sending (`CardLease.send`) when its lease lapsed without a record: it may be
-     * there, sent by a holder that could not record it (or that stopped before sending). Kept until a record.
+     * What a previous holder had marked as being sent (`markCardSend`) when its lease lapsed without a record:
+     * it may be there, sent by a holder that could not record it (or that stopped just before sending). Kept
+     * until a record.
      */
     lapsedSend: string | null
     createdAt: Date
@@ -51,11 +52,10 @@ export interface CardLease {
     connectionId: string
     updateMode: CardUpdateMode
     releaseId: string | null
-    /** What this holder is about to send: its event and where, as the caller spells it; opaque to the store. */
-    send: string
     /**
-     * The card job's attempt: only it may record what it posted, or give the lease up, and it may take its own
-     * lease again. Another attempt waits for the lease to lapse, so it never sends beside one still running.
+     * One run of a card job, unlike that of any other run, a retry of the same job included: only it may mark
+     * or record what it sends, or give the lease up, and it may take its own lease again. Any other run waits
+     * for the lease to lapse, so it never sends beside one still running.
      */
     holder: string
     now: Date
@@ -85,6 +85,11 @@ export interface CardMessageStore {
      * another holder's lease runs.
      */
     leaseCardMessage(scope: OrgScope, lease: CardLease): Promise<CardMessageRow | undefined>
+    /**
+     * Says what the holder is about to send, as the caller spells it (opaque to the store), and leases the
+     * card to it until `until`. False when the lease is another's: the holder may then not send.
+     */
+    markCardSend(scope: OrgScope, id: string, holder: string, send: string, until: Date): Promise<boolean>
     /** What was posted or updated, one `seq` up, and the lease released. False when the lease is not the holder's. */
     recordCardMessage(scope: OrgScope, record: CardRecord): Promise<boolean>
     /** Gives the lease up without recording anything (nothing was posted, or posting failed). */

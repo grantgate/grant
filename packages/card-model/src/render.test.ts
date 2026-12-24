@@ -211,6 +211,36 @@ describe('lists', () => {
         expect(bad.warnings).toEqual([expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].item' })])
     })
 
+    it('gives the engine’s code, not its words, for what could not be rendered', () => {
+        const doc = renderCard(
+            card([
+                { type: 'text', text: 'Tag: {{ release.tag | join }}' },
+                { type: 'image', url: 'https://example.com/{{ release.tag | join }}', alt: 'Screenshot' }
+            ]),
+            typical('release.ready')
+        )
+
+        expect(doc.warnings.map((warning) => warning.message)).toEqual([
+            'A value could not be rendered and was replaced with "—" (TPL-133)',
+            'A URL could not be rendered and was left out (TPL-133)'
+        ])
+    })
+
+    it('keeps the engine’s explanation beside the message, for the card builder', () => {
+        const doc = renderCard(
+            card([
+                { type: 'text', text: 'Tag: {{ release.tag | join }}' },
+                { type: 'image', url: 'https://acme.example/{{ release.tag | join }}', alt: 'x' }
+            ]),
+            typical('release.ready')
+        )
+
+        expect(doc.warnings.map((warning) => warning.detail)).toEqual([
+            expect.stringContaining('`join`'),
+            expect.stringContaining('`join`')
+        ])
+    })
+
     it('reports a warning from a custom item once', () => {
         const doc = renderCard(
             card([{ type: 'list', source: 'custom', items: ['{{ release.tag | truncate(-1) }}'] }]),
@@ -603,8 +633,8 @@ describe('values that cannot render', () => {
         expect(doc.warnings).toEqual([
             expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].items[0].value' })
         ])
-        // The cause from the template engine, so the builder knows what to fix.
-        expect(doc.warnings[0]?.message).toMatch(/: .+ \(TPL-\d+\)$/)
+        // The template engine's code, so the builder knows what kind of thing to fix.
+        expect(doc.warnings[0]?.message).toMatch(/ \(TPL-\d+\)$/)
     })
 
     it('shortens long text by grapheme with a warning', () => {
