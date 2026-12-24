@@ -11,6 +11,7 @@ export type {
 } from './card-message-store.ts'
 export {
     type ConfigStore,
+    changedRunTargets,
     isSlugClash,
     type NewProject,
     type OpenDraft,
