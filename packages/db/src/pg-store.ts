@@ -1109,6 +1109,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                     finishedAt: row.finishedAt,
                     timeoutAt: row.timeoutAt,
                     nextReconcileAt: row.nextReconcileAt,
+                    createdAt: row.createdAt,
                     updatedAt: row.updatedAt
                 }
             )
