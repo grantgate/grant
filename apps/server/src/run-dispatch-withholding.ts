@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: Apache-2.0
+// What of a connector's words may be kept or said of a run (13 §8). A provider can answer with what it was
+// sent, so each log line, failure and accepted answer is looked through for the run's credentials first.
+
+import { type ConnectorContext, ConnectorError, type DispatchResult } from '@grantgate/connector-sdk'
+import { type DispatchAccepted, isStorableText } from '@grantgate/core'
+
+/** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
+const MAX_DEPTH = 8
+/** A text a connector keeps in `ctx.kv` that is shorter than this is taken for a name, not a credential. */
+const MIN_KEPT_CREDENTIAL = 16
+/** A word that may be base64 or base64url. */
+const ENCODED = /[A-Za-z0-9+/_-]{8,}/g
+
+/**
+ * Everything a connector must not say back: the run token, the grant_context around it, the secrets it reads
+ * and the credentials it keeps in `ctx.kv`, as they are or in base64 (a Basic pair). What it derives some
+ * other way (a signature, a token it does not cache) or encodes otherwise is the connector's own to keep out
+ * of what it says.
+ */
+export function watch() {
+    const held = new Set<string>()
+    const add = (value: string) => {
+        // Also line by line: a key is quoted in parts. A few characters would be found in any sentence.
+        for (const part of [value, ...value.split('\n')]) {
+            if (part.trim().length >= 4) held.add(part.trim())
+        }
+    }
+    const holds = (text: string) => [...held].some((each) => text.includes(each))
+    const inText = (text: string) =>
+        holds(text) ||
+        // Read from each of the four places a group of base64 may start: after `/`, `-` or `_` it is one word
+        // with what stands before it.
+        (text.match(ENCODED) ?? []).some((word) =>
+            [0, 1, 2, 3].some((from) => holds(Buffer.from(word.slice(from), 'base64').toString()))
+        )
+    const within = (value: unknown, depth: number): boolean => {
+        if (typeof value === 'string') return inText(value)
+        if (typeof value === 'number') return holds(String(value))
+        if (typeof value !== 'object' || value === null) return false
+        if (depth >= MAX_DEPTH) return true
+
+        return Object.entries(value).some(([key, item]) => inText(key) || within(item, depth + 1))
+    }
+
+    return {
+        add,
+        /** Whether a value quotes a credential, or cannot be looked through to say that it does not. */
+        quoted(value: unknown): boolean {
+            try {
+                // As it stands, which is how a log reads it, and as it is written: `toJSON` may say more.
+                return within(value, 0) || within(written(value), 0)
+            } catch {
+                // A cycle, a bigint, or a getter or a proxy that throws.
+                return true
+            }
+        }
+    }
+}
+
+/** A value as it is written to a store or a log. Throws where it cannot be. */
+function written(value: unknown): unknown {
+    const json = JSON.stringify(value)
+    return json === undefined ? undefined : JSON.parse(json)
+}
+
+/** Whether every store takes a written value: PostgreSQL's JSONB refuses NUL and unpaired surrogates. */
+function storable(value: unknown): boolean {
+    if (typeof value === 'string') return isStorableText(value)
+    if (typeof value !== 'object' || value === null) return true
+
+    return Object.entries(value).every(([key, item]) => isStorableText(key) && storable(item))
+}
+
+export type Watch = ReturnType<typeof watch>
+
+/** Remember each text long enough to be a credential in what a connector keeps. */
+function remember(seen: Watch, value: unknown, depth = 0) {
+    if (typeof value === 'string') {
+        if (value.length >= MIN_KEPT_CREDENTIAL) seen.add(value)
+    } else if (typeof value === 'object' && value !== null && depth < MAX_DEPTH) {
+        for (const item of Object.values(value)) remember(seen, item, depth + 1)
+    }
+}
+
+/** The connector's context for one run: what it reads is remembered, and its log lines say which run. */
+export function watched(ctx: ConnectorContext, seen: Watch, runId: string): ConnectorContext {
+    const line = (level: keyof ConnectorContext['log']) => (message: string, fields?: object) => {
+        try {
+            if (seen.quoted([message, fields]))
+                ctx.log[level]('A connector log line is withheld: it may quote a credential.', { runId })
+            else ctx.log[level](message, { ...fields, runId })
+        } catch {
+            // The log itself failed. A line never costs the connector the call it is making.
+        }
+    }
+    const kept = <T>(value: T) => {
+        remember(seen, value)
+        return value
+    }
+
+    return {
+        ...ctx,
+        log: { debug: line('debug'), info: line('info'), warn: line('warn'), error: line('error') },
+        secrets: {
+            async get(name) {
+                const value = await ctx.secrets.get(name)
+                seen.add(value)
+                return value
+            },
+            async getOptional(name) {
+                const value = await ctx.secrets.getOptional(name)
+                if (value !== undefined) seen.add(value)
+                return value
+            }
+        },
+        kv: {
+            get: async <T>(key: string) => kept(await ctx.kv.get<T>(key)),
+            set: (key, value, ttlSeconds) => ctx.kv.set(key, kept(value), ttlSeconds),
+            delete: (key) => ctx.kv.delete(key)
+        }
+    }
+}
+
+const WITHHELD = 'The provider call failed, and what was said of it is withheld: it quoted a credential.'
+const WITHHELD_HINT =
+    'Check at the provider whether anything started, and check the connection’s settings, before you request the run again.'
+
+/** What a failed call is recorded as. */
+export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
+    // Nothing is read from anything else: dispatchRun takes it for possibly sent.
+    if (!(error instanceof ConnectorError)) return new Error('The executor failed unexpectedly.')
+
+    const { retryable, providerStatus, retryAfterMs, hint } = error.options
+    // `yes` is a refusal only with a 4xx to show for it. Without one the answer was cut off, timed out, too
+    // large or aborted after the request left, and the provider may have acted.
+    const refused = providerStatus !== undefined && providerStatus >= 400 && providerStatus < 500
+    const sentToProvider =
+        error.options.sentToProvider === 'yes' && !refused ? 'unknown' : error.options.sentToProvider
+    // Stopping Grant is no fault of the run: what certainly never left may go later.
+    const again = retryable || (signal.aborted && sentToProvider === 'no')
+    const [code, message, advice] = [error.code, error.message, hint].map((each) => seen.quoted(each))
+
+    if (code || message || advice)
+        return new ConnectorError(code ? 'unknown' : error.code, message ? WITHHELD : error.message, {
+            sentToProvider,
+            retryable: again,
+            hint: advice || hint === undefined ? WITHHELD_HINT : hint,
+            ...(providerStatus !== undefined && { providerStatus }),
+            ...(retryAfterMs !== undefined && { retryAfterMs })
+        })
+
+    return again === retryable && sentToProvider === error.options.sentToProvider
+        ? error
+        : error.amended({ sentToProvider, retryable: again })
+}
+
+/**
+ * What an accepted call leaves on the run, without what quotes a credential or cannot be stored, and the
+ * names of what was left out. Leaving something out never makes the call less accepted: a connector that
+ * named the provider's run still has a reference recorded, with this run's id where the provider's cannot be
+ * kept.
+ */
+export function acceptedOf(
+    { externalRef, state, completed, needsCorrelation }: DispatchResult,
+    runId: string,
+    seen: Watch
+): { accepted: DispatchAccepted; withheld: string[] } {
+    const withheld = new Set<string>()
+    /** A part of the answer as it will be stored. Undefined, and `name` noted, where it may not be. */
+    const keep = (name: string, value: unknown): unknown => {
+        if (value === undefined) return undefined
+        if (!seen.quoted(value)) {
+            const stored = written(value)
+            if (storable(stored)) return stored
+        }
+        withheld.add(name)
+        return undefined
+    }
+    /** The entries that can be kept. A list keeps those of its items that can, each whole. */
+    const entries = (name: string, record: object) => {
+        try {
+            return Object.fromEntries(
+                Object.entries(record).flatMap(([key, value]) => {
+                    if (keep(name, key) === undefined) return []
+                    const kept = Array.isArray(value)
+                        ? value.map((item) => keep(name, item)).filter((item) => item !== undefined)
+                        : keep(name, value)
+                    return kept === undefined ? [] : [[key, kept]]
+                })
+            )
+        } catch {
+            // It cannot be read, so none of it is kept.
+            withheld.add(name)
+            return {}
+        }
+    }
+    // The run's own id is no credential, even where a short secret is found in it.
+    const id =
+        externalRef && (externalRef.id === runId ? runId : keep('externalRef.id', externalRef.id) || runId)
+    const url = externalRef?.url ? keep('externalRef.url', externalRef.url) : undefined
+    const accepted: DispatchAccepted = {
+        ...(completed && { completed }),
+        ...(needsCorrelation && { needsCorrelation }),
+        ...(externalRef && {
+            externalRef: {
+                id: id as string,
+                ...(url !== undefined && { url: url as string }),
+                ...(externalRef.data && {
+                    data: entries('externalRef.data', externalRef.data) as Record<string, string | number>
+                })
+            }
+        }),
+        ...(state && { state: entries('state', state) })
+    }
+
+    return { accepted, withheld: [...withheld] }
+}

@@ -71,8 +71,8 @@ export interface JobRunnerOptions {
  */
 export const JOB_TIMEOUT_MS = (LOCK_SECONDS - 15) * 1000
 /** Recording that a job finished is tried this many times before its claim is left to lapse. */
-const COMPLETE_ATTEMPTS = 3
-const COMPLETE_RETRY_MS = 200
+export const COMPLETE_ATTEMPTS = 3
+export const COMPLETE_RETRY_MS = 200
 /** The longest wait before a retry (09 §8.3). */
 export const MAX_BACKOFF_MS = 5 * 60_000
 
@@ -440,7 +440,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
 }
 
 /** A plain wait that does not hold the process open. */
-function wait(ms: number): Promise<void> {
+export function wait(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms).unref())
 }
 
