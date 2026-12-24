@@ -27,10 +27,10 @@ export interface ImportRisks {
         danger: boolean
     }>
     /**
-     * Hosts Grant would call for it: `http.request` buttons, environment health checks, and webhook channels
-     * whose URL is written as their target rather than kept in a secret. One whose host the text does not
-     * settle is shown as written. Webhook channels whose URL is in a secret are in `webhooks`, and remote
-     * input options in `remoteOptions` (their host is a connection's).
+     * Hosts written in the document that Grant would call: environment health checks, and webhook channels
+     * whose URL is their target rather than kept in a secret. One whose host the text does not settle is
+     * shown as written. Webhook channels whose URL is in a secret are in `webhooks`. `http.request` buttons
+     * and remote input options (`remoteOptions`) go to their connection's host.
      */
     hosts: string[]
     /** Who may press each button: project roles, people and groups. */
@@ -71,10 +71,14 @@ function targetOf(kind: ExecutorKind, config: Record<string, unknown>): string |
 
             return workflow ? `workflow ${workflow}${repo ? ` in ${repo}` : ''}` : null
         }
+        // The host is that of the connection picked at import, which the document does not say.
         case 'http.request': {
-            const url = text(config.url)
+            const method = text(config.method) ?? 'POST'
+            const path = text(config.path)
 
-            return url ? `${text(config.method) ?? 'POST'} ${url}` : null
+            return path
+                ? `${method} ${path} on the connection’s host`
+                : `${method} to the connection’s base URL`
         }
         default:
             return null
@@ -146,12 +150,6 @@ export function importRisks(config: ProjectConfig): ImportRisks {
     for (const channel of config.channels) {
         if (postsToWebhook(channel) && !targetIsSecretName(channel)) {
             call(channel.target)
-        }
-    }
-
-    for (const action of config.actions) {
-        if (action.executor.kind === 'http.request') {
-            call(action.executor.config.url)
         }
     }
 

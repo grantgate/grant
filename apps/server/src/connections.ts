@@ -471,7 +471,8 @@ export function connectionRoutes(
                       connector.connection,
                       current.config,
                       config,
-                      new Set(existing.keys()),
+                      // Those kept from before: one removed now is sent nowhere.
+                      new Set([...existing.keys()].filter((secretName) => after.has(secretName))),
                       entries.filter(([, value]) => value !== null).map(([secretName]) => secretName)
                   )
                 : []

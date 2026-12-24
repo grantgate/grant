@@ -12,8 +12,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Browse published and superseded revisions from the Configuration page. Opening a revision document
   requires configuration permission in the project and does not modify the draft. If your configuration
   permissions come only from a project role, use the HTTP API to edit or manage drafts and to export.
-- Connect a GitHub App or Google Chat and test the connection. Background jobs check enabled, testable
-  connections about every 15 minutes.
+- Connect a GitHub App, Google Chat or an [HTTP endpoint](/connectors/http/) and test the connection.
+  Background jobs check enabled, testable connections about every 15 minutes.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels

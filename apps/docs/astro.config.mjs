@@ -12,7 +12,10 @@ export default defineConfig({
                 root: { label: 'English', lang: 'en' },
                 th: { label: 'ไทย', lang: 'th' }
             },
-            sidebar: [{ label: 'Start here', items: ['index'] }]
+            sidebar: [
+                { label: 'Start here', items: ['index'] },
+                { label: 'Connectors', items: ['connectors/http'] }
+            ]
         })
     ]
 })

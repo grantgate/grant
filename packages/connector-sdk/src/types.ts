@@ -51,7 +51,8 @@ export interface ConnectionField {
     /**
      * Secrets whose credentials are sent to this address (a GitHub App JWT to its API URL). Changing the
      * address needs them typed again, so a person who may write a secret but never read it cannot send
-     * what is made from it somewhere else.
+     * what is made from it somewhere else. `*` stands for every secret the connection holds, for a connector
+     * whose secrets have names of the organization's choosing (`otherSecrets`).
      */
     sendsSecrets?: readonly string[]
 }

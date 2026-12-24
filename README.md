@@ -30,7 +30,8 @@ Grant is not feature-complete. On `main` you can:
   storage, connections, or organization policy. For those checks, use server-side validation on the project draft or export envelope.
 - Give members of the organization project roles (`project_admin`, `builder`, `deployer`, `approver`,
   `viewer`), for good or for up to 30 days, over HTTP; a member who creates a project becomes its project admin.
-- Keep an organization's connections (a GitHub App, Google Chat) with write-only, envelope-encrypted secrets.
+- Keep an organization's connections (a GitHub App, Google Chat, an HTTP endpoint) with write-only,
+  envelope-encrypted secrets.
   Test them on demand, or let background jobs check enabled, testable connections about every 15 minutes.
 
 ### Run admission
