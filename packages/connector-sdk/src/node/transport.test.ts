@@ -93,7 +93,8 @@ const resolve = async (host: string) => {
     }
 
     if (host === 'slow-dns.test') {
-        return new Promise<string[]>((done) => setTimeout(() => done(['127.0.0.1']), 2_000))
+        // Never answers, so only the request's own deadline can end it.
+        return new Promise<string[]>(() => {})
     }
 
     if (host === 'dual.test') {
@@ -216,11 +217,9 @@ describe('SafeFetch on Node', () => {
     })
 
     it('ends the request when its deadline passes during DNS, before connecting', async () => {
-        const started = Date.now()
         const error = await failure(safeFetch()(`http://slow-dns.test:${port}/ok`, { timeoutMs: 200 }))
 
         expect(error).toMatchObject({ code: 'timeout', options: { sentToProvider: 'no' } })
-        expect(Date.now() - started).toBeLessThan(1_500)
     })
 
     it('reports a caller cancelling a hanging request as cancelled', async () => {
