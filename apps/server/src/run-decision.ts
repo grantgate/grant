@@ -9,7 +9,7 @@ import {
     SESSION,
     sessionValidUntil
 } from '@grantgate/auth'
-import { parseConfig } from '@grantgate/config-model'
+import { parseConfig, type RunStatus } from '@grantgate/config-model'
 import { type Clock, decideRunApproval, type IdGenerator, type RunApprovalDecision } from '@grantgate/core'
 import type {
     ConfigStore,
@@ -60,14 +60,33 @@ export const sessionChanged = refusal(
     409,
     'auth.session_changed',
     'The current session changed',
-    'Sign in again or reopen the run in your current organization, then retry.'
+    'Check that you are signed in with the right account and organization, then send your decision again.'
 )
+const goingAhead =
+    'It was already cleared to go ahead, so it can no longer be rejected here, and Grant cannot cancel it yet.'
+const startAgain = 'If it is still needed, start a new run.'
+/** What someone can do about a run by its status (10 §12). Never invites a second run beside a live one. */
+export const nextStep: Record<RunStatus, string> = {
+    created: 'It has not reached approval yet. Send your decision again in a moment.',
+    awaiting_approval: 'Send your decision again.',
+    blocked:
+        'A freeze or lock holds it, and it may still go ahead; Grant cannot cancel it yet. If it waits for approval again, send your decision then.',
+    queued: goingAhead,
+    running: goingAhead,
+    succeeded: 'It has finished, so there is nothing more to do.',
+    rejected: startAgain,
+    expired: startAgain,
+    cancelled: startAgain,
+    failed: startAgain,
+    dispatch_failed: `Grant could not start it or lost track of it. Check your CI or provider first. ${startAgain}`,
+    timed_out: 'It may still be running or have succeeded. Check your CI or provider before starting another.'
+}
 export const notWaiting = (run: StoredRunDetail): Problem => ({
     ...refusal(
         409,
         'run.invalid_transition',
         'Run is not waiting for approval',
-        `The run is ${run.status}. Reload it to see what happened, and start a new run if it is still needed.`
+        `The run is ${run.status}. ${nextStep[run.status]}`
     ),
     run: runView(run)
 })
@@ -85,7 +104,7 @@ const revisionChanged = refusal(
     409,
     'run.stale_revision',
     'Release or configuration changed',
-    'Reload the run and its release. If the run no longer applies, start a new one.'
+    'This run can no longer be decided on. Start a new run for the current release; if this one still holds the lock, wait for its approval deadline to pass.'
 )
 
 /** The run, only while it and its project belong to the organization. */

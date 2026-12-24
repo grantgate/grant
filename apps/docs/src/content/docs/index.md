@@ -19,6 +19,10 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
+- Reject a run awaiting approval with `POST /api/v1/runs/{runId}/reject` and `{"comment": "…"}` (1 to 2000
+  characters), as an eligible approver with a signed-in session and an `Origin` matching the Grant instance. One
+  rejection closes the run and releases its lock. Protected environments and step-up guards require a recent
+  sign-in.
 - Submit an action request using `POST /api/v1/runs` with a signed-in session, an `Origin` matching the Grant
   instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists
@@ -35,7 +39,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 ## What isn't wired in yet
 
 Accepted requests are queued or await approval. Approval requests expire; queued runs do not dispatch to CI and
-can hold their configured lock indefinitely. There is no cancellation API. Run approvals, run event and result
+can hold their configured lock indefinitely. There is no cancellation API. Approving a run, run event and result
 callbacks, run action buttons in the dashboard and chat, and a project role management page are not available.
 Project configuration approval is already available; it is separate from approving a run.
 
