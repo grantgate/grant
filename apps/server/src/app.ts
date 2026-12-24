@@ -13,6 +13,7 @@ import type {
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
+import { appErrorHandler, type ErrorLog } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
@@ -36,6 +37,10 @@ import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
 export interface AppOptions {
     version: string
     baseUrl: string
+    /** Failures no route handled are logged here. */
+    log?: ErrorLog
+    /** Ids that tie such an answer to its log entry; UUIDv7 unless a test gives its own. */
+    requestIds?: IdGenerator
     /** Run callbacks; absent until the database is wired in (Phase 1). */
     runs?: CallbackPorts
     /** Sign-in, sessions and first-run setup (12 D-12.24); absent in tests that need none of it. */
@@ -103,13 +108,16 @@ export function probeApp(): Hono {
     return app
 }
 
-export function createApp({ version, baseUrl, runs, identity }: AppOptions): Hono {
+export function createApp({ version, baseUrl, log, requestIds, runs, identity }: AppOptions): Hono {
     const app = probeApp()
     const origin = new URL(baseUrl).origin
     const sessionCookie = `${sessionCookieName(baseUrl)}=`
     /** The request carries Grant's session cookie; other cookies (a load balancer's, say) sign nobody in. */
     const signedIn = (cookie: string | undefined) =>
         (cookie ?? '').split(';').some((pair) => pair.trim().startsWith(sessionCookie))
+
+    // Mounted sub-apps set no handler of their own, so theirs end up here too.
+    app.onError(appErrorHandler(log, requestIds))
 
     // Runtime config for the SPA, so the image never bakes settings in at build time (D-09.9).
     app.get('/api/v1/meta', async (c) =>
