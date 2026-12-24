@@ -74,6 +74,7 @@ export type {
     CompleteSetupResult,
     CompleteSetupWrite,
     CreateReleaseResult,
+    DispatchEvidence,
     ExternalRunRef,
     IdGenerator,
     NewApiToken,
@@ -98,7 +99,8 @@ export type {
     SetupState,
     SetupTokenRecord,
     SetupTokens,
-    StoreClock
+    StoreClock,
+    TimeWindow
 } from './ports.ts'
 export { MAX_SETUP_TOKENS } from './ports.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'

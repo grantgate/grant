@@ -3,7 +3,15 @@
 // real repositories behave the same way.
 
 import type { RunStatus } from '@grantgate/config-model'
-import type { Clock, NewRunEvent, RunRepository, RunTokens, RunTransition, StoreClock } from './ports.ts'
+import type {
+    Clock,
+    DispatchEvidence,
+    NewRunEvent,
+    RunRepository,
+    RunTokens,
+    RunTransition,
+    StoreClock
+} from './ports.ts'
 import {
     type CallbackEventEvidence,
     type CallbackResultEvidence,
@@ -21,6 +29,8 @@ export interface MemoryRuns extends RunRepository, Omit<GuardedCallbackResults, 
     setStatus(id: string, status: RunStatus): void
     /** Called before each transition is applied, to simulate a concurrent writer. */
     beforeTransition?: (transition: RunTransition) => void
+    /** Stands for the store's own check of a claim's evidence; it holds when this is not set. */
+    evidenceHolds?: (evidence: DispatchEvidence) => boolean
     /** Called before each guarded result is written, to simulate a concurrent writer. */
     beforeCommit?: (input: CallbackResultEvidence) => void
 }
@@ -91,11 +101,15 @@ export function memoryRuns(clock: Clock): MemoryRuns {
         async transition(transition) {
             repo.beforeTransition?.(transition)
             const run = runs.get(transition.id)
+            const { timeWindow, evidence } = transition
+            const at = clock.now().getTime()
 
             if (
                 !run ||
                 !transition.from.includes(run.status) ||
-                (transition.expectedVersion !== undefined && run.version !== transition.expectedVersion)
+                (transition.expectedVersion !== undefined && run.version !== transition.expectedVersion) ||
+                (timeWindow && !(at >= timeWindow.from && at < timeWindow.until)) ||
+                (evidence && repo.evidenceHolds?.(evidence) === false)
             ) {
                 return false
             }

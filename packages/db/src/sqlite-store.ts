@@ -17,7 +17,8 @@ import {
     type SessionParameters,
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
-import { lastRunAllows, type RunDecisionStore } from './run-decision.ts'
+import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
+import { lastRunAllows, type RunDecisionStore, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
@@ -30,7 +31,13 @@ import {
     commitSqliteRunRejection,
     completeSqliteRunApproval
 } from './sqlite-run-decision.ts'
-import { databaseClock, expiryTime, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
+import {
+    databaseClock,
+    dispatchEvidenceHolds,
+    expiryTime,
+    sameRunTarget,
+    withinTimeWindow
+} from './sqlite-run-guards.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -748,7 +755,7 @@ export function createSqliteStore(
         },
 
         async transition(
-            { id, from, to, now, expectedVersion, patch, events = [], timeWindow }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [], timeWindow, evidence }: Transition,
             jobs: readonly NewJob[] = []
         ) {
             const window =
@@ -770,17 +777,37 @@ export function createSqliteStore(
                             eq(run.id, id),
                             inArray(run.status, [...from]),
                             expectedVersion === undefined ? undefined : eq(run.version, expectedVersion),
-                            window ? withinTimeWindow(window) : undefined
+                            window ? withinTimeWindow(window) : undefined,
+                            evidence ? dispatchEvidenceHolds(evidence, id) : undefined
                         )
                     )
 
-            const changes = await driver.atomic([
-                update,
-                ...events.map((event) => eventIf(id, event, now, sql`op_token = ${token}`)),
-                ...jobs.map((item) => jobIf(item, ownedBy(id, token)))
-            ])
+            try {
+                const changes = await driver.atomic([
+                    update,
+                    ...events.map((event) => eventIf(id, event, now, sql`op_token = ${token}`)),
+                    ...jobs.map((item) => jobIf(item, ownedBy(id, token)))
+                ])
 
-            return changes[0] === 1
+                return changes[0] === 1
+            } catch (error) {
+                // The group is one transaction, so a busy database wrote none of it: no verdict on the claim.
+                // D1 errors carry no code, and are passed on.
+                if (evidence && isSqliteBusy(sqliteCode(error))) return false
+                throw error
+            }
+        },
+
+        async getDispatchState({ orgId }, query) {
+            const { runId, projectId, releaseId, releaseRevision, rerun } = query
+            if (![orgId, runId, projectId, releaseId].every(isUuid)) return undefined
+            const sameTarget = sameRunTarget({ ...query, orgId }, { releaseRevision })
+            const [row] = await db.all<{ archived: number; rerunAllowed: number }>(sql`
+                SELECT archived_at IS NOT NULL AS archived,
+                       (${rerunStillAllows(rerun, sql`${runId}`, sameTarget)}) AS rerunAllowed
+                FROM project WHERE id = ${projectId} AND org_id = ${orgId}
+                    AND EXISTS (SELECT 1 FROM run WHERE id = ${runId} AND ${sameTarget})`)
+            return row && { archived: !!row.archived, rerunAllowed: !!row.rerunAllowed }
         },
 
         async getRunDetail(id: string): Promise<StoredRunDetail | undefined> {

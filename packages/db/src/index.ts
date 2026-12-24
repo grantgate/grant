@@ -59,6 +59,8 @@ export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export {
     type AuthDatabase,
     type CreateRunResult,
+    type DispatchState,
+    type DispatchStateQuery,
     type GuardedCallbackResultStore,
     type JobClaim,
     type JobFailure,

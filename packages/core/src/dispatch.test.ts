@@ -611,6 +611,114 @@ describe('dispatchRun', () => {
     })
 })
 
+describe('a claim bound to what was judged', () => {
+    const evidence = {
+        orgId: 'org',
+        projectId: 'project',
+        releaseId: 'release',
+        releaseRevision: 1,
+        releaseRowVersion: 3,
+        actionId: 'ship',
+        environmentId: null,
+        publishedRevisionId: 'revision',
+        rerun: 'after_failure' as const,
+        connection: null
+    }
+    const sent = () => target(async () => ({ externalRef: { id: '9001' } }))
+    const around = (from: number, until: number) => ({
+        from: clock.now().getTime() + from,
+        until: clock.now().getTime() + until
+    })
+    const untouched = () => {
+        expect(run()).toMatchObject({ status: 'queued', version: 1, callbackTokenHash: null })
+        expect(runs.events).toEqual([])
+    }
+
+    it('sends from the first instant of the judged window', async () => {
+        const input = { runId: 'r1', attempt: 1, timeWindow: around(0, 1) }
+
+        expect(await dispatchRun(ports, { ...input, target: sent() })).toEqual({ kind: 'running' })
+    })
+
+    it.each([
+        ['the window has ended', -1, 0],
+        ['the window has not begun', 1, 2]
+    ])('sends nothing when %s, and asks for a new judgement', async (_case, from, until) => {
+        const never = sent()
+
+        expect(
+            await dispatchRun(ports, {
+                runId: 'r1',
+                target: never,
+                attempt: 1,
+                timeWindow: around(from, until)
+            })
+        ).toEqual({ kind: 'rejudge' })
+        expect(never.dispatch).not.toHaveBeenCalled()
+        untouched()
+    })
+
+    it('binds the claim to the evidence, and asks for a new judgement when it no longer holds', async () => {
+        const judged: unknown[] = []
+        runs.evidenceHolds = (given) => {
+            judged.push(given)
+            return false
+        }
+        const never = sent()
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: never, attempt: 1, evidence })).toEqual({
+            kind: 'rejudge'
+        })
+        expect(judged).toEqual([evidence])
+        expect(never.dispatch).not.toHaveBeenCalled()
+        untouched()
+    })
+
+    it('says where the run went, not to judge again, when it left queued before the claim', async () => {
+        runs.beforeTransition = () => {
+            runs.beforeTransition = undefined
+            Object.assign(runs.runs.get('r1') ?? {}, { status: 'cancelled', version: 2 })
+        }
+        const never = sent()
+
+        expect(
+            await dispatchRun(ports, {
+                runId: 'r1',
+                target: never,
+                attempt: 1,
+                expectedVersion: 1,
+                timeWindow: around(-1, 1),
+                evidence
+            })
+        ).toEqual({ kind: 'skipped', status: 'cancelled' })
+        expect(never.dispatch).not.toHaveBeenCalled()
+    })
+
+    it('leaves the window and the evidence out of the writes after the claim', async () => {
+        const bound: boolean[] = []
+        runs.beforeTransition = (transition) => {
+            bound.push(transition.timeWindow !== undefined || transition.evidence !== undefined)
+        }
+        const accepted = target(async () => {
+            // Both the window and the evidence end while the provider answers.
+            clock.advance(1000)
+            runs.evidenceHolds = () => false
+            return { externalRef: { id: '9001' } }
+        })
+
+        expect(
+            await dispatchRun(ports, {
+                runId: 'r1',
+                target: accepted,
+                attempt: 1,
+                timeWindow: around(0, 1),
+                evidence
+            })
+        ).toEqual({ kind: 'running' })
+        expect(bound).toEqual([true, false])
+    })
+})
+
 describe('dispatch on the database clock', () => {
     const unread = 'database clock unavailable'
     const accepts = async () => ({ externalRef: { id: '1' } })

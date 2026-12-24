@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Conditions SQLite and D1 writes on runs share: admission, transitions and the completing approval.
 
+import type { DispatchEvidence } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
+import { rerunStillAllows } from './run-decision.ts'
 import type { NewRun, RunAdmission } from './store.ts'
 
 export const sameRunTarget = (
@@ -29,4 +31,26 @@ export const expiryTime = (at: SQL) => {
         WHEN ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
         THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${column}, '+0 seconds') END, '')`
     return sql`MAX(${at}, ${usable(sql`run.created_at`)}, ${usable(sql`run.updated_at`)})`
+}
+
+/**
+ * True only for the queued run `runId` while everything it was judged from is stored as it was read, and the
+ * rerun rule still allows it.
+ */
+export const dispatchEvidenceHolds = (evidence: DispatchEvidence, runId: string) => {
+    const { orgId, projectId, releaseId, releaseRevision, releaseRowVersion, publishedRevisionId } = evidence
+    const { connection, rerun } = evidence
+    const sameTarget = sameRunTarget(evidence, evidence)
+    const connected = connection
+        ? sql`EXISTS (SELECT 1 FROM connection WHERE id = ${connection.id} AND org_id = ${orgId}
+            AND row_version = ${connection.rowVersion} AND status <> 'disabled')`
+        : sql`TRUE`
+    return sql`${sameTarget}
+        AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId}
+            AND archived_at IS NULL AND published_revision_id = ${publishedRevisionId})
+        AND EXISTS (SELECT 1 FROM release WHERE id = ${releaseId} AND org_id = ${orgId}
+            AND project_id = ${projectId} AND revision = ${releaseRevision}
+            AND row_version = ${releaseRowVersion})
+        AND ${connected}
+        AND ${rerunStillAllows(rerun, sql`${runId}`, sameTarget)}`
 }

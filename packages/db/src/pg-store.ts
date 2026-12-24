@@ -2,7 +2,7 @@
 // RunStore on Postgres. Atomic groups are transactions; winners are decided by RETURNING; job claims use
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
-import type { RunPatch } from '@grantgate/core'
+import type { DispatchEvidence, RunPatch } from '@grantgate/core'
 import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
@@ -17,6 +17,7 @@ import {
 } from './pg-project-access.ts'
 import { lockProjectRuns } from './pg-project-run-lock.ts'
 import { pgApprovalDueAt, pgRoleExpiryMillis } from './pg-role-expiry.ts'
+import { holdDispatchEvidence, isDispatchEvidence, isPgRunTarget } from './pg-run-dispatch.ts'
 import {
     admissionSessionParameters,
     captureSessionAdmission,
@@ -27,7 +28,8 @@ import {
     lockPgApprovalSession,
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
-import { lastRunAllows } from './run-decision.ts'
+import { isPgWriteBusy } from './run-callback-result.ts'
+import { lastRunAllows, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { lockHoldingList } from './schema/shared.ts'
@@ -196,6 +198,12 @@ const rerunAllowed = (input: NewRun, admission: NonNullable<NewRun['admission']>
     }
 
     return admission.rerun === 'after_failure' ? lastRunAllows(sameTarget) : sql`true`
+}
+
+/** The run is of the judged target, and the rerun rule still allows it. */
+const judgedRun = (evidence: DispatchEvidence, runId: string) => {
+    const sameTarget = sameRunTarget(evidence, evidence)
+    return sql`${sameTarget} AND ${rerunStillAllows(evidence.rerun, sql`${runId}::uuid`, sameTarget)}`
 }
 
 /**
@@ -874,13 +882,13 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         },
 
         async transition(
-            { id, from, to, now, expectedVersion, patch, events = [], timeWindow }: Transition,
+            { id, from, to, now, expectedVersion, patch, events = [], timeWindow, evidence }: Transition,
             jobs: readonly NewJob[] = []
         ) {
             const window =
                 timeWindow == null ? timeWindow : { from: timeWindow.from, until: timeWindow.until }
             if (!isTimeWindow(window)) throw new Error(TRANSITION_TIME_WINDOW_ERROR)
-            if (!isUuid(id)) {
+            if (!isUuid(id) || (evidence && !isDispatchEvidence(evidence))) {
                 return false
             }
             const matches = and(
@@ -895,6 +903,8 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             return db
                 .transaction(
                     async (tx) => {
+                        // Before any other statement of this transaction: it takes the locks in their order.
+                        if (evidence && !(await holdDispatchEvidence(tx, evidence))) return false
                         let projectId: string | undefined
                         if (newSuccess) {
                             // Without a row lock: every holder of the project lock takes it before any row.
@@ -920,7 +930,8 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                     matches,
                                     // The lock is this project's: a run moved during the wait is not written.
                                     projectId === undefined ? undefined : eq(run.projectId, projectId),
-                                    window ? withinTimeWindow(window) : undefined
+                                    window ? withinTimeWindow(window) : undefined,
+                                    evidence ? judgedRun(evidence, id) : undefined
                                 )
                             )
                             .returning({ id: run.id })
@@ -946,10 +957,11 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                         return true
                     },
                     // The UPDATE must see what committed while it waited for the project lock.
-                    window || newSuccess ? { isolationLevel: 'read committed' } : undefined
+                    window || newSuccess || evidence ? { isolationLevel: 'read committed' } : undefined
                 )
                 .catch((error: unknown) => {
-                    if (error === windowClosed) return false
+                    // Either way the transaction rolled back. A writer that holds a judged row is no verdict.
+                    if (error === windowClosed || (evidence && isPgWriteBusy(error))) return false
                     throw error
                 })
         },
@@ -1044,6 +1056,19 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         },
 
         getRun,
+
+        async getDispatchState({ orgId }, query) {
+            const { runId, projectId, releaseId, releaseRevision, rerun } = query
+            if (![orgId, runId, projectId, releaseId].every(isUuid) || !isPgRunTarget(query)) return undefined
+            const sameTarget = sameRunTarget({ ...query, orgId }, { releaseRevision })
+            const result = await db.execute<{ archived: boolean; rerun_allowed: boolean }>(sql`
+                SELECT archived_at IS NOT NULL AS archived,
+                       (${rerunStillAllows(rerun, sql`${runId}::uuid`, sameTarget)}) AS rerun_allowed
+                FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
+                    AND EXISTS (SELECT 1 FROM run WHERE id = ${runId}::uuid AND ${sameTarget})`)
+            const [row] = result.rows
+            return row && { archived: row.archived, rerunAllowed: row.rerun_allowed }
+        },
 
         async getRunDetail(id: string): Promise<StoredRunDetail | undefined> {
             if (!isUuid(id)) {
