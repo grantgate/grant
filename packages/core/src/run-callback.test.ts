@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
     appendRunEventByCallback,
     authenticateRunToken,
+    type CallbackEventEvidence,
     type CallbackResultEvidence,
     type CallbackResultIssue,
     EVENTS_GRACE_MS,
@@ -28,7 +29,7 @@ afterEach(() => expect(issues.splice(0)).toEqual([]))
 beforeEach(() => {
     clock = fixedClock()
     runs = memoryRuns(clock)
-    ports = { runs, results: runs, tokens: fakeTokens(), clock, onResultIssue }
+    ports = { results: runs, tokens: fakeTokens(), clock, onResultIssue }
     runs.add({
         id: 'r1',
         status: 'running',
@@ -187,11 +188,15 @@ it('refuses events when the terminal grace period cannot be established', async 
     if (!run) throw new Error('test run not found')
     run.status = 'succeeded'
     run.finishedAt = new Date(NaN)
+    runs.appendCallbackEvent = async () => {
+        throw new Error('the store must not be called')
+    }
     const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
     if (!auth.ok) throw new Error('test token should authenticate')
     expect(await appendRunEventByCallback(ports, auth.run, { note: 'Invalid finish time' })).toMatchObject({
         ok: false,
-        status: 409
+        status: 409,
+        detail: expect.stringContaining('finish time is invalid')
     })
     expect(runs.events).toHaveLength(0)
 })
@@ -556,14 +561,14 @@ describe('finishRunByCallback through the guarded writer', () => {
             callbackTokenHash: 'hash(tok-1)',
             callbackTokenExpiresAt: expires
         })
-        ports = { runs, results: runs, tokens: fakeTokens(), clock, onResultIssue }
+        ports = { results: runs, tokens: fakeTokens(), clock, onResultIssue }
 
         expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
             expect.objectContaining(unauthenticated)
         )
         expect(runs.runs.get('r1')).toMatchObject({ status: 'running', version: 1, result: null })
         expect(runs.events).toEqual([])
-        expect(issues.splice(0)).toEqual([{ kind: 'refused', runId: 'r1' }])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
     })
 
     it('answers 401 and records nothing when the store refuses what this clock still accepts', async () => {
@@ -575,7 +580,7 @@ describe('finishRunByCallback through the guarded writer', () => {
         )
         expect(runs.runs.get('r1')).toMatchObject({ status: 'running', version: 1, result: null })
         expect(runs.events).toEqual([])
-        expect(issues.splice(0)).toEqual([{ kind: 'refused', runId: 'r1' }])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
     })
 
     it('refuses a deadline the store cannot compare exactly, without writing', async () => {
@@ -591,7 +596,7 @@ describe('finishRunByCallback through the guarded writer', () => {
         )
         expect(runs.runs.get('r1')?.status).toBe('running')
         expect(runs.events).toEqual([])
-        expect(issues.splice(0)).toEqual([{ kind: 'refused', runId: 'r1' }])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
     })
 
     it('asks for the result again when the store rolled back for contention', async () => {
@@ -610,7 +615,7 @@ describe('finishRunByCallback through the guarded writer', () => {
         })
         expect(runs.runs.get('r1')?.status).toBe('running')
         expect(runs.events).toEqual([])
-        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', runId: 'r1', error }])
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation: 'finish', runId: 'r1', error }])
     })
 
     it('does not claim an outcome, or repeat the error, when the store fails', async () => {
@@ -626,7 +631,7 @@ describe('finishRunByCallback through the guarded writer', () => {
         expect(result.ok ? '' : result.detail).toBe(
             'Grant could not confirm that it recorded the result for run #1. Send it again: a result already recorded is kept, not replaced.'
         )
-        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', runId: 'r1', error }])
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation: 'finish', runId: 'r1', error }])
     })
 
     it.each(['projectId', 'releaseId'] as const)(
@@ -693,7 +698,9 @@ describe('finishRunByCallback through the guarded writer', () => {
                 run: { id: 'r1', status: 'failed', result: { conclusion: 'failed', note: 'boom' } }
             })
             expect(runs.events).toHaveLength(1)
-            expect(issues.splice(0)).toEqual([{ kind: 'unread', runId: 'r1', error, recorded: true }])
+            expect(issues.splice(0)).toEqual([
+                { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: true }
+            ])
         }
     )
 
@@ -713,7 +720,9 @@ describe('finishRunByCallback through the guarded writer', () => {
             code: 'run.busy',
             detail: 'Grant could not read run #1 again. Nothing was recorded; send it again.'
         })
-        expect(issues.splice(0)).toEqual([{ kind: 'unread', runId: 'r1', error, recorded: false }])
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: false }
+        ])
     })
 
     it('answers without waiting for the issue hook', async () => {
@@ -772,11 +781,13 @@ describe('callbacks on a run deleted mid-request', () => {
     })
 
     it('does not claim an event was added when nothing was saved', async () => {
-        runs.appendRunEvent = async () => false
+        const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+        if (!auth.ok) throw new Error('test token should authenticate')
+        runs.runs.delete('r1')
 
-        expect(await event({ runId: 'r1', token: 'tok-1', note: 'x' })).toEqual(
-            expect.objectContaining(unauthenticated)
-        )
+        expect(await appendRunEventByCallback(ports, auth.run, { note: 'x' })).toMatchObject(unauthenticated)
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'events', runId: 'r1' }])
     })
 })
 
@@ -812,5 +823,119 @@ describe('appendRunEventByCallback', () => {
             expect.objectContaining(unauthenticated)
         )
         expect(runs.events).toEqual([])
+    })
+})
+
+describe('appendRunEventByCallback through the guarded writer', () => {
+    const send = () => event({ runId: 'r1', token: 'tok-1', note: 'x' })
+    const stored = () => {
+        const run = runs.runs.get('r1')
+        if (!run) throw new Error('test run not found')
+        return run
+    }
+
+    it('sends the store the exact stored hash, and no version or status', async () => {
+        const run = stored()
+        run.callbackTokenHash = 'HASH(TOK-1)'
+        const verify = ports.tokens.verify
+        ports.tokens.normalizeHash = (hash) => hash.toLowerCase()
+        ports.tokens.verify = (token, hash) => verify(token, hash.toLowerCase())
+        const evidence: CallbackEventEvidence[] = []
+        runs.appendCallbackEvent = async (input) => {
+            evidence.push(input)
+            return 'added'
+        }
+        const links = [{ label: 'Logs', url: 'https://ci/1' }]
+
+        expect(await event({ runId: 'r1', token: 'tok-1', note: 'x', links })).toMatchObject({ ok: true })
+        expect(evidence).toEqual([
+            {
+                runId: 'r1',
+                orgId: 'org',
+                projectId: 'project',
+                releaseId: 'release',
+                hash: 'HASH(TOK-1)',
+                expiresAt: run.guardedCallbackDeadline,
+                note: 'x',
+                links
+            }
+        ])
+    })
+
+    it.each([
+        ['an hour ahead of', 3600_000, 5, { ok: true }],
+        ['an hour behind', -3600_000, 20, { ok: false, status: 409 }]
+    ])('leaves the grace to the store when this clock is %s it', async (_case, skew, minutes, expected) => {
+        Object.assign(stored(), {
+            status: 'succeeded',
+            finishedAt: new Date(clock.now().getTime() - minutes * 60_000)
+        })
+        ports.clock = fixedClock(new Date(clock.now().getTime() + skew).toISOString())
+
+        expect(await send()).toMatchObject(expected)
+    })
+
+    it.each(['failed', 'running'] as const)(
+        'answers 409 without a status when the store says a run read as %s is late',
+        async (status) => {
+            stored().status = status
+            runs.appendCallbackEvent = async () => 'late'
+
+            expect(await send()).toEqual({
+                ok: false,
+                status: 409,
+                code: 'run.invalid_transition',
+                detail: 'Run #1 finished more than 15 minutes ago and takes no more events.'
+            })
+        }
+    )
+
+    it.each(['the store refuses', 'the deadline cannot be compared'])(
+        'answers 401 and reports it when %s',
+        async (cause) => {
+            let calls = 0
+            runs.appendCallbackEvent = async () => {
+                calls++
+                return 'refused'
+            }
+            const unusable = cause === 'the deadline cannot be compared'
+            if (unusable) stored().guardedCallbackDeadline = null
+
+            expect(await send()).toMatchObject(unauthenticated)
+            expect(calls).toBe(unusable ? 0 : 1)
+            expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'events', runId: 'r1' }])
+        }
+    )
+
+    it.each([
+        [
+            'rolled back for contention',
+            Object.assign(new Error('lock timeout'), { code: 'run.busy' }),
+            'Run #1 was busy. Nothing was recorded; send it again.'
+        ],
+        [
+            'cannot say whether it wrote',
+            new Error('connect ECONNREFUSED 10.0.0.5:5432'),
+            'Grant could not confirm that it added the event to run #1. Send it again; it may then appear twice.'
+        ]
+    ])('asks for the event again when the store %s', async (_case, error, detail) => {
+        runs.appendCallbackEvent = async () => {
+            throw error
+        }
+
+        expect(await send()).toEqual({ ok: false, status: 503, code: 'run.busy', detail })
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation: 'events', runId: 'r1', error }])
+    })
+
+    it('answers the same when the issue hook throws', async () => {
+        ports.onResultIssue = () => {
+            throw new Error('the log is down')
+        }
+        runs.appendCallbackEvent = async () => 'refused'
+        expect(await send()).toMatchObject(unauthenticated)
+        runs.appendCallbackEvent = async () => {
+            throw new Error('connection lost')
+        }
+        expect(await send()).toMatchObject({ ok: false, status: 503, code: 'run.busy' })
     })
 })

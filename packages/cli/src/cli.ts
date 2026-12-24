@@ -26,11 +26,26 @@ export interface CliIo {
     sleep?: (ms: number) => Promise<void>
 }
 
-/** Attempts at `finish` while Grant answers that it has not confirmed the result (503 `run.busy`). */
+/** Attempts at `finish` and `event` while Grant answers that it has not confirmed them (503 `run.busy`). */
 export const FINISH_ATTEMPTS = 4
 
 const isBusy = (error: unknown) =>
     error instanceof GrantApiError && error.status === 503 && error.code === 'run.busy'
+
+/** Sends a callback again while Grant answers that it has not confirmed it. */
+async function whileBusy<T>(send: () => Promise<T>, sleep: (ms: number) => Promise<void>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await send()
+        } catch (error) {
+            if (!isBusy(error) || attempt >= FINISH_ATTEMPTS) {
+                throw error
+            }
+
+            await sleep(1000 * attempt)
+        }
+    }
+}
 
 /** Announces another request is writing the same release: sending it again is safe (09 D-09.25). */
 const isContended = (error: unknown) =>
@@ -411,21 +426,12 @@ export async function runCli(
         }
 
         if (status !== undefined) {
-            let run: Awaited<ReturnType<typeof reportRunFinish>> | undefined
-
             // A busy answer means the result was not confirmed. Sending it again is safe: a recorded result is
             // kept, and the resend then answers 409, handled below.
-            for (let attempt = 1; !run; attempt++) {
-                try {
-                    run = await reportRunFinish(context, { status, ...details }, io.fetch)
-                } catch (error) {
-                    if (!isBusy(error) || attempt >= FINISH_ATTEMPTS) {
-                        throw error
-                    }
-
-                    await sleep(1000 * attempt)
-                }
-            }
+            const run = await whileBusy(
+                () => reportRunFinish(context, { status, ...details }, io.fetch),
+                sleep
+            )
 
             io.out(`Grant recorded run #${run.number} as ${run.status}.`)
             return 0
@@ -436,7 +442,8 @@ export async function runCli(
             return 2
         }
 
-        const run = await reportRunEvent(context, details, io.fetch)
+        // Sent again like a result: a line that may show twice is better than one that is lost.
+        const run = await whileBusy(() => reportRunEvent(context, details, io.fetch), sleep)
 
         io.out(`Grant added the event to run #${run.number}.`)
         return 0

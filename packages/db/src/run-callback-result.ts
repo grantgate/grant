@@ -2,6 +2,7 @@
 
 import {
     CALLBACK_STATUSES,
+    type CallbackEventEvidence,
     type CallbackResultEvidence,
     isStorableText,
     type RunResult
@@ -46,18 +47,11 @@ export function sqlState(error: unknown): string | undefined {
     return undefined
 }
 
-/** Validate and capture the values before acquiring a database lock. */
-export function prepareCallbackResult(input: EvaluatedCallbackResult) {
-    const { runId, orgId, projectId, releaseId, version, from, to, hash, expiresAt, note, links } = input
-    const late = from === 'timed_out' || from === 'dispatch_failed'
+/** The checked identity and credential that callback writes compare, or undefined when unusable. */
+function prepareCredential(input: CallbackEventEvidence) {
+    const { runId, orgId, projectId, releaseId, hash, expiresAt } = input
     if (
         ![runId, orgId, projectId, releaseId].every((id) => typeof id === 'string' && isUuid(id)) ||
-        !Number.isInteger(version) ||
-        version < 1 ||
-        version >= 2_147_483_647 ||
-        (from !== 'queued' && from !== 'running' && !late) ||
-        !CALLBACK_STATUSES.includes(to) ||
-        (from === 'timed_out' && to === 'cancelled') ||
         typeof hash !== 'string' ||
         hash.length !== 64 ||
         !/^[0-9a-f]{64}$/i.test(hash)
@@ -71,24 +65,56 @@ export function prepareCallbackResult(input: EvaluatedCallbackResult) {
     }
     // All supported writers use four-digit UTC ISO deadlines. Compare the exact value, not a coerced date.
     if (deadline.length !== 24 || deadline.startsWith('0000-')) return undefined
+    return { runId, orgId, projectId, releaseId, hash, deadline }
+}
+
+export type CallbackCredential = NonNullable<ReturnType<typeof prepareCredential>>
+
+/** A checked copy of the note and links. */
+function prepareDetails({ note, links }: CallbackEventEvidence): Omit<RunResult, 'conclusion'> {
     // The route refuses such text first; keep the store's own check for any other caller.
     const validText = (value: unknown): value is string => typeof value === 'string' && isStorableText(value)
-    const result: RunResult = { conclusion: to }
+    const details: Omit<RunResult, 'conclusion'> = {}
     if (note !== undefined) {
         if (!validText(note)) throw new Error('Callback note must be valid Unicode text without NUL.')
-        result.note = note
+        details.note = note
     }
     if (links !== undefined) {
         if (!Array.isArray(links)) throw new Error('Callback links must be a list of labels and URLs.')
-        result.links = []
+        details.links = []
         for (const link of links) {
             const { label, url } = link ?? {}
             if (!validText(label) || !validText(url)) {
                 throw new Error('Callback link labels and URLs must be valid Unicode text without NUL.')
             }
-            result.links.push({ label, url })
+            details.links.push({ label, url })
         }
     }
+    return details
+}
+
+/** Validate and capture the values of an event append. */
+export function prepareCallbackEvent(input: CallbackEventEvidence) {
+    const credential = prepareCredential(input)
+    return credential && { ...credential, payload: JSON.stringify(prepareDetails(input)) }
+}
+
+/** Validate and capture the values before acquiring a database lock. */
+export function prepareCallbackResult(input: EvaluatedCallbackResult) {
+    const { version, from, to } = input
+    const late = from === 'timed_out' || from === 'dispatch_failed'
+    const credential = prepareCredential(input)
+    if (
+        !credential ||
+        !Number.isInteger(version) ||
+        version < 1 ||
+        version >= 2_147_483_647 ||
+        (from !== 'queued' && from !== 'running' && !late) ||
+        !CALLBACK_STATUSES.includes(to) ||
+        (from === 'timed_out' && to === 'cancelled')
+    )
+        return undefined
+    const result: RunResult = { conclusion: to, ...prepareDetails(input) }
     const payload = JSON.stringify({
         source: 'callback',
         ...(result.note !== undefined && { note: result.note }),
@@ -100,15 +126,10 @@ export function prepareCallbackResult(input: EvaluatedCallbackResult) {
             ? payload
             : JSON.stringify({ source: 'callback', detailsOmitted: true })
     return {
-        runId,
-        orgId,
-        projectId,
-        releaseId,
+        ...credential,
         version,
         from,
         to,
-        hash,
-        deadline,
         type: late ? 'late_update' : 'status_changed',
         result: JSON.stringify(result),
         payload: auditPayload

@@ -2,8 +2,9 @@
 
 import { sql } from 'drizzle-orm'
 import { tryLockProjectRuns } from './pg-project-run-lock.ts'
-import type { PgDb } from './pg-store.ts'
+import type { PgDb, Tx } from './pg-store.ts'
 import {
+    type CallbackCredential,
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
     isCallbackResultBusy,
@@ -14,11 +15,8 @@ import {
 const refused = new Error('Callback result write was refused')
 const inconsistent = new Error('Callback result could not be confirmed')
 
-export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackResult): Promise<boolean> {
-    const evidence = prepareCallbackResult(input)
-    if (!evidence) return false
-    const { runId, orgId, projectId, releaseId, version, from, to, hash, deadline, type, result, payload } =
-        evidence
+/** The run a credential was read from, and the project and release that must still own it. */
+export function pgCallbackScope({ runId, orgId, projectId, releaseId, hash, deadline }: CallbackCredential) {
     // Keep comparisons exact even when the database's default text collation is case insensitive.
     const credential = sql`id = ${runId}::uuid AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid
         AND release_id = ${releaseId}::uuid
@@ -27,6 +25,21 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
     const releaseOwner = sql`id = ${releaseId}::uuid AND org_id = ${orgId}::uuid AND project_id = ${projectId}::uuid`
     const owned = sql`EXISTS (SELECT 1 FROM project WHERE ${owner})
         AND EXISTS (SELECT 1 FROM release WHERE ${releaseOwner})`
+    return { credential, owner, releaseOwner, owned }
+}
+
+/** Caps lock and statement waits for this transaction, keeping any tighter limit already set. */
+export const limitCallbackWaits = (tx: Tx) =>
+    tx.execute(sql`
+        SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
+        FROM pg_settings JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
+        AS limits(parameter, cap) ON parameter = name`)
+
+export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackResult): Promise<boolean> {
+    const evidence = prepareCallbackResult(input)
+    if (!evidence) return false
+    const { runId, orgId, projectId, version, from, to, deadline, type, result, payload } = evidence
+    const { credential, owner, releaseOwner, owned } = pgCallbackScope(evidence)
     const before = sql`${credential} AND ${owned} AND version = ${version} AND status COLLATE "C" = ${from}
         AND created_at >= timestamptz '0001-01-01 00:00:00+00'
         AND updated_at >= timestamptz '0001-01-01 00:00:00+00'
@@ -38,10 +51,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
         return await db.transaction(
             async (tx) => {
                 const live = sql`pg_catalog.clock_timestamp() < ${deadline}::timestamptz`
-                await tx.execute(sql`
-                    SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
-                    FROM pg_settings JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
-                    AS limits(parameter, cap) ON parameter = name`)
+                await limitCallbackWaits(tx)
                 // Reject already-expired or stale evidence before the project lock, then check again.
                 const current = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM run WHERE ${before} AND ${live}`)

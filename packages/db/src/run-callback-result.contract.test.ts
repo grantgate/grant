@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { RunEventType, RunStatus } from '@grantgate/config-model'
+import { EVENTS_GRACE_MS } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -462,6 +464,318 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
                 await unchanged(input)
             } finally {
                 client.release(true)
+            }
+        }
+    )
+
+    const logged = async (runId: string) =>
+        (await store.listRunEvents(runId)).filter((event) => event.type === 'callback_event')
+
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+    /** Ends a run behind the store's back, so each stored time is exactly what a test needs. */
+    const finish = (runId: string, finishedAt: string | null, updatedAt = finishedAt) =>
+        write(sql`UPDATE run SET status = 'succeeded', finished_at = ${finishedAt}, updated_at = ${updatedAt}
+            WHERE id = ${runId}`)
+
+    const audit = (
+        runId: string,
+        at: Date,
+        toStatus: RunStatus = 'succeeded',
+        type: RunEventType = 'status_changed'
+    ) => store.appendRunEvent(runId, { type, toStatus, actor: 'system' }, at)
+
+    /** Runs `call` on a store whose database clock reads `instant`, by rewriting its SQL clock reads. */
+    async function atDatabaseTime<T>(
+        instant: Date,
+        call: (pinned: GuardedCallbackResultStore) => Promise<T>
+    ) {
+        if (dialect !== 'postgres') {
+            const session = (store.authDatabase.db as SqliteDb)._.session as unknown as {
+                prepareQuery: (query: { sql: string }, ...rest: unknown[]) => unknown
+            }
+            const prepareQuery = session.prepareQuery
+            const sample = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
+            session.prepareQuery = (query, ...rest) => {
+                const pinned = query.sql.replaceAll(sample, () => `'${instant.toISOString()}'`)
+                return prepareQuery.call(session, { ...query, sql: pinned }, ...rest)
+            }
+            try {
+                return await call(store)
+            } finally {
+                session.prepareQuery = prepareQuery
+            }
+        }
+        const client = await (store.authDatabase.db as PgDb).$client.connect()
+        try {
+            const pinnedClient = new Proxy(client, {
+                get(target, key) {
+                    if (key !== 'query') return Reflect.get(target, key)
+                    return new Proxy(target.query, {
+                        apply(query, _receiver, args) {
+                            const config = args[0]
+                            if (config && typeof config.text === 'string') {
+                                const text = config.text.replaceAll(
+                                    'pg_catalog.clock_timestamp()',
+                                    () => `pg_catalog.to_timestamp(${instant.getTime() / 1000})`
+                                )
+                                args[0] = { ...config, text }
+                            }
+                            return Reflect.apply(query, target, args)
+                        }
+                    })
+                }
+            })
+            return await call(createPgStore(drizzle({ client: pinnedClient }) as unknown as PgDb))
+        } finally {
+            client.release(true)
+        }
+    }
+
+    it('adds events to a queued or running run and changes nothing else', async () => {
+        const details = { note: 'Building', links: [{ label: 'Logs', url: 'https://example.test/1' }] }
+        for (const status of ['queued', 'running'] as const) {
+            // Last written long ago: an unfinished run has no grace to run out.
+            const input = await prepare(undefined, status, undefined, new Date('2000-01-01T00:00:00.000Z'))
+            const before = await store.getRunDetail(input.runId)
+            expect(await store.appendCallbackEvent({ ...input, ...details })).toBe('added')
+            const events = await logged(input.runId)
+            expect(events).toMatchObject([
+                { actor: 'run_token', fromStatus: null, toStatus: null, payload: details }
+            ])
+            // The database clock stamps it, not any time already on the run.
+            expect(events[0]?.createdAt.getTime()).toBeGreaterThan(ago(1).getTime())
+            expect(events[0]?.createdAt.getTime()).toBeLessThan(input.expiresAt.getTime())
+            expect(await store.getRunDetail(input.runId)).toEqual(before)
+        }
+    })
+
+    it('adds two events of one run at once', async () => {
+        const input = await prepare()
+        const append = () => store.appendCallbackEvent(input)
+        expect(await Promise.all([append(), append()])).toEqual(['added', 'added'])
+        expect(await logged(input.runId)).toHaveLength(2)
+    })
+
+    it.each([
+        ['added', 14, 'its finish time'],
+        ['late', 16, 'its finish time'],
+        ['added', 14, 'its last update, without a finish time'],
+        ['late', 16, 'its last update, without a finish time']
+    ])('answers %s %i minutes after a run finished, by %s', async (outcome, minutes, by) => {
+        const input = await prepare()
+        const at = ago(minutes).toISOString()
+        await (by === 'its finish time' ? finish(input.runId, at) : finish(input.runId, null, at))
+        expect(await store.appendCallbackEvent(input)).toBe(outcome)
+        expect(await logged(input.runId)).toHaveLength(outcome === 'added' ? 1 : 0)
+    })
+
+    it('includes the last millisecond of the grace, and excludes the deadline itself', async () => {
+        const input = await prepare()
+        const finishedAt = ago(EVENTS_GRACE_MS / 60_000)
+        await finish(input.runId, finishedAt.toISOString())
+        const append = (at: number) =>
+            atDatabaseTime(new Date(at), (pinned) => pinned.appendCallbackEvent(input))
+        const end = finishedAt.getTime() + EVENTS_GRACE_MS
+        expect(await append(end + 1)).toBe('late')
+        expect(await append(end)).toBe('added')
+        expect(await logged(input.runId)).toMatchObject([{ createdAt: new Date(end) }])
+        await finish(input.runId, input.expiresAt.toISOString())
+        expect(await append(input.expiresAt.getTime())).toBe('refused')
+        expect(await append(input.expiresAt.getTime() - 1)).toBe('added')
+    })
+
+    it('measures the grace from the completion sample when the finish time is pushed ahead', async () => {
+        const future = new Date(Date.now() + 3600_000)
+        const input = await prepare(new Date(Date.now() + 7200_000), 'running', undefined, future)
+        expect(await store.commitCallbackResult(input)).toBe(true)
+        expect(await store.getRunDetail(input.runId)).toMatchObject({ finishedAt: future })
+        const [completion] = await store.listRunEvents(input.runId)
+        const end = (completion?.createdAt.getTime() ?? 0) + EVENTS_GRACE_MS
+        // A newer completion of another run must not stand in for this one.
+        await audit((await prepare()).runId, new Date(end))
+        const append = (at: number) =>
+            atDatabaseTime(new Date(at), (pinned) => pinned.appendCallbackEvent(input))
+        expect(await append(end + 1)).toBe('late')
+        expect(await logged(input.runId)).toEqual([])
+        expect(await append(end)).toBe('added')
+    })
+
+    it('takes the earlier of the finish time and the newest audit event of the current status', async () => {
+        const input = await prepare()
+        await finish(input.runId, ago(1).toISOString())
+        await audit(input.runId, ago(60))
+        await audit(input.runId, ago(2), 'succeeded', 'late_update') // The newest one counts.
+        await audit(input.runId, ago(60), 'running')
+        await audit(input.runId, ago(60), 'succeeded', 'dispatch_attempt')
+        expect(await store.appendCallbackEvent(input)).toBe('added')
+        await finish(input.runId, ago(16).toISOString())
+        expect(await store.appendCallbackEvent(input)).toBe('late')
+    })
+
+    it('refuses, running or long finished, anything but the current credential in its scope', async () => {
+        const input = await prepare()
+        for (const finished of [false, true]) {
+            if (finished) await finish(input.runId, ago(60).toISOString())
+            for (const mismatch of [
+                { runId: ids.next() },
+                { runId: 'not-a-uuid' },
+                { orgId: ids.next() },
+                { projectId: ids.next() },
+                { releaseId: ids.next() },
+                { hash: hash.toUpperCase() },
+                { hash: 'b'.repeat(64) },
+                { expiresAt: new Date(input.expiresAt.getTime() + 1) },
+                { expiresAt: new Date(NaN) }
+            ]) {
+                expect(await store.appendCallbackEvent({ ...input, ...mismatch })).toBe('refused')
+            }
+        }
+        expect(await store.appendCallbackEvent(input)).toBe('late')
+        await expect(store.appendCallbackEvent({ ...input, note: '\u0000' })).rejects.toThrow('Callback note')
+        expect(await logged(input.runId)).toEqual([])
+    })
+
+    it('refuses a run, project or release that moved or is gone', async () => {
+        for (const move of [
+            (i: EvaluatedCallbackResult) => sql`UPDATE run SET org_id = ${ids.next()} WHERE id = ${i.runId}`,
+            (i: EvaluatedCallbackResult) =>
+                sql`UPDATE run SET project_id = ${ids.next()} WHERE id = ${i.runId}`,
+            (i: EvaluatedCallbackResult) =>
+                sql`UPDATE run SET release_id = ${ids.next()} WHERE id = ${i.runId}`,
+            (i: EvaluatedCallbackResult) =>
+                sql`UPDATE project SET org_id = ${ids.next()} WHERE id = ${i.projectId}`,
+            (i: EvaluatedCallbackResult) => sql`DELETE FROM project WHERE id = ${i.projectId}`,
+            (i: EvaluatedCallbackResult) =>
+                sql`UPDATE release SET org_id = ${ids.next()} WHERE id = ${i.releaseId}`,
+            (i: EvaluatedCallbackResult) =>
+                sql`UPDATE release SET project_id = ${ids.next()} WHERE id = ${i.releaseId}`,
+            (i: EvaluatedCallbackResult) => sql`DELETE FROM release WHERE id = ${i.releaseId}`
+        ]) {
+            for (const finished of [false, true]) {
+                const input = await prepare()
+                if (finished) await finish(input.runId, ago(60).toISOString())
+                await write(move(input))
+                expect(await store.appendCallbackEvent(input)).toBe('refused')
+                expect(await logged(input.runId)).toEqual([])
+            }
+        }
+    })
+
+    it('refuses an event once the database clock passes the deadline', async () => {
+        const past = new Date('2000-01-01T00:00:00.000Z')
+        const input = await prepare(new Date('2000-01-02T00:00:00.000Z'), 'running', undefined, past)
+        expect(await store.appendCallbackEvent(input)).toBe('refused')
+        await finish(input.runId, past.toISOString())
+        expect(await store.appendCallbackEvent(input)).toBe('refused')
+        expect(await logged(input.runId)).toEqual([])
+    })
+
+    it('never accepts a finish time it cannot read', async () => {
+        for (const value of dialect === 'postgres' ? ['infinity', '-infinity'] : ['not a time', '']) {
+            const input = await prepare()
+            await finish(input.runId, value)
+            expect(await store.appendCallbackEvent(input)).toBe('refused')
+            expect(await logged(input.runId)).toEqual([])
+        }
+    })
+
+    it.runIf(dialect !== 'postgres')('reads stored times as instants, whatever their offset', async () => {
+        const offset = (at: Date, hours: 7 | -7) =>
+            new Date(at.getTime() + hours * 3600_000)
+                .toISOString()
+                .replace('Z', hours > 0 ? '+07:00' : '-07:00')
+        const input = await prepare()
+        const auditAt = (at: string) =>
+            write(sql`INSERT INTO run_event (org_id, run_id, type, to_status, payload, actor, created_at)
+                VALUES (${input.orgId}, ${input.runId}, 'status_changed', 'succeeded', '{}', 'system', ${at})`)
+        // Compared as text, each of these would answer the other way.
+        await finish(input.runId, offset(ago(16), 7))
+        expect(await store.appendCallbackEvent(input)).toBe('late')
+        await finish(input.runId, offset(ago(14), -7))
+        expect(await store.appendCallbackEvent(input)).toBe('added')
+        await finish(input.runId, ago(-60).toISOString())
+        await auditAt(offset(ago(16), 7))
+        expect(await store.appendCallbackEvent(input)).toBe('late')
+        await auditAt('not a time')
+        expect(await store.appendCallbackEvent(input)).toBe('refused')
+        expect(await logged(input.runId)).toHaveLength(1)
+    })
+
+    it.runIf(dialect !== 'postgres')(
+        'claims no event it did not write, and repeats no driver error',
+        async () => {
+            const input = await prepare(undefined, 'running', undefined, new Date('2000-01-01T00:00:00.000Z'))
+            const trigger = (action: 'IGNORE' | 'ABORT') =>
+                write(
+                    sql.raw(`CREATE TRIGGER drop_event BEFORE INSERT ON run_event BEGIN
+                    SELECT RAISE(${action === 'IGNORE' ? 'IGNORE' : "ABORT, 'boom'"}); END`)
+                )
+            await trigger('IGNORE')
+            expect(await store.appendCallbackEvent(input)).toBe('refused')
+            await write(sql`DROP TRIGGER drop_event`)
+            await trigger('ABORT')
+            const thrown = await store.appendCallbackEvent(input).catch((error: Error) => error)
+            expect(thrown).toEqual(
+                new Error('Could not add the callback event. Retry or contact an administrator.')
+            )
+            expect((thrown as Error).cause).toBeUndefined()
+            await unchanged(input)
+        }
+    )
+
+    it.runIf(dialect === 'postgres')(
+        'shares the run lock, reports contention as busy, and takes its time after a lock wait',
+        async () => {
+            const input = await prepare()
+            const holder = await (store.authDatabase.db as PgDb).$client.connect()
+            const hold = async (lock: 'SHARE' | 'UPDATE') => {
+                await holder.query('BEGIN')
+                await holder.query(`SELECT id FROM run WHERE id = $1 FOR ${lock}`, [input.runId])
+            }
+            try {
+                // As another event append holds it: this must not wait.
+                await hold('SHARE')
+                expect(await store.appendCallbackEvent(input)).toBe('added')
+                await holder.query('ROLLBACK')
+
+                await hold('UPDATE')
+                await expect(store.appendCallbackEvent(input)).rejects.toBeInstanceOf(CallbackResultBusyError)
+                expect(await logged(input.runId)).toHaveLength(1)
+                await holder.query('ROLLBACK')
+
+                // A stalled runner can release after the writer's lock_timeout: that attempt is repeated.
+                for (let attempt = 1; ; attempt++) {
+                    await hold('UPDATE')
+                    let settled = false
+                    const appended = store
+                        .appendCallbackEvent(input)
+                        .catch((error: unknown) => error)
+                        .finally(() => {
+                            settled = true
+                        })
+                    let waited = false
+                    while (!waited && !settled) {
+                        const blocked = await holder.query(`SELECT 1 FROM pg_locks
+                            WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)
+                        waited = blocked.rows.length > 0
+                        if (!waited) await new Promise((resolve) => setTimeout(resolve, 5))
+                    }
+                    const released = await holder.query<{ at: Date }>('SELECT clock_timestamp() AS at')
+                    await holder.query('ROLLBACK')
+                    const outcome = await appended
+                    if (outcome instanceof CallbackResultBusyError && attempt < 5) continue
+                    expect(outcome).toBe('added')
+                    expect(waited).toBe(true)
+                    const events = await logged(input.runId)
+                    expect(events).toHaveLength(2)
+                    expect(events[1]?.createdAt.getTime()).toBeGreaterThanOrEqual(
+                        released.rows[0]?.at.getTime() ?? Number.NaN
+                    )
+                    break
+                }
+            } finally {
+                holder.release(true)
             }
         }
     )

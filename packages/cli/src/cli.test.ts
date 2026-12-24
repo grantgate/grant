@@ -131,12 +131,15 @@ describe('grant run finish', () => {
         ).toMatchObject({ code: 0, err: 'Grant kept the earlier result: Run #4 is succeeded.' })
     })
 
-    it('sends the result again while Grant says the run is changing', async () => {
+    it.each([
+        ['finish', ['--status', 'success'], 'Grant recorded run #4 as succeeded.'],
+        ['event', ['--note', 'Building'], 'Grant added the event to run #4.']
+    ])('sends `run %s` again while Grant says the run is busy', async (command, args, out) => {
         const answers = [503, 503, 200]
         const seen: unknown[] = []
 
         slept.length = 0
-        const result = await cli(['run', 'finish', '--status', 'success'], async (_, init) => {
+        const result = await cli(['run', command, ...args], async (_, init) => {
             seen.push(JSON.parse(String(init.body)))
             const status = answers.shift() ?? 200
 
@@ -145,17 +148,23 @@ describe('grant run finish', () => {
                 : Response.json({ run: { id: 'r1', number: 4, status: 'succeeded' } })
         })
 
-        expect(result).toMatchObject({ code: 0, out: 'Grant recorded run #4 as succeeded.' })
+        expect(result).toMatchObject({ code: 0, out })
         expect(seen).toHaveLength(3)
         expect(slept).toEqual([1000, 2000])
     })
 
-    it('fails the step when the run stays busy, so the result is not lost silently', async () => {
-        const result = await cli(['run', 'finish', '--status', 'success'], async () =>
-            Response.json({ code: 'run.busy', detail: 'Run #4 kept changing.' }, { status: 503 })
-        )
+    it.each([
+        ['finish', ['--status', 'success']],
+        ['event', ['--note', 'Building']]
+    ])('fails `run %s` when the run stays busy, so it is not lost silently', async (command, args) => {
+        let sent = 0
+        const result = await cli(['run', command, ...args], async () => {
+            sent++
+            return Response.json({ code: 'run.busy', detail: 'Run #4 kept changing.' }, { status: 503 })
+        })
 
         expect(result).toMatchObject({ code: 1, err: 'Run #4 kept changing.' })
+        expect(sent).toBe(4)
     })
 
     it('fails the step on any other 409', async () => {
@@ -186,13 +195,13 @@ describe('grant run event', () => {
             ['run', 'event', '--note', 'late'],
             answering(409, {
                 code: 'run.invalid_transition',
-                detail: 'Run #4 is succeeded. It finished more than 15 minutes ago and takes no more events.'
+                detail: 'Run #4 finished more than 15 minutes ago and takes no more events.'
             })
         )
 
         expect(result).toMatchObject({
             code: 0,
-            err: 'Warning: Grant did not add the event: Run #4 is succeeded. It finished more than 15 minutes ago and takes no more events.'
+            err: 'Warning: Grant did not add the event: Run #4 finished more than 15 minutes ago and takes no more events.'
         })
         expect(result.err).not.toContain('kept the earlier result')
     })

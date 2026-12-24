@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
+import { appendPgCallbackEvent } from './pg-callback-event.ts'
 import { commitPgCallbackResult } from './pg-callback-result.ts'
 import type { PgDb } from './pg-store.ts'
-import { type EvaluatedCallbackResult, sqlState } from './run-callback-result.ts'
+import { CallbackResultBusyError, type EvaluatedCallbackResult, sqlState } from './run-callback-result.ts'
 
 const failure = (code: unknown) => Object.assign(new Error('driver failure'), { code })
 const wrapped = (cause: unknown) => new Error('query failed', { cause })
@@ -62,6 +63,45 @@ describe('commitPgCallbackResult when the driver fails', () => {
 
         expect(thrown.message).toBe(
             `Could not commit the callback result${code}. Retry or contact an administrator.`
+        )
+        expect(thrown.cause).toBeUndefined()
+    })
+})
+
+describe('appendPgCallbackEvent when the driver fails', () => {
+    const id = '0193d1f2-7a00-7000-8000-0000000000c1'
+    const append = (error: Error, unusable: Partial<EvaluatedCallbackResult> = {}) => {
+        const db = { transaction: () => Promise.reject(error) } as unknown as PgDb
+        const hash = 'a'.repeat(64)
+        const expiresAt = new Date('2026-12-07T11:00:00Z')
+        return appendPgCallbackEvent(db, {
+            runId: id,
+            orgId: id,
+            projectId: id,
+            releaseId: id,
+            hash,
+            expiresAt,
+            ...unusable
+        }).catch((thrown: Error) => thrown)
+    }
+
+    it.each([
+        ['an id that is not a UUID', { runId: 'abc' }],
+        ['a short hash', { hash: 'abc' }],
+        ['a five-digit year', { expiresAt: new Date('+010000-01-01T00:00:00Z') }]
+    ])('refuses %s without touching the database', async (_case, unusable) => {
+        expect(await append(new Error('must not be reached'), unusable)).toBe('refused')
+    })
+
+    it.each(['55P03', '40P01', '57014'])('reports %s as busy', async (code) => {
+        expect(await append(wrapped(failure(code)))).toBeInstanceOf(CallbackResultBusyError)
+    })
+
+    it('names the SQLSTATE and nothing else of any other driver error', async () => {
+        const thrown = (await append(wrapped(failure('42501')))) as Error
+
+        expect(thrown.message).toBe(
+            'Could not add the callback event (SQLSTATE 42501). Retry or contact an administrator.'
         )
         expect(thrown.cause).toBeUndefined()
     })

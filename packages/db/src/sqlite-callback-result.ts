@@ -1,8 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { sql } from 'drizzle-orm'
-import { type EvaluatedCallbackResult, prepareCallbackResult } from './run-callback-result.ts'
+import {
+    type CallbackCredential,
+    type EvaluatedCallbackResult,
+    prepareCallbackResult
+} from './run-callback-result.ts'
 import type { SqliteDriver } from './sqlite-store.ts'
+
+/** The run a credential was read from, still owned by its project and release. */
+export const sqliteCallbackScope = (c: CallbackCredential) =>
+    sql`id = ${c.runId} AND org_id = ${c.orgId} AND project_id = ${c.projectId}
+        AND release_id = ${c.releaseId}
+        AND callback_token_hash COLLATE BINARY = ${c.hash} AND callback_token_expires_at = ${c.deadline}
+        AND EXISTS (SELECT 1 FROM project WHERE id = ${c.projectId} AND org_id = ${c.orgId})
+        AND EXISTS (SELECT 1 FROM release WHERE id = ${c.releaseId} AND org_id = ${c.orgId} AND project_id = ${c.projectId})`
 
 export async function commitSqliteCallbackResult(
     driver: SqliteDriver,
@@ -10,16 +22,11 @@ export async function commitSqliteCallbackResult(
 ): Promise<boolean> {
     const evidence = prepareCallbackResult(input)
     if (!evidence) return false
-    const { runId, orgId, projectId, releaseId, version, from, to, hash, deadline, type, result, payload } =
-        evidence
+    const { runId, version, from, to, deadline, type, result, payload } = evidence
     const token = `${crypto.randomUUID()}:`
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const finished = sql`MAX(${at}, created_at, updated_at, COALESCE(started_at, ${at}), COALESCE(finished_at, ${at}))`
-    const credential = sql`id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
-        AND release_id = ${releaseId}
-        AND callback_token_hash COLLATE BINARY = ${hash} AND callback_token_expires_at = ${deadline}
-        AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId})
-        AND EXISTS (SELECT 1 FROM release WHERE id = ${releaseId} AND org_id = ${orgId} AND project_id = ${projectId})`
+    const credential = sqliteCallbackScope(evidence)
     const before = sql`${credential} AND typeof(version) = 'integer' AND version = ${version}
         AND status = ${from} AND ${at} < ${deadline}
         AND created_at >= '0001-' AND created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+0 seconds')

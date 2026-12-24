@@ -3,7 +3,7 @@
 // only credential: it is checked against the stored hash in constant time, and it works for this one run
 // only, until it expires.
 
-import type { Clock, RunDetail, RunLink, RunRepository, RunTokens } from './ports.ts'
+import type { Clock, RunDetail, RunLink, RunTokens } from './ports.ts'
 
 /** Statuses a workflow may report with `finish`. */
 export const CALLBACK_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
@@ -54,8 +54,17 @@ export interface CallbackResultEvidence {
 }
 
 /**
- * The store's guarded callback result writer. Unlike a conditional transition, it checks the run's project
- * and release and the database clock while it writes, so a credential that expired or a run that moved while
+ * Trusted evidence for a guarded event append. No version and no status: a log line stays valid when the run
+ * moves on, so the store judges the current row.
+ */
+export type CallbackEventEvidence = Omit<CallbackResultEvidence, 'version' | 'from' | 'to'>
+
+/** `late`: the credential still matches, but the run finished longer ago than {@link EVENTS_GRACE_MS}. */
+export type CallbackEventOutcome = 'added' | 'late' | 'refused'
+
+/**
+ * The store's guarded callback writers. Unlike a conditional transition, they check the run's project and
+ * release and the database clock while they write, so a credential that expired or a run that moved while
  * the request waited records nothing.
  */
 export interface GuardedCallbackResults {
@@ -69,6 +78,12 @@ export interface GuardedCallbackResults {
      * full note and links stay in the run's result.
      */
     commitCallbackResult(input: CallbackResultEvidence): Promise<boolean>
+    /**
+     * Adds one `callback_event` if the credential, scope and deadline still match the current run and, on the
+     * database clock, the run is unfinished or within its grace. Writes nothing unless it answers `added`.
+     * A thrown error is as for `commitCallbackResult`: `code: 'run.busy'` when it rolled back.
+     */
+    appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
 }
 
 /**
@@ -76,26 +91,30 @@ export interface GuardedCallbackResults {
  * error may quote SQL. An issue carries no token, hash, note or links.
  */
 export type CallbackResultIssue =
-    /** `commitCallbackResult` threw: it rolled back for contention (`run.busy`), or the outcome is unknown. */
-    | { kind: 'unconfirmed'; runId: string; error: unknown }
     /**
-     * The store refused a result for a run that did not move and a token this clock still accepts, or the
-     * stored deadline cannot be compared. The caller only sees a 401. Ordinarily the token expired on the
-     * database clock; otherwise the run's project or release is gone, or its stored timestamps are ones the
-     * guarded writer cannot compare.
+     * `commitCallbackResult` or `appendCallbackEvent` threw: it rolled back for contention (`run.busy`), or
+     * the outcome is unknown.
      */
-    | { kind: 'refused'; runId: string }
+    | { kind: 'unconfirmed'; operation: CallbackOperation; runId: string; error: unknown }
+    /**
+     * The store refused a write for a token this clock still accepts, or the stored deadline cannot be
+     * compared. The caller only sees a 401. Ordinarily the token expired on the database clock; otherwise the
+     * run's project or release is gone, or its stored timestamps are ones the guarded writers cannot compare.
+     * For `finish` the run did not move. For `events` it also covers a credential replaced mid-request.
+     */
+    | { kind: 'refused'; operation: CallbackOperation; runId: string }
     /**
      * Reading the run back failed. `recorded` true: after the result was written, so the caller is still told
      * it succeeded. False: after the store refused the write, so nothing was recorded and the caller is told
      * to send it again.
      */
-    | { kind: 'unread'; runId: string; error: unknown; recorded: boolean }
+    | { kind: 'unread'; operation: CallbackOperation; runId: string; error: unknown; recorded: boolean }
+
+/** Which callback route an issue came from. */
+type CallbackOperation = 'finish' | 'events'
 
 export interface CallbackPorts {
-    /** Plain run access, used by `events` until that write is guarded too. */
-    runs: RunRepository
-    /** The guarded result writer of the same store as `runs`. */
+    /** The store's guarded callback writers. */
     results: GuardedCallbackResults
     tokens: RunTokens
     clock: Clock
@@ -111,8 +130,9 @@ export type CallbackError =
     | { ok: false; status: 401; code: 'auth.unauthenticated'; detail: string }
     | { ok: false; status: 409; code: 'run.invalid_transition'; detail: string }
     /**
-     * The result was not confirmed: `detail` says whether nothing was recorded or the outcome is unknown.
-     * Sending it again is safe; a resend can answer 409 if the first one was in fact recorded.
+     * The result or event was not confirmed: `detail` says whether nothing was recorded or the outcome is
+     * unknown. Send it again. A resent result can answer 409 if the first one was in fact recorded; a resent
+     * event can then appear twice.
      */
     | { ok: false; status: 503; code: 'run.busy'; detail: string }
 
@@ -270,7 +290,7 @@ export async function finishRunByCallback(
         }
         // A deadline the store cannot compare exactly guards nothing.
         if (!run.guardedCallbackDeadline) {
-            report(ports, { kind: 'refused', runId: id })
+            report(ports, { kind: 'refused', operation: 'finish', runId: id })
             return unauthenticated
         }
 
@@ -294,7 +314,7 @@ export async function finishRunByCallback(
             // sending the result again is safe because a recorded result is kept, not replaced.
             const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'
 
-            report(ports, { kind: 'unconfirmed', runId: id, error })
+            report(ports, { kind: 'unconfirmed', operation: 'finish', runId: id, error })
             return {
                 ok: false,
                 status: 503,
@@ -312,7 +332,7 @@ export async function finishRunByCallback(
             try {
                 current = await ports.results.getRunDetail(run.id)
             } catch (error) {
-                report(ports, { kind: 'unread', runId: id, error, recorded: true })
+                report(ports, { kind: 'unread', operation: 'finish', runId: id, error, recorded: true })
             }
 
             return {
@@ -331,7 +351,7 @@ export async function finishRunByCallback(
             current = await ports.results.getRunDetail(id)
         } catch (error) {
             // The store refused this write and every one before it, so it is safe to say nothing was recorded.
-            report(ports, { kind: 'unread', runId: id, error, recorded: false })
+            report(ports, { kind: 'unread', operation: 'finish', runId: id, error, recorded: false })
             return {
                 ok: false,
                 status: 503,
@@ -347,7 +367,7 @@ export async function finishRunByCallback(
 
         if (current.version === run.version && current.status === run.status) {
             // Nothing moved by this clock, so the store refused on its own clock or for the run's scope.
-            report(ports, { kind: 'refused', runId: id })
+            report(ports, { kind: 'refused', operation: 'finish', runId: id })
             return unauthenticated
         }
 
@@ -367,36 +387,60 @@ export async function appendRunEventByCallback(
     run: AuthenticatedRun,
     input: EventInput
 ): Promise<CallbackResult> {
-    const now = new Date(timestamp(ports.clock.now()))
-    // Recheck the observed deadline after reading the body. The store append is not yet conditional.
-    if (!tokenIsLive(run.callbackTokenExpiresAt, () => now)) return unauthenticated
+    // Recheck the observed deadline after reading the body.
+    if (!tokenIsLive(run.callbackTokenExpiresAt, () => ports.clock.now())) return unauthenticated
 
-    // `finishedAt` now comes from the store's clock while the grace is still measured on this clock, so a
-    // guarded append that uses one clock must land before the callback routes are mounted in production.
+    // The store decides on its own clock whether the grace is over. A finish time nobody can read has none.
     const active = run.status === 'queued' || run.status === 'running'
-    if (!active) {
-        const finishedAt = timestamp(run.finishedAt ?? run.updatedAt)
-        if (!Number.isFinite(finishedAt)) {
-            return conflict(run, 'Its finish time is invalid. Ask an administrator to check the run record.')
-        }
-        if (now.getTime() > finishedAt + EVENTS_GRACE_MS) {
-            return conflict(run, 'It finished more than 15 minutes ago and takes no more events.')
+    if (!active && !Number.isFinite(timestamp(run.finishedAt ?? run.updatedAt))) {
+        return conflict(run, 'Its finish time is invalid. Ask an administrator to check the run record.')
+    }
+
+    const { id: runId, orgId, projectId, releaseId, guardedCallbackDeadline: expiresAt } = run
+    const refused = (): CallbackError => {
+        report(ports, { kind: 'refused', operation: 'events', runId })
+        return unauthenticated
+    }
+    // A deadline the store cannot compare exactly guards nothing.
+    if (!expiresAt) return refused()
+
+    let outcome: CallbackEventOutcome
+    try {
+        outcome = await ports.results.appendCallbackEvent({
+            runId,
+            orgId,
+            projectId,
+            releaseId,
+            hash: run.callbackTokenHash ?? '',
+            expiresAt,
+            ...(input.note !== undefined && { note: input.note }),
+            ...(input.links !== undefined && { links: input.links })
+        })
+    } catch (error) {
+        const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'
+
+        report(ports, { kind: 'unconfirmed', operation: 'events', runId, error })
+        return {
+            ok: false,
+            status: 503,
+            code: 'run.busy',
+            detail: rolledBack
+                ? `Run #${run.number} was busy. Nothing was recorded; send it again.`
+                : `Grant could not confirm that it added the event to run #${run.number}. Send it again; it may then appear twice.`
         }
     }
 
-    const added = await ports.runs.appendRunEvent(
-        run.id,
-        {
-            type: 'callback_event',
-            actor: 'run_token',
-            payload: {
-                ...(input.note !== undefined && { note: input.note }),
-                ...(input.links !== undefined && { links: input.links })
-            }
-        },
-        now
-    )
+    if (outcome === 'added') return { ok: true, run }
+    if (outcome === 'late') {
+        // No status here: the one read at authentication can be from before the run finished.
+        return {
+            ok: false,
+            status: 409,
+            code: 'run.invalid_transition',
+            detail: `Run #${run.number} finished more than 15 minutes ago and takes no more events.`
+        }
+    }
 
-    // The run was deleted after the token check: nothing was saved, and the token is no longer valid.
-    return added ? { ok: true, run } : unauthenticated
+    // The run moved, was deleted, or its token was replaced or expired: nothing was saved.
+    return refused()
 }
