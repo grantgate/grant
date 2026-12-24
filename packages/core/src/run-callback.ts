@@ -4,6 +4,7 @@
 // only, until it expires.
 
 import type { Clock, RunDetail, RunLink, RunTokens } from './ports.ts'
+import { redactSecrets } from './redact.ts'
 
 /** Statuses a workflow may report with `finish`. */
 export const CALLBACK_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
@@ -263,6 +264,16 @@ function finishable(run: RunDetail, to: CallbackStatus): CallbackFrom | undefine
     return lostDispatch(run) ? 'dispatch_failed' : undefined
 }
 
+/**
+ * The note and links of a report with credentials replaced: the only form of them that is stored or returned.
+ */
+const redactedDetails = ({ note, links }: EventInput): EventInput => ({
+    ...(note !== undefined && { note: redactSecrets(note) }),
+    ...(links !== undefined && {
+        links: links.map(({ label, url }) => ({ label: redactSecrets(label), url: redactSecrets(url) }))
+    })
+})
+
 const RECORDED_FIRST = 'Another result was recorded first.'
 
 /** Attempts before giving up on a run whose status keeps changing under us. */
@@ -273,10 +284,7 @@ export async function finishRunByCallback(
     authenticatedRun: AuthenticatedRun,
     input: FinishInput
 ): Promise<CallbackResult> {
-    const details = {
-        ...(input.note !== undefined && { note: input.note }),
-        ...(input.links !== undefined && { links: input.links })
-    }
+    const details = redactedDetails(input)
     // The token was accepted for this run in this scope: a run that moved mid-request is not finished.
     const { id, orgId, projectId, releaseId } = authenticatedRun
     const authenticatedHash = credentialKey(ports.tokens, authenticatedRun.callbackTokenHash)
@@ -429,8 +437,7 @@ export async function appendRunEventByCallback(
             releaseId,
             hash: run.callbackTokenHash ?? '',
             expiresAt,
-            ...(input.note !== undefined && { note: input.note }),
-            ...(input.links !== undefined && { links: input.links })
+            ...redactedDetails(input)
         })
     } catch (error) {
         const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'

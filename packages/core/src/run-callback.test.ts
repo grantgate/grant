@@ -19,6 +19,9 @@ let ports: Parameters<typeof finishRunByCallback>[0]
 
 const expiresAt = () => new Date(clock.now().getTime() + 3 * 3600_000)
 
+/** Core is typed without web globals; every runtime it runs on has this one. */
+declare const URL: new (url: string) => unknown
+
 /** A test that expects issues takes them out; any other one must leave this empty. */
 const issues: CallbackResultIssue[] = []
 const onResultIssue = (issue: CallbackResultIssue) => {
@@ -877,6 +880,64 @@ describe('appendRunEventByCallback', () => {
             expect.objectContaining(unauthenticated)
         )
         expect(runs.events).toEqual([])
+    })
+})
+
+describe('credentials in a report', () => {
+    // Joined at run time, so that the repository holds no token a secret scanner would find.
+    const token = `grant_run_${'A'.repeat(49)}`
+    const report = {
+        note: `tail: GRANT_TOKEN=${token}`,
+        links: [
+            { label: token, url: `https://ci:${token}@ci.acme.test/log` },
+            { label: 'User', url: `https://${token}@ci.acme.test/log` },
+            { label: 'Path', url: `https://ci.acme.test/${token}/log` },
+            { label: 'Query', url: `https://ci.acme.test/log?key=${token}&page=2` },
+            { label: 'Fragment', url: `https://ci.acme.test/log#${token}` }
+        ]
+    }
+    const marker = '[REDACTED:grant-token]'
+    const redacted = {
+        note: `tail: GRANT_TOKEN=${marker}`,
+        links: [
+            { label: marker, url: `https://ci:${marker}@ci.acme.test/log` },
+            { label: 'User', url: `https://${marker}@ci.acme.test/log` },
+            { label: 'Path', url: `https://ci.acme.test/${marker}/log` },
+            { label: 'Query', url: `https://ci.acme.test/log?key=${marker}&page=2` },
+            { label: 'Fragment', url: `https://ci.acme.test/log#${marker}` }
+        ]
+    }
+
+    it('are replaced in what finish stores and returns', async () => {
+        const result = await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded', ...report })
+
+        expect(result).toMatchObject({ ok: true, run: { result: redacted } })
+        expect(runs.runs.get('r1')?.result).toEqual({ conclusion: 'succeeded', ...redacted })
+        expect(runs.events.map((e) => e.payload)).toEqual([{ source: 'callback', ...redacted }])
+        for (const { url } of redacted.links) expect(() => new URL(url)).not.toThrow()
+    })
+
+    it('are replaced in the run returned when it cannot be read back', async () => {
+        const read = runs.getRunDetail
+        const commit = runs.commitCallbackResult
+        runs.commitCallbackResult = async (input) => {
+            const won = await commit(input)
+            runs.getRunDetail = async () => {
+                throw new Error('connection lost')
+            }
+            return won
+        }
+        const result = await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded', ...report })
+        runs.getRunDetail = read
+
+        expect(result).toMatchObject({ ok: true, run: { result: { conclusion: 'succeeded', ...redacted } } })
+        expect(JSON.stringify(result)).not.toContain(token)
+        expect(issues.splice(0)).toMatchObject([{ kind: 'unread', recorded: true }])
+    })
+
+    it('are replaced in what an event stores', async () => {
+        expect(await event({ runId: 'r1', token: 'tok-1', ...report })).toMatchObject({ ok: true })
+        expect(runs.events.map((e) => e.payload)).toEqual([redacted])
     })
 })
 
