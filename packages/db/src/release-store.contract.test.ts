@@ -13,13 +13,17 @@ import {
 } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { lockWaits } from './pg-lock.fixtures.ts'
+import { createPgReleaseStore } from './pg-release-store.ts'
+import type { PgDb } from './pg-store.ts'
+import { release as releaseTable } from './schema/pg.ts'
 import type { NewJob, Store } from './store.ts'
 
 const org = ids.next()
 const configRevision = ids.next()
 const scope = { orgId: org }
 
-describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
+describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
     let harness: Harness
     let store: Store
     let project: string
@@ -1110,6 +1114,78 @@ describe.each(harnesses)('ReleaseStore on %s', (_name, make) => {
 
         expect(events.map((event) => event.type)).toEqual(['announced', 'reannounced', 'enriched', 'failed'])
         expect(latest).toEqual(events.slice(2))
+    })
+
+    describe.runIf(dialect === 'postgres')('under a repeatable read default', () => {
+        const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+        const writers = ['createRelease', 'updateRelease'] as const
+        const nothing = { events: [], jobs: [] }
+
+        /** A connection holding the project's run lock, and a release store whose session would not. */
+        async function contend() {
+            const holder = await locks.connect()
+            const writer = await locks.connect('repeatable read')
+            await locks.holdRunLock(holder, project)
+            return { holder, writer, releases: createPgReleaseStore(writer.db) }
+        }
+
+        const insert = (db: PgDb, input: NewRelease) =>
+            db.insert(releaseTable).values({ ...input, updatedAt: input.createdAt })
+
+        it.each(writers)('%s decides from what committed while it waited', async (method) => {
+            project = ids.next()
+            const deployed = release('web-v1.0.0')
+            const late = release('web-v1.1.0')
+            const building = method === 'updateRelease'
+            const current = release('web-v2.0.0', building ? { status: 'building', readyAt: null } : {})
+            await create(deployed)
+            if (building) await create(current)
+            // A status the writer does not lock runs in, so no serialization error hides a stale read.
+            const runId = await runOf(deployed.id, 'created')
+            const { holder, writer, releases } = await contend()
+            const supersede = { ...nothing, supersede: true, cardSeed: ids.next() }
+            const ready = { status: 'ready', readyAt: clock.now() } as const
+            const update = { id: current.id, expected: { rowVersion: 1 }, set: ready, now: clock.now() }
+            const writing = locks.start<unknown>(
+                building
+                    ? releases.updateRelease(scope, update, supersede)
+                    : releases.createRelease(current, supersede)
+            )
+            await locks.waitsFor(writer.pid, holder.pid)
+            await holder.client.query("UPDATE run SET status = 'succeeded' WHERE id = $1", [runId])
+            await insert(holder.db, late)
+            await holder.client.query('COMMIT')
+            await writing
+
+            expect(await statusOf(current.id)).toBe('ready')
+            expect(await statusOf(deployed.id)).toBe('ready')
+            expect(await store.getRelease(scope, late.id)).toMatchObject({
+                status: 'superseded',
+                supersededBy: current.id
+            })
+        })
+
+        it.each(writers)('%s loses cleanly to a write committed while it waited', async (method) => {
+            project = ids.next()
+            const first = release('web-v1.0.0')
+            const creating = method === 'createRelease'
+            if (!creating) await create(first)
+            const { holder, writer, releases } = await contend()
+            const update = { id: first.id, expected: { rowVersion: 1 }, set: {}, now: clock.now() }
+            const writing = locks.start<unknown>(
+                creating
+                    ? releases.createRelease(release('web-v1.0.0'), nothing)
+                    : releases.updateRelease(scope, update, nothing)
+            )
+            await locks.waitsFor(writer.pid, holder.pid)
+            if (creating) await insert(holder.db, first)
+            else await holder.client.query('UPDATE release SET row_version = 2 WHERE id = $1', [first.id])
+            await holder.client.query('COMMIT')
+
+            expect(await writing).toEqual(
+                creating ? { created: false, existing: expect.objectContaining({ id: first.id }) } : undefined
+            )
+        })
     })
 
     it('treats ids that are not UUIDs as not found', async () => {

@@ -22,6 +22,9 @@ interface StoredToken {
 const PREFIX = 'setup_token:'
 const isToken = sql.raw(`starts_with(key, '${PREFIX}')`)
 
+/** What follows the setup lock must see a setup that completed during the wait, whatever the default. */
+const readCommitted = { isolationLevel: 'read committed' } as const
+
 /** Rolled back on purpose: the URL name was taken, so the token stays for another try. */
 class SlugTaken extends Error {}
 
@@ -76,7 +79,7 @@ export function createPgSetupStore(db: PgDb): SetupRepository {
                         ORDER BY (value ->> 'createdAt')::timestamptz DESC, key LIMIT ${MAX_SETUP_TOKENS})`)
 
                 return rows.length === 1
-            })
+            }, readCommitted)
         },
 
         async completeSetup(write: CompleteSetupWrite): Promise<CompleteSetupResult> {
@@ -125,7 +128,7 @@ export function createPgSetupStore(db: PgDb): SetupRepository {
                     await tx.execute(sql`DELETE FROM instance_setting WHERE ${isToken}`)
 
                     return 'completed' as const
-                })
+                }, readCommitted)
             } catch (error) {
                 if (error instanceof SlugTaken) {
                     return 'slug_taken'

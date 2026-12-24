@@ -16,6 +16,12 @@ import {
 import { project, roleBinding } from './schema/pg.ts'
 import { authMember, authUser } from './schema/pg-auth.ts'
 
+/**
+ * The DELETE must see bindings committed while the write waited for the project row, or a revocation
+ * leaves them in force. A default of repeatable read would hide them.
+ */
+const readCommitted = { isolationLevel: 'read committed' } as const
+
 export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
     const inForce = (scope: OrgScope, projectId: string, now: Date) =>
         and(
@@ -139,7 +145,7 @@ export function createPgProjectRoleStore(db: PgDb): ProjectRoleStore {
                         }))
                     )
                 }
-            })
+            }, readCommitted)
         }
     }
 }

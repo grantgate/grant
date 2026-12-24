@@ -30,6 +30,12 @@ import {
 
 type Row = typeof release.$inferSelect
 
+/**
+ * Both writers decide from rows after waiting for the project lock. At repeatable read, which a server,
+ * database or role default may ask for, they would see the rows as they were before the wait.
+ */
+const readCommitted = { isolationLevel: 'read committed' } as const
+
 const toRecord = (row: Row): ReleaseRecord => {
     const { opToken: _token, changesCount: _count, authors: _authors, ...rest } = row
 
@@ -273,7 +279,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
 
                 await sideEffects(tx, input.id, write, input.createdAt)
                 return true
-            })
+            }, readCommitted)
 
             if (created) {
                 return { created: true, release: (await getRelease(input, input.id)) as ReleaseRecord }
@@ -340,7 +346,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
 
                 await sideEffects(tx, id, write, now)
                 return true
-            })
+            }, readCommitted)
 
             return updated ? getRelease(scope, id) : undefined
         },
