@@ -73,6 +73,28 @@ export interface RequestOptions {
     token: string
 }
 
+/**
+ * A JSON answer of GitHub's. What stands in for it, such as a proxy's page, is never quoted: the parser's
+ * message quotes its start, so it is only the cause.
+ */
+export async function jsonOf<T>(
+    response: Response,
+    operation: string,
+    hint = 'Check that the connection’s API URL reaches GitHub directly, not a proxy or sign-in page.'
+): Promise<T> {
+    try {
+        return (await response.json()) as T
+    } catch (error) {
+        throw new ConnectorError(
+            'unknown',
+            `${operation} got an answer that is not JSON.`,
+            // `unknown`: GitHub may have acted on the request.
+            { retryable: true, sentToProvider: 'unknown', providerStatus: response.status, hint },
+            error
+        )
+    }
+}
+
 export class GitHubClient {
     readonly config: GitHubConfig
     readonly #ctx: ConnectorContext
@@ -176,7 +198,7 @@ export class GitHubClient {
             throw await this.#appError(response, operation, repo)
         }
 
-        const { id } = (await response.json()) as { id: number }
+        const { id } = await jsonOf<{ id: number }>(response, operation)
 
         await this.#ctx.kv.set(key, id, INSTALLATION_TTL_SECONDS)
         return id
@@ -219,7 +241,7 @@ export class GitHubClient {
             throw await this.#appError(response, operation, repo)
         }
 
-        const { token, expires_at } = (await response.json()) as { token: string; expires_at: string }
+        const { token, expires_at } = await jsonOf<{ token: string; expires_at: string }>(response, operation)
         const secondsLeft =
             Math.floor((Date.parse(expires_at) - this.#ctx.clock.now().getTime()) / 1000) - 300
 

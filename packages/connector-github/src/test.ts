@@ -4,18 +4,21 @@
 // failure that says nothing about the connection (GitHub down, rate limited, a timeout) is a warning: the
 // connection may be fine, and `error` is kept for what is wrong with it.
 
-import { type ConnectorContext, ConnectorError, type HealthCheck } from '@grantgate/connector-sdk'
+import {
+    type ConnectorContext,
+    ConnectorError,
+    checkFailure,
+    type HealthCheck,
+    saidOf
+} from '@grantgate/connector-sdk'
 import { GitHubClient } from './client.ts'
-
-const said = (error: unknown) =>
-    `${error instanceof Error ? error.message : String(error)} ${error instanceof ConnectorError ? (error.options.hint ?? '') : ''}`.trim()
 
 /** GitHub's answer when the JWT's times are off, not its key: the fix is the server's clock. */
 const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
 
 /** A refused request as a check: a passing problem warns, one with the connection fails. */
 function refused(id: string, error: ConnectorError): HealthCheck {
-    return { id, status: error.options.retryable ? 'warn' : 'fail', message: said(error) }
+    return { id, status: error.options.retryable ? 'warn' : 'fail', message: saidOf(error) }
 }
 
 /** What to do about an answer, by its status, where GitHub's own text does not say. */
@@ -34,29 +37,26 @@ function hintFor(status: number): string {
 async function answerError(ctx: ConnectorContext, response: Response, operation: string) {
     const error = await ConnectorError.fromResponse(response, operation, {
         now: ctx.clock.now(),
-        rateLimitOnRetryAfter: true
+        rateLimitOnRetryAfter: true,
+        hint: hintFor(response.status)
     })
 
     if (response.status === 401) {
         const provider = error.options.providerMessage ?? ''
 
-        return new ConnectorError(
-            error.code,
-            CLOCK.test(provider)
-                ? `GitHub refused the App token’s times (${provider}).`
-                : `GitHub refused the App credentials${provider ? ` (${provider})` : ''}.`,
+        return error.amended(
             {
-                ...error.options,
                 hint: CLOCK.test(provider)
                     ? 'Set the Grant server’s clock right (NTP): the token is signed with its time.'
                     : 'Check the Client ID, and paste a current private key from the App’s settings page.'
-            }
+            },
+            CLOCK.test(provider)
+                ? 'GitHub refused the App token’s times.'
+                : 'GitHub refused the App credentials.'
         )
     }
 
-    return error.options.hint
-        ? error
-        : new ConnectorError(error.code, error.message, { ...error.options, hint: hintFor(response.status) })
+    return error
 }
 
 type Installation = {
@@ -83,7 +83,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     try {
         client = new GitHubClient(ctx)
     } catch (error) {
-        return [{ id: 'settings', status: 'fail', message: said(error) }]
+        return [{ id: 'settings', status: 'fail', message: checkFailure(error, 'settings', ctx.log) }]
     }
 
     let jwt: string
@@ -91,7 +91,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     try {
         jwt = await client.appJwt({ fresh: true })
     } catch (error) {
-        return [{ id: 'private_key', status: 'fail', message: said(error) }]
+        return [{ id: 'private_key', status: 'fail', message: checkFailure(error, 'private_key', ctx.log) }]
     }
 
     const checks: HealthCheck[] = []
@@ -104,7 +104,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
         return [
             error instanceof ConnectorError
                 ? refused('sign_in', error)
-                : { id: 'sign_in', status: 'fail', message: said(error) }
+                : { id: 'sign_in', status: 'fail', message: checkFailure(error, 'sign_in', ctx.log) }
         ]
     }
 
@@ -142,9 +142,12 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             }
 
             const body = await installed.json().catch(() => null)
-            const items = (Array.isArray(body) ? body : []) as Installation[]
+            const items: unknown[] = Array.isArray(body) ? body : []
 
-            all.push(...items)
+            // Only objects can be installations; the page's size says whether there is another.
+            all.push(
+                ...items.filter((each): each is Installation => typeof each === 'object' && each !== null)
+            )
 
             if (items.length < PER_PAGE) {
                 break
@@ -155,7 +158,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             checks.push({
                 id: 'installed',
                 status: 'warn',
-                message: said(await answerError(ctx, refusedWith, listing))
+                message: saidOf(await answerError(ctx, refusedWith, listing))
             })
         } else {
             const active = all
@@ -191,7 +194,7 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
             }
         }
     } catch (error) {
-        checks.push({ id: 'installed', status: 'warn', message: said(error) })
+        checks.push({ id: 'installed', status: 'warn', message: checkFailure(error, 'installed', ctx.log) })
     }
 
     // Read apart: a secret that cannot be opened is one more check, not the end of those found so far.
@@ -200,7 +203,11 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     try {
         webhookSecret = await ctx.secrets.getOptional('WEBHOOK_SECRET')
     } catch (error) {
-        checks.push({ id: 'webhook_secret', status: 'fail', message: said(error) })
+        checks.push({
+            id: 'webhook_secret',
+            status: 'fail',
+            message: checkFailure(error, 'webhook_secret', ctx.log)
+        })
         return checks
     }
 

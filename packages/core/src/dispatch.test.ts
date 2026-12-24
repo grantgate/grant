@@ -986,7 +986,7 @@ describe('reconcileUncertainDispatch', () => {
         expect(run()?.result?.error).toEqual({
             code: 'correlation_timeout',
             message: 'Grant could not look for the run the provider started: permission_denied happened',
-            hint: 'Give the App Actions: read.'
+            hint: 'Check the provider for a run before running the action again. Give the App Actions: read.'
         })
     })
 
@@ -1002,11 +1002,41 @@ describe('reconcileUncertainDispatch', () => {
             )
         })
 
-        expect(run()?.result?.error).toMatchObject({
+        expect(run()?.result?.error).toEqual({
             code: 'correlation_timeout',
-            message: 'Grant could not look for the run the provider started: socket hang up'
+            message:
+                'Grant could not look for the run the provider started: The lookup met an unexpected error.',
+            hint: 'Check the provider for a run before running the action again. Then fix the connection.'
         })
+        // What was thrown may quote anything: it is neither stored nor put in an event.
+        expect(JSON.stringify([run(), runs.events])).not.toContain('socket hang up')
     })
+
+    it.each([
+        [503, 'unavailable', 'unknown', 'The provider is having trouble. Try again in a few minutes.'],
+        [403, 'permission_denied', 'yes', 'Give the App Actions: read.']
+    ] as const)(
+        'says first to look for the run when the lookup meets HTTP %i until the window closes',
+        async (providerStatus, code, sentToProvider, advice) => {
+            const failing = target(
+                async () => ({}),
+                async () => {
+                    throw failure(code, sentToProvider, { providerStatus, hint: advice })
+                }
+            )
+            let outcome = await reconcileUncertainDispatch(ports, { runId: 'r1', target: failing })
+
+            while (outcome.kind === 'pending') {
+                clock.advance(outcome.afterMs)
+                outcome = await reconcileUncertainDispatch(ports, { runId: 'r1', target: failing })
+            }
+
+            expect(outcome).toEqual({ kind: 'dispatch_failed' })
+            expect(run()?.result?.error?.hint).toBe(
+                `Check the provider for a run before running the action again. ${advice}`
+            )
+        }
+    )
 
     it.each(['expired', 'lookup_error'] as const)(
         'discards %s from an older dispatch without changing the new claim',

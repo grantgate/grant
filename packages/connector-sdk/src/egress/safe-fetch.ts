@@ -102,8 +102,26 @@ function bodyBytes(body: BodyInit | null | undefined): { bytes?: Uint8Array; con
 /** The request left on an earlier hop, so a failure now cannot mean "never sent". */
 function afterSending(error: unknown): unknown {
     return error instanceof ConnectorError && error.options.sentToProvider === 'no'
-        ? new ConnectorError(error.code, error.message, { ...error.options, sentToProvider: 'yes' })
+        ? error.amended({ sentToProvider: 'yes' })
         : error
+}
+
+/** The caller's headers. One that HTTP does not allow is refused here, without quoting its value. */
+function headersOf(init: SafeRequestInit): Headers {
+    try {
+        return new Headers(init.headers)
+    } catch (error) {
+        throw new ConnectorError(
+            'invalid_request',
+            'The request cannot be sent: a header has a name or a value that HTTP does not allow.',
+            {
+                retryable: false,
+                sentToProvider: 'no',
+                hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
+            },
+            error
+        )
+    }
 }
 
 /** A whole number at or above `min`; undefined means the default. Anything else is a caller bug. */
@@ -249,7 +267,7 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
         init.signal?.addEventListener('abort', onCallerAbort, { once: true })
 
         try {
-            const headers = new Headers(init.headers)
+            const headers = headersOf(init)
             const prepared = bodyBytes(init.body)
             let body = prepared.bytes
             let current: string | URL = input
@@ -392,8 +410,13 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                 ? abortError(controller.signal, host, status > 0 ? 'yes' : 'unknown')
                 : new ConnectorError(
                       'unknown',
-                      `The request to ${host || 'the provider'} failed: ${error instanceof Error ? error.message : String(error)}`,
-                      { retryable: false, sentToProvider: status > 0 ? 'yes' : 'unknown' }
+                      `The request to ${host || 'the provider'} failed unexpectedly.`,
+                      {
+                          retryable: false,
+                          sentToProvider: status > 0 ? 'yes' : 'unknown',
+                          hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address in the connection’s settings and any proxy between Grant and the provider.'
+                      },
+                      error
                   )
         } finally {
             clearTimeout(timer)

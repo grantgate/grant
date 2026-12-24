@@ -2,6 +2,8 @@
 // Error taxonomy shared by every connector (.plan/11 §11). `sentToProvider` decides whether a failed
 // dispatch may be retried (D-11.13, 09 §8.4).
 
+import type { Logger } from './types.ts'
+
 export type ConnectorErrorCode =
     | 'auth_failed'
     | 'permission_denied'
@@ -28,15 +30,20 @@ export interface ConnectorErrorOptions {
     hint?: string
 }
 
-const MAX_PROVIDER_MESSAGE = 500
+/** A `providerMessage` this long may have been cut. */
+export const MAX_PROVIDER_MESSAGE = 500
 
 export class ConnectorError extends Error {
     readonly code: ConnectorErrorCode
     readonly options: ConnectorErrorOptions
 
-    /** `message` is shown to users: say what is wrong and how to fix it, and never include a secret. */
-    constructor(code: ConnectorErrorCode, message: string, options: ConnectorErrorOptions) {
-        super(message)
+    /**
+     * `message` is logged, stored and shown to users: say what is wrong and how to fix it, in Grant's own
+     * words. Never include a secret, nor the text of another error or of a provider's answer; give what was
+     * thrown as `cause`, for its class and code.
+     */
+    constructor(code: ConnectorErrorCode, message: string, options: ConnectorErrorOptions, cause?: unknown) {
+        super(message, { cause })
         this.name = 'ConnectorError'
         this.code = code
         this.options = {
@@ -45,6 +52,11 @@ export class ConnectorError extends Error {
                 providerMessage: options.providerMessage.slice(0, MAX_PROVIDER_MESSAGE)
             })
         }
+    }
+
+    /** The same failure said or judged anew, by whoever knows more of it: its code and cause stay. */
+    amended(changes: Partial<ConnectorErrorOptions>, message = this.message): ConnectorError {
+        return new ConnectorError(this.code, message, { ...this.options, ...changes }, this.cause)
     }
 
     /**
@@ -69,12 +81,12 @@ export class ConnectorError extends Error {
         const retryable = code === 'rate_limited' || code === 'unavailable' || code === 'unknown'
         const message =
             (code === 'rate_limited' && override.rateLimitOnRetryAfter ? undefined : override.message) ??
-            `${operation} failed: the provider answered HTTP ${status}${providerMessage ? ` (${providerMessage.slice(0, 200)})` : ''}.`
+            `${operation} failed: the provider answered HTTP ${status}.`
 
         const hint =
             code === 'rate_limited' && override.rateLimitOnRetryAfter
                 ? 'Wait for the provider rate limit before trying again.'
-                : override.hint
+                : (override.hint ?? DEFAULT_HINTS[code])
         return new ConnectorError(code, message, {
             retryable,
             // A 5xx may come from a proxy after the provider acted, so a dispatch cannot tell.
@@ -88,6 +100,55 @@ export class ConnectorError extends Error {
 }
 
 export const isConnectorError = (error: unknown): error is ConnectorError => error instanceof ConnectorError
+
+/**
+ * What to do about a provider's refusal, where the caller knows no better. Where the provider may have acted,
+ * the advice starts with looking there, so that it cannot be read as "do it again".
+ */
+const DEFAULT_HINTS: Partial<Record<ConnectorErrorCode, string>> = {
+    auth_failed: 'Check the connection’s credentials, and set them again.',
+    permission_denied: 'Check what the connection’s app or account may do at the provider.',
+    not_found:
+        'Check the names and addresses in the settings, and that the connection’s account can see them.',
+    invalid_request: 'Check the settings against what the provider accepts.',
+    conflict: 'Check its state at the provider before you try again.',
+    rate_limited: 'Wait for the provider’s rate limit to pass, then try again.',
+    unavailable:
+        'The provider is having trouble. Check there whether anything already happened before you try again.',
+    // Only HTTP 413 leads here from a response: the request was too large, not the answer.
+    response_too_large:
+        'The request was too large for the provider: send fewer or smaller inputs, or a smaller card.',
+    unknown:
+        'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address and any proxy between Grant and the provider.'
+}
+
+/** A ConnectorError's message and hint, both in Grant's own words. */
+export const saidOf = (error: ConnectorError) => `${error.message} ${error.options.hint ?? ''}`.trim()
+
+const CLASS_NAME = /^[A-Za-z_$][\w$]{0,63}$/
+
+/** The class of a thrown value, which may be logged where its message may not. */
+export function classNameOf(value: unknown): string | undefined {
+    if (typeof value !== 'object' || value === null) return undefined
+    try {
+        // From the prototype: a `constructor` property of the value itself is data, not its class.
+        const name: unknown = Object.getPrototypeOf(value)?.constructor?.name
+        return typeof name === 'string' && CLASS_NAME.test(name) ? name : undefined
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * What a health check says of what was thrown: a ConnectorError's words. Anything else gets a fixed
+ * sentence, and its class goes to the log: the checks already found are kept, and its text is not shown.
+ */
+export function checkFailure(error: unknown, check: string, log: Logger): string {
+    if (error instanceof ConnectorError) return saidOf(error)
+
+    log.warn('A connection check failed unexpectedly', { check, errorName: classNameOf(error) })
+    return 'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+}
 
 function codeForStatus(status: number, rateLimited: boolean): ConnectorErrorCode {
     if (status === 429 || (status === 403 && rateLimited)) {

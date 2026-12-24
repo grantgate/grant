@@ -40,8 +40,13 @@ export function createFetchTransport(
             } catch (error) {
                 throw new ConnectorError(
                     'invalid_request',
-                    `The request to ${request.url.hostname} is not valid: ${(error as Error).message}`,
-                    { retryable: false, sentToProvider: 'no' }
+                    `The request to ${request.url.hostname} is not valid: its method, headers or body cannot be sent.`,
+                    {
+                        retryable: false,
+                        sentToProvider: 'no',
+                        hint: 'Check the request’s method and body: a GET or HEAD request takes no body.'
+                    },
+                    error
                 )
             }
 

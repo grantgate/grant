@@ -7,6 +7,7 @@ import {
     type ChannelTarget,
     type ConnectorContext,
     ConnectorError,
+    checkFailure,
     type HealthCheck,
     type InteractionContext,
     type InteractionReply,
@@ -269,11 +270,11 @@ export function googleChatNotifier(
             // warning, so `error` is kept for what is wrong with it.
             const fail = (id: string, error: unknown): HealthCheck => ({
                 id,
-                status: (error as ConnectorError).options?.retryable ? 'warn' : 'fail',
-                message: `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                status: error instanceof ConnectorError && error.options.retryable ? 'warn' : 'fail',
+                message: checkFailure(error, id, ctx.log)
             })
             const app = targets.some((target) => target.mode === 'app')
-            let signedIn = false
+            let account: HealthCheck | undefined
 
             // The inbound settings matter for presses and replies, which only app mode has.
             if (app) {
@@ -285,44 +286,48 @@ export function googleChatNotifier(
                     checks.push({
                         id: 'registration',
                         status: 'warn',
-                        message:
-                            `Buttons and replies will not work: ${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
+                        message: `Buttons and replies will not work: ${checkFailure(error, 'registration', ctx.log)}`
                     })
                 }
             }
 
             // Webhook-only connections need no service account; one that has a key still gets it checked.
-            if (app || (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) !== undefined) {
-                try {
+            try {
+                if (app || (await ctx.secrets.getOptional('SERVICE_ACCOUNT_KEY')) !== undefined) {
                     await client.accessToken({ fresh: true })
-                    signedIn = true
-                    checks.push({
+                    account = {
                         id: 'service_account',
                         status: 'ok',
                         message: 'The service account can sign in.'
-                    })
-                } catch (error) {
-                    checks.push(fail('service_account', error))
+                    }
                 }
+            } catch (error) {
+                account = fail('service_account', error)
+            }
+
+            if (account) {
+                checks.push(account)
             }
 
             for (const target of targets) {
                 if (target.mode === 'webhook') {
-                    const url = await ctx.secrets.getOptional(target.address)
+                    const id = `webhook:${target.address}`
 
-                    checks.push(
-                        url && WEBHOOK.test(url.trim())
-                            ? {
-                                  id: `webhook:${target.address}`,
-                                  status: 'ok',
-                                  message: 'The webhook URL is set.'
-                              }
-                            : {
-                                  id: `webhook:${target.address}`,
-                                  status: 'fail',
-                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
-                              }
-                    )
+                    try {
+                        const url = await ctx.secrets.getOptional(target.address)
+
+                        checks.push(
+                            url && WEBHOOK.test(url.trim())
+                                ? { id, status: 'ok', message: 'The webhook URL is set.' }
+                                : {
+                                      id,
+                                      status: 'fail',
+                                      message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
+                                  }
+                        )
+                    } catch (error) {
+                        checks.push(fail(id, error))
+                    }
                     continue
                 }
 
@@ -335,10 +340,11 @@ export function googleChatNotifier(
                     continue
                 }
 
-                if (!signedIn) {
+                if (account?.status !== 'ok') {
                     checks.push({
                         id: `space:${target.address}`,
-                        status: 'fail',
+                        // As passing, or not, as what keeps Grant from signing in.
+                        status: account?.status ?? 'fail',
                         message: `Membership of ${target.address} cannot be checked until the service account signs in.`
                     })
                     continue
@@ -355,12 +361,7 @@ export function googleChatNotifier(
                         message: `The app is in ${target.address}.`
                     })
                 } catch (error) {
-                    checks.push({
-                        id: `space:${target.address}`,
-                        status: 'fail',
-                        message:
-                            `${(error as Error).message} ${(error as ConnectorError).options?.hint ?? ''}`.trim()
-                    })
+                    checks.push(fail(`space:${target.address}`, error))
                 }
             }
 

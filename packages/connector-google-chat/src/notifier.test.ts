@@ -3,7 +3,7 @@
 // the old bot's behaviours this connector keeps (15 §4.7: BH-01, BH-05, BH-08, BH-15, BH-16, BH-17).
 
 import { type CardDocument, type CardInput, defaultCards, renderCard } from '@grantgate/card-model'
-import type { ConnectorError, InteractionContext, Notifier } from '@grantgate/connector-sdk'
+import { ConnectorError, type InteractionContext, type Notifier } from '@grantgate/connector-sdk'
 import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
 import { describe, expect, it } from 'vitest'
 import { googleChat } from './index.ts'
@@ -406,10 +406,197 @@ describe('post and update', () => {
             throw new Error('the vault is sealed')
         }
         await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
-            message: expect.stringContaining('the vault is sealed'),
-            options: { retryable: true, sentToProvider: 'no' }
+            message: 'Signing in to Google failed unexpectedly.',
+            options: {
+                retryable: true,
+                sentToProvider: 'no',
+                hint: 'If it keeps happening, check that the service account key is complete and that Grant can reach oauth2.googleapis.com.'
+            },
+            cause: expect.any(Error)
+        })
+
+        // A ConnectorError of the sign-in keeps what caused it.
+        const cause = new Error('bound-secret')
+
+        ctx.secrets.get = () =>
+            Promise.reject(
+                new ConnectorError('unavailable', 'No.', { retryable: true, sentToProvider: 'yes' }, cause)
+            )
+        await expect(notifier.post({ mode: 'app', address: 'spaces/AAAA' }, message)).rejects.toMatchObject({
+            options: { sentToProvider: 'no' },
+            cause
         })
         expect(chat.counts.create).toBe(0)
+    })
+
+    it('says Google is unavailable, not that it refused the key, when its token endpoint fails', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('token', { status: 503, body: { error_description: 'bound-secret' } })
+
+        await expect(
+            notifier.post(
+                { mode: 'app', address: 'spaces/AAAA' },
+                notifier.render(readyCard(), { mode: 'app' })
+            )
+        ).rejects.toMatchObject({
+            code: 'unavailable',
+            message: `Google is unavailable (HTTP 503), so ${chat.serviceAccount.clientEmail} could not sign in.`,
+            options: {
+                retryable: true,
+                sentToProvider: 'no',
+                hint: 'Keep the key: this says nothing about it, and signing in works again once this passes.'
+            }
+        })
+    })
+
+    it.each([
+        [429, 'rate_limited', 'is limiting sign-ins'],
+        [408, 'unavailable', 'is unavailable']
+    ] as const)(
+        'takes HTTP %i from the token endpoint as passing, and keeps the key',
+        async (status, code, said) => {
+            const { chat, notifier } = await setup()
+
+            chat.failNext('token', { status, headers: { 'retry-after': '30' } })
+
+            await expect(
+                notifier.post(
+                    { mode: 'app', address: 'spaces/AAAA' },
+                    notifier.render(readyCard(), { mode: 'app' })
+                )
+            ).rejects.toMatchObject({
+                code,
+                message: `Google ${said} (HTTP ${status}), so ${chat.serviceAccount.clientEmail} could not sign in.`,
+                options: {
+                    retryable: true,
+                    sentToProvider: 'no',
+                    retryAfterMs: 30_000,
+                    hint: expect.stringContaining('Keep the key')
+                }
+            })
+        }
+    )
+
+    it('points at a proxy when the sign-in answer holds no token', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('token', { status: 200, body: {} })
+
+        const [check] = await notifier.health([])
+
+        expect(check?.message).toBe(
+            'Google answered the sign-in without an access token. Check for a proxy between Grant and oauth2.googleapis.com that changes responses.'
+        )
+    })
+
+    it('warns, and does not fail, while an outage keeps the checks from passing', async () => {
+        const { chat, notifier } = await setup()
+        const space = { mode: 'app', address: 'spaces/AAAA' } as const
+        const statuses = async () => (await notifier.health([space])).map((check) => [check.id, check.status])
+
+        chat.failNext('space', { status: 503 })
+        expect(await statuses()).toEqual([
+            ['service_account', 'ok'],
+            ['space:spaces/AAAA', 'warn']
+        ])
+
+        // No sign-in, so the space cannot be asked about: that passes too.
+        chat.failNext('token', { status: 503 })
+        expect(await statuses()).toEqual([
+            ['service_account', 'warn'],
+            ['space:spaces/AAAA', 'warn']
+        ])
+    })
+
+    it('says of a rate limit only what is true in a test as well as for a card', async () => {
+        const { chat, notifier } = await setup()
+
+        chat.failNext('space', { status: 429 })
+
+        expect((await notifier.health([{ mode: 'app', address: 'spaces/AAAA' }]))[1]?.message).toBe(
+            'Google Chat is limiting requests for spaces/AAAA. Chat allows about one message per second in a space.'
+        )
+    })
+
+    it('keeps what was found when a secret cannot be read', async () => {
+        const { ctx, notifier } = await setup()
+        const unreadable = () => Promise.reject(new Error('bound-secret'))
+        const unexpected =
+            'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+
+        ctx.secrets.getOptional = unreadable
+        expect(await notifier.health([{ mode: 'webhook', address: 'WEBHOOK_RELEASES' }])).toEqual([
+            { id: 'service_account', status: 'fail', message: unexpected },
+            { id: 'webhook:WEBHOOK_RELEASES', status: 'fail', message: unexpected }
+        ])
+
+        // The connection test keeps its settings check, and says it once of the service account.
+        const checks = (await googleChat.test?.(ctx)) ?? []
+
+        expect(checks.map((check) => [check.id, check.status])).toEqual([
+            ['settings', 'ok'],
+            ['service_account', 'fail']
+        ])
+        expect(JSON.stringify(checks) + JSON.stringify(ctx.logs)).not.toContain('bound-secret')
+    })
+
+    const broken = () => {
+        throw new TypeError('bound-secret')
+    }
+    type Context = Awaited<ReturnType<typeof setup>>['ctx']
+    const unexpected =
+        'Grant met an unexpected error during this check. Test again; if it keeps failing, see the server log.'
+
+    it.each<[string, string, (ctx: Context) => void]>([
+        [
+            'settings',
+            'warn',
+            (ctx) => Object.defineProperty(ctx.connection.config, 'signer', { get: broken })
+        ],
+        ['service_account', 'fail', (ctx) => Object.assign(ctx.crypto, { signJwtRs256: broken })],
+        [
+            'space:spaces/AAAA',
+            'fail',
+            (ctx) => {
+                const http = ctx.http
+
+                ctx.http = Object.assign(
+                    async (...args: Parameters<typeof http>) =>
+                        String(args[0]).includes('/spaces/') ? broken() : http(...args),
+                    { recorder: http.recorder }
+                )
+            }
+        ],
+        [
+            'registration',
+            'warn',
+            (ctx) => Object.defineProperty(ctx.connection.config, 'signer', { get: broken })
+        ]
+    ])('keeps what was found when the %s check fails unexpectedly', async (id, status, breaks) => {
+        const { ctx } = await setup()
+
+        ctx.crypto = { ...ctx.crypto }
+        breaks(ctx)
+        const checks =
+            id === 'settings'
+                ? ((await googleChat.test?.(ctx)) ?? [])
+                : await (googleChat.create(ctx).notifier as Required<Notifier>).health([
+                      { mode: 'app', address: 'spaces/AAAA' }
+                  ])
+
+        expect(checks.find((check) => check.id === id)).toMatchObject({
+            status,
+            message: expect.stringContaining(unexpected)
+        })
+        // What else there is to check is still checked.
+        expect(checks.length).toBeGreaterThan(1)
+        expect(JSON.stringify(checks) + JSON.stringify(ctx.logs)).not.toContain('bound-secret')
+        expect(ctx.logs).toContainEqual({
+            level: 'warn',
+            message: 'A connection check failed unexpectedly',
+            fields: { check: id, errorName: 'TypeError' }
+        })
     })
 
     it('does not mistake a word containing "iat" for a clock problem', async () => {
@@ -524,7 +711,7 @@ describe('post and update', () => {
 
         expect(error).toMatchObject({
             code: 'auth_failed',
-            message: `Google refused the sign-in of ${chat.serviceAccount.clientEmail} (Invalid JWT Signature.).`,
+            message: `Google refused the sign-in of ${chat.serviceAccount.clientEmail}.`,
             options: { hint: expect.stringContaining('new JSON key') }
         })
     })

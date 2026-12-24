@@ -364,6 +364,71 @@ describe('SafeFetch', () => {
         ).toMatchObject({ code: 'unavailable', options: { sentToProvider: 'yes', retryable: true } })
     })
 
+    it('does not quote a failure it did not expect', async () => {
+        const thrown = new Error('bound-secret')
+        const transport: Transport = { send: () => Promise.reject(thrown) }
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/')
+        )
+
+        expect(error).toMatchObject({
+            message: 'The request to api.example.com failed unexpectedly.',
+            options: { hint: expect.stringMatching(/happened before you try again.*proxy/) }
+        })
+        expect((error as Error).cause).toBe(thrown)
+    })
+
+    it('refuses a header HTTP does not allow before anything is sent, without quoting it', async () => {
+        const { transport, sent } = scripted({})
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/', {
+                headers: { authorization: 'Bearer bound-secret\nx' }
+            })
+        )
+
+        expect(error).toMatchObject({
+            code: 'invalid_request',
+            message: 'The request cannot be sent: a header has a name or a value that HTTP does not allow.',
+            options: {
+                retryable: false,
+                sentToProvider: 'no',
+                hint: 'Check that the connection’s secrets have no line breaks or other control characters.'
+            }
+        })
+        expect((error as Error).cause).toBeInstanceOf(TypeError)
+        expect(sent).toEqual([])
+    })
+
+    it('keeps the cause of a failure on a redirect, which was sent', async () => {
+        const cause = new Error('bound-secret')
+        const lost = new ConnectorError(
+            'unavailable',
+            'Lost.',
+            { retryable: true, sentToProvider: 'no' },
+            cause
+        )
+        let hop = 0
+        const transport: Transport = {
+            async send() {
+                if (hop++ > 0) throw lost
+
+                return {
+                    status: 307,
+                    statusText: '',
+                    headers: new Headers({ location: '/next' }),
+                    body: null,
+                    cancel: () => {}
+                }
+            }
+        }
+        const error = await failure(
+            createSafeFetch({ transport, policy, version: '0' })('https://api.example.com/')
+        )
+
+        expect(error).toMatchObject({ options: { sentToProvider: 'yes' } })
+        expect((error as Error).cause).toBe(cause)
+    })
+
     it('reports a malformed redirect as a ConnectorError', async () => {
         const { transport } = scripted({
             'https://api.example.com/': { status: 302, headers: { location: 'http://[bad' } }

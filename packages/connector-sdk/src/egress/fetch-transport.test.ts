@@ -20,7 +20,9 @@ describe('createFetchTransport', () => {
         ).rejects.toMatchObject({
             code: 'invalid_request',
             options: { retryable: false, sentToProvider: 'no' },
-            message: expect.stringContaining('is not valid')
+            message:
+                'The request to api.example.com is not valid: its method, headers or body cannot be sent.',
+            cause: expect.any(TypeError)
         })
         expect(fetchImpl).not.toHaveBeenCalled()
     })
