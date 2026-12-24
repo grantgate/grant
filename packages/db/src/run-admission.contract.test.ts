@@ -1111,7 +1111,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await commit({ voteId: ids.next() })).toBe(true)
         })
 
-        // A trigger is the only way to fail the last insert: no input reaches a run_event constraint.
+        // A trigger is the only way to fail the event insert: no input reaches a run_event constraint.
         it('rolls back every write if the event insert fails, naming no bound value', async () => {
             if (dialect === 'postgres') {
                 await execute(sql`CREATE FUNCTION fail_decision_event() RETURNS trigger LANGUAGE plpgsql

@@ -31,6 +31,7 @@ export type {
     EvaluatedApproval,
     EvaluatedCompletion,
     EvaluatedRejection,
+    EvaluatedVote,
     RunCompletion,
     RunDecisionStore
 } from './run-decision.ts'
