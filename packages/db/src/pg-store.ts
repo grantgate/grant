@@ -33,7 +33,7 @@ import { lastRunAllows, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { authUser } from './schema/pg-auth.ts'
-import { lockHoldingList } from './schema/shared.ts'
+import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -1181,6 +1181,34 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 fromStatus: row.fromStatus as RunEventRow['fromStatus'],
                 toStatus: row.toStatus as RunEventRow['toStatus'],
                 payload: row.payload as Record<string, unknown>
+            }))
+        },
+
+        async listDueRuns({ now, after = '00000000-0000-0000-0000-000000000000', limit }) {
+            const unsent = sql`(status = 'queued' AND NOT dispatch_uncertain)`
+            const open = (suffix: string) => sql`EXISTS (SELECT 1 FROM job
+                WHERE dedupe_key = 'run:' || run.id::text || ${suffix}::text AND ${jobOpenPredicate})`
+            const result = await db.execute<{
+                id: string
+                org_id: string
+                unsent: boolean
+                dispatch_at: Date | string | null
+            }>(sql`
+                SELECT id, org_id, ${unsent} AS unsent, dispatch_at
+                FROM run
+                WHERE ${reconcilePredicate} AND id > ${after}::uuid
+                    AND CASE WHEN ${unsent} THEN NOT ${open(':dispatch')}
+                        ELSE (next_reconcile_at IS NULL OR next_reconcile_at <= ${now}::timestamptz
+                                OR timeout_at <= ${now}::timestamptz)
+                            AND NOT ${open(':reconcile')}
+                    END
+                ORDER BY id LIMIT ${limit}`)
+
+            return result.rows.map((row) => ({
+                runId: row.id,
+                orgId: row.org_id,
+                needs: row.unsent ? ('dispatch' as const) : ('reconcile' as const),
+                dispatchAt: row.dispatch_at === null ? null : new Date(row.dispatch_at)
             }))
         },
 

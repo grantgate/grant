@@ -62,6 +62,8 @@ export {
     type CreateRunResult,
     type DispatchState,
     type DispatchStateQuery,
+    type DueRun,
+    type DueRunQuery,
     type GuardedCallbackResultStore,
     type JobClaim,
     type JobFailure,
@@ -81,6 +83,7 @@ export {
     type RunPerson,
     type RunRow,
     type RunStore,
+    runJobKey,
     type Store,
     type StoredRunDetail,
     type Transition
