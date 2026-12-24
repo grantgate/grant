@@ -11,7 +11,7 @@ import {
     type HealthCheck,
     saidOf
 } from '@grantgate/connector-sdk'
-import { GitHubClient } from './client.ts'
+import { GitHubClient, githubError } from './client.ts'
 
 /** GitHub's answer when the JWT's times are off, not its key: the fix is the server's clock. */
 const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
@@ -35,9 +35,8 @@ function hintFor(status: number): string {
 }
 
 async function answerError(ctx: ConnectorContext, response: Response, operation: string) {
-    const error = await ConnectorError.fromResponse(response, operation, {
+    const error = await githubError(response, operation, {
         now: ctx.clock.now(),
-        rateLimitOnRetryAfter: true,
         hint: hintFor(response.status)
     })
 

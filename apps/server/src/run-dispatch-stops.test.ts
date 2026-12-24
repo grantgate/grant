@@ -32,6 +32,7 @@ import {
     logs,
     PROVIDERS,
     type Provider,
+    queueClock,
     queuedFor,
     queuedRun,
     redeliver,
@@ -56,7 +57,8 @@ const writing = (
     write: (change: Transition, real: () => Promise<boolean>) => Promise<boolean>
 ): Partial<RunDispatchJobOptions> => ({
     store: { ...store, transition: (change) => write(change, () => store.transition(change)) },
-    pause: async () => {}
+    // A wait passes on the queue's clock, which says how much of the job's claim is left.
+    pause: async (ms) => later(ms)
 })
 /** The claim is the write that marks a queued run as possibly sent and gives it a token. */
 const isClaim = (change: Transition) =>
@@ -589,18 +591,33 @@ describe('a connector that quotes a credential', () => {
         expectNothingQuoted()
     })
 
-    it('keeps the id of a run whose address holds a secret, with the real HTTP connector', async () => {
+    /** A run of the real HTTP connector whose basic auth user name is part of the target's host name. */
+    const namedRun = async () => {
         const auth = { type: 'basic', username: '{{ secrets.API_USER }}', secret: '{{ secrets.API_TOKEN }}' }
         const runRef = { pointer: '/id', urlPointer: '/url' }
         const http = actionFor('http', await connect('http'))
         const executor = { ...http.executor, config: { path: '/deploy', auth, runRef } }
-        const runId = await queuedRun({ ...http, executor })
+        return queuedRun({ ...http, executor })
+    }
+
+    it('keeps the address of a run, though a user name is part of its host', async () => {
+        const runId = await namedRun()
         target.answer = () => Response.json({ id: 'build-7', url: `${HTTP_URL}/b/7` }, { status: 202 })
 
         await deliver()
 
-        expect(await run(runId)).toMatchObject({ status: 'running', dispatchUncertain: false })
-        expect((await run(runId)).externalRef).toEqual({ id: 'build-7' })
+        expect((await run(runId)).externalRef).toEqual({ id: 'build-7', url: `${HTTP_URL}/b/7` })
+    })
+
+    it('says how a call failed, though a user name is part of the host', async () => {
+        const runId = await namedRun()
+        target.answer = () => new Response(null, { status: 404 })
+
+        await deliver()
+
+        expect((await run(runId)).result?.error).toMatchObject({
+            message: 'deploy.acme.example answered HTTP 404.'
+        })
     })
 
     it('records an accepted run whose connector logs something that holds itself', async () => {
@@ -724,5 +741,110 @@ describe('a run whose request may have reached the provider is never ended as no
         await deliver({ ...echoing, log: { warn: closed, error: closed } })
 
         expect(await run(runId)).toMatchObject(running)
+    })
+})
+
+describe('a write that records what a send led to, when the database drops it', () => {
+    const accepting = saying(async () => ({ externalRef: { id: 'build-7' } }))
+    const answering = (status: number) => () => new Response(null, { status })
+    const unreached = saying(async () => {
+        throw new ConnectorError('unavailable', 'The target could not be reached.', {
+            retryable: true,
+            sentToProvider: 'no'
+        })
+    })
+    /** The first write that says nothing was started fails: not written, or written and not answered. */
+    const droppedOnce = (written: boolean, meanwhile: () => void = () => {}) => {
+        let dropped = false
+        return writing(async (change, real) => {
+            if (change.patch?.dispatchUncertain !== false || dropped) return real()
+            dropped = true
+            if (written) await real()
+            meanwhile()
+            throw died()
+        })
+    }
+    const answers: [string, boolean][] = [
+        ['not written', false],
+        ['written and not answered', true]
+    ]
+
+    it('is written once a database that was away for seconds is back', async () => {
+        const runId = await queuedFor('http')
+        const back = queueClock.now().getTime() + 8_000
+
+        await deliver({
+            ...accepting,
+            ...writing(async (change, real) => {
+                if (change.to === 'running' && queueClock.now().getTime() < back) throw died()
+                return real()
+            })
+        })
+
+        expect(await run(runId)).toMatchObject({ status: 'running', externalRef: { id: 'build-7' } })
+    })
+
+    it.each(answers)('keeps a released claim released, the first try being %s', async (_case, written) => {
+        const runId = await queuedFor('http')
+
+        await deliver({ ...unreached, ...droppedOnce(written) })
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: false })
+        expect((await eventsOf(runId)).filter(([type]) => type === 'dispatch_result')).toHaveLength(1)
+        expect(await job()).toMatchObject({ status: 'pending', attempts: 0 })
+    })
+
+    it.each(answers)('keeps a refusal a refusal, the first try being %s', async (_case, written) => {
+        const runId = await queuedFor('http')
+        target.answer = answering(404)
+
+        await deliver(droppedOnce(written))
+
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { code: 'not_found' } }
+        })
+        const types = (await eventsOf(runId)).map(([type]) => type)
+        expect(types).toEqual(['status_changed', 'dispatch_attempt', 'status_changed'])
+    })
+
+    it('leaves a run that was written since the claim as it is', async () => {
+        const runId = await queuedFor('http')
+        const meanwhile = () => exec('UPDATE run SET version = version + 1')
+
+        await deliver({ ...unreached, ...droppedOnce(false, meanwhile) })
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+    })
+
+    it.each([
+        ['gives up at once when Grant is stopping', 'AbortError', 3],
+        ['goes on when only the job’s time has run out', 'TimeoutError', 14]
+    ])('%s', async (_case, name, expected) => {
+        const runId = await queuedFor('http')
+        const stop = new AbortController()
+        let tries = 0
+        const handler = handlerWith({
+            ...accepting,
+            store: {
+                ...store,
+                transition: async (change) => {
+                    if (change.to !== 'running') return store.transition(change)
+                    tries++
+                    throw died()
+                }
+            },
+            pause: (ms) => {
+                stop.abort(new DOMException('Stop.', name))
+                later(ms)
+                // A wait that nothing but the stop ends.
+                return name === 'AbortError' ? new Promise(() => {}) : Promise.resolve()
+            }
+        })
+
+        await expect(handler(await job(), { signal: stop.signal })).rejects.toBeDefined()
+
+        expect(tries).toBe(expected)
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
     })
 })

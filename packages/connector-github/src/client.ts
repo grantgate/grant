@@ -133,6 +133,43 @@ export async function jsonOf<T>(
     return answer as T
 }
 
+/** The least and the most waited for a primary rate limit to reset. */
+const SHORTEST_RESET_WAIT_MS = 10_000
+const LONGEST_RESET_WAIT_MS = 60 * 60_000
+
+/**
+ * `ConnectorError.fromResponse` as GitHub answers. Its primary rate limit sends no `Retry-After`: with nothing
+ * left of it, `x-ratelimit-reset` says when it starts over, in seconds since 1970. That is GitHub's clock, so
+ * the wait is measured from the answer's own `Date`: Grant's clock, ahead of it, would ask again too soon.
+ * The bounds hold where one clock stands in for the other.
+ */
+export async function githubError(
+    response: Response,
+    operation: string,
+    override: { message?: string; hint?: string; now: Date }
+): Promise<ConnectorError> {
+    const error = await ConnectorError.fromResponse(response, operation, {
+        ...override,
+        rateLimitOnRetryAfter: true
+    })
+    const { headers } = response
+    const reset = headers.get('x-ratelimit-reset') ?? ''
+    const spent =
+        error.code === 'rate_limited' &&
+        !headers.has('retry-after') &&
+        headers.get('x-ratelimit-remaining') === '0' &&
+        /^\d+$/.test(reset)
+
+    if (!spent) return error
+
+    const answered = Date.parse(headers.get('date') ?? '')
+    const wait = Number(reset) * 1000 - (Number.isNaN(answered) ? override.now.getTime() : answered)
+
+    return error.amended({
+        retryAfterMs: Math.min(Math.max(wait, SHORTEST_RESET_WAIT_MS), LONGEST_RESET_WAIT_MS)
+    })
+}
+
 export class GitHubClient {
     readonly config: GitHubConfig
     readonly #ctx: ConnectorContext
@@ -195,27 +232,22 @@ export class GitHubClient {
         if (response.status === 401) {
             // The key or client id changed: forget the JWT so the next call signs a new one.
             await this.#ctx.kv.delete(this.#key('jwt'))
-            return ConnectorError.fromResponse(response, operation, {
+            return githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                rateLimitOnRetryAfter: true,
                 message: 'GitHub refused the App credentials.',
                 hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
             })
         }
 
         if (response.status === 404) {
-            return ConnectorError.fromResponse(response, operation, {
+            return githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                rateLimitOnRetryAfter: true,
                 message: `The GitHub App is not installed on ${repo}.`,
                 hint: 'Add the repository to the App installation.'
             })
         }
 
-        return ConnectorError.fromResponse(response, operation, {
-            now: this.#ctx.clock.now(),
-            rateLimitOnRetryAfter: true
-        })
+        return githubError(response, operation, { now: this.#ctx.clock.now() })
     }
 
     async installationId(repo: string): Promise<number> {
@@ -271,9 +303,8 @@ export class GitHubClient {
         }
 
         if (response.status === 403 || response.status === 422) {
-            throw await ConnectorError.fromResponse(response, operation, {
+            throw await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
-                rateLimitOnRetryAfter: true,
                 message: `The GitHub App may not use ${scope} on ${repo}.`,
                 hint: 'Grant the App these permissions and add the repository to its installation.'
             })

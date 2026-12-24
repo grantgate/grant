@@ -869,6 +869,77 @@ describe('dispatch errors', () => {
         }
     )
 
+    /** GitHub's primary limit, used up: no Retry-After, only when it starts over. */
+    const spent = (more: Record<string, string> = {}, seconds = 900) => ({
+        status: 403,
+        body: { message: 'API rate limit exceeded for installation ID 41.' },
+        headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(ctx.clock.now().getTime() / 1000 + seconds),
+            ...more
+        }
+    })
+
+    it.each(['token', 'dispatch', 'runs'] as const)(
+        'takes the wait from the reset of a used up limit: %s',
+        async (route) => {
+            fake.failNext(route, spent())
+            if (!executor.correlate) throw new Error('test executor cannot correlate')
+            const call =
+                route === 'runs'
+                    ? executor.correlate(request(), ctx.clock.now())
+                    : executor.dispatch(request())
+
+            expect(await dispatchError(call)).toMatchObject({
+                code: 'rate_limited',
+                options: { retryable: true, retryAfterMs: 900_000 }
+            })
+        }
+    )
+
+    const elsewise: [string, Record<string, string>, number, number | undefined][] = [
+        ['there is a Retry-After', { 'retry-after': '20' }, 900, 20_000],
+        ['something is left of the limit', { 'x-ratelimit-remaining': '12' }, 900, undefined],
+        ['the reset is no time', { 'x-ratelimit-reset': 'soon' }, 900, undefined]
+    ]
+
+    it.each(elsewise)('reads no wait from the reset where %s', async (_case, more, seconds, retryAfterMs) => {
+        fake.failNext('dispatch', spent(more, seconds))
+
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error.code).toBe('rate_limited')
+        expect(error.options.retryAfterMs).toBe(retryAfterMs)
+    })
+
+    // `seconds` to the reset by Grant's clock, and the answer's `Date` so far behind that clock.
+    it.each([
+        ['as GitHub’s own clock has it, however far ahead Grant’s is', 840, '-60', 900_000],
+        ['by Grant’s clock where the answer has no date', 900, undefined, 900_000],
+        ['by Grant’s clock where its date is none', 900, 'yesterday', 900_000],
+        ['at least ten seconds, though the reset has passed', -60, undefined, 10_000],
+        ['at most an hour, whatever the clocks say', 2 * 60 * 60, undefined, 3_600_000]
+    ])('waits %s', async (_case, seconds, behind, retryAfterMs) => {
+        const sent = Number(behind)
+        const date = Number.isNaN(sent)
+            ? behind
+            : new Date(ctx.clock.now().getTime() + sent * 1000).toUTCString()
+        fake.failNext('dispatch', spent(date === undefined ? {} : { date }, seconds))
+
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error.options.retryAfterMs).toBe(retryAfterMs)
+    })
+
+    it('does not take a permission refusal for a rate limit, though it used the last of one', async () => {
+        fake.failNext('dispatch', { ...spent(), body: { message: 'Resource not accessible by integration' } })
+
+        const error = await dispatchError(executor.dispatch(request()))
+
+        expect(error.code).toBe('permission_denied')
+        expect(error.options).not.toHaveProperty('retryAfterMs')
+    })
+
     it('reports rate limits with their wait', async () => {
         fake.failNext('dispatch', { status: 429, headers: { 'retry-after': '20' } })
 
