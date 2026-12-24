@@ -7,7 +7,7 @@ import { decodings, isEncoded } from './url.ts'
 const MAX_REF = 200
 const MAX_URL = 2000
 /** What a database cannot store or a reader cannot see: controls, formats, lone surrogates, separators. */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
+export const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u
 
 /** What an action asks to keep of an answer, as JSON Pointers into it. */
 export interface Asked {
