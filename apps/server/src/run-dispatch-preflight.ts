@@ -1,31 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
 // Judge a queued run again at the moment it is about to be sent (09 §8.4). It runs with the settings selected
 // at admission; policy is judged from the published configuration and the live release, at the database's
-// time. The caller sends only through dispatchRun with the returned claim, which is taken only while what was
-// judged here still holds.
+// time. The caller sends only through dispatchRun with the returned claim. It is taken only while the run, its
+// project, the published revision, the release and connection rows and the rerun rule are as judged, inside the
+// minute the calendar answered for. It does not hold the requester's access, or what a rule or `visibleWhen` that reads
+// `now` would answer later in that minute.
 
-import { parseConfig } from '@grantgate/config-model'
-import { type DispatchInput, matchesActionTarget, type OrgScope, type ReleaseRecord } from '@grantgate/core'
+import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
+import { type Action, EXECUTOR_CAPABILITIES, parseConfig } from '@grantgate/config-model'
+import {
+    actionAvailability,
+    calendarAt,
+    type DispatchInput,
+    evaluateActionRules,
+    matchesActionTarget,
+    type OrgScope,
+    type ReleaseRecord,
+    ruleEffectsFor,
+    runApprovalRequirement
+} from '@grantgate/core'
 import {
     type ConfigStore,
+    type ConnectionRow,
+    type ConnectionStore,
     changedRunTargets,
     type GuardedCallbackResultStore,
+    type ProjectRoleStore,
     type ProjectRow,
     type ReleaseStore,
     type RunStore,
     type StoredRunDetail
 } from '@grantgate/db'
+import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connectors.ts'
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type RunDispatchSnapshot, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+import {
+    asksApproval,
+    calendarHold,
+    inRunList,
+    projectRolesOf,
+    runRuleContext,
+    timeWindowOf
+} from './run-shared.ts'
 
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
+    Pick<ConnectionStore, 'getConnection'> &
+    Pick<ProjectRoleStore, 'listApprovalCandidates'> &
     Pick<ReleaseStore, 'getRelease'> &
     Pick<RunStore, 'getRunAdmission' | 'getDispatchState'> &
-    Pick<GuardedCallbackResultStore, 'getRunDetail'>
+    Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
 
 export interface DispatchPreflightOptions {
     store: DispatchPreflightReads
+    /** What each kind of connection can run: the connectors this server offers. */
+    registry?: ConnectorRegistry
     log?: { error(message: string): void }
 }
 
@@ -40,6 +69,17 @@ export type DispatchRefusalCode =
     | 'dispatch_release_missing'
     | 'dispatch_release_changed'
     | 'dispatch_release_unavailable'
+    | 'dispatch_calendar_unreadable'
+    | 'dispatch_frozen'
+    | 'dispatch_outside_business_hours'
+    | 'dispatch_action_hidden'
+    | 'dispatch_rule_blocked'
+    | 'dispatch_approvals_required'
+    | 'dispatch_requester_not_allowed'
+    | 'dispatch_connection_missing'
+    | 'dispatch_connection_disabled'
+    | 'dispatch_connection_unusable'
+    | 'dispatch_rerun_not_allowed'
 
 /** Why a run may never be sent. */
 export interface DispatchRefusal {
@@ -56,11 +96,13 @@ export type DispatchPreflight =
           run: StoredRunDetail
           /** The execution settings selected at admission: what the executor is given. */
           snapshot: RunDispatchSnapshot
-          /** The live project and release that were judged. */
+          /** The live project, release and connection that were judged. */
           project: ProjectRow
           release: ReleaseRecord
+          connection: ConnectionRow | null
           /** Give these to dispatchRun unchanged. */
-          claim: Required<Pick<DispatchInput, 'expectedVersion' | 'evidence'>>
+          claim: Required<Pick<DispatchInput, 'expectedVersion' | 'evidence'>> &
+              Pick<DispatchInput, 'timeWindow'>
       }
     | ({ kind: 'refused' } & DispatchRefusal)
     /** Nothing to do: the run is not there, has left `queued`, or is the reconciler's. */
@@ -68,8 +110,30 @@ export type DispatchPreflight =
     /** No verdict: a read failed, or what was read changed meanwhile. Leave the run alone and try again. */
     | { kind: 'retry'; reason: 'unavailable' | 'changed' }
 
+/** Whether the person who asked may still run the action: membership, `action.run` and the run list. */
+async function requesterMayRun(
+    store: DispatchPreflightReads,
+    scope: OrgScope,
+    projectId: string,
+    action: Action,
+    actorId: string,
+    now: Date
+) {
+    // Only a person can start a run for now; any other actor is not judged, so it is not let through.
+    if (!actorId.startsWith('user:')) return false
+    const userId = actorId.slice('user:'.length)
+    // Read at `now`, so that a role expired by then is not among them.
+    const [member] = await store.listApprovalCandidates(scope, projectId, now, userId)
+    if (member?.userId !== userId) return false
+    const held = member.projectRoles
+    const permissions = permissionsOfOrgRole(member.orgRole)
+    if (!permissions.has('action.run') && !permissionsOfProjectRoles(held).has('action.run')) return false
+    return inRunList(action, projectRolesOf(held, permissions.has('org.manage')), member.verifiedEmail)
+}
+
 async function judge(
     store: DispatchPreflightReads,
+    registry: ConnectorRegistry,
     scope: OrgScope,
     runId: string
 ): Promise<DispatchPreflight> {
@@ -186,14 +250,113 @@ async function judge(
             `The release is now ${release.status}, and the action \`${action.id}\` is not available for it, so this run was not sent. Start a new run for a release the action allows.`
         )
 
+    const now = await store.databaseTime()
+    const calendar = calendarAt(environment, now, policy.project.timezone)
+    if (calendar.kind === 'unavailable')
+        return refuseUnlessMoved(
+            'dispatch_calendar_unreadable',
+            `The calendar of the environment \`${environment?.id}\` could not be read, so this run was not sent. Ask a project builder to check its freeze windows and business hours, then start a new run.`
+        )
+    const hold = calendarHold(calendar.state)
+    if (hold)
+        return hold.ends
+            ? refuseUnlessMoved(
+                  'dispatch_frozen',
+                  `The environment \`${environment?.id}\` is frozen until ${hold.ends.toISOString()} (${hold.freezeReason}), so this run was not sent. Start a new run after the freeze ends.`
+              )
+            : refuseUnlessMoved(
+                  'dispatch_outside_business_hours',
+                  `It is outside the business hours of the environment \`${environment?.id}\`, so this run was not sent. Start a new run during its business hours.`
+              )
+
+    const context = runRuleContext({
+        release,
+        config: policy,
+        project,
+        environment,
+        calendar: calendar.state,
+        now
+    })
+    const available = actionAvailability(action, context)
+    if (!available.visible)
+        return refuseUnlessMoved(
+            'dispatch_action_hidden',
+            available.expressionError
+                ? `The visibility condition of the action \`${action.id}\` could not be evaluated (${available.expressionError}), so this run was not sent. Ask a project builder to fix the condition and publish, then start a new run.`
+                : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
+        )
+    const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context), action.id)
+    if (effects.visibility === 'hidden' || effects.visibility === 'disabled') {
+        const blocking = effects.reasons.filter(({ outcomes }) =>
+            [...outcomes.hide, ...outcomes.disable].includes(action.id)
+        )
+        // A rule that cannot be evaluated blocks too (D-07.4), but nothing says that it matched.
+        const matched = blocking.filter(({ expressionError }) => !expressionError)
+        const named = matched.map(({ ruleId }) => `\`${ruleId}\``).join(', ')
+        const failed = blocking
+            .map(({ ruleId, expressionError }) => `rule \`${ruleId}\`, ${expressionError}`)
+            .join('; ')
+        return refuseUnlessMoved(
+            'dispatch_rule_blocked',
+            matched.length
+                ? `A project rule now blocks the action \`${action.id}\` (rule ${named}), so this run was not sent. Start a new run once the rule no longer matches, or ask a project builder to review it.`
+                : `A project rule for the action \`${action.id}\` could not be evaluated (${failed}), so this run was not sent. Ask a project builder to fix the rule and publish, then start a new run.`
+        )
+    }
+    const { required } = runApprovalRequirement(action, environment, asksApproval(effects, calendar.state))
+    if (required > admission.approvalsRequired)
+        return refuseUnlessMoved(
+            'dispatch_approvals_required',
+            `This run now needs ${required} ${required === 1 ? 'approval' : 'approvals'} and was admitted with ${admission.approvalsRequired}, so it was not sent. Start a new run so that it can be approved.`
+        )
+    if (!(await requesterMayRun(store, scope, project.id, action, run.actorId, now)))
+        return refuseUnlessMoved(
+            'dispatch_requester_not_allowed',
+            `The person who asked for this run may no longer run the action \`${action.id}\`, so it was not sent. Ask someone who may to start a new run.`
+        )
+
+    const { kind, connection: connectionId } = action.executor
+    let connection: ConnectionRow | null = null
+    if (connectionId || EXECUTOR_CAPABILITIES[kind].connection) {
+        connection = (connectionId && (await store.getConnection(scope, connectionId))) || null
+        if (connectionId)
+            stillCurrent.push(
+                async () =>
+                    (await store.getConnection(scope, connectionId))?.rowVersion === connection?.rowVersion
+            )
+        if (!connection)
+            return refuseUnlessMoved(
+                'dispatch_connection_missing',
+                `The connection of the action \`${action.id}\` no longer exists, so this run was not sent. Choose a connection for the action, publish, then start a new run.`
+            )
+        if (connection.status === 'disabled')
+            return refuseUnlessMoved(
+                'dispatch_connection_disabled',
+                `The connection \`${connection.name}\` is turned off, so this run was not sent. Turn it on, then start a new run.`
+            )
+        if (!orgConnectionOf(connection.kind, registry).executorKinds?.includes(kind))
+            return refuseUnlessMoved(
+                'dispatch_connection_unusable',
+                `The connection \`${connection.name}\` can no longer run \`${kind}\`, so this run was not sent. Choose another connection for the action, publish, then start a new run.`
+            )
+    }
+    if (!state.rerunAllowed)
+        return refuseUnlessMoved(
+            'dispatch_rerun_not_allowed',
+            `The rerun policy of the action \`${action.id}\` no longer allows this run: another run of this release revision and environment has succeeded or is still active. Check that run.`
+        )
+
     return {
         kind: 'send',
         run,
         snapshot,
         project,
         release,
+        connection,
         claim: {
             expectedVersion: run.version,
+            // With or without a calendar policy: a rule or `visibleWhen` may read the time.
+            timeWindow: timeWindowOf(calendar.state),
             evidence: {
                 orgId: scope.orgId,
                 projectId: project.id,
@@ -204,7 +367,7 @@ async function judge(
                 environmentId: admission.environmentId,
                 publishedRevisionId: policyId,
                 rerun: action.rerun,
-                connection: null
+                connection: connection && { id: connection.id, rowVersion: connection.rowVersion }
             }
         }
     }
@@ -215,12 +378,12 @@ async function judge(
  * on the run.
  */
 export async function preflightRunDispatch(
-    { store, log }: DispatchPreflightOptions,
+    { store, registry = CONNECTORS, log }: DispatchPreflightOptions,
     scope: OrgScope,
     runId: string
 ): Promise<DispatchPreflight> {
     try {
-        return await judge(store, scope, runId)
+        return await judge(store, registry, scope, runId)
     } catch (error) {
         log?.error(`dispatch preflight of run ${runId} failed: ${JSON.stringify(logFields(error))}`)
         return { kind: 'retry', reason: 'unavailable' }
