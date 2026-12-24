@@ -51,6 +51,7 @@ import { cursorUuid } from './paging.ts'
 import { problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
+import { needsStepUp, runView } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
@@ -101,10 +102,6 @@ const unavailableReleaseFacts = new Set([
     'buildUrl',
     'commit.message'
 ])
-
-function runView(run: RunRow) {
-    return { id: run.id, number: run.number, status: run.status, version: run.version }
-}
 
 function replay(c: Context, existing: RunRow, expected: string | null | undefined, hash: string) {
     return expected === hash
@@ -662,10 +659,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         })
                     })
                 }
-                if (
-                    (protectedEnvironment || action.guards.stepUp || environment?.policies.stepUp) &&
-                    !isFresh(access.session, now)
-                ) {
+                if (needsStepUp(action, environment) && !isFresh(access.session, now)) {
                     return refuse({
                         status: 403,
                         code: 'auth.step_up_required',

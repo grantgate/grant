@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+// For tests of decisions on waiting runs: a real SQLite store with one project, an approval-gated action and
+// a ready release. Runs are started through POST /api/v1/runs, as in production.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+    diffConfig,
+    documentHash,
+    parseConfig,
+    projectConfig,
+    SCHEMA_VERSION,
+    summarizeChanges
+} from '@grantgate/config-model'
+import { parseVersion, type RunApprovalDecision, uuidv7Generator, versionSortKey } from '@grantgate/core'
+import { openSqlite } from '@grantgate/db'
+import { expect } from 'vitest'
+import { type AppOptions, createApp } from './app.ts'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { evaluateRunDecision } from './run-decision.ts'
+
+export type Store = ReturnType<typeof openSqlite>
+
+export const BASE = 'https://grant.test'
+export const COMMENT = 'Private: checks failed'
+export const ids = uuidv7Generator({ now: () => new Date() })
+export const orgId = ids.next()
+export const scope = { orgId }
+export const oneApproval = { approvals: { required: 1 } }
+const action = {
+    id: 'ship',
+    label: 'Ship',
+    availability: { releaseTypes: ['web'], environments: ['staging'] },
+    executor: { kind: 'manual.checklist' }
+}
+
+export let store: Store
+/** The app's clock. Decision writes judge time by the database's own, so it starts beside that one. */
+export let requestTime: Date
+export const clock = { now: () => requestTime }
+export let people: Map<string, Person>
+export let sessions: Map<string, { id: string; at: Date }>
+export let projectId: string
+export let releaseId: string
+export let rev: string
+export let requester: string
+export let approver: string
+let dir: string
+let starter: ReturnType<typeof createApp>
+
+// biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect-specific auth database as unknown.
+const authDb = () => store.authDatabase.db as any
+export const exec = (text: string, ...args: unknown[]) =>
+    authDb()
+        .$client.prepare(text)
+        .run(...args)
+export const rows = (text: string) => authDb().$client.prepare(text).all() as Record<string, unknown>[]
+export const votes = () => rows('SELECT * FROM approval ORDER BY rowid')
+const table = (name: string) => store.authDatabase.schema[name] as never
+const expiry = (at: Date) => new Date(at.getTime() + 3_600_000)
+
+/** A signed-in member whose session began at `at` and lasts an hour. */
+export function person(role: string, { org = orgId, at = requestTime } = {}) {
+    const [id, session] = [ids.next(), ids.next()]
+    const stamps = { createdAt: at, updatedAt: at }
+    const insert = (name: string, values: object) =>
+        authDb().insert(table(name)).values(values).onConflictDoNothing().run()
+    insert('auth_organization', { id: org, name: 'Acme', slug: org, createdAt: at })
+    insert('auth_user', { id, name: 'A', email: `${id}@acme.test`, ...stamps })
+    insert('auth_member', { id: ids.next(), organizationId: org, userId: id, role, createdAt: at })
+    insert('auth_session', {
+        id: session,
+        userId: id,
+        token: session,
+        activeOrganizationId: org,
+        expiresAt: expiry(at),
+        ...stamps
+    })
+    sessions.set(id, { id: session, at })
+    people.set(id, { id, active: org, roles: { [org]: role } })
+    return id
+}
+
+export const grant = (userId: string, roles: ('approver' | 'deployer')[], expiresAt: Date | null = null) =>
+    store.setProjectRoles(scope, {
+        projectId,
+        userId,
+        roles,
+        expiresAt,
+        ids: roles.map(() => ids.next()),
+        by: 'admin',
+        now: requestTime
+    })
+
+function auth() {
+    const fake = fakeAuth(people)
+    return {
+        ...fake,
+        async getSession(headers: Headers) {
+            const read = await fake.getSession(headers)
+            const held = read.session && sessions.get(read.session.user.id)
+            if (read.session && held) {
+                Object.assign(read.session.session, { id: held.id, createdAt: held.at })
+                read.session.session.expiresAt = expiry(held.at)
+            }
+            return read
+        }
+    }
+}
+
+export const appFor = (
+    routes: Partial<NonNullable<AppOptions['identity']>>,
+    options: Partial<AppOptions> = {}
+) =>
+    createApp({
+        version: 'test',
+        baseUrl: BASE,
+        ...options,
+        identity: {
+            auth: auth(),
+            providers: [],
+            passkey: false,
+            setup: { setup: store, tokens: {} as never, clock, ids },
+            ...routes
+        }
+    })
+
+export async function publish(patch: { action?: object; environment?: object } = {}) {
+    const { config, issues } = parseConfig({
+        schemaVersion: SCHEMA_VERSION,
+        project: { slug: 'web', name: 'Web' },
+        environments: [{ id: 'staging', name: 'Staging', ...patch.environment }],
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } }
+            }
+        ],
+        actions: [{ ...action, guards: oneApproval, ...patch.action }],
+        rules: []
+    })
+    if (!config) throw new Error(JSON.stringify(issues))
+    const id = ids.next()
+    const now = requestTime
+    await store.openDraft({
+        id,
+        orgId,
+        projectId,
+        baseRevisionId: rev || null,
+        document: config,
+        schemaVersion: SCHEMA_VERSION,
+        authorId: 'publisher',
+        now
+    })
+    const published = await store.publish({
+        id,
+        expectedStatus: 'draft',
+        expectedVersion: 1,
+        document: config,
+        documentHash: await documentHash(config),
+        schemaVersion: SCHEMA_VERSION,
+        changeSummary: summarizeChanges(diffConfig({}, config), undefined, config),
+        projections: projectConfig(config),
+        project: config.project,
+        publishedBy: 'reviewer',
+        now
+    })
+    expect(published).toMatchObject({ published: true })
+    rev = id
+}
+
+export const post = (
+    app: ReturnType<typeof createApp>,
+    user: string | undefined,
+    path: string,
+    body: unknown,
+    headers: Record<string, string> = {}
+) =>
+    app.request(`${BASE}/api/v1/runs${path}`, {
+        method: 'POST',
+        headers: {
+            origin: BASE,
+            'content-type': 'application/json',
+            ...(user && { cookie: `__Host-grant_session=${user}` }),
+            ...headers
+        },
+        body: typeof body === 'string' ? body : JSON.stringify(body)
+    })
+
+export const answer = async (response: Response | Promise<Response>) => {
+    const read = await response
+    return { http: read.status, ...((await read.json()) as { code?: string; run?: { id: string } }) }
+}
+
+export const start = () =>
+    post(
+        starter,
+        requester,
+        '',
+        { releaseId, releaseRevision: 1, rev, actionId: 'ship', environmentId: 'staging' },
+        { 'idempotency-key': ids.next(), 'x-grant-confirm': 'yes' }
+    )
+
+export async function waiting() {
+    const started = await answer(start())
+    expect(started).toMatchObject({ http: 201, run: { status: 'awaiting_approval' } })
+    return started.run?.id as string
+}
+
+/** Judge as the routes do, with the reads in `override` in place of the store's. */
+export async function evaluate(
+    user: string,
+    runId: string,
+    decision: RunApprovalDecision = 'rejected',
+    override: Partial<Store> = {}
+) {
+    const { session } = await auth().getSession(new Headers({ cookie: `__Host-grant_session=${user}` }))
+    if (!session) throw new Error('test user must have a session')
+    const orgId = people.get(user)?.active as string
+    return evaluateRunDecision(
+        { store: { ...store, ...override }, clock, ids },
+        { orgId, session, orgRole: '', permissions: new Set<never>() },
+        runId,
+        { decision, comment: decision === 'rejected' ? COMMENT : null }
+    )
+}
+
+/** An approval short of the quorum, recorded from the same evaluation. */
+export async function approve(user: string, runId: string) {
+    const judged = await evaluate(user, runId, 'approved')
+    if (judged.kind !== 'ready') throw new Error(judged.kind)
+    const { evidence, approvals } = judged
+    expect(await store.commitRunApproval(scope, { ...evidence, approvals })).toBe(true)
+}
+
+export async function setUp() {
+    dir = mkdtempSync(join(tmpdir(), 'grant-decision-'))
+    store = openSqlite(join(dir, 'grant.db'))
+    requestTime = new Date(Date.now() - 1000)
+    people = new Map()
+    sessions = new Map()
+    starter = appFor({ runStart: { store, clock, ids } })
+    projectId = ids.next()
+    releaseId = ids.next()
+    rev = ''
+    const now = requestTime
+    await store.createProject({ id: projectId, orgId, slug: 'web', name: 'Web', now })
+    requester = person('owner')
+    approver = person('admin')
+    await publish()
+    const version = parseVersion('v1.2.0', { scheme: 'semver' })
+    if (!version) throw new Error('test tag is not valid semver')
+    await store.createRelease(
+        {
+            id: releaseId,
+            orgId,
+            projectId,
+            releaseTypeId: 'web',
+            tag: 'v1.2.0',
+            version,
+            versionSort: versionSortKey(version, now),
+            commitSha: null,
+            ref: null,
+            url: null,
+            status: 'ready',
+            source: 'api',
+            fields: {},
+            revision: 1,
+            configRevisionId: rev,
+            announcedBy: 'token:ci',
+            readyAt: now,
+            createdAt: now
+        },
+        { events: [], jobs: [] }
+    )
+}
+
+export async function tearDown() {
+    await store.close()
+    rmSync(dir, { recursive: true, force: true })
+}
