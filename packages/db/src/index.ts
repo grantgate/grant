@@ -77,6 +77,8 @@ export {
     type RunAdmissionSnapshot,
     type RunDetail,
     type RunEventRow,
+    type RunPeople,
+    type RunPerson,
     type RunRow,
     type RunStore,
     type Store,

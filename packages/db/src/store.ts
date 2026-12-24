@@ -316,6 +316,22 @@ export interface GuardedCallbackResultStore {
     appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
 }
 
+/** A person of a run. `email` is one they have proved is theirs. */
+export interface RunPerson {
+    id: string
+    /** Null when Grant no longer has the account. */
+    name: string | null
+    email: string | null
+}
+
+export interface RunPeople {
+    source: RunSource
+    /** Null when a person did not ask for the run, or Grant no longer has them. */
+    requester: RunPerson | null
+    /** Who gave a standard approval, by user id. */
+    approvers: RunPerson[]
+}
+
 export interface RunStore extends RunRepository {
     /**
      * Inserts the run and its jobs atomically. The run number is assigned here. If the run is not
@@ -358,6 +374,13 @@ export interface RunStore extends RunRepository {
      * A writer must read or recheck this history inside its own atomic decision boundary.
      */
     listRunStandardApprovers(scope: OrgScope, runId: string): Promise<string[]>
+    /**
+     * Who asked for a run, from where, and who gave it a standard approval: what its templates and its
+     * executor name them by. It returns names and verified addresses, so the org scope alone is not enough:
+     * the caller must authorize access to the project and run first. The requester and the approvers are read
+     * one after another, not as one snapshot. Undefined: there is no such run. Judges nothing about them.
+     */
+    getRunPeople(scope: OrgScope, runId: string): Promise<RunPeople | undefined>
     /**
      * Look up a stored request by its actor-specific key. With a target, require the stored run,
      * release and current project owner to match. Optional access evidence is checked in the same
