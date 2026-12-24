@@ -23,7 +23,7 @@ import {
     runNotFound,
     sessionChanged
 } from './run-decision.ts'
-import { runView } from './run-shared.ts'
+import { recheckAccess, runView } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunDecisionRouteOptions {
@@ -113,19 +113,6 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
     const retry = (c: Context, code: string, title: string, detail: string) =>
         problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
 
-    /** The same person, organization and session as the request began with, or the refusal. */
-    const recheck = async (c: Context, first: OrgAccess) => {
-        const renewed = await orgAccess(c, auth)
-        if (!renewed.ok) return renewed
-        const { orgId, session } = renewed.access
-        return orgId === first.orgId &&
-            session.user.id === first.session.user.id &&
-            session.session.id === first.session.session.id &&
-            session.session.createdAt.getTime() === first.session.session.createdAt.getTime()
-            ? renewed
-            : { ok: false as const, response: problem(c, sessionChanged) }
-    }
-
     /** The run as it is now, for a decision known to be stored. */
     const recorded = async (c: Context, { noun }: Kind, orgId: string, runId: string) => {
         let errorName: string | undefined
@@ -174,7 +161,7 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
         const written = { runId, code: commitCode(failure), errorName: className(failure) }
         log?.error(written, `a run ${noun} write failed with an unknown outcome`)
         try {
-            if ((await recheck(c, first)).ok) {
+            if ((await recheckAccess(c, auth, first, sessionChanged)).ok) {
                 const { orgId } = first
                 const userId = first.session.user.id
                 // The run before the decision: one landing between the two reads is still seen.
@@ -253,7 +240,7 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             try {
                 // Someone who lost access since the last attempt learns nothing more about the run.
                 if (attempt > 0) {
-                    const renewed = await recheck(c, first)
+                    const renewed = await recheckAccess(c, auth, first, sessionChanged)
                     if (!renewed.ok) return renewed.response
                     access = renewed.access
                 }

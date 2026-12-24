@@ -200,6 +200,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     })
     const jobsOf = async (id: string) =>
         (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
+    /** Open now by the database's clock, which the harness Clock cannot stand in for. */
+    const openWindow = () => ({ from: Date.now() - 60_000, until: Date.now() + 60_000 })
 
     /** The release writer's expiry of every unstarted run, at the caller's time. */
     async function failRelease(now: Date) {
@@ -2098,6 +2100,40 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             await noWrites(input)
         })
 
+        it.each(['locked', 'lock_conflict', 'rerun'])('reports a closed window before %s', async (reason) => {
+            const lockKey = reason === 'rerun' ? null : `run:${releaseId}`
+            const { admission, ...legacy } = press()
+            // Only a holder outside the caller's scope is an opaque conflict.
+            const holder =
+                reason === 'lock_conflict' ? { ...legacy, orgId: ids.next() } : { ...legacy, admission }
+            expect(await store.createRun({ ...holder, lockKey })).toMatchObject({ created: true })
+            const rerun = reason === 'rerun' ? 'after_failure' : 'always'
+            for (const [timeWindow, answered] of [
+                [{ from: 0, until: 1 }, 'outside_window'],
+                [openWindow(), reason]
+            ] as const) {
+                const input = { ...press({ session, rerun, timeWindow }), actorId: `user:${userId}`, lockKey }
+                expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ reason: answered })
+                await noWrites(input)
+            }
+        })
+
+        it('reports a duplicate, a key conflict and stale evidence before a closed window', async () => {
+            const late = {
+                ...press({ session, timeWindow: { from: 0, until: 1 } }),
+                actorId: `user:${userId}`
+            }
+            const { admission, ...legacy } = late
+            expect(await store.createRun({ ...legacy, orgId: ids.next() })).toMatchObject({ created: true })
+            expect(await store.createRun(late)).toEqual({ created: false, reason: 'key_conflict' })
+            const next = { ...late, id: ids.next(), idempotencyKey: ids.next() }
+            const stale = { ...next, admission: { ...admission, releaseRowVersion: 2 } } as NewRun
+            expect(await store.createRun(stale)).toEqual({ created: false, reason: 'stale' })
+            const open = { ...next, admission: { ...admission, timeWindow: openWindow() } } as NewRun
+            expect(await store.createRun(open)).toMatchObject({ created: true })
+            expect(await store.createRun(next)).toMatchObject({ reason: 'duplicate' })
+        })
+
         it('leaves overdue holders to the sweep instead of performing unguarded cleanup', async () => {
             const holder: NewRun = {
                 ...press({ approvalsRequired: 1, expiresAt: clock.now(), queuedAt: null, dispatchAt: null }),
@@ -2321,27 +2357,83 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         expect(await jobsOf(run.id)).toHaveLength(1)
     })
 
-    it('reports a held lock before the time window, on every database', async () => {
-        const target = { projectId, releaseId, actionId: 'ship', environmentId: null }
-        const lock = runLocks({ scope: 'release' }, target)
-        const holder = { ...press(), ...lock }
-        expect((await store.createRun(holder)).created).toBe(true)
-        const now = realNow()
-        for (const timeWindow of [
-            { from: 0, until: now - 60_000 },
-            { from: now - 60_000, until: now + 60_000 }
-        ]) {
-            const blocked = { ...press({ timeWindow }), ...lock }
-            expect(await store.createRun(blocked, [jobFor(blocked)])).toMatchObject({
-                created: false,
-                reason: 'locked',
-                holder: { id: holder.id }
-            })
+    // A closed window kept the write from expiring an overdue approval, so it is reported before the lock and
+    // the rerun rule: the caller judges again, and then hears of a holder that is still there.
+    it.each([
+        ['locked', 'always'],
+        ['rerun', 'after_failure']
+    ] as const)('reports a closed window before %s, on every database', async (reason, rerun) => {
+        const lockKey = reason === 'locked' ? `run:${releaseId}` : null
+        expect(await store.createRun({ ...press(), lockKey })).toMatchObject({ created: true })
+        for (const [timeWindow, answered] of [
+            [{ from: 0, until: 1 }, 'outside_window'],
+            [openWindow(), reason]
+        ] as const) {
+            const blocked = { ...press({ timeWindow, rerun }), lockKey }
+            expect(await store.createRun(blocked, [jobFor(blocked)])).toMatchObject({ reason: answered })
             expect(await jobsOf(blocked.id)).toEqual([])
         }
     })
 
-    it('leaves overdue approvals untouched when a guarded admission is refused', async () => {
+    it('reports lost access and stale evidence before a closed window', async () => {
+        const projectAccess = { userId, orgRole: 'member', verifiedEmail: null, roles: [] }
+        for (const [admission, reason] of [
+            [{ projectAccess }, 'access_changed'],
+            [{ releaseRowVersion: 2 }, 'stale']
+        ] as const) {
+            const late = press({ ...admission, timeWindow: { from: 0, until: 1 } })
+            expect(await store.createRun(late)).toEqual({ created: false, reason })
+        }
+    })
+
+    it.each(['lock', 'rerun policy'])(
+        'expires the overdue approval holding the %s for a windowed admission',
+        async (held) => {
+            const holder = await overdueRun()
+            const next = {
+                ...press({ timeWindow: openWindow(), rerun: held === 'lock' ? 'always' : 'after_failure' }),
+                ...(held === 'lock' && { lockKey: holder.lockKey })
+            }
+            expect(await store.createRun(next, [jobFor(next)])).toMatchObject({ created: true })
+            expect((await store.getRun(holder.id))?.status).toBe('expired')
+            expect((await store.listRunEvents(holder.id)).at(-1)).toMatchObject({
+                toStatus: 'expired',
+                payload: { reason: 'approval_expired' }
+            })
+        }
+    )
+
+    it('judges the deadline of a windowed admission by the database clock, not the caller’s', async () => {
+        const due = new Date(realNow() + 3_600_000)
+        const holder: NewRun = {
+            ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
+            lockKey: `run:${releaseId}`,
+            status: 'awaiting_approval'
+        }
+        expect((await store.createRun(holder)).created).toBe(true)
+        const later = { now: () => new Date(due.getTime() + 1) }
+        const next = { ...press({ clock: later, timeWindow: openWindow() }), lockKey: holder.lockKey }
+        expect(await store.createRun(next)).toMatchObject({ created: false, reason: 'locked' })
+        expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+    })
+
+    it.each(['org_id', 'project_id'])(
+        'leaves an overdue approval of another %s to the sweep',
+        async (column) => {
+            const holder = await overdueRun()
+            const other = ids.next()
+            const moved = sql`UPDATE run SET ${sql.identifier(column)} = ${other} WHERE id = ${holder.id}`
+            await (dialect === 'postgres' ? authDb().execute(moved) : authDb().run(moved))
+            const next = { ...press({ timeWindow: openWindow() }), lockKey: holder.lockKey }
+            expect(await store.createRun(next)).toMatchObject({ created: false })
+            expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
+            // It was overdue all along: the sweep, which is not scoped, takes it.
+            expect(await store.expireDueApprovals(null, 1000)).toBeGreaterThan(0)
+            expect((await store.getRun(holder.id))?.status).toBe('expired')
+        }
+    )
+
+    it('leaves overdue approvals untouched when the window of a guarded admission is closed', async () => {
         const due = new Date(clock.now().getTime() + 60_000)
         const holder: NewRun = {
             ...press({ approvalsRequired: 1, expiresAt: due, queuedAt: null, dispatchAt: null }),
@@ -2354,9 +2446,10 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             now: due,
             lockKey: holder.lockKey
         }
-        expect(await store.createRun(next, [jobFor(next)])).toMatchObject({
+        // Not 'locked': the closed window is why the holder was not expired.
+        expect(await store.createRun(next, [jobFor(next)])).toEqual({
             created: false,
-            reason: 'locked'
+            reason: 'outside_window'
         })
         expect((await store.getRun(holder.id))?.status).toBe('awaiting_approval')
         expect(await store.listRunEvents(holder.id)).toHaveLength(1)
@@ -2367,6 +2460,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     it.runIf(dialect === 'postgres')(
         'rolls back guarded admission when a blocked job write outlasts the window',
         async () => {
+            const holder = await overdueRun()
             const pool = (store.authDatabase.db as PgDb).$client
             const writer = await pool.connect()
             let pending: ReturnType<Store['createRun']> | undefined
@@ -2379,7 +2473,7 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 const sample = rows[0]
                 if (!sample) throw new Error('test writer has no clock sample')
                 const until = sample.now + 2500
-                const run = press({ timeWindow: { from: sample.now, until } })
+                const run = { ...press({ timeWindow: { from: sample.now, until } }), lockKey: holder.lockKey }
                 pending = store.createRun(run, [jobFor(run)])
                 await Promise.race([
                     vi.waitFor(
@@ -2405,6 +2499,14 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(await store.getRun(run.id)).toBeUndefined()
                 expect(await store.listRunEvents(run.id)).toEqual([])
                 expect(await jobsOf(run.id)).toEqual([])
+                // The expiry that let the run in is rolled back with it.
+                expect(await store.getRun(holder.id)).toMatchObject({
+                    status: 'awaiting_approval',
+                    version: 1
+                })
+                expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+                // Later sweeps count what they expire: do not leave this one overdue.
+                expect(await store.expireRunApproval(scope, holder.id, clock.now())).toBe(true)
             } finally {
                 try {
                     await writer.query('ROLLBACK')
@@ -2416,6 +2518,28 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
         },
         10_000
     )
+
+    describe.runIf(dialect === 'postgres')('an overdue holder that is decided during the write', () => {
+        const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+        it('is not expired by the windowed admission that waited for its row', async () => {
+            const holder = await overdueRun()
+            const decider = await locks.connect()
+            const admitter = await locks.connect()
+            await decider.client.query('BEGIN')
+            await decider.client.query("UPDATE run SET status = 'queued' WHERE id = $1", [holder.id])
+            const next = { ...press({ timeWindow: openWindow(), rerun: 'always' }), lockKey: holder.lockKey }
+            const write = locks.start(createPgStore(admitter.db).createRun(next))
+            await locks.waitsFor(admitter.pid, decider.pid)
+            await decider.client.query('COMMIT')
+            expect(await write).toMatchObject({
+                reason: 'locked',
+                holder: { id: holder.id, status: 'queued' }
+            })
+            expect(await store.getRun(holder.id)).toMatchObject({ status: 'queued' })
+            expect(await store.listRunEvents(holder.id)).toHaveLength(1)
+        })
+    })
 
     it.runIf(dialect === 'postgres')(
         'rolls back a guarded transition at the exclusive deadline',

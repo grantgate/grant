@@ -57,7 +57,7 @@ const moveRun = async () => {
     return undefined
 }
 
-/** A run admitted first, then governed by a calendar, as admission refuses such environments. */
+/** A run admitted first, then governed by a calendar that admission would judge by the time of the test. */
 async function govern(
     policies: object,
     { guards = oneApproval as object, protect = false, project = {} } = {}
@@ -261,7 +261,11 @@ describe('POST /api/v1/runs/{runId}/approve', () => {
     })
 
     it.each([
-        [0, () => 'The run expires before the freeze ends. Reject it to release its lock now.'],
+        [
+            0,
+            () =>
+                'The run expires before the freeze ends. Reject it to release its lock now; if it is still needed, start a new run after the freeze ends.'
+        ],
         [
             -1,
             (at: string) =>

@@ -3,4 +3,4 @@
 '@grantgate/server': patch
 ---
 
-Check static action availability before refusing an unsupported calendar policy. Inapplicable actions now report a release or environment mismatch, while actions that need calendar evaluation still fail closed.
+Check static action availability before the calendar policy of the environment. Inapplicable actions report a release or environment mismatch.

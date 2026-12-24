@@ -323,6 +323,9 @@ export function createSqliteStore(
         const guarded = session
             ? sql`${sqliteApprovalSessionCurrent(session)} AND ${access} AND ${owner}`
             : sql`true`
+        // A closed window comes before the lock and the rerun rule: it kept the write from expiring an overdue
+        // approval, so the caller has to judge again what holds the run back.
+        const windowOpen = a?.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`
         if (session && a) {
             // Prefer a same-scope replay over a lock holder in the same statement snapshot.
             const [row] = await db.all<
@@ -337,7 +340,7 @@ export function createSqliteStore(
                     FROM run WHERE org_id = ${input.orgId} AND project_id = ${input.projectId}
                 )
                 SELECT id, number, status, lockKey, actorId, version, requestHash, matchesKey, replay
-                FROM scoped WHERE ${guarded} AND (replay OR (holds AND ${currentSnapshot(input, a)}
+                FROM scoped WHERE ${guarded} AND (replay OR (holds AND ${windowOpen} AND ${currentSnapshot(input, a)}
                     AND NOT EXISTS (SELECT 1 FROM run WHERE id = ${input.id}
                         OR (org_id = ${input.orgId} AND idempotency_key = ${input.idempotencyKey ?? null}))))
                 ORDER BY replay DESC, CASE WHEN id = ${input.id} THEN 0 ELSE 1 END LIMIT 1`)
@@ -377,16 +380,16 @@ export function createSqliteStore(
                         AND (${conflictingRunLock(input)}) AND org_id = ${input.orgId}
                         AND project_id = ${input.projectId}) AS scoped_holder,
                     (${rerunAllowed(input, a)}) AS rerun,
-                    (${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`true`}) AS window_open`)
+                    (${windowOpen}) AS window_open`)
             if (!state?.live) return { created: false, reason: 'session_changed' }
             if (!state.access) return { created: false, reason: 'access_changed' }
             if (state.scoped && state.owned) return undefined
             if (!state.snapshot) return { created: false, reason: 'stale' }
             if (state.collision) return { created: false, reason: 'key_conflict' }
+            if (!state.window_open) return { created: false, reason: 'outside_window' }
             if (state.scoped_holder) return undefined
             if (state.blocked) return { created: false, reason: 'lock_conflict' }
             if (!state.rerun) return { created: false, reason: 'rerun' }
-            if (!state.window_open) return { created: false, reason: 'outside_window' }
             return undefined
         } else {
             if (a) {
@@ -417,6 +420,11 @@ export function createSqliteStore(
             if (!state?.current) return { created: false, reason: 'stale' }
         }
 
+        if (a?.timeWindow) {
+            const [state] = await db.all<{ open: number }>(sql`SELECT (${windowOpen}) AS open`)
+            if (!state?.open) return { created: false, reason: 'outside_window' }
+        }
+
         const holders = await db.all<RunRow>(sql`
             SELECT id, number, status, lock_key AS lockKey, actor_id AS actorId, version FROM run
             WHERE status IN (${lockHoldingList})
@@ -429,13 +437,6 @@ export function createSqliteStore(
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
             if (!state?.allowed) return { created: false, reason: 'rerun' }
-        }
-        // Diagnose against the current clock after checking replay and other conflicts.
-        const window = input.admission?.timeWindow
-        if (window) {
-            const [state] = await db.all<{ now: number }>(sql`SELECT (${databaseClock}) AS now`)
-            if (typeof state?.now !== 'number' || state.now < window.from || state.now >= window.until)
-                return { created: false, reason: 'outside_window' }
         }
         return undefined
     }
@@ -716,13 +717,16 @@ export function createSqliteStore(
                               AND (env_exclusive = 1 OR ${bool(input.envExclusive)} = 1)))
                         ON CONFLICT DO NOTHING`)
 
+                // Overdue approvals in the way expire with the write. A windowed one judges their deadline by
+                // the database's clock, as it does itself, and only while its window is open.
                 const expiry =
-                    a && !a.timeWindow && !session
+                    a && !session
                         ? expireApprovals(
-                              checkedAt,
+                              a.timeWindow ? null : checkedAt,
                               sql`org_id = ${input.orgId} AND project_id = ${input.projectId}
                         AND ((${conflictingRunLock(input)}) OR (${a.rerun === 'after_failure' ? sameRunTarget(input, a) : sql`false`}))
-                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a.projectAccess, checkedAt)})`
+                        AND (${currentSnapshot(input, a)}) AND (${currentProjectAccess(input, a.projectAccess, checkedAt)})
+                        AND ${a.timeWindow ? withinTimeWindow(a.timeWindow) : sql`1 = 1`}`
                           )
                         : []
                 const changes = await driver.atomic([

@@ -76,7 +76,7 @@ export interface RunAdmission {
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
     projectAccess: ProjectAccessSnapshot
     /** Internal web session evidence, with the auth deadline including step-up if required.
-     * Guarded writes leave overdue approval cleanup to the sweep.
+     * A write with session evidence leaves overdue approvals to the background sweep.
      */
     session?: RunWriteSession
     /** Read again at the write so a binding that expires after evaluation grants nothing. */
@@ -91,7 +91,8 @@ export interface RunAdmission {
     rerun: RerunPolicy
     /**
      * Epoch milliseconds, from inclusive to exclusive, in which the database's own clock must fall for
-     * what was evaluated to still hold. Guarded writes leave overdue approvals to the background sweep.
+     * what was evaluated to still hold. Without session evidence, the write also expires the overdue
+     * approvals in its way, judging their deadline by that clock and only while the window is open.
      */
     timeWindow?: { from: number; until: number }
 }

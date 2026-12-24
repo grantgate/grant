@@ -35,9 +35,15 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   When step-up is required, freshness is checked before, not during, the write.
   If Grant finds an authorized replay before checking a new request, it returns the existing run without
   repeating these checks.
-  New run requests for environments with freeze windows, freeze dates or business hours are rejected because
-  those policies are not yet enforced at the write. When the API can identify a blocking freeze without
-  evaluating action rules or visibility, it returns `423 run.freeze_active` with the reason and end time.
+  Freeze windows, freeze dates and business hours are enforced when a run is requested, by the database's clock.
+  Recurring freezes and business hours use their own time zone, else the project's, else UTC when the project
+  sets none; freeze dates carry their own offset.
+  A freeze returns `423 run.freeze_active` with its reason and end time, whatever `freezeBehavior` or
+  `guards.freeze` say, because break-glass is not available yet. Outside business hours, `block` and
+  `break_glass` return `423 run.freeze_active` with neither, and `require_approval` admits the run with at least
+  one approval required. A calendar that cannot be evaluated returns `409 run.policy_unavailable`. If the
+  calendar answer stops holding before the run is saved, Grant checks the request again, and after three
+  attempts returns `503 run.outside_window` without creating a run.
 
 ## What isn't wired in yet
 
