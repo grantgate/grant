@@ -14,7 +14,7 @@ import {
     summarizeChanges
 } from '@grantgate/config-model'
 import { parseVersion, type RunApprovalDecision, uuidv7Generator, versionSortKey } from '@grantgate/core'
-import { openSqlite } from '@grantgate/db'
+import { openSqlite, type RunCompletion } from '@grantgate/db'
 import { expect } from 'vitest'
 import { type AppOptions, createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
@@ -126,10 +126,10 @@ export const appFor = (
         }
     })
 
-export async function publish(patch: { action?: object; environment?: object } = {}) {
+export async function publish(patch: { action?: object; environment?: object; project?: object } = {}) {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
-        project: { slug: 'web', name: 'Web' },
+        project: { slug: 'web', name: 'Web', ...patch.project },
         environments: [{ id: 'staging', name: 'Staging', ...patch.environment }],
         releaseTypes: [
             {
@@ -231,10 +231,27 @@ export async function evaluate(
 /** An approval short of the quorum, recorded from the same evaluation. */
 export async function approve(user: string, runId: string) {
     const judged = await evaluate(user, runId, 'approved')
-    if (judged.kind !== 'ready') throw new Error(judged.kind)
+    if (judged.kind !== 'ready' || judged.status !== 'awaiting_approval') throw new Error(judged.kind)
     const { evidence, approvals } = judged
     expect(await store.commitRunApproval(scope, { ...evidence, approvals })).toBe(true)
 }
+
+/** `write` in place of whichever store write the route calls, with true standing for "recorded". */
+export const intercept = (write: (real: () => Promise<boolean>) => Promise<boolean>): Partial<Store> => ({
+    commitRunRejection: (org, input) => write(() => store.commitRunRejection(org, input)),
+    commitRunApproval: (org, input) => write(() => store.commitRunApproval(org, input)),
+    completeRunApproval: async (org, input) => {
+        // The evaluated window ends with its minute. Widened, so that a write counted here cannot miss it.
+        const timeWindow = { ...input.timeWindow, until: input.timeWindow.until + 60_000 }
+        let unrecorded: RunCompletion = 'stale'
+        const real = async () => {
+            const completion = await store.completeRunApproval(org, { ...input, timeWindow })
+            if (completion !== 'recorded') unrecorded = completion
+            return completion === 'recorded'
+        }
+        return (await write(real)) ? 'recorded' : unrecorded
+    }
+})
 
 export async function setUp() {
     dir = mkdtempSync(join(tmpdir(), 'grant-decision-'))
