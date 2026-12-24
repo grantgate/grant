@@ -20,7 +20,7 @@ import {
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import { lastRunAllows, type RunDecisionStore, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
-import { lockHoldingList } from './schema/shared.ts'
+import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { authUser } from './schema/sqlite-auth.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
@@ -995,6 +995,34 @@ export function createSqliteStore(
         },
 
         getRun,
+
+        async listDueRuns({ now, after = '', limit }) {
+            const at = iso(now)
+            const unsent = sql`(status = 'queued' AND dispatch_uncertain = 0)`
+            const open = (suffix: string) => sql`EXISTS (SELECT 1 FROM job
+                WHERE dedupe_key = 'run:' || run.id || ${suffix} AND ${jobOpenPredicate})`
+            const rows = await db.all<{
+                id: string
+                orgId: string
+                unsent: number
+                dispatchAt: string | null
+            }>(sql`
+                SELECT id, org_id AS orgId, ${unsent} AS unsent, dispatch_at AS dispatchAt
+                FROM run
+                WHERE ${reconcilePredicate} AND id > ${after}
+                    AND CASE WHEN ${unsent} THEN NOT ${open(':dispatch')}
+                        ELSE (next_reconcile_at IS NULL OR next_reconcile_at <= ${at} OR timeout_at <= ${at})
+                            AND NOT ${open(':reconcile')}
+                    END
+                ORDER BY id LIMIT ${limit}`)
+
+            return rows.map((row) => ({
+                runId: row.id,
+                orgId: row.orgId,
+                needs: row.unsent ? ('dispatch' as const) : ('reconcile' as const),
+                dispatchAt: date(row.dispatchAt)
+            }))
+        },
 
         async listJobs(): Promise<JobRow[]> {
             return (await db.all<RawJob>(sql`SELECT ${jobColumns} FROM job`)).map(toJobRow)

@@ -332,7 +332,34 @@ export interface RunPeople {
     approvers: RunPerson[]
 }
 
+/** A queued or running run that the reconciler has something to do for (.plan/09 §9). */
+export interface DueRun {
+    runId: string
+    orgId: string
+    /**
+     * `dispatch`: queued, not claimed, and without an open `run.dispatch` job, so it needs one again.
+     * `reconcile`: an uncertain dispatch or a running run, due for a look or past its time limit, and without
+     * an open `run.reconcile` job.
+     */
+    needs: 'dispatch' | 'reconcile'
+    /** When its dispatch was to happen (the undo window), if that was recorded. */
+    dispatchAt: Date | null
+}
+
+export interface DueRunQuery {
+    /** A database time, as the run's `nextReconcileAt` and `timeoutAt` are. */
+    now: Date
+    /** Only runs with an id after this one: the last of the page before. */
+    after?: string
+    limit: number
+}
+
+/** The dedupe key of a run's job: at most one of each is open at a time (.plan/09 §8.1). */
+export const runJobKey = (runId: string, job: 'dispatch' | 'reconcile') => `run:${runId}:${job}`
+
 export interface RunStore extends RunRepository {
+    /** Oldest ids first, so a caller that pages with `after` sees every due run however long any stays due. */
+    listDueRuns(query: DueRunQuery): Promise<DueRun[]>
     /**
      * Inserts the run and its jobs atomically. The run number is assigned here. If the run is not
      * inserted by this call (lock held, duplicate id or idempotency key), no job is written.
