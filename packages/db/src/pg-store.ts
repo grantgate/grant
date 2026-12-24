@@ -867,9 +867,24 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 expectedVersion === undefined ? undefined : eq(run.version, expectedVersion)
             )
 
+            // A new success changes what admission reads under the project lock; keeping one adds none.
+            const newSuccess = to === 'succeeded' && from.some((status) => status !== 'succeeded')
+
             return db
                 .transaction(
                     async (tx) => {
+                        let projectId: string | undefined
+                        if (newSuccess) {
+                            // Without a row lock: every holder of the project lock takes it before any row.
+                            const [current] = await tx
+                                .select({ projectId: run.projectId })
+                                .from(run)
+                                .where(matches)
+                            if (!current) return false
+                            projectId = current.projectId
+                            // Wait, not try: the caller may hold a provider's answer that must be recorded.
+                            await lockProjectRuns(tx, projectId)
+                        }
                         const updated = await tx
                             .update(run)
                             .set({
@@ -878,7 +893,14 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                                 updatedAt: now,
                                 version: sql`${run.version} + 1`
                             })
-                            .where(and(matches, window ? withinTimeWindow(window) : undefined))
+                            .where(
+                                and(
+                                    matches,
+                                    // The lock is this project's: a run moved during the wait is not written.
+                                    projectId === undefined ? undefined : eq(run.projectId, projectId),
+                                    window ? withinTimeWindow(window) : undefined
+                                )
+                            )
                             .returning({ id: run.id })
 
                         // Losing the race (0 rows) means no side effects at all.
@@ -901,7 +923,8 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                         }
                         return true
                     },
-                    window ? { isolationLevel: 'read committed' } : undefined
+                    // The UPDATE must see what committed while it waited for the project lock.
+                    window || newSuccess ? { isolationLevel: 'read committed' } : undefined
                 )
                 .catch((error: unknown) => {
                     if (error === windowClosed) return false
