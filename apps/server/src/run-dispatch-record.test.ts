@@ -136,3 +136,55 @@ describe('any other write', () => {
         expect(waited).toEqual([])
     })
 })
+
+describe('the read after a claim whose write failed', () => {
+    /** Runs whose claim fails, and whose first `fails` reads do. */
+    function unanswered(fails: number) {
+        let reads = 0
+        const logged: object[] = []
+        const runs = recording(
+            {
+                getRunDetail: async () => {
+                    if (reads++ < fails) throw new Error('database is down: token=abc123')
+                    return undefined
+                },
+                appendRunEvent: async () => true,
+                transition: async () => {
+                    throw new Error('connection lost')
+                }
+            },
+            { log: { error: (fields) => logged.push(fields) }, left: () => 0, pause: async () => {} }
+        )
+        const claimed = () => expect(runs.transition(claim)).rejects.toThrow('connection lost')
+
+        return { runs, claimed, logged, reads: () => reads }
+    }
+
+    it('is tried like a write', async () => {
+        const { runs, claimed, reads, logged } = unanswered(2)
+        await claimed()
+
+        expect(await runs.getRunDetail('r1')).toBeUndefined()
+
+        expect(reads()).toBe(3)
+        expect(logged).toEqual([])
+    })
+
+    it('is given up with the run in the log, and nothing of the failure', async () => {
+        const { runs, claimed, logged } = unanswered(3)
+        await claimed()
+
+        await expect(runs.getRunDetail('r1')).rejects.toThrow('database is down')
+
+        expect(logged).toEqual([expect.objectContaining({ runId: 'r1' })])
+        expect(JSON.stringify(logged)).not.toContain('abc123')
+    })
+
+    it('is the only read tried again', async () => {
+        const { runs, reads } = unanswered(1)
+
+        await expect(runs.getRunDetail('r1')).rejects.toThrow('database is down')
+
+        expect(reads()).toBe(1)
+    })
+})

@@ -1289,3 +1289,101 @@ describe('reconcileUncertainDispatch', () => {
         ).toEqual({ kind: 'skipped', status: 'succeeded' })
     })
 })
+
+describe('a claim whose write is not answered', () => {
+    const accepted = () => target(async () => ({ externalRef: { id: '1' } }))
+    const released = { status: 'queued', dispatchUncertain: false, callbackTokenHash: null, timeoutAt: null }
+    const claimedOnly = { status: 'queued', dispatchUncertain: true }
+
+    /** The first write throws, once written when `written`; `read` is what the store then reads. */
+    function unanswered(written: boolean, read: MemoryRuns['getRunDetail'] = (id) => runs.getRunDetail(id)) {
+        let first = true
+        let failed = false
+        ports.runs = {
+            ...runs,
+            getRunDetail: (id) => (failed ? read(id) : runs.getRunDetail(id)),
+            transition: async (change) => {
+                if (!first) return runs.transition(change)
+                first = false
+                if (written) await runs.transition(change)
+                failed = true
+                throw new Error('connection lost')
+            }
+        }
+    }
+    const dispatch = (attempt = 1, stopping?: () => boolean) => {
+        const sent = accepted()
+        const outcome = dispatchRun(ports, { runId: 'r1', target: sent, attempt, stopping })
+        return { sent, outcome }
+    }
+
+    it('is given back where it was written, with nothing sent', async () => {
+        unanswered(true)
+
+        const { sent, outcome } = dispatch()
+
+        expect(await outcome).toMatchObject({ kind: 'retry' })
+        expect(sent.dispatch).not.toHaveBeenCalled()
+        expect(run()).toMatchObject(released)
+        expect(runs.events.map(({ type, payload }) => [type, payload])).toEqual([
+            ['dispatch_attempt', { attempt: 1 }],
+            ['dispatch_result', { retry: true, code: 'dispatch_claim_unconfirmed' }]
+        ])
+    })
+
+    it('passes the error on where it was not written', async () => {
+        unanswered(false)
+
+        const { sent, outcome } = dispatch()
+
+        await expect(outcome).rejects.toThrow('connection lost')
+        expect(sent.dispatch).not.toHaveBeenCalled()
+        expect(run()).toMatchObject({ status: 'queued', dispatchUncertain: false, version: 1 })
+    })
+
+    it('leaves the claim where the run cannot be read back', async () => {
+        unanswered(true, async () => {
+            throw new Error('database is down')
+        })
+
+        const { sent, outcome } = dispatch()
+
+        await expect(outcome).rejects.toThrow('database is down')
+        expect(sent.dispatch).not.toHaveBeenCalled()
+        expect(run()).toMatchObject(claimedOnly)
+    })
+
+    it.each([
+        ['gives it back', 1, 'changed'],
+        ['ends the run', 4, 'uncertain']
+    ])('never %s over what was written after it was read back', async (_case, attempt, status) => {
+        unanswered(true, async (id) => {
+            const found = await runs.getRunDetail(id)
+            const read = found && { ...found }
+            const current = run()
+            if (current) current.version++
+            return read
+        })
+
+        expect(await dispatch(attempt).outcome).toEqual({ kind: 'skipped', status })
+        expect(run()).toMatchObject(claimedOnly)
+    })
+
+    it('ends the run when that was its last attempt', async () => {
+        unanswered(true)
+
+        expect(await dispatch(4).outcome).toEqual({ kind: 'dispatch_failed' })
+        expect(run()).toMatchObject({
+            status: 'dispatch_failed',
+            callbackTokenHash: null,
+            result: { error: { code: 'dispatch_claim_unconfirmed' } }
+        })
+    })
+
+    it('is given back whatever the attempts while Grant is stopping', async () => {
+        unanswered(true)
+
+        expect(await dispatch(4, () => true).outcome).toMatchObject({ kind: 'retry' })
+        expect(run()).toMatchObject(released)
+    })
+})
