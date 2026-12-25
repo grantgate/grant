@@ -69,6 +69,12 @@ describe('loadConfig', () => {
         )
     })
 
+    it('reads GRANT_LEGACY_SHIM_ORG as a URL name, or as off when blank', () => {
+        expect(loadConfig(base()).GRANT_LEGACY_SHIM_ORG).toBeUndefined()
+        expect(loadConfig({ ...base(), GRANT_LEGACY_SHIM_ORG: ' ' }).GRANT_LEGACY_SHIM_ORG).toBeUndefined()
+        expect(loadConfig({ ...base(), GRANT_LEGACY_SHIM_ORG: ' acme ' }).GRANT_LEGACY_SHIM_ORG).toBe('acme')
+    })
+
     it('reads what the process runs and how many jobs at a time', () => {
         expect(loadConfig(base())).toMatchObject({
             GRANT_ROLE: 'all',

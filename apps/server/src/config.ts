@@ -56,6 +56,8 @@ const schema = z.object({
     GRANT_AUTH_PASSKEY: z.stringbool().default(true),
     // Preset first-run token for automation; generated and logged once when unset (12 §3.1).
     GRANT_SETUP_TOKEN: optional,
+    /** The URL name of the organization `POST /internal/release` serves; unset, the route is off. */
+    GRANT_LEGACY_SHIM_ORG: optional,
     // `false` (or 0, or empty), or how many proxies in front of Grant add to X-Forwarded-For (09 §16.1).
     GRANT_TRUST_PROXY: z
         .string()

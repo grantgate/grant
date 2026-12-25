@@ -43,6 +43,13 @@ const identity: Everything = {
     runDecisions: stores,
     runWork: stores,
     hooks: unused,
+    legacyRelease: {
+        organization: undefined,
+        store: unused,
+        vault: unused,
+        log: unused,
+        releases: { releases: unused, clock: unused, ids: unused }
+    },
     links: { store: unused, tokens: unused },
     tokens: {
         ports: unused,

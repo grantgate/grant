@@ -14,7 +14,8 @@ export default defineConfig({
             },
             sidebar: [
                 { label: 'Start here', items: ['index'] },
-                { label: 'Connectors', items: ['connectors/github', 'connectors/http'] }
+                { label: 'Connectors', items: ['connectors/github', 'connectors/http'] },
+                { label: 'Moving to Grant', items: ['older-release-route'] }
             ]
         })
     ]

@@ -1,0 +1,65 @@
+---
+
+title: The older release route
+description: Keep pipelines that send the older release bot's payload to POST /internal/release working.
+---
+
+`POST /internal/release` takes the payload the older release bot took, so a pipeline can move to Grant
+without being rewritten first. It is off unless whoever runs Grant turns it on, and it will be removed in
+version 0.5.
+
+## Turn it on
+
+Set `GRANT_LEGACY_SHIM_ORG` to the URL name of the one organization it serves, and restart.
+
+Behind a proxy, set `GRANT_TRUST_PROXY` too. Grant then sees each caller's own address, and gives each public
+address only a part of the room for request bodies, so that one stranger cannot keep the route busy for
+everyone. Without it every request carries the proxy's address: a private one has no part of its own, which
+leaves only the limit over all callers together, and a public one is a single part for everyone.
+
+The route also needs the shared secret pipelines send, and which project each repository belongs to. They are
+kept for that organization. There is no way to save them in Grant yet.
+
+Each release type a pipeline announces must accept releases from the API.
+
+## `release-ready`
+
+```sh
+curl -fsS https://grant.acme.example/internal/release -H 'content-type: application/json' --data @payload.json
+```
+
+| Field         | Becomes                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------- |
+| `secret`      | checked against the organization's shared secret; nothing else is read until it matches |
+| `kind`        | `release-ready`                                                                         |
+| `repository`  | the project the repository is mapped to                                                 |
+| `release_tag` | the release's tag; the project's tag patterns pick its release type                     |
+| `status`      | `success` makes a ready release; anything else a failed one                             |
+| `artifact`    | the field named for that release type; sent for a type with none named, it is refused   |
+| `commit_sha`  | the commit                                                                              |
+| `release_url` | the release's link, `https` only                                                        |
+
+A field of the release type may also read `tag`, `commit`, `url` and `status`, as from the API. A release
+that waits for a required field is answered `"ok": false`, and its card comes when an announcement sends it.
+
+`changes`, `authors` and `run_url` are accepted and not kept yet: the card does not show them. Announcing the
+same tag again with nothing new does not post another card.
+
+`deploy-result` is not taken yet.
+
+## Answers
+
+A pipeline must read the body: an announcement that was not taken is answered `200` with `"ok": false`.
+
+| Status | Body                                                                                                                                                                                    |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200    | `{"ok":true,"posted":"card"}` or `{"ok":true,"posted":"failure"}`: written, and its card queued                                                                                         |
+| 200    | `{"ok":true,"posted":"none"}`: written, with no card: a newer release has replaced this tag                                                                                             |
+| 200    | `{"ok":false,"error":"…"}`: why it was not taken                                                                                                                                        |
+| 400    | `{"ok":false,"error":"invalid json"}`                                                                                                                                                   |
+| 401    | `{"ok":false,"error":"unauthorized"}`                                                                                                                                                   |
+| 404    | `{"error":"not found"}`: the route is off                                                                                                                                               |
+| 408    | `{"ok":false,"error":"the body did not arrive in time"}`: it took over 10 seconds                                                                                                       |
+| 413    | `{"ok":false,"error":"body too large"}`: over 512 KB                                                                                                                                    |
+| 429    | `{"ok":false,"error":"too many requests"}`: over 30 announcements of a project a minute, or an address that keeps sending requests that are refused. The right secret is still checked. |
+| 503    | `{"ok":false,"error":"busy, try again"}`: too many request bodies are being read at once                                                                                                |

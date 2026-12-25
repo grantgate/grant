@@ -24,6 +24,7 @@ services:
             GRANT_AUTH_PASSKEY: ${GRANT_AUTH_PASSKEY:-true}
             GRANT_SETUP_TOKEN: ${GRANT_SETUP_TOKEN:-}
             GRANT_TRUST_PROXY: ${GRANT_TRUST_PROXY:-false}
+            GRANT_LEGACY_SHIM_ORG: ${GRANT_LEGACY_SHIM_ORG:-}
         volumes: [grant-data:/data]
 
     grant-postgres:
@@ -46,6 +47,7 @@ services:
             GRANT_AUTH_PASSKEY: ${GRANT_AUTH_PASSKEY:-true}
             GRANT_SETUP_TOKEN: ${GRANT_SETUP_TOKEN:-}
             GRANT_TRUST_PROXY: ${GRANT_TRUST_PROXY:-false}
+            GRANT_LEGACY_SHIM_ORG: ${GRANT_LEGACY_SHIM_ORG:-}
         depends_on:
             postgres: { condition: service_healthy }
 

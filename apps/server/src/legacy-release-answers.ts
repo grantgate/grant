@@ -38,9 +38,24 @@ export const TOO_LARGE = failed('too_large', 'body too large', 413)
 export const TOO_MANY: Answer = { ...failed('too_many', 'too many requests', 429), retryAfter: 60 }
 export const BUSY: Answer = { ...failed('busy', 'busy, try again', 503), retryAfter: 5 }
 
-/** A `release-ready` that was taken: a success posts a card, anything else a failure. */
-export const posted = (what: 'card' | 'failure'): Answer => ({
+/**
+ * A `release-ready` that was taken: a success posts a card, anything else a failure. `none` when no card comes,
+ * which the old contract has no word for: nothing is called posted that is not.
+ */
+export const posted = (what: 'card' | 'failure' | 'none'): Answer => ({
     status: 200,
     body: { ok: true, posted: what },
     outcome: what
 })
+
+export const notDeployed = (repository: string) =>
+    failed('unknown_repository', `${repository} is not a repository this app deploys`)
+
+export const notARelease = (tag: string, repository: string, patterns: string[]) =>
+    failed(
+        'unknown_tag',
+        `"${tag}" does not name a release of ${repository}. Expected ${patterns.join(PATTERN_JOIN)}`
+    )
+
+/** Why this announcement was not taken, in words meant for whoever runs the pipeline. */
+export const refused = (message: string) => failed('refused', message)
