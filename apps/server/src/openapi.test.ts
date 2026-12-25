@@ -61,8 +61,10 @@ const identity: Everything = {
 }
 
 const options = { version: '1.0.0', baseUrl: 'https://grant.example', identity }
-/** What the server mounts today: no run callbacks. */
-const production = createApp(options)
+/** What main.ts mounts in a process that serves the API. */
+const production = createApp({ ...options, runs: unused })
+/** For the test of what mounting the run callbacks adds. */
+const withoutCallbacks = createApp(options)
 const all: Required<AppOptions> = {
     ...options,
     log: unused,
@@ -485,7 +487,7 @@ describe('GET /api/v1/openapi.json', () => {
     })
 
     it('adds the run callbacks once they are mounted', async () => {
-        const [without, within] = [await documentOf(production), await documentOf(everything)]
+        const [without, within] = [await documentOf(withoutCallbacks), await documentOf(everything)]
         const finish = 'POST /api/v1/runs/{runId}/finish'
         const events = 'POST /api/v1/runs/{runId}/events'
 
@@ -502,6 +504,7 @@ describe('GET /api/v1/openapi.json', () => {
         const other = createApp({
             version: '2.0.0',
             baseUrl: 'http://localhost:8080',
+            runs: unused,
             identity: {
                 ...identity,
                 providers: [{ id: 'oidc', name: 'Acme sign-in' }],

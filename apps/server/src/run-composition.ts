@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What a server needs to run runs (09 §3, §7–§9): the `run.dispatch` and `run.reconcile` handlers, the
 // reconciler's scan and what the run callbacks are answered from, in one place and by the process's role
-// (D-09.1, D-09.33). main.ts does not call it yet: no server sends a run or takes a callback.
+// (D-09.1, D-09.33).
 
 import { createRunTokens } from '@grantgate/auth'
 import type { ConnectorModule } from '@grantgate/connector-sdk'

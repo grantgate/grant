@@ -339,7 +339,7 @@ function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
             'Check the provider for a run before running the action again.',
             accepted &&
                 !unsearchable &&
-                'Set run-name in the workflow as the action snippet shows, so that Grant can find later runs.',
+                'Put grant:<run id> in the workflow’s run-name, so that Grant can find later runs.',
             lost?.hint
         ]
             .filter(Boolean)

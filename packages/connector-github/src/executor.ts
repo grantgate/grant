@@ -373,7 +373,7 @@ async function dispatchError(
 
                 return refine(
                     `${config.workflow} does not declare every input Grant sends.${names.length > 0 ? ` Not declared: ${names.join(', ')}${others}.` : ''}`,
-                    'Declare the inputs as the snippet in the action builder shows.'
+                    `Declare every input the action sends${config.includeGrantContext ? ', grant_context too,' : ''} under on.workflow_dispatch.inputs.`
                 )
             }
 
@@ -428,7 +428,7 @@ const READ_TOKEN_REFUSED = 'If it happens again, check the App installation and 
 const cannotCorrelate = () =>
     notSent(
         'This GitHub does not say which run a dispatch started, so Grant finds the run by the grant:<run id> marker in its run-name, which needs grant_context.',
-        'Turn includeGrantContext on for this action and add run-name as the snippet shows, or use the fire_and_forget result mode.'
+        'Turn includeGrantContext on, declare grant_context in the workflow and put grant:<run id> in its run-name; or use the fire_and_forget result mode.'
     )
 
 /** Errors before the dispatch request leave Grant: whatever they say, GitHub never saw the dispatch. */
@@ -698,7 +698,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             if (!config.includeGrantContext) {
                 throw inconclusive(
                     'This action sends no grant_context, so its runs carry no grant:<run id> marker, and finding none cannot show that none was started.',
-                    'Check the repository’s Actions for the run before running the action again. Turn includeGrantContext on and add run-name as the snippet shows, so that Grant can find later ones.'
+                    'Check the repository’s Actions for the run before running the action again. Turn includeGrantContext on, declare grant_context and put grant:<run id> in the run-name, so that Grant can find later ones.'
                 )
             }
             // A minute of slack for clock drift between Grant and GitHub.
@@ -766,7 +766,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 if (unmarked) {
                     throw inconclusive(
                         `A run of ${config.workflow} created around this dispatch carries no grant:<run id> marker at all, and it may be this one: Grant cannot tell whether one was started.`,
-                        'Check the repository’s Actions for the run before running the action again. Add run-name to the workflow as the snippet shows, so that Grant can find later ones.'
+                        'Check the repository’s Actions for the run before running the action again. Put grant:<run id> in the workflow’s run-name, so that Grant can find later ones.'
                     )
                 }
                 if (capped) {

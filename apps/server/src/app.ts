@@ -56,7 +56,7 @@ export interface AppOptions {
     log?: ErrorLog
     /** Ids that tie such an answer to its log entry; UUIDv7 unless a test gives its own. */
     requestIds?: IdGenerator
-    /** Run callbacks; absent until the database is wired in (Phase 1). */
+    /** What the run callbacks are answered from; only tests leave it out. */
     runs?: CallbackPorts
     /** What the run callbacks’ limits count a minute by; the wall clock unless a test gives its own. */
     clock?: Clock

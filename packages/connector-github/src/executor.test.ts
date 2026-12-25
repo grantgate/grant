@@ -502,7 +502,7 @@ describe('a dispatch without a ref (03 §4)', () => {
 describe('dispatch errors', () => {
     it.each([
         ['an unknown workflow', request({ workflow: 'nope.yml' }), 'not_found', /Check the file name/],
-        ['undeclared inputs', request({ workflow: 'bare.yml' }), 'invalid_request', /Declare the inputs/],
+        ['undeclared inputs', request({ workflow: 'bare.yml' }), 'invalid_request', /Declare every input/],
         ['a missing required input', request({ workflow: 'strict.yml' }), 'invalid_request', /Map that input/]
     ])('explains %s, which GitHub saw and refused', async (_, bad, code, hint) => {
         const error = await dispatchError(executor.dispatch(bad))

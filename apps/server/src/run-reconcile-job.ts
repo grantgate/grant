@@ -2,7 +2,7 @@
 // The `run.reconcile` job (09 §9): one look at one run, through reconcileRun. The run is bound to its executor
 // by the settings it was admitted with and the connection as it is now. Where nothing can be asked (a
 // connection gone or turned off, a connector this server lacks or cannot start), the run says why, and keeps
-// its time limit. No server registers it yet.
+// its time limit.
 
 import { EXECUTOR_CAPABILITIES, type RunStatus, resultModeOf } from '@grantgate/config-model'
 import {

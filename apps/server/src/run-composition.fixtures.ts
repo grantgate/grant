@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// For the end-to-end tests of running runs: server processes wired from composeRuns as main.ts would wire
+// For the end-to-end tests of running runs: server processes wired from composeRuns as main.ts wires
 // them, with the API, the job runner and the scheduler, on a real SQLite store. Only the providers, the vault
 // and the people who sign in are fakes.
 

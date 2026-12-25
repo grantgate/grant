@@ -184,10 +184,19 @@ describe('snippet', () => {
             'run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"'
         )
         expect(content).toContain('      REQUESTED_BY: ${{ inputs.requested-by }}\n    steps:')
-        // The context holds the run token, and a step's env is printed in its log: the CLI reads the event.
+        // The context holds the run token, and a step's env is printed in its log: the step reads the event.
         expect(content).not.toContain('GRANT_CONTEXT')
-        expect(content).toContain('        if: always()\n        run: npx')
-        expect(content).toContain('npx --yes @grantgate/cli@0 run finish --status "${{ job.status }}"')
+        expect(content).toContain('      - name: Report the result to Grant\n        if: always()\n')
+        expect(content).toContain('        shell: bash # the step needs jq and curl too\n')
+        // A Grant that is restarting is tried again, and none that hangs holds the job.
+        expect(content).toContain('curl -sS --retry 5 --retry-connrefused --max-time 30 ')
+        expect(content).toContain(`context=$(jq -er '.inputs.grant_context' "$GITHUB_EVENT_PATH")`)
+        expect(content).toContain('echo "::add-mask::$token"')
+        // The token goes to curl on stdin: an argument could be read by others on the runner.
+        expect(content).toContain('-H @- ')
+        expect(content).toContain('<<<"Authorization: Bearer $token")')
+        expect(content).not.toMatch(/-H ["']Authorization/)
+        expect(content).not.toContain('npx')
         expect(content).toMatch(/actions\/checkout@[0-9a-f]{40} # v/)
     })
 
@@ -197,6 +206,8 @@ describe('snippet', () => {
         for (const line of content.split('\n').filter((l) => /^\s+(- )?run:/.test(l))) {
             expect(line).not.toContain('inputs.')
         }
+        // Nor anything else of GitHub's: the report step, a block of lines, takes what it needs from env.
+        expect(content.split('        run: |\n')[1]).not.toContain('${{')
     })
 
     it('leaves the report step and marker out when they are not used', () => {
@@ -207,7 +218,7 @@ describe('snippet', () => {
             resultMode: 'callback'
         })
 
-        expect(status.content).not.toContain('run finish')
+        expect(status.content).not.toContain('/finish')
         expect(status.content).not.toContain('GRANT_CONTEXT')
         expect(status.notes.join(' ')).toContain('asks GitHub for the run’s status')
         expect(status.notes.join(' ')).not.toContain('webhook')

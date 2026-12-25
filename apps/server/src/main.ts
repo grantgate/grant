@@ -40,6 +40,7 @@ import { deriveSubkey } from './keys.ts'
 import { createLinkTokens } from './link-token.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { releaseCardHandler } from './release-cards.ts'
+import { composeRuns } from './run-composition.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
 
@@ -134,6 +135,16 @@ const runtime: ConnectorRuntimeOptions = {
 }
 const ids = uuidv7Generator(clock)
 const linkTokens = createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids })
+// Sends queued runs, follows them and takes their callbacks, each in the processes of its role (D-09.1).
+// Cards and hooks are told of it with `runActions`: only then do they offer to run anything.
+const runs = composeRuns({
+    role: config.GRANT_ROLE,
+    store,
+    runtime,
+    clock,
+    ids,
+    log: log.child({ component: 'runs' })
+})
 // One for the Test button and the health job, so in a process that runs both they never test the same
 // connection version at once (replicas apart each test on their own).
 const tester = createConnectionTester({
@@ -196,6 +207,7 @@ async function webApp() {
         version,
         baseUrl: config.GRANT_BASE_URL,
         log,
+        runs: runs.callbacks,
         identity: {
             auth,
             setup,
@@ -236,6 +248,7 @@ async function webApp() {
                 runtime,
                 tokens: linkTokens,
                 baseUrl: config.GRANT_BASE_URL,
+                runActions: true,
                 clock,
                 log: log.child({ component: 'hooks' })
             },
@@ -310,6 +323,7 @@ function startBackground() {
     const runner = createJobRunner({
         store,
         handlers: {
+            ...runs.handlers,
             [CONNECTION_HEALTH_JOB]: healthCheckHandler({ store, tester }),
             [RELEASE_CARD_JOB]: releaseCardHandler({
                 store,
@@ -322,6 +336,7 @@ function startBackground() {
                     return notifier && manifest ? { notifier, manifest } : undefined
                 },
                 baseUrl: config.GRANT_BASE_URL,
+                runActions: true,
                 clock,
                 ids,
                 log: jobLog
@@ -341,7 +356,8 @@ function startBackground() {
                 ids,
                 kinds: [...MODULES].filter(([, module]) => module.test).map(([kind]) => kind)
             }),
-            jobRetention(store)
+            jobRetention(store),
+            ...runs.tasks
         ],
         clock,
         elapsedMs: () => performance.now(),
