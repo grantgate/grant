@@ -37,6 +37,12 @@ export type {
     RunDecisionStore
 } from './run-decision.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
+export type {
+    EvaluatedRunWork,
+    EvaluatedTick,
+    RunWorkStore,
+    TickOutcome
+} from './run-work.ts'
 export type { SqliteRunDecisionStore } from './sqlite-store.ts'
 export type {
     AuthDatabase,

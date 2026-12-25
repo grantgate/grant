@@ -37,6 +37,13 @@ export {
 export { type BusinessHoursOutcome, businessHoursAt } from './business-hours.ts'
 export { type CalendarOutcome, type CalendarState, calendarAt } from './calendar.ts'
 export {
+    type ChecklistPerson,
+    type ChecklistRules,
+    type ChecklistTick,
+    checklistTicks,
+    mayWorkOnChecklist
+} from './checklist.ts'
+export {
     type ConfigCheck,
     type ConfigCheckContext,
     checkConfig,

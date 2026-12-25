@@ -20,6 +20,7 @@ import {
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import { lastRunAllows, type RunDecisionStore, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
+import type { RunWorkStore } from './run-work.ts'
 import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { authUser } from './schema/sqlite-auth.ts'
@@ -39,6 +40,7 @@ import {
     sameRunTarget,
     withinTimeWindow
 } from './sqlite-run-guards.ts'
+import { commitSqliteChecklistTick } from './sqlite-run-work.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -296,7 +298,8 @@ export function expireApprovals(
     ]
 }
 
-export type SqliteRunDecisionStore = RunDecisionStore
+/** What a signed-in person writes on a run: their decision or cancellation, and their work on it. */
+export type SqliteRunDecisionStore = RunDecisionStore & RunWorkStore
 
 export function createSqliteStore(
     driver: SqliteDriver
@@ -525,6 +528,7 @@ export function createSqliteStore(
         commitRunApproval: (scope, input) => commitSqliteRunApproval(driver, scope, input),
         completeRunApproval: (scope, input) => completeSqliteRunApproval(driver, scope, input),
         commitRunCancellation: (scope, input) => commitSqliteRunCancellation(driver, scope, input),
+        commitChecklistTick: (scope, input) => commitSqliteChecklistTick(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))

@@ -90,7 +90,7 @@ export interface EvaluatedCancellation {
 export type RunCompletion = 'recorded' | 'stale' | 'rerun'
 
 /** What the person sent, as messages name it. */
-type Sent = 'approval' | 'rejection' | 'cancellation'
+type Sent = 'approval' | 'rejection' | 'cancellation' | 'checklist tick'
 
 /** The write lost to contention and is known to have rolled back completely. */
 export class RunDecisionBusyError extends Error {

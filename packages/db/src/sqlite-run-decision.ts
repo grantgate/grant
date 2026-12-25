@@ -37,7 +37,7 @@ const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
 const changedAt = sql`MAX(${instant}, created_at, updated_at)`
 
 /** An ignored insert raises nothing: fail the whole group unless it wrote the winner's row. */
-const inserted = (insert: SQL, won: SQL): Statement[] => [
+export const inserted = (insert: SQL, won: SQL): Statement[] => [
     (db) => db.run(insert),
     (db) =>
         db.run(sql`
@@ -45,7 +45,7 @@ const inserted = (insert: SQL, won: SQL): Statement[] => [
             THEN json('run decision row was not recorded') END`)
 ]
 
-function writeFailure(error: unknown, sent: Parameters<typeof runDecisionFailure>[0]) {
+export function writeFailure(error: unknown, sent: Parameters<typeof runDecisionFailure>[0]) {
     const code = sqliteCode(error)
     // Driver errors can include the bound config documents, eligibility and comment.
     return isSqliteBusy(code) ? new RunDecisionBusyError(sent) : runDecisionFailure(sent, code)
