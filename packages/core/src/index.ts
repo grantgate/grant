@@ -211,6 +211,7 @@ export {
     isStorableText
 } from './run-callback.ts'
 export {
+    builtAgain,
     type CardDecision,
     type CardPerson,
     cardKeyOf,

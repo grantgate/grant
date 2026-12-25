@@ -8,6 +8,10 @@
 // card is not one to edit, on a card of the run's. Where a card cannot be edited, each event of a run is
 // posted once, and each result it finishes with.
 //
+// Once the release has been built again, its card is about that build: news of a run of an earlier one goes
+// to a card of the run's own, which says which build it was. A run's finished card has the release's buttons,
+// as the ready card does (D-08.4).
+//
 // The run is read again under each card's lease. One that has moved on since it was routed is left to the job
 // its change queues, so older news never takes the place of newer.
 //
@@ -16,15 +20,23 @@
 // harmless, a card left wrong is not.
 
 import { createHash } from 'node:crypto'
-import { type CardDocument, howToApprove, renderCard } from '@grantgate/card-model'
-import type { Channel, ChannelMode } from '@grantgate/config-model'
-import type { MessageRef } from '@grantgate/connector-sdk'
 import {
+    type CardDocument,
+    type CardTemplate,
+    howToApprove,
+    renderCard,
+    strings
+} from '@grantgate/card-model'
+import type { Channel, ChannelMode } from '@grantgate/config-model'
+import { ConnectorError, type MessageRef, type RenderedMessage } from '@grantgate/connector-sdk'
+import {
+    builtAgain,
     channelCardJobKey,
     type IdGenerator,
     newCardJobKey,
     RUN_CARD_JOB,
     type RunCardPlacement,
+    releaseButtons,
     releaseCardEvent,
     releaseCardKey,
     routeRunEvent,
@@ -56,6 +68,7 @@ import {
     type Outcome,
     type Sent
 } from './card-delivery.ts'
+import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import {
     type RunCardRead,
@@ -78,6 +91,8 @@ export interface RunCardOptions extends Pick<CardDeliveryOptions, 'notifierFor' 
     ids: IdGenerator
     /** GRANT_BASE_URL. */
     baseUrl: string
+    /** As the release card job has it: set only where a run that is started is also sent. */
+    runActions?: boolean
 }
 
 /** One channel a placement of the run goes to. */
@@ -135,6 +150,7 @@ function keyOf(
     if (placement.card === 'approval') return runCardKey(run.id)
     // A card that cannot be edited is one post for each thing that happens to a run.
     if (updateMode !== 'in_place') return `${ownKey(release.id, run.id)}/${newsOf(placement)}`
+    if (builtAgain(release, run.releaseRevision)) return ownKey(release.id, run.id)
 
     // The release's card is taken over only where the release's own news edits it: else the two would share
     // a row, and each post its card again over the other's.
@@ -145,6 +161,15 @@ function keyOf(
     return feasibleMode(releases.updateMode, mode, card) === 'in_place'
         ? releaseCardKey(release.id)
         : ownKey(release.id, run.id)
+}
+
+/** `template` with `text` under its header. */
+function saying(template: CardTemplate, text: string): CardTemplate {
+    const at = template.blocks.findIndex((block) => block.type === 'header') + 1
+    const blocks = [...template.blocks]
+    blocks.splice(at, 0, { type: 'context', text })
+
+    return { ...template, blocks }
 }
 
 const samePlacement = (one: RunCardPlacement) => (other: RunCardPlacement) =>
@@ -169,6 +194,26 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         }
     }
 
+    /** The channels the run's event of `placement` is routed to. */
+    function routedTo(facts: RunCardRead['facts'], placement: RunCardPlacement) {
+        const judged = routeRunEvent({ ...facts, placement, now: clock.now(), baseUrl })
+
+        for (const failed of judged.failed) {
+            log.warn(
+                // The code or class only: the engine's message can quote the values the condition read.
+                {
+                    project: facts.project.slug,
+                    route: failed.routeId,
+                    code: failed.code,
+                    errorName: failed.errorName
+                },
+                'a route of a run card could not be evaluated and was left out; check its condition'
+            )
+        }
+
+        return judged.channels
+    }
+
     /** The channels a placement goes to. */
     async function targetsOf(
         orgId: string,
@@ -176,25 +221,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         placement: RunCardPlacement
     ): Promise<Target[]> {
         const { config, project, run } = facts
-        let routed: Channel[] = []
-
-        if (placement.posts) {
-            const judged = routeRunEvent({ ...facts, placement, now: clock.now(), baseUrl })
-
-            for (const failed of judged.failed) {
-                log.warn(
-                    // The code or class only: the engine's message can quote the values the condition read.
-                    {
-                        project: project.slug,
-                        route: failed.routeId,
-                        code: failed.code,
-                        errorName: failed.errorName
-                    },
-                    'a route of a run card could not be evaluated and was left out; check its condition'
-                )
-            }
-            routed = judged.channels
-        }
+        const routed = placement.posts ? routedTo(facts, placement) : []
 
         // A card that shows the run is brought up to date wherever it is, routed there still or not: a
         // channel told that a run started is told how it ended.
@@ -205,7 +232,12 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         const rows = await Promise.all(keys.map((key) => store.listCardMessages({ orgId }, project.id, key)))
         const shown = rows.flat().filter((row) => !onRelease || row.runId === run.id)
         const there = new Set(shown.map(({ channelId }) => channelId))
-        const posts = new Set(routed.map(({ id }) => id))
+        // News of an earlier build takes a card of the run's own, also where the run's start was told. Where
+        // the newer build has since taken that card, the start's routes say where it went.
+        const replaced = onRelease && builtAgain(facts.release, run.releaseRevision)
+        const start = { card: 'release', event: 'run.started', status: 'running', posts: true } as const
+        const told = replaced && run.startedAt ? [...routed, ...routedTo(facts, start)] : routed
+        const posts = new Set([...told.map(({ id }) => id), ...(replaced ? there : [])])
 
         return config.channels
             .filter(({ id }) => there.has(id) || posts.has(id))
@@ -225,7 +257,12 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         if (leased.runId !== null) {
             const other = await store.viewRun({ orgId }, { id: leased.runId })
 
-            return other !== undefined && runNewsAt(other, null) > newsAt
+            // Of an earlier build it is no news of this card's, however late it came.
+            return (
+                other !== undefined &&
+                !builtAgain(release, other.releaseRevision ?? release.revision) &&
+                runNewsAt(other, null) > newsAt
+            )
         }
 
         if (!releaseCardEvent(release.status)) return false
@@ -336,23 +373,56 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
         // How to approve the run is said only while it can be.
         const how = howToApprove(channel.locale)
-        const template =
+        const asked =
             placement.status === 'awaiting_approval'
                 ? chosen
                 : {
                       ...chosen,
                       blocks: chosen.blocks.filter((block) => block.type !== 'context' || block.text !== how)
                   }
+        const replaced = placement.card === 'release' && builtAgain(release, run.releaseRevision)
+        const build = facts.snapshot?.commitSha?.slice(0, 9) ?? `#${run.releaseRevision}`
+        const template = replaced
+            ? saying(asked, `${strings(channel.locale).defaults.earlierBuild}: ${build}`)
+            : asked
+        // The next steps, as the release's ready card offers them: a webhook cannot send a press back.
+        const offers =
+            options.runActions &&
+            placement.card === 'release' &&
+            event === 'run.finished' &&
+            release.status === 'ready' &&
+            !replaced &&
+            mode !== 'webhook'
+        const now = clock.now()
+        const buttons = offers
+            ? releaseButtons({ release, config, project, now, revision: published.number })
+            : undefined
         const { input, warnings } = runCardInput({
             ...facts,
             placement,
-            now: clock.now(),
+            now,
             baseUrl,
             channel,
-            revision: published.number
+            revision: published.number,
+            ...(buttons && { buttons })
         })
-        const document = renderCard(template, input)
-        const message = card.notifier.render(document, { mode })
+        let document = renderCard(template, input)
+        let message: RenderedMessage
+
+        try {
+            message = card.notifier.render(document, { mode })
+        } catch (error) {
+            // A connection set up to post only cannot take a press: its card still goes, without buttons.
+            const refused = error instanceof ConnectorError && error.code === 'invalid_request'
+
+            if (!buttons || !refused) throw error
+            document = renderCard(template, { ...input, buttons: { auto: [] } })
+            message = card.notifier.render(document, { mode })
+            log.warn(
+                { project: project.slug, channel: channel.id, ...logFields(error) },
+                'a run card has no buttons: its connection cannot take a press'
+            )
+        }
         const hash = hashOf(card, document, { connection, mode, target: channel.target })
 
         for (const { code, path, message: said } of [

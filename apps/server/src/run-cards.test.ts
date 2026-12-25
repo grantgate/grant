@@ -199,13 +199,16 @@ const startsToOncall = () =>
 const at = (channel: string) => sent.filter(({ target }) => target === channel).map(({ title }) => title)
 
 /** A release's card as another job left it, sent `seconds` from now. */
-async function releaseCard(news: Pick<CardRecord, 'lastEvent'> & { runId?: string }) {
+async function releaseCard(
+    news: Pick<CardRecord, 'lastEvent'> & { runId?: string; releaseRevision?: number },
+    channelId = 'releases'
+) {
     const holder = 'another job'
     const now = clock.now()
     const leased = await store.leaseCardMessage(scope, {
         id: ids.next(),
         projectId,
-        channelId: 'releases',
+        channelId,
         cardKey: releaseCardKey(releaseId),
         connectionId: connection,
         updateMode: 'in_place',
@@ -219,7 +222,7 @@ async function releaseCard(news: Pick<CardRecord, 'lastEvent'> & { runId?: strin
         holder,
         connectionId: connection,
         updateMode: 'in_place',
-        target: 'spaces/AAA',
+        target: channelId === 'releases' ? 'spaces/AAA' : 'spaces/BBB',
         channelMode: 'app',
         platformRef: { name: 'spaces/AAA/messages/there' },
         threadKey: null,
@@ -640,6 +643,146 @@ describe('a run that was sent', () => {
         expect((await store.listJobs()).filter((item) => item.type === RUN_CARD_JOB)).toContainEqual(
             expect.objectContaining({ payload: { runId, channels: ['releases'] }, runAt: after(5) })
         )
+    })
+})
+
+describe('a run whose release has been built again', () => {
+    /** A newer build as an announce leaves it: ready, or still being built at the same revision. */
+    const rebuild = (status: 'ready' | 'building', at = after(5)) => {
+        const revision = status === 'ready' ? 2 : 1
+        exec(
+            'UPDATE release SET revision = ?, status = ?, row_version = row_version + 1 WHERE id = ?',
+            revision,
+            status,
+            releaseId
+        )
+        releaseNews(at)
+    }
+    const taken = (channelId?: string) =>
+        releaseCard({ lastEvent: 'release.ready', releaseRevision: 2 }, channelId)
+    /** What was sent of the run’s end; its approval card is redrawn beside it, as the release changed. */
+    const news = () => sent.filter(({ title }) => !title.startsWith('Approval'))
+
+    it.each([
+        ['ready', 'after'],
+        ['ready', 'before'],
+        ['building', 'after']
+    ] as const)(
+        'is told on a card of its own, the newer build being %s and posted %s the run’s end',
+        async (status, order) => {
+            const runId = await approved()
+            started(runId)
+            await show(runId)
+            rebuild(status)
+            if (order === 'before') await taken()
+            succeeded(runId, after(10))
+            sent = []
+
+            await show(runId, { runActions: true })
+            if (order === 'after' && status === 'ready') await taken()
+            await show(runId, { runActions: true })
+
+            expect(news().map(({ op, title }) => [op, title])).toEqual([['post', 'Ship succeeded: v1.2.0']])
+            expect(news()[0]?.card).toContain('Of an earlier build')
+            expect(news()[0]?.card).not.toContain('"op":')
+            expect(await card(`${releaseCardKey(releaseId)}/run:${runId}`)).toMatchObject([
+                { runId, lastEvent: 'run.finished/succeeded' }
+            ])
+            expect((await card(releaseCardKey(releaseId)))[0]?.lastEvent).not.toBe('run.finished/succeeded')
+        }
+    )
+
+    it('tells a channel that heard of the start, whose card the newer build has taken since', async () => {
+        await startsToOncall()
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        rebuild('ready')
+        await taken()
+        await taken('oncall')
+        succeeded(runId, after(10))
+        sent = []
+
+        await show(runId)
+
+        expect(news().map(({ op, target }) => [op, target])).toEqual([
+            ['post', 'spaces/AAA'],
+            ['post', 'spaces/BBB']
+        ])
+    })
+
+    it('leaves the release’s card to a run of the present build, though the earlier one ended later', async () => {
+        const second = await waiting()
+        await decide(approver, second, 'reject')
+        const first = await approved()
+        started(first)
+        await show(first)
+        rebuild('ready')
+        exec('UPDATE run SET lock_key = NULL, release_revision = 2 WHERE id = ?', second)
+        started(second, after(8))
+        succeeded(first, after(10))
+        sent = []
+
+        await show(second)
+
+        expect(sent.map(({ op }) => op)).toEqual(['update'])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([{ runId: second }])
+    })
+})
+
+describe('a finished run’s card', () => {
+    it('has the release’s buttons where runs are turned on, and the started card has none', async () => {
+        const runId = await approved()
+        started(runId)
+        await show(runId, { runActions: true })
+        expect(sent.at(-1)?.card).not.toContain('"op":')
+        succeeded(runId)
+
+        await show(runId, { runActions: true })
+
+        expect(sent.at(-1)).toMatchObject({ op: 'update', title: 'Ship succeeded: v1.2.0' })
+        expect(sent.at(-1)?.card).toContain(
+            `"releaseId":"${releaseId}","releaseRevision":1,"actionId":"ship"`
+        )
+    })
+
+    it.each([
+        ['runs are not turned on', 'app', undefined],
+        ['its channel is a webhook', 'webhook', true]
+    ] as const)('has no button where %s', async (_why, mode, runActions) => {
+        await configured(mode)
+        const runId = await approved()
+        started(runId)
+        succeeded(runId)
+        sent = []
+
+        await show(runId, { runActions })
+
+        expect(sent.at(-1)?.card).not.toContain('"op":')
+    })
+
+    it('goes without buttons where its connection cannot take a press', async () => {
+        const runId = await approved()
+        started(runId)
+        succeeded(runId)
+        const posting: Notifier = {
+            ...notifier,
+            render: (document) => {
+                if (document.blocks.some((block) => block.type === 'actions')) {
+                    throw new ConnectorError('invalid_request', 'This connection only posts.', {
+                        retryable: false,
+                        sentToProvider: 'no'
+                    })
+                }
+                return { body: document, warnings: [], buttons: [] }
+            }
+        }
+        sent = []
+
+        await show(runId, { runActions: true, notifierFor: () => ({ notifier: posting, manifest }) })
+
+        expect(sent.at(-1)).toMatchObject({ title: 'Ship succeeded: v1.2.0' })
+        expect(warnings).toContain('a run card has no buttons: its connection cannot take a press')
     })
 })
 

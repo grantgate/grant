@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { plainText, renderCard } from '@grantgate/card-model'
+import { plainText, renderCard, renderGoogleChat } from '@grantgate/card-model'
 import { describe, expect, it } from 'vitest'
 import { selectCardTemplate } from './release-card.ts'
 import {
@@ -457,6 +457,35 @@ describe('a run’s card', () => {
         const card = cardOf({ run: finished(), release: later, snapshot })
 
         expect(card.warnings.map(({ path }) => path)).toEqual(['urls.releaseNotes'])
+    })
+
+    it('keeps a card of 50 changes written in Thai within what Google Chat takes', () => {
+        const message = 'แก้ไขการชำระเงินที่ล้มเหลวเมื่อผู้ใช้กดปุ่มยืนยันซ้ำหลายครั้ง '.repeat(10)
+        const changes = Array.from({ length: 50 }, (_, at) =>
+            keptChange(at, { message, authorName: 'สมชาย' })
+        )
+        const config = configOf((document) => {
+            document.cards = [
+                {
+                    event: 'run.finished',
+                    blocks: [
+                        { type: 'header', title: '{{ result.title }}: {{ release.tag }}' },
+                        { type: 'list', source: 'changes', maxItems: 50 }
+                    ]
+                }
+            ]
+        })
+        const built = release({ changes, changesCount: 50 })
+        const snapshot = runReleaseSnapshot(built, config.releaseTypes[0])
+        const card = cardOf({ run: finished(), config, release: release({ revision: 2 }), snapshot })
+
+        const { message: sent } = renderGoogleChat(card.document, { mode: 'app', buttonFunction: 'grant' })
+
+        // Its length in UTF-8, without the globals of a browser or of Node: one for each byte.
+        const bytes = encodeURIComponent(JSON.stringify(sent)).replace(/%../g, '.').length
+        expect(bytes).toBeLessThanOrEqual(32_000)
+        // Not by leaving the list out: the newest are there, and the rest are counted.
+        expect(JSON.stringify(sent)).toContain('แก้ไขการชำระเงิน')
     })
 
     it('lists, after a later build, the changes the run had and links its build', () => {
