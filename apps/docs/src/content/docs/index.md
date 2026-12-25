@@ -20,6 +20,12 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - See what publishing the draft would change with `GET /api/v1/projects/{project}/config/diff`. `from` and `to`
   take `published`, `draft` or the revisionId of a published or superseded revision. Each change names its
   field by path, such as `actions[ship].label`. It needs the permission to configure the project.
+- Publishing also warns when the members there are cannot use an action: nobody may run it (`CFG-700`), or
+  fewer members can approve a run than it needs (`CFG-713`), not counting who asks for it unless they may
+  approve their own run. Both count members by their roles and verified emails as they are at that moment,
+  and teams are not supported yet.
+  An approval asked for only by a rule, or outside business hours (`outside: require_approval`), is not
+  counted. Like every warning, they are read and acknowledged, not fixed first.
 - Publishing or approving a configuration change that can affect a protected environment needs a
   [passkey confirmation](/passkeys/) from the last 5 minutes. Otherwise Grant answers `403` and changes nothing:
   `auth.step_up_required` (confirm and send the same request), `auth.passkey_required` (add a passkey first) or

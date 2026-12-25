@@ -214,6 +214,155 @@ describe('projects and their configuration over HTTP', () => {
 
     const codeOf = async (response: Response) => ((await response.json()) as { code: string }).code
 
+    describe('warnings about the members there are', () => {
+        /** Gives a signed-in person the organization membership and verified email a run is judged by. */
+        function seat(who: { id: string }, role: string, email = `${who.id}@acme.test`) {
+            // biome-ignore lint/suspicious/noExplicitAny: Store exposes the dialect's auth database as unknown.
+            const db = store.authDatabase.db as any
+            const insert = (table: string, values: object) =>
+                db.insert(store.authDatabase.schema[table]).values(values).onConflictDoNothing().run()
+            const at = now
+
+            insert('auth_organization', { id: org, name: 'Acme', slug: org, createdAt: at })
+            insert('auth_user', {
+                id: who.id,
+                name: 'A',
+                email,
+                emailVerified: true,
+                createdAt: at,
+                updatedAt: at
+            })
+            insert('auth_member', {
+                id: ids.next(),
+                organizationId: org,
+                userId: who.id,
+                role,
+                createdAt: at
+            })
+        }
+
+        const members = async (response: Response) =>
+            ((await response.json()) as { warnings: { code: string; message: string }[] }).warnings.filter(
+                ({ code }) => code === 'CFG-700' || code === 'CFG-713'
+            )
+
+        it('says who is missing from a draft and a publish, as the members are now', async () => {
+            const owner = person('owner')
+            seat(owner, 'owner')
+            await create(owner)
+            await write(owner, withProduction())
+            const check = () => call(owner, 'POST', '/web/config/validate')
+
+            // Alone, the owner can run it, and nobody else is there to approve the run in production.
+            expect(await members(await check())).toEqual([
+                expect.objectContaining({
+                    code: 'CFG-713',
+                    message: expect.stringContaining('needs 1 approval in `production` but only 0 members')
+                })
+            ])
+            const refused = await publish(owner, await tagOf(owner), false)
+
+            expect(refused.status).toBe(422)
+            expect(await members(refused)).toEqual([expect.objectContaining({ code: 'CFG-713' })])
+
+            seat(person('admin'), 'admin')
+            expect(await members(await check())).toEqual([])
+        })
+
+        it('says nobody can run an action its run list leaves to no member', async () => {
+            const owner = person('owner')
+            seat(owner, 'owner', 'ann@acme.test')
+            await create(owner)
+            const listed = (email: string) =>
+                documentOf('web', (document) => {
+                    document.actions[0].guards = { run: { users: [email] } }
+                })
+            const check = (document: unknown) => call(owner, 'POST', '/web/config/validate', { document })
+
+            expect(await members(await check(listed('bea@acme.test')))).toEqual([
+                expect.objectContaining({ code: 'CFG-700' })
+            ])
+            expect(await members(await check(listed('ann@acme.test')))).toEqual([])
+        })
+
+        it.each([
+            ['members', 'listApprovalCandidates'],
+            ['connections', 'listConnectionKinds']
+        ] as const)(
+            'changes nothing when the %s cannot be read, and says to try again',
+            async (what, method) => {
+                const owner = person('owner')
+                const admin = person('admin')
+                seat(owner, 'owner')
+                seat(admin, 'admin')
+                await create(owner)
+                const { revisionId, etag } = await submit(owner, withProduction())
+                const logged: string[] = []
+                app = build(
+                    {
+                        [method]: async () => {
+                            throw new Error('SELECT role FROM the-test')
+                        }
+                    },
+                    undefined,
+                    { error: (fields, message) => logged.push(`${JSON.stringify(fields)} ${message}`) }
+                )
+                const unread = {
+                    code: `config.${what}_unavailable`,
+                    detail: `Nothing was changed. Try again after the store of ${what} is available.`
+                }
+
+                for (const response of [
+                    await call(owner, 'POST', '/web/config/validate'),
+                    await decide(admin, revisionId, 'approve', etag, { acknowledgeWarnings: true })
+                ]) {
+                    expect(response.status).toBe(503)
+                    expect(await response.json()).toMatchObject(unread)
+                }
+                await create(owner, 'fresh')
+                await write(owner, documentOf('fresh'), undefined, 'fresh')
+                const draft = await call(owner, 'GET', '/fresh/config/draft')
+                const refused = await call(
+                    owner,
+                    'POST',
+                    '/fresh/config/publish',
+                    { acknowledgeWarnings: true },
+                    { 'if-match': draft.headers.get('etag') as string }
+                )
+
+                expect(refused.status).toBe(503)
+                expect(await refused.json()).toMatchObject(unread)
+                expect((await call(owner, 'GET', '/fresh/config')).status).toBe(404)
+                expect(logged).toHaveLength(3)
+                expect(logged.join()).toContain(`the ${what} to check a project with could not be read`)
+                expect(logged.join()).not.toContain('the-test')
+            }
+        )
+
+        it('asks again when another publisher approves', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            seat(owner, 'owner')
+            seat(admin, 'admin')
+            await create(owner)
+            const two = withProduction()
+            two.environments[1].policies.approvals.required = 2
+            const { revisionId, etag } = await submit(owner, two)
+
+            const unread = await decide(admin, revisionId, 'approve', etag)
+
+            expect(unread.status).toBe(422)
+            expect(await members(unread)).toEqual([
+                expect.objectContaining({
+                    code: 'CFG-713',
+                    message: expect.stringContaining(
+                        'needs 2 approvals in `production` but only 1 member can'
+                    )
+                })
+            ])
+        })
+    })
+
     describe('POST /api/v1/projects', () => {
         it('creates an empty project for anyone who may, and refuses a taken or malformed slug', async () => {
             const member = person('member')

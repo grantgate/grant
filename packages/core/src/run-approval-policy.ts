@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { type Action, type Environment, parseDuration } from '@grantgate/config-model'
-import { DEFAULT_GUARDRAILS } from './config-check.ts'
+import { DEFAULT_GUARDRAILS } from './guardrails.ts'
 
 const MIN_EXPIRY_MS = 60_000
 const DEFAULT_EXPIRY_MS = 86_400_000

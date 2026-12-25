@@ -37,9 +37,12 @@ import { conditionNullCheck } from './condition-nulls.ts'
 import { conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
-import type { ExecutorChecks } from './ports.ts'
+import { memberIssues } from './member-check.ts'
+import type { ConfigMembers, ExecutorChecks } from './ports.ts'
 import { defaultRefusal } from './run-inputs.ts'
 import { runNameCheck, withNamespaceHint } from './template-names.ts'
+
+export { DEFAULT_GUARDRAILS } from './guardrails.ts'
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
@@ -58,6 +61,8 @@ export interface ConfigCheckContext {
     transfer?: boolean
     /** What the connectors say of their executors' settings; without it they are not asked. */
     executorChecks?: ExecutorChecks
+    /** What the members may do, for CFG-700 and CFG-713; without it they are not asked. */
+    members?: ConfigMembers
 }
 
 export interface ConfigCheck {
@@ -65,13 +70,6 @@ export interface ConfigCheck {
     config?: ProjectConfig
     errors: ConfigIssue[]
     warnings: ConfigIssue[]
-}
-
-/** 12 §16: what an organization enforces until its own guardrails are stored. */
-export const DEFAULT_GUARDRAILS: Guardrails & { requireApprovalForProtectedScope: boolean } = {
-    minApprovalsOnProtected: 1,
-    preventSelfApprovalOnProtected: true,
-    requireApprovalForProtectedScope: true
 }
 
 /** `blocks[2].items[0].value` as pointer segments. */
@@ -377,6 +375,8 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             issues.push(configIssue(config, found.code, pointer, found.message, undefined, found.severity))
         }
     }
+
+    if (context.members) issues.push(...memberIssues(config, context.members))
 
     // Last: a connector is not to repeat what has been said above.
     for (const issue of executorIssues(config, context.executorChecks ?? new Map(), issues, requireBound)) {

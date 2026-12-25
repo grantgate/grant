@@ -75,6 +75,7 @@ export interface AppOptions {
         projects?: {
             /** Connections too: a document is checked against the organization's (03 §8). */
             store: ConfigRouteOptions['store'] &
+                ConfigRouteOptions['roles'] &
                 ProjectRouteOptions['projects'] &
                 ProjectAccessOptions['store'] &
                 Pick<ConnectionStore, 'listConnectionKinds'>

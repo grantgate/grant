@@ -152,7 +152,7 @@ const publishing = merged(ifMatched, {
         'project.slug_taken'
     ],
     422: ['config.invalid', 'config.unacknowledged_warnings'],
-    503: ['config.base_read_unavailable']
+    503: ['config.base_read_unavailable', 'config.connections_unavailable', 'config.members_unavailable']
 })
 
 export const published: RouteDoc = {
@@ -265,7 +265,12 @@ export const validate: RouteDoc = {
         404: ['config.no_draft', 'not_found'],
         409: ['config.base_unavailable', 'config.rebase_required'],
         412: conflicts,
-        503: ['config.access_unavailable', 'config.base_read_unavailable']
+        503: [
+            'config.access_unavailable',
+            'config.base_read_unavailable',
+            'config.connections_unavailable',
+            'config.members_unavailable'
+        ]
     },
     refusalHeaders: changedTags
 }

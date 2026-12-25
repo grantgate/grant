@@ -24,6 +24,22 @@ export function runApproverPrincipals(
     return named ? principals : undefined
 }
 
+/** Whether whoever asks for a run of the action there is kept from approving it. */
+export function preventsSelfApproval(
+    action: Pick<Action, 'guards'>,
+    environment: Pick<Environment, 'protected' | 'policies'> | null
+): boolean {
+    const actionSelf = action.guards.approvals.preventSelfApproval
+    const envSelf = environment?.policies.approvals.preventSelfApproval
+
+    return (
+        !!environment?.protected ||
+        actionSelf === true ||
+        envSelf === true ||
+        (actionSelf === undefined && envSelf === undefined)
+    )
+}
+
 /**
  * Evaluate a human candidate against the persisted run actor ID (e.g. `user:<id>`).
  * Team and service principals do not grant eligibility in this slice.
@@ -43,15 +59,8 @@ export function isRunApproverEligible(
         return false
     }
 
-    const envApproval = environment?.policies.approvals
-    const actionSelf = action.guards.approvals.preventSelfApproval
-    const envSelf = envApproval?.preventSelfApproval
-    const preventSelf =
-        environment?.protected ||
-        actionSelf === true ||
-        envSelf === true ||
-        (actionSelf === undefined && envSelf === undefined)
-    if (preventSelf && (requesterActorId === `user:${userId}` || requesterActorId === userId)) return false
+    const asked = requesterActorId === `user:${userId}` || requesterActorId === userId
+    if (asked && preventsSelfApproval(action, environment)) return false
 
     const roles = new Set(projectRoles)
     if (orgPermissions.has('org.manage')) roles.add('project_admin')

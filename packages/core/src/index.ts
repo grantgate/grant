@@ -93,6 +93,7 @@ export type {
     Clock,
     CompleteSetupResult,
     CompleteSetupWrite,
+    ConfigMembers,
     CreateReleaseResult,
     DispatchEvidence,
     ExecutorChecks,
