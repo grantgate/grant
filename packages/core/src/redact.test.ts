@@ -11,6 +11,21 @@ const header = fake('eyJ', 13)
 const jwt = () => [header, fake('eyJ', 20, 'B'), 'c2ln-_'].join('.')
 const million = (unit: string) => unit.repeat(Math.ceil(1_000_000 / unit.length))
 
+// The test runs on Node; core's own types stay free of it.
+type CpuUsage = { user: number; system: number }
+const node = globalThis as unknown as { process: { threadCpuUsage(since?: CpuUsage): CpuUsage } }
+
+/** The CPU time one redaction of `text` takes, in milliseconds: the least of three. */
+const cpuMs = (text: string) =>
+    Math.min(
+        ...[1, 2, 3].map(() => {
+            const before = node.process.threadCpuUsage()
+            redactSecrets(text)
+            const { user, system } = node.process.threadCpuUsage(before)
+            return (user + system) / 1000
+        })
+    )
+
 /** Every prefix with the fewest characters that count as a credential after it. */
 const PREFIXES = [
     ['grant-token', 'grant_ci_', 16],
@@ -216,8 +231,10 @@ describe('redactSecrets', () => {
         expect(redactSecrets(once)).toBe(once)
     })
 
-    // At this size work that grows with the square of the length takes seconds and linear work milliseconds,
-    // so the limit leaves a slow machine a wide margin.
+    // Each text is also read at an eighth of its length. Linear work takes about eight times as long on the
+    // whole text, and work that grows with the square of the length about sixty-four times. CPU time does not
+    // count the wait for a busy machine, and the floor covers a CPU clock that moves a few milliseconds at a
+    // time.
     it.each([
         ['eyJ repeated', million('eyJ')],
         ['eyJ segments', million('eyJ.')],
@@ -235,10 +252,9 @@ describe('redactSecrets', () => {
         ['fine-grained GitHub prefixes', million('github_pat_')],
         ['Slack prefixes', million('xoxd-')],
         ['Grant prefixes', million('grant_run_')]
-    ])('stays linear on a million characters of %s', (_case, text) => {
-        const started = Date.now()
-        redactSecrets(text)
+    ])('stays linear on a million characters of %s', { timeout: 60_000 }, (_case, text) => {
+        const eighth = text.slice(0, text.length / 8)
 
-        expect(Date.now() - started).toBeLessThan(1000)
+        expect(cpuMs(text)).toBeLessThan(24 * Math.max(cpuMs(eighth), 10))
     })
 })

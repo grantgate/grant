@@ -12,6 +12,18 @@ const must = <T>(value: T | undefined): T => {
     return value
 }
 
+// The test runs on Node; the package's own types stay free of it.
+type Vm = { runInNewContext(code: string, context: object, options: { timeout: number }): unknown }
+const node = globalThis as unknown as { process: { getBuiltinModule(id: 'node:vm'): Vm } }
+const vm = node.process.getBuiltinModule('node:vm')
+
+/**
+ * Runs `work`, cut off after ten seconds: far longer than RE2 takes on these inputs, and far shorter than a
+ * backtracking engine does. A test timeout cannot stop a match that never yields, so without this such an
+ * engine would hang the run instead of failing it.
+ */
+const cutOff = <T>(work: () => T) => vm.runInNewContext('work()', { work }, { timeout: 10_000 }) as T
+
 const REDOS = [
     '(a+)+$',
     '(a|a)*$',
@@ -27,31 +39,26 @@ describe('ReDoS corpus', () => {
         const { program, issues } = compileCel(`release.tag.matches(${JSON.stringify(pattern)})`, 'rule.when')
         expect(issues).toEqual([])
 
+        // The pattern of x backtracks on a run of x, the others on a run of a.
+        const letter = pattern.includes('x+') ? 'x' : 'a'
+
         for (const size of [1_000, 10_000]) {
-            const tag = `${'a'.repeat(size)}!`
-            const started = Date.now()
-            const { error } = evaluateCel(must(program), { release: { tag } })
+            const tag = `${letter.repeat(size)}!`
+            const { error } = cutOff(() => evaluateCel(must(program), { release: { tag } }))
             expect(error).toBeUndefined()
-            expect(Date.now() - started).toBeLessThan(500)
         }
     })
 
     it('routes matches() on any receiver through RE2, including inside comprehensions', () => {
         const { program } = compileCel('release.authors.exists(a, a.matches("(a+)+$"))', 'rule.when')
-        const started = Date.now()
-        expect(evaluateCel(must(program), { release: { authors: [`${'a'.repeat(5_000)}!`] } }).value).toBe(
-            false
-        )
-        expect(Date.now() - started).toBeLessThan(500)
+        const authors = [`${'a'.repeat(5_000)}!`]
+        expect(cutOff(() => evaluateCel(must(program), { release: { authors } })).value).toBe(false)
     })
 
     it('runs glob patterns through RE2 too', () => {
         const { program } = compileCel(`pathsChanged("${'**a'.repeat(20)}")`, 'rule.when')
-        const started = Date.now()
-        expect(
-            evaluateCel(must(program), { release: { changedPaths: [`${'a'.repeat(5_000)}!`] } }).value
-        ).toBe(false)
-        expect(Date.now() - started).toBeLessThan(500)
+        const changedPaths = [`${'a'.repeat(5_000)}!`]
+        expect(cutOff(() => evaluateCel(must(program), { release: { changedPaths } })).value).toBe(false)
     })
 })
 
