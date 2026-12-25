@@ -196,6 +196,25 @@ describe('validateReferences', () => {
                 ]
             })
         ).toContain('CFG-712 rules[r].then')
+        // A run of an action with no environment has none, so a rule limited to some never applies to it.
+        const limited = (environments: string[], own: string[]) =>
+            check(minimal, (d) => {
+                d.actions[0].availability.environments = own
+                d.rules = [
+                    {
+                        id: 'r',
+                        name: 'R',
+                        when: 'true',
+                        appliesTo: { environments },
+                        then: { disable: ['deploy'] },
+                        reason: 'x'
+                    }
+                ]
+            })
+        const env = 'production'
+        expect(limited([env], [])).toContain('CFG-712 rules[r].then')
+        expect(limited([], [])).not.toContain('CFG-712 rules[r].then')
+        expect(limited([env], [env])).not.toContain('CFG-712 rules[r].then')
         expect(check(EXAMPLES.mobile)).toContain(
             'CFG-705 environments[production].policies.approvals.required'
         )

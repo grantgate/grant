@@ -70,7 +70,7 @@ export function suggester(budget: { left: number }): Suggest {
 }
 
 /** A name longer than any a project gives is not repeated: it may be a value pasted where a name belongs. */
-const MAX_NAME = 64
+export const MAX_NAME = 64
 
 export const written = (path: readonly Segment[]) =>
     path
