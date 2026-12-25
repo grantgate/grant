@@ -62,6 +62,21 @@ export function splitRepo(repo: string): { owner: string; name: string } | undef
         : undefined
 }
 
+/**
+ * Whether an installation has repositories. One on an enterprise account is given none, whatever the App asks
+ * for ("Installing a GitHub App on your enterprise": only enterprise permissions are granted). One that does
+ * carry Actions is treated like any other.
+ */
+export const holdsRepositories = ({
+    target_type,
+    permissions
+}: {
+    target_type?: unknown
+    permissions?: unknown
+}) =>
+    target_type !== 'Enterprise' ||
+    (typeof permissions === 'object' && permissions !== null && 'actions' in permissions)
+
 const scopeOf = (permissions: Permissions) =>
     Object.entries(permissions)
         .sort(([a], [b]) => a.localeCompare(b))
@@ -74,6 +89,8 @@ export interface RequestOptions {
     body?: unknown
     operation: string
     token: string
+    /** For a list too long for SafeFetch's usual cap. */
+    maxResponseBytes?: number
 }
 
 interface AnswerContext {
@@ -205,12 +222,13 @@ export class GitHubClient {
 
     request(
         path: string,
-        { method = 'GET', body, operation, token, redirect }: RequestOptions
+        { method = 'GET', body, operation, token, redirect, maxResponseBytes }: RequestOptions
     ): Promise<Response> {
         return this.#ctx.http(`${this.config.apiUrl}${path}`, {
             method,
             operation,
             ...(redirect !== undefined && { redirect }),
+            ...(maxResponseBytes !== undefined && { maxResponseBytes }),
             signal: this.#ctx.signal,
             headers: {
                 accept: 'application/vnd.github+json',
@@ -354,6 +372,11 @@ export class GitHubClient {
             throw await this.#appError(response, operation, repo, kept)
         }
 
+        return this.#keep(key, response, operation)
+    }
+
+    /** The token of an answer that issued one, kept while it lasts. */
+    async #keep(key: string, response: Response, operation: string): Promise<string> {
         const { token, expires_at } = await jsonOf<{ token: string; expires_at?: unknown }>(
             response,
             operation,
@@ -368,6 +391,62 @@ export class GitHubClient {
         }
 
         return token
+    }
+
+    /** What the App may ask with its own JWT, such as where it is installed. */
+    async asApp(path: string, operation: string): Promise<Response> {
+        const jwt = await this.#appJwt()
+        const response = await this.request(path, { operation, token: jwt.value })
+
+        if (response.ok) return response
+
+        throw await this.#jwtError(response, operation, jwt.cached)
+    }
+
+    /** A token for every repository of one installation, to read which they are. */
+    async accountToken(installationId: number, permissions: Permissions): Promise<string> {
+        const key = this.#accountKey(installationId, permissions)
+        const cached = await this.#ctx.kv.get<string>(key)
+
+        if (cached) return cached
+
+        const operation = 'Requesting a GitHub installation token'
+        const jwt = await this.#appJwt()
+        const response = await this.request(`/app/installations/${installationId}/access_tokens`, {
+            method: 'POST',
+            operation,
+            token: jwt.value,
+            body: { permissions }
+        })
+
+        if (!response.ok) throw await this.#jwtError(response, operation, jwt.cached)
+
+        return this.#keep(key, response, operation)
+    }
+
+    /** After a 401 on an account's token: it was revoked, so the next call asks for a new one. */
+    async forgetAccountToken(installationId: number, permissions: Permissions): Promise<void> {
+        await this.#ctx.kv.delete(this.#accountKey(installationId, permissions))
+    }
+
+    #accountKey(installationId: number, permissions: Permissions) {
+        return this.#key('account-token', installationId, scopeOf(permissions))
+    }
+
+    /** A refusal of a call made with the App's JWT that is not about one repository. */
+    async #jwtError(response: Response, operation: string, cached: boolean): Promise<ConnectorError> {
+        const now = this.#ctx.clock.now()
+
+        if (response.status !== 401) return githubError(response, operation, { now })
+
+        await this.#ctx.kv.delete(this.#key('jwt'))
+        const refused = await githubError(response, operation, {
+            now,
+            message: 'GitHub refused the App credentials.',
+            hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
+        })
+
+        return cached ? stale(refused) : refused
     }
 
     /** Whether this GitHub accepts `return_run_details`; an older server refuses the key (422). */

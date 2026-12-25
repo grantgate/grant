@@ -26,6 +26,9 @@ export interface FakeRepo {
     defaultBranch?: string
     /** What the installation's owner has approved, for all its repositories: all the App asks for unless given. */
     granted?: Readonly<Record<string, string>>
+    private?: boolean
+    archived?: boolean
+    disabled?: boolean
     branches?: readonly (string | { name: string; protected?: boolean })[]
     tags?: readonly string[]
 }
@@ -37,6 +40,10 @@ export interface FakeGitHubOptions {
     repos?: Record<string, FakeRepo>
     /** What the App asks of an installation: Actions to read and write, with metadata, unless given. */
     permissions?: Readonly<Record<string, string>>
+    /** Installations an owner has suspended. */
+    suspended?: readonly number[]
+    /** Installations on enterprise accounts, which are given no repositories. */
+    enterprise?: readonly number[]
     /** The most a page of a list holds, under what is asked for: GitHub may answer fewer than that. */
     pageSize?: number
     /** false behaves like a GitHub Enterprise Server without run details: dispatch answers 204. */
@@ -70,6 +77,7 @@ export type FakeRoute =
     | 'runs'
     | 'run'
     | 'cancel'
+    | 'installationRepositories'
     | 'workflows'
     | 'branches'
     | 'tags'
@@ -155,6 +163,8 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
                 `The repositories of installation ${installationId} are granted different permissions. Give them the same, or set "granted" on one of them.`
             )
         }
+
+        if (options.enterprise?.includes(installationId)) return { enterprise_administration: 'write' }
 
         return said[0] ?? asked
     }
@@ -270,6 +280,44 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
         }
 
         return { items: items.slice((page - 1) * size, page * size), headers }
+    }
+
+    /** What an installation token reads of the repositories it is for. */
+    function installationRepositories(request: Request, failure?: FakeFailure) {
+        if (failure) return fail(failure)
+
+        const token = request.headers.get('authorization')?.replace(/^(Bearer|token) /, '') ?? ''
+        const grant = tokens.get(token)
+
+        if (!grant || grant.expiresAt <= now().getTime()) {
+            return json({ message: 'Bad credentials', status: '401' }, 401)
+        }
+
+        if (!grant.permissions.metadata) {
+            return json({ message: 'Resource not accessible by integration', status: '403' }, 403)
+        }
+
+        const all = Object.entries(repos).filter(
+            ([name, repo]) =>
+                repo.installationId === grant.installationId &&
+                (!grant.repositories || grant.repositories.includes(name.split('/')[1] as string))
+        )
+        const page = paged(request, all)
+
+        return json(
+            {
+                total_count: all.length,
+                repositories: page.items.map(([name, repo]) => ({
+                    full_name: name,
+                    private: repo.private === true,
+                    archived: repo.archived === true,
+                    disabled: repo.disabled === true,
+                    default_branch: repo.defaultBranch ?? 'main'
+                }))
+            },
+            200,
+            page.headers
+        )
     }
 
     /** A repository's workflows, branches or tags, to a token that may read them. */
@@ -478,23 +526,34 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
 
             counts.jwt++
 
-            const installations = [...new Set(Object.values(repos).map((repo) => repo.installationId))]
+            const installations = [
+                ...new Set(Object.values(repos).map((repo) => repo.installationId)),
+                ...(options.enterprise ?? [])
+            ]
 
-            return path === '/app'
-                ? json({
-                      id: 1,
-                      slug: 'grant-fake',
-                      name: 'Grant (fake)',
-                      client_id: clientId,
-                      permissions: asked
-                  })
-                : json(
-                      installations.map((id) => ({
-                          id,
-                          account: { login: `account-${id}` },
-                          permissions: grantedTo(id)
-                      }))
-                  )
+            if (path === '/app') {
+                return json({
+                    id: 1,
+                    slug: 'grant-fake',
+                    name: 'Grant (fake)',
+                    client_id: clientId,
+                    permissions: asked
+                })
+            }
+
+            const page = paged(request, installations)
+
+            return json(
+                page.items.map((id) => ({
+                    id,
+                    account: { login: `account-${id}` },
+                    target_type: options.enterprise?.includes(id) ? 'Enterprise' : 'Organization',
+                    permissions: grantedTo(id),
+                    suspended_at: options.suspended?.includes(id) ? '2026-01-01T00:00:00Z' : null
+                })),
+                200,
+                page.headers
+            )
         }
 
         if (installationMatch && request.method === 'GET') {
@@ -542,6 +601,11 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             counts.jwt++
             counts.token++
             const installationId = Number(tokenMatch[1])
+
+            if (options.suspended?.includes(installationId)) {
+                return json({ message: 'This installation has been suspended', status: '403' }, 403)
+            }
+
             const body = (await request.json()) as {
                 repositories?: string[]
                 permissions?: Record<string, string>
@@ -576,6 +640,10 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
                 { token, expires_at: new Date(expiresAt).toISOString(), permissions: body.permissions },
                 201
             )
+        }
+
+        if (path === '/installation/repositories' && request.method === 'GET') {
+            return installationRepositories(request, route('installationRepositories'))
         }
 
         if (listMatch && request.method === 'GET') {
