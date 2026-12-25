@@ -22,8 +22,6 @@ const toRow = ({
     leaseBy: _by,
     leaseUntil: _until,
     leaseSend: _send,
-    runId: _run,
-    renderHash: _render,
     refusedHash: _refused,
     ...row
 }: Row): CardMessageRow => ({
@@ -89,7 +87,7 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
 
             const updated = await db
                 .update(cardMessage)
-                .set({ leaseUntil: until, ...(send !== null && { leaseSend: send }) })
+                .set({ leaseUntil: until, renderHash: null, ...(send !== null && { leaseSend: send }) })
                 .where(
                     and(
                         eq(cardMessage.orgId, scope.orgId),
@@ -120,6 +118,8 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
                     releaseVersion: record.releaseVersion,
                     releaseRevision: record.releaseRevision,
                     configRevisionId: record.configRevisionId,
+                    runId: record.runId ?? null,
+                    renderHash: record.renderHash ?? null,
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
                     leaseUntil: null,

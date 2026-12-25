@@ -73,7 +73,7 @@ const RECORD_ATTEMPTS = 5
 const RECORD_RETRY_MS = 200
 
 /** A wait that does not hold the process open. */
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref())
+const timerWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref())
 
 export interface CardNotifier {
     notifier: Notifier
@@ -94,6 +94,8 @@ export interface ReleaseCardOptions {
     runActions?: boolean
     clock: Clock
     ids: IdGenerator
+    /** Waits between two tries to write what was sent. A timer unless given. */
+    wait?: (ms: number) => Promise<void>
     log: {
         warn(fields: object, message: string): void
         info?(fields: object, message: string): void
@@ -202,7 +204,7 @@ interface Routed {
 }
 
 export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
-    const { store, clock, ids, log } = options
+    const { store, clock, ids, log, wait = timerWait } = options
 
     return async (job, { signal }) => {
         const payload = (job.payload ?? {}) as {
