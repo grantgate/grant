@@ -21,7 +21,16 @@ export interface LegacyShimStore {
     findOrganizationBySlug(slug: string): Promise<string | undefined>
     /** What was last saved, as it was saved: whoever reads it checks it. */
     getLegacyShimSetting(scope: OrgScope): Promise<unknown>
-    saveLegacyShimSetting(scope: OrgScope, setting: Record<string, unknown>, now: Date): Promise<void>
+    /**
+     * Writes the setting. With `over`, only while what is stored is still `over.read` (`undefined`: nothing),
+     * so that one save cannot undo another unseen. False, and nothing written, otherwise.
+     */
+    saveLegacyShimSetting(
+        scope: OrgScope,
+        setting: Record<string, unknown>,
+        now: Date,
+        over?: { read: unknown }
+    ): Promise<boolean>
     readOrgSecret(scope: OrgScope, name: string): Promise<OrgSecretRow | undefined>
     /**
      * Writes version 1 when the organization has no secret of this name, or the version after the one stored

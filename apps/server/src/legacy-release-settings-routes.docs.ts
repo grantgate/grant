@@ -23,6 +23,8 @@ export const read: RouteDoc = {
     summary: 'The settings of the older release route. Owners of the organization only.',
     caller: 'member',
     answers: { 200: settings },
+    /** Of the repositories: what a save sends back as If-Match. */
+    answerHeaders: ['ETag'],
     errors: owners
 }
 
@@ -31,7 +33,25 @@ export const save: RouteDoc = {
     summary: 'Replace the repositories of the older release route. Owners of the organization only.',
     caller: 'member',
     answers: { 200: z.strictObject({ repositories }) },
-    errors: owners
+    headers: [
+        {
+            name: 'If-Match',
+            description:
+                'The ETag that reading the settings answered, so that nobody undoes a save they have not seen.',
+            required: true
+        }
+    ],
+    answerHeaders: ['ETag'],
+    errors: {
+        ...owners,
+        400: ['validation.failed'],
+        412: ['legacy_shim.changed'],
+        428: ['legacy_shim.changed']
+    },
+    refusalHeaders: [
+        { status: 412, code: 'legacy_shim.changed', name: 'ETag' },
+        { status: 428, code: 'legacy_shim.changed', name: 'ETag' }
+    ]
 }
 
 export const saveSecret: RouteDoc = {

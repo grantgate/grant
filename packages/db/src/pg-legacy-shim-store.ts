@@ -2,7 +2,7 @@
 // LegacyShimStore on Postgres. Ids are uuid columns: anything else is not found, as on SQLite and D1.
 
 import type { OrgScope } from '@grantgate/core'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import type { SealedSecretRow } from './connection-store.ts'
 import { type LegacyShimStore, legacyShimKey, ORG_SECRET_SCOPE } from './legacy-shim-store.ts'
@@ -35,13 +35,37 @@ export function createPgLegacyShimStore(db: PgDb): LegacyShimStore {
             return row?.value
         },
 
-        async saveLegacyShimSetting(scope: OrgScope, setting: Record<string, unknown>, now: Date) {
+        async saveLegacyShimSetting(
+            scope: OrgScope,
+            setting: Record<string, unknown>,
+            now: Date,
+            over?: { read: unknown }
+        ) {
+            const key = legacyShimKey(sameId(scope.orgId))
             const written = { value: setting, updatedAt: now }
+            const insert = db.insert(instanceSetting).values({ key, ...written })
 
-            await db
-                .insert(instanceSetting)
-                .values({ key: legacyShimKey(sameId(scope.orgId)), ...written })
-                .onConflictDoUpdate({ target: instanceSetting.key, set: written })
+            if (!over) {
+                await insert.onConflictDoUpdate({ target: instanceSetting.key, set: written })
+                return true
+            }
+
+            const rows =
+                over.read === undefined
+                    ? await insert.onConflictDoNothing().returning({ key: instanceSetting.key })
+                    : await db
+                          .update(instanceSetting)
+                          .set(written)
+                          .where(
+                              and(
+                                  eq(instanceSetting.key, key),
+                                  // jsonb equality: the value, not how it is written.
+                                  sql`${instanceSetting.value} = ${JSON.stringify(over.read)}::jsonb`
+                              )
+                          )
+                          .returning({ key: instanceSetting.key })
+
+            return rows.length === 1
         },
 
         async readOrgSecret(scope: OrgScope, name: string) {

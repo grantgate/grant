@@ -3,8 +3,9 @@
 // which project each repository belongs to, and the shared secret. The secret only goes in: nothing here
 // returns, logs or renders it, and setting it needs a recent sign-in (12 §6).
 
+import { createHash } from 'node:crypto'
 import { isFresh } from '@grantgate/auth'
-import type { ReleaseType } from '@grantgate/config-model'
+import { canonicalJson, type ReleaseType } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import type { ConfigStore, LegacyShimStore, OrgSecretRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
@@ -20,8 +21,18 @@ import { problem } from './problem.ts'
 import { releaseTypeReader } from './releases.ts'
 import type { SecretVault } from './secret-vault.ts'
 
+type Mapping = z.infer<typeof legacyReleaseSetting>['repositories'][string]
+
+/** A repository a save mapped, or no longer does: what it was mapped to, and what it is now. None is secret. */
+export interface RepositoryChange {
+    repository: string
+    /** `unreadable`: what was saved could not be read, so it is not known. */
+    before: Mapping | 'unreadable' | null
+    after: Mapping | null
+}
+
 export type LegacyReleaseEvent = { orgId: string; actor: string } & (
-    | { type: 'legacy_shim.settings_saved'; repositories: string[] }
+    | { type: 'legacy_shim.settings_saved'; repositories: RepositoryChange[] }
     | { type: 'legacy_shim.secret_written'; version: number; fingerprint: string }
 )
 
@@ -95,6 +106,28 @@ const takesApi = (type: ReleaseType) => type.detection.sources.some((source) => 
 
 /** Field types the artifact of an old payload, one text, can be. */
 const ARTIFACT_FIELDS = new Set(['text', 'url', 'image_ref'])
+
+/** The version of what is saved, or of nothing saved, as `If-Match` names it. */
+const etagOf = (stored: unknown) =>
+    stored === undefined ? '"none"' : `"${createHash('sha256').update(canonicalJson(stored)).digest('hex')}"`
+
+/** Every repository mapped before the save or after it, those gone included. */
+function changes(stored: unknown, repositories: Repositories): RepositoryChange[] {
+    const read = stored === undefined ? undefined : legacyReleaseSetting.safeParse(stored)
+    const before = read?.data?.repositories ?? {}
+    const names = new Set([...Object.keys(before), ...Object.keys(repositories)])
+
+    return [...names].map((repository) => ({
+        repository,
+        before:
+            read?.success === false
+                ? 'unreadable'
+                : Object.hasOwn(before, repository)
+                  ? (before[repository] ?? null)
+                  : null,
+        after: Object.hasOwn(repositories, repository) ? (repositories[repository] ?? null) : null
+    }))
+}
 
 export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOptions): Hono {
     const { auth, store, vault, clock, ids, onEvent } = options
@@ -244,13 +277,32 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
         const read = saved === undefined ? undefined : legacyReleaseSetting.safeParse(saved)
         const secret = await store.readOrgSecret(scope, LEGACY_SECRET_NAME)
 
-        return c.json({
-            repositories: read?.data?.repositories ?? {},
-            // False: what is saved cannot be read, and saving replaces it.
-            readable: read?.success ?? true,
-            secret: secret ? secretView(secret) : null
-        })
+        return c.json(
+            {
+                repositories: read?.data?.repositories ?? {},
+                // False: what is saved cannot be read, and saving replaces it.
+                readable: read?.success ?? true,
+                secret: secret ? secretView(secret) : null
+            },
+            200,
+            { etag: etagOf(saved) }
+        )
     })
+
+    const changed = (c: Context, status: 412 | 428, stored: unknown) =>
+        problem(
+            c,
+            {
+                status,
+                code: 'legacy_shim.changed',
+                title: status === 428 ? 'If-Match required' : 'Changed meanwhile',
+                detail:
+                    status === 428
+                        ? 'Send If-Match with the ETag that GET answered, so nobody undoes a save they have not seen.'
+                        : 'The repositories were saved again after they were read. Load them again and reapply your change.'
+            },
+            { etag: etagOf(stored) }
+        )
 
     app.put('/', describe(api.save, settingBody))
     app.put('/', async (c) => {
@@ -258,29 +310,48 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
 
         if (!owner.ok) return owner.response
 
+        const { orgId, session } = owner.access
+        const tag = c.req.header('if-match')?.trim()
+
+        // The caller names the version it read (09 D-09.26): exactly the ETag given, no `W/`, no `*`.
+        if (tag !== undefined && !/^"([0-9a-f]{64}|none)"$/.test(tag)) {
+            return problem(c, {
+                status: 400,
+                code: 'validation.failed',
+                title: 'If-Match not understood',
+                detail: 'Send If-Match with exactly the ETag that GET answered: not a weak (W/) one, and not *.'
+            })
+        }
+
+        const stored = await store.getLegacyShimSetting({ orgId })
+
+        if (tag === undefined) return changed(c, 428, stored)
+        if (tag !== etagOf(stored)) return changed(c, 412, stored)
+
         const body = await readBody(c, settingBody)
 
         if (!body.ok) return invalid(c, body.issues)
 
-        const { orgId, session } = owner.access
         const { repositories } = body.value
         const issues = await check(orgId, repositories)
 
         if (issues.length > 0) return invalid(c, issues)
 
-        await store.saveLegacyShimSetting(
-            { orgId },
-            { secretName: LEGACY_SECRET_NAME, repositories },
-            clock.now()
-        )
+        const setting = { secretName: LEGACY_SECRET_NAME, repositories }
+
+        // Only over what was just compared: a save that got in since would be undone unseen.
+        if (!(await store.saveLegacyShimSetting({ orgId }, setting, clock.now(), { read: stored }))) {
+            return changed(c, 412, await store.getLegacyShimSetting({ orgId }))
+        }
+
         onEvent?.({
             type: 'legacy_shim.settings_saved',
             orgId,
             actor: `user:${session.user.id}`,
-            repositories: Object.keys(repositories)
+            repositories: changes(stored, repositories)
         })
 
-        return c.json({ repositories })
+        return c.json({ repositories }, 200, { etag: etagOf(setting) })
     })
 
     app.put('/secret', describe(api.saveSecret, secretBody))

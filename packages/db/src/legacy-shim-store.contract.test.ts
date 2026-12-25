@@ -92,6 +92,30 @@ describe.each(harnesses)('LegacyShimStore on %s', (_name, make) => {
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toEqual(second)
     })
 
+    scenario('replaces the mapping only while it is what was read', async () => {
+        const scope = { orgId: org }
+        // Keys out of order: what is compared is the value, however a database keeps it.
+        const one = { repositories: { 'acme/z': { project: 'z', artifactField: { z: 'b', a: 'c' } } } }
+        const two = { repositories: {} }
+        const save = (setting: Record<string, unknown>, read: unknown) =>
+            store.saveLegacyShimSetting(scope, setting, clock.now(), { read })
+
+        // Nothing was read: written only while there is nothing.
+        await expect(save(one, undefined)).resolves.toBe(true)
+        await expect(save(two, undefined)).resolves.toBe(false)
+        const read = await store.getLegacyShimSetting(scope)
+        await expect(read).toEqual(one)
+
+        await expect(save(two, read)).resolves.toBe(true)
+        // What was read has moved on.
+        await expect(save(one, read)).resolves.toBe(false)
+        await expect(store.getLegacyShimSetting(scope)).resolves.toEqual(two)
+
+        // Two at once over the same reading: one is written.
+        const both = await Promise.all([save(one, two), save(one, two)])
+        expect(both.sort()).toEqual([false, true])
+    })
+
     scenario('writes a secret of the organization one version at a time', async () => {
         const id = ids.next()
 

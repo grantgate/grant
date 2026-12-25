@@ -36,13 +36,43 @@ export function createSqliteLegacyShimStore({ db }: SqliteDriver): LegacyShimSto
             return row && (JSON.parse(row.value) as unknown)
         },
 
-        async saveLegacyShimSetting(scope: OrgScope, setting: Record<string, unknown>, now: Date) {
+        async saveLegacyShimSetting(
+            scope: OrgScope,
+            setting: Record<string, unknown>,
+            now: Date,
+            over?: { read: unknown }
+        ) {
+            const key = legacyShimKey(sameId(scope.orgId))
             const written = { value: JSON.stringify(setting), updatedAt: iso(now) }
+            const insert = db.insert(instanceSetting).values({ key, ...written })
 
-            await db
-                .insert(instanceSetting)
-                .values({ key: legacyShimKey(sameId(scope.orgId)), ...written })
-                .onConflictDoUpdate({ target: instanceSetting.key, set: written })
+            if (!over) {
+                await insert.onConflictDoUpdate({ target: instanceSetting.key, set: written })
+                return true
+            }
+
+            if (over.read === undefined) {
+                const added = await insert.onConflictDoNothing().returning({ key: instanceSetting.key })
+                return added.length === 1
+            }
+
+            // Compared as read, so a row written by hand can be saved over; written only while its text is
+            // still the one compared.
+            const [row] = await db
+                .select({ value: instanceSetting.value })
+                .from(instanceSetting)
+                .where(eq(instanceSetting.key, key))
+                .limit(1)
+
+            if (!row || JSON.stringify(JSON.parse(row.value)) !== JSON.stringify(over.read)) return false
+
+            const rows = await db
+                .update(instanceSetting)
+                .set(written)
+                .where(and(eq(instanceSetting.key, key), eq(instanceSetting.value, row.value)))
+                .returning({ key: instanceSetting.key })
+
+            return rows.length === 1
         },
 
         async readOrgSecret(scope: OrgScope, name: string) {
