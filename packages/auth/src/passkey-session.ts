@@ -6,12 +6,41 @@
 
 import type { Clock } from '@grantgate/core'
 import type { AuthContext, GenericEndpointContext } from 'better-auth'
-import { APIError, createAuthMiddleware } from 'better-auth/api'
+import { APIError } from 'better-auth/api'
 
-const SIGN_IN_PATH = '/passkey/verify-authentication'
+export const SIGN_IN_PATH = '/passkey/verify-authentication'
+
+/**
+ * What replaces the proof of a session when a passkey is removed: long past, so it never counts, and unlike
+ * no proof at all, so the session cannot add a passkey either.
+ */
+export const WITHDRAWN_PROOF = new Date(1000)
 
 /** How long a request that set out with a replaced cookie is told apart from one of a session that ended. */
 const REPLACED_MS = 5 * 60 * 1000
+
+/** The session the request's cookie names, while it lasts. Reads only: nothing is refreshed or ended. */
+export async function signedIn(ctx: GenericEndpointContext, now: Date) {
+    const { name } = ctx.context.authCookies.sessionToken
+    const token = await ctx.getSignedCookie(name, ctx.context.secret)
+    const found = token ? await ctx.context.internalAdapter.findSession(token) : null
+
+    return found && new Date(found.session.expiresAt) > now ? found : null
+}
+
+/** When a passkey proved the session's person. Better Auth leaves it out of what it answers, so: its row. */
+export async function passkeyProofOf(context: { adapter: RowReader }, sessionId: string) {
+    const row = await context.adapter.findOne<{ passkeyAt?: Date | string | null }>({
+        model: 'session',
+        where: [{ field: 'id', value: sessionId }]
+    })
+
+    return row?.passkeyAt ? new Date(row.passkeyAt) : null
+}
+
+interface RowReader {
+    findOne<T>(query: { model: string; where: Array<{ field: string; value: string }> }): Promise<T | null>
+}
 
 /** A cookie's value as the request or `Set-Cookie` line writes it: compared, never read. */
 function cookieValue(pairs: readonly string[], name: string) {
@@ -39,15 +68,6 @@ export function passkeySessions(options: {
 }) {
     const { clock, log } = options
 
-    /** The session the request's cookie names, while it lasts. Reads only: nothing is refreshed or ended. */
-    async function signedIn(ctx: GenericEndpointContext) {
-        const { name } = ctx.context.authCookies.sessionToken
-        const token = await ctx.getSignedCookie(name, ctx.context.secret)
-        const found = token ? await ctx.context.internalAdapter.findSession(token) : null
-
-        return found && new Date(found.session.expiresAt) > clock.now() ? found : null
-    }
-
     return {
         /** The passkey plugin's `authentication.afterVerification`: no session has been made yet. */
         async afterVerification({
@@ -57,7 +77,7 @@ export function passkeySessions(options: {
             ctx: GenericEndpointContext
             clientData: { id: string }
         }) {
-            const current = await signedIn(ctx)
+            const current = await signedIn(ctx, clock.now())
             if (!current) return
 
             const used = await ctx.context.adapter.findOne<{ userId: string }>({
@@ -81,7 +101,9 @@ export function passkeySessions(options: {
         async start(userId: string, ctx: GenericEndpointContext | undefined) {
             if (ctx?.path !== SIGN_IN_PATH) return undefined
 
-            const organizationId = (await signedIn(ctx))?.session.activeOrganizationId as string | undefined
+            const organizationId = (await signedIn(ctx, clock.now()))?.session.activeOrganizationId as
+                | string
+                | undefined
             const member =
                 organizationId &&
                 (await ctx.context.adapter.findOne<{ id: string }>({
@@ -98,15 +120,15 @@ export function passkeySessions(options: {
         },
 
         /**
-         * Better Auth's `hooks.after`: the session a passkey sign-in replaced ends, once the new one is stored
-         * and its cookie is on the answer. The sign-in stands though ending fails.
+         * For Better Auth's `hooks.after`: the session a passkey sign-in replaced ends, once the new one is
+         * stored and its cookie is on the answer. The sign-in stands though ending fails.
          */
-        endReplaced: createAuthMiddleware(async (ctx) => {
+        async endReplaced(ctx: GenericEndpointContext) {
             const made = ctx.path === SIGN_IN_PATH ? ctx.context.newSession : null
             if (!made) return
 
             try {
-                const replaced = await signedIn(ctx)
+                const replaced = await signedIn(ctx, clock.now())
                 const sent = sentCookie(ctx.headers, ctx.context.authCookies.sessionToken.name)
                 if (!replaced || !sent || replaced.session.token === made.session.token) return
 
@@ -124,7 +146,7 @@ export function passkeySessions(options: {
                     error
                 )
             }
-        }),
+        },
 
         /**
          * The headers to answer `request` with. A request that set out with a cookie since replaced leaves the
