@@ -4,7 +4,7 @@
 // token; these are read with the session, like the rest of the dashboard.
 
 import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
-import type { ReleaseRecord } from '@grantgate/core'
+import type { ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
@@ -29,7 +29,7 @@ export const RELEASE_EVENTS_SHOWN = 50
 export const MAX_SEARCH = 255
 
 /** What a list or a release's page shows of a release: what it is, and who or what announced it. */
-export const readView = (release: ReleaseRecord) => ({
+export const readView = (release: ReleaseSummary) => ({
     ...releaseView(release),
     source: release.source,
     announcedBy: release.announcedBy,

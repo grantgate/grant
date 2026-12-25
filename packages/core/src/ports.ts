@@ -13,6 +13,7 @@ import type {
     RunStatus
 } from '@grantgate/config-model'
 import type { ReleaseAuthor } from './release-authors.ts'
+import type { KeptChange } from './release-changes.ts'
 import type { FieldValue } from './release-type.ts'
 import type { ReleaseVersion } from './release-version.ts'
 
@@ -217,6 +218,12 @@ export interface ReleaseRecord {
     fields: Record<string, FieldValue>
     /** Who wrote it, the most commits first; empty when no announce said. */
     authors: ReleaseAuthor[]
+    /** What is in it, newest first, as `keptChanges` keeps it; empty when no announce said. */
+    changes: KeptChange[]
+    /** How many changes it has, which may be more than are kept. */
+    changesCount: number
+    /** The CI run that built it, an https URL. */
+    buildUrl: string | null
     revision: number
     configRevisionId: string
     /** `token:<id>`, `user:<id>` or `connection:<id>`. */
@@ -244,10 +251,17 @@ export interface ReleaseRecord {
     buildAttempt: number | null
 }
 
+/** A release as a list of them reads it: without what is in it, so no rule is judged on an empty list. */
+export type ReleaseSummary = Omit<ReleaseRecord, 'changes'>
+
+/** What a new release need not say: it then has none. */
+type Optional = 'buildAttempt' | 'authors' | 'changes' | 'changesCount' | 'buildUrl'
+
 export type NewRelease = Omit<
     ReleaseRecord,
-    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | 'buildAttempt' | 'authors'
-> & { buildAttempt?: number | null; authors?: ReleaseAuthor[] }
+    'supersededBy' | 'enrichedAt' | 'updatedAt' | 'rowVersion' | 'buildPending' | Optional
+> &
+    Partial<Pick<ReleaseRecord, Optional>>
 
 export interface NewReleaseEvent {
     type: ReleaseEventType
@@ -301,6 +315,10 @@ export interface ReleaseChanges {
     url?: string | null
     fields?: Record<string, FieldValue>
     authors?: ReleaseAuthor[]
+    /** The whole list, with `changesCount`. */
+    changes?: KeptChange[]
+    changesCount?: number
+    buildUrl?: string | null
     revision?: number
     configRevisionId?: string
     announcedBy?: string

@@ -21,6 +21,7 @@ import type {
     ReleaseWrite
 } from './ports.ts'
 import { keptAuthors, sameAuthors } from './release-authors.ts'
+import { changeEntry, keptBuildUrl, keptChanges, sameChanges } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import {
     type FieldIssue,
@@ -59,6 +60,13 @@ export interface AnnounceInput {
      * {@link keptAuthors} reads them.
      */
     authors?: readonly unknown[]
+    /**
+     * What is in the release, as the source lists it, newest first; left out, the same commit keeps what it
+     * has. Kept as {@link keptChanges} reads it.
+     */
+    changes?: readonly unknown[]
+    /** The CI run that built it, an https URL; left out, the same commit keeps it. */
+    buildUrl?: string | null
     /** What the source says: a build in progress, done, or failed. */
     status?: AnnounceStatus
     /** The announce body, read by each field's `from` path. */
@@ -296,6 +304,17 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         })
     }
 
+    const buildUrl = keptBuildUrl(input.buildUrl)
+
+    if (input.buildUrl?.trim() && !buildUrl) {
+        return fail({
+            code: 'release.invalid_url',
+            status: 422,
+            message: 'The build URL must be an https:// URL, with no user name or password in it.',
+            hint: 'Send the link to the CI run that built the release, or leave it out.'
+        })
+    }
+
     const runAttempt = input.source.attempt
 
     if (
@@ -334,16 +353,30 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     const kept = input.authors && keptAuthors(input.authors)
     // `[]` clears them. A list in which nothing can be kept says nothing: it takes no authors away.
     const announced = kept && (kept.authors.length > 0 || input.authors?.length === 0) ? kept : undefined
-    // A field's `from` may read `authors` in the body: it reads what is kept, never what else an entry held.
-    const payload = kept ? { ...input.payload, authors: announced?.authors } : input.payload
-    // Such a field, stored before authors were kept, holds the list as it was sent: it is compared as it
-    // would be kept, so the same announcement is not another build.
-    const compared = (key: string, value: FieldValue) =>
-        canonicalJson(
-            Array.isArray(value) && type.fields.some((each) => each.key === key && each.from === 'authors')
-                ? keptAuthors(value).authors
-                : value
+    const listed = input.changes && keptChanges(input.changes)
+    // As authors: `[]` clears them, and a list in which nothing can be kept says nothing.
+    const sent = listed && (listed.count > 0 || input.changes?.length === 0) ? listed : undefined
+    // A field's `from` may read `authors` or `changes` in the body: it reads what is kept, never what else an
+    // entry held.
+    const payload = {
+        ...input.payload,
+        ...(kept && { authors: announced?.authors }),
+        ...(listed && { changes: sent?.changes.map(changeEntry) })
+    }
+    // Such a field, stored before the list was kept, holds it as it was sent: beside a list it is compared as
+    // it would be kept, so the same announcement is not another build. With no list, the field is the body's
+    // own, and compared as it is.
+    const compared = (key: string, value: FieldValue) => {
+        const from = Array.isArray(value) ? type.fields.find((each) => each.key === key)?.from : undefined
+
+        return canonicalJson(
+            from === 'authors' && kept
+                ? keptAuthors(value as unknown[]).authors
+                : from === 'changes' && listed
+                  ? keptChanges(value as unknown[]).changes.map(changeEntry)
+                  : value
         )
+    }
     const scope = { orgId: input.orgId }
     const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
@@ -567,7 +600,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         }
 
         const { fields, given, status } = resolved
-        const warnings = [...(kept?.warnings ?? []), ...resolved.warnings]
+        const warnings = [...(kept?.warnings ?? []), ...(listed?.warnings ?? []), ...resolved.warnings]
 
         if (!existing) {
             const id = ports.ids.next()
@@ -587,6 +620,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     source: input.source.kind,
                     fields,
                     authors: announced?.authors ?? [],
+                    changes: sent?.changes ?? [],
+                    changesCount: sent?.count ?? 0,
+                    buildUrl,
                     revision: 1,
                     configRevisionId: input.configRevisionId,
                     announcedBy: input.actor,
@@ -634,10 +670,15 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         // Kept, replaced or cleared as fields are: left out, the same commit keeps them and another drops them.
         const authors = announced?.authors ?? (sameBuild ? existing.authors : [])
         const newAuthors = !sameAuthors(authors, existing.authors)
+        const before = { changes: existing.changes, count: existing.changesCount }
+        const list = sent ?? (sameBuild ? before : { changes: [], count: 0 })
+        const newChanges = !sameChanges(list, before)
         // Another list is another build too, as another field value is. One told to a release that has none,
         // never told or cleared with `[]`, is written in place, like a default filled in for the first time.
-        const rebuilt =
-            !sameBuild || ((changedByPayload || (newAuthors && existing.authors.length > 0)) && !unfinished)
+        // The build link is not: every run of the same build has its own.
+        const newLists =
+            (newAuthors && existing.authors.length > 0) || (newChanges && existing.changesCount > 0)
+        const rebuilt = !sameBuild || ((changedByPayload || newLists) && !unfinished)
         // A result for a build that has already finished is late: a `building`, or a failure the build's own
         // conclusion reports (an earlier CI attempt, a redelivered webhook) after the same build was ready.
         // A failure the caller states itself (`status: failed`) still counts (03 D-03.25).
@@ -658,7 +699,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return fail({
                 code: 'release.reannounce_rejected',
                 status: 409,
-                message: `${input.tag} was already announced with a different commit, fields or authors.`,
+                message: `${input.tag} was already announced with a different commit, fields, authors or changes.`,
                 hint: 'This release type does not take re-announcements: tag a new version.',
                 details: { commitSha: existing.commitSha }
             })
@@ -690,6 +731,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 url: url ?? (sameBuild ? existing.url : null),
                 fields,
                 authors,
+                changes: list.changes,
+                changesCount: list.count,
+                buildUrl: buildUrl ?? (sameBuild ? existing.buildUrl : null),
                 revision,
                 configRevisionId: input.configRevisionId,
                 announcedBy: input.actor,
@@ -732,6 +776,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 ...(url && url !== existing.url && { url }),
                 ...(ref && ref !== existing.ref && { ref }),
                 ...(newAuthors && { authors }),
+                ...(newChanges && { changes: list.changes, changesCount: list.count }),
+                ...(buildUrl && buildUrl !== existing.buildUrl && { buildUrl }),
                 ...(runAttempt !== undefined &&
                     runAttempt !== existing.buildAttempt && { buildAttempt: runAttempt }),
                 // Fields come from the current release type: the release now reads against its revision.
@@ -749,6 +795,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                         'status',
                         'readyAt',
                         'supersededBy',
+                        // `changes` says it.
+                        'changesCount',
                         'buildPending',
                         'buildAttempt',
                         'configRevisionId',

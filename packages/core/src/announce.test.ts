@@ -1361,3 +1361,161 @@ describe('the authors of a release', () => {
         })
     })
 })
+
+describe('the changes and build link of a release', () => {
+    const link = 'https://ci.acme.test/runs/1'
+    const messages = (s: ReturnType<typeof setup>) => s.stored().changes.map(({ message }) => message)
+
+    it('are kept as an announce lists them, and read by a field that asks for the list', async () => {
+        const s = setup()
+        const list = { ...artifact, key: 'list', type: 'json', required: false, from: 'changes' } as const
+        const releaseTypes = [{ ...mobile, fields: [artifact, list] }]
+        const changes = [
+            { message: 'fix: one (ann@acme.test)\n\nbody', sha: 'ABCD1234', email: 'ann@acme.test' },
+            'feat: two'
+        ]
+        const result = await s.announce({
+            releaseTypes,
+            changes,
+            buildUrl: ` ${link} `,
+            payload: { fields: { artifact: 'app.aab' }, changes }
+        })
+
+        expect(result).toMatchObject({
+            ok: true,
+            release: {
+                changesCount: 2,
+                buildUrl: link,
+                fields: { list: [{ message: 'fix: one ( )', sha: 'abcd1234' }, { message: 'feat: two' }] }
+            },
+            warnings: [{ field: 'changes' }, { field: 'changes' }]
+        })
+        expect(messages(s)).toEqual(['fix: one ( )', 'feat: two'])
+        expect(JSON.stringify([s.releases.releases, s.releases.writes])).not.toContain('ann@')
+        // The same list again, with its field reading it, is nothing new.
+        expect(
+            await s.announce({
+                releaseTypes,
+                changes,
+                payload: { fields: { artifact: 'app.aab' }, changes }
+            })
+        ).toMatchObject({ outcome: 'unchanged' })
+    })
+
+    it.each(['changes', 'authors'])(
+        'do not stand in for what a field reads under `%s` when no list is given',
+        async (from) => {
+            const list = { ...artifact, key: 'list', type: 'json', required: false, from } as const
+            const releaseTypes = [{ ...lifecycle({ reannounce: 'reject' }), fields: [artifact, list] }]
+            const sent = (url: string) => ({
+                releaseTypes,
+                payload: { fields: { artifact: 'app.aab' }, [from]: [{ url }] }
+            })
+            const s = setup()
+
+            await s.announce(sent('one'))
+            expect(await s.announce(sent('two'))).toMatchObject({
+                ok: false,
+                error: { code: 'release.reannounce_rejected' }
+            })
+        }
+    )
+
+    it('are kept when the same commit leaves them out, and dropped for another commit', async () => {
+        const s = setup()
+
+        await s.announce({ changes: ['one'], buildUrl: link })
+        expect(await s.announce()).toMatchObject({
+            outcome: 'unchanged',
+            release: { changesCount: 1, buildUrl: link }
+        })
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, changes: [], changesCount: 0, buildUrl: null }
+        })
+    })
+
+    it('make a new revision of a finished release when the list changes or is cleared', async () => {
+        const s = setup()
+
+        await s.announce({ changes: ['one', 'two'] })
+        expect(await s.announce({ changes: ['one', 'two'] })).toMatchObject({ outcome: 'unchanged' })
+        expect(await s.announce({ changes: ['two', 'one'] })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2 }
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe('release_changed')
+        expect(await s.announce({ changes: [] })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 3, changes: [], changesCount: 0 }
+        })
+    })
+
+    it('are untouched by a list in which nothing can be kept', async () => {
+        const s = setup()
+
+        await s.announce({ changes: ['one'] })
+        expect(await s.announce({ changes: [null, {}, 7] })).toMatchObject({
+            outcome: 'unchanged',
+            release: { revision: 1, changesCount: 1 },
+            warnings: [{ field: 'changes', message: expect.stringContaining('3 of the changes') }]
+        })
+    })
+
+    it('are written in place the first time a finished release is told them', async () => {
+        const s = setup()
+        const releaseTypes = [lifecycle({ reannounce: 'reject' })]
+
+        await s.announce({ releaseTypes })
+        expect(await s.announce({ releaseTypes, changes: ['one'] })).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            release: { revision: 1, changesCount: 1 }
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBeUndefined()
+        // The event says that they changed, and nothing of what they say.
+        expect(s.write(1).events).toEqual([
+            { type: 'fields_updated', payload: { changed: ['changes'] }, actor: 'token:ci' }
+        ])
+        expect(s.jobs(1)).toContain('notify.card')
+        expect(await s.announce({ releaseTypes, changes: ['two'] })).toMatchObject({
+            ok: false,
+            error: { code: 'release.reannounce_rejected' }
+        })
+        expect(messages(s)).toEqual(['one'])
+    })
+
+    it('are replaced in place while the release is still building', async () => {
+        const s = setup()
+
+        await s.announce({ changes: ['one'], status: 'building' })
+        expect(await s.announce({ changes: ['two'], status: 'building' })).toMatchObject({
+            outcome: 'updated',
+            release: { revision: 1 }
+        })
+        expect(messages(s)).toEqual(['two'])
+    })
+
+    it('take another build link in place, as every run of a build has its own', async () => {
+        const s = setup()
+        const releaseTypes = [lifecycle({ reannounce: 'reject' })]
+
+        await s.announce({ releaseTypes, buildUrl: link })
+        expect(await s.announce({ releaseTypes, buildUrl: `${link}0` })).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            release: { revision: 1, buildUrl: `${link}0` }
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBeUndefined()
+    })
+
+    it('refuse a build link that is not https', async () => {
+        const s = setup()
+
+        expect(await s.announce({ buildUrl: 'http://ci.acme.test/1' })).toMatchObject({
+            ok: false,
+            error: { code: 'release.invalid_url', message: expect.stringContaining('build') }
+        })
+        expect(s.releases.releases).toEqual([])
+    })
+})

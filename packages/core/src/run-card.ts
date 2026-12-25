@@ -195,7 +195,18 @@ function releaseOf({ release, config, admitted, run }: RunCardFacts, announced: 
         prerelease: [],
         build: []
     }
-    const tagOnly = { ...release, version, commitSha: null, ref: null, url: null, fields: {}, authors: [] }
+    const tagOnly = {
+        ...release,
+        version,
+        commitSha: null,
+        ref: null,
+        url: null,
+        buildUrl: null,
+        fields: {},
+        authors: [],
+        changes: [],
+        changesCount: 0
+    }
 
     return {
         ...namespaceOf(tagOnly, config),

@@ -7,6 +7,7 @@
 import {
     type CreateReleaseResult,
     type FieldValue,
+    type KeptChange,
     type NewRelease,
     type NewReleaseEvent,
     type OrgScope,
@@ -14,11 +15,12 @@ import {
     type ReleaseAuthor,
     type ReleaseChanges,
     type ReleaseRecord,
+    type ReleaseSummary,
     type ReleaseUpdate,
     type ReleaseVersion,
     type ReleaseWrite
 } from '@grantgate/core'
-import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getColumns, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid, sameId } from './config-store.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import { release, releaseEvent } from './schema/sqlite.ts'
@@ -37,7 +39,7 @@ type Row = typeof release.$inferSelect
 /** Levels restoreRest runs after the group before it gives up: far more than releases ever chain. */
 const MAX_RESTORE_FOLLOW_UPS = 100
 
-const toRecord = (row: Row): ReleaseRecord => ({
+const toSummary = (row: Row): ReleaseSummary => ({
     id: row.id,
     orgId: row.orgId,
     projectId: row.projectId,
@@ -52,6 +54,8 @@ const toRecord = (row: Row): ReleaseRecord => ({
     source: row.source as ReleaseRecord['source'],
     fields: JSON.parse(row.fields) as Record<string, FieldValue>,
     authors: JSON.parse(row.authors) as ReleaseAuthor[],
+    changesCount: row.changesCount,
+    buildUrl: row.buildUrl,
     revision: row.revision,
     configRevisionId: row.configRevisionId,
     announcedBy: row.announcedBy,
@@ -63,6 +67,26 @@ const toRecord = (row: Row): ReleaseRecord => ({
     rowVersion: row.rowVersion,
     buildPending: row.buildPending,
     buildAttempt: row.buildAttempt
+})
+
+/** A release's changes as one JSON list, read by the statement that reads its row. */
+const changeList = sql<string>`(
+    SELECT json_group_array(json_object(
+        'position', c.position, 'sha', c.sha, 'message', c.message, 'authorName', c.author_name,
+        'authorLogin', c.author_login, 'prNumber', c.pr_number, 'prUrl', c.pr_url,
+        'issueKeys', json(c.issue_keys), 'committedAt', c.committed_at))
+    FROM change AS c WHERE c.release_id = release.id)`
+
+type ListedRow = Omit<KeptChange, 'committedAt'> & { position: number; committedAt: string | null }
+
+const toRecord = ({ changes, ...row }: Row & { changes: string }): ReleaseRecord => ({
+    ...toSummary(row),
+    changes: (JSON.parse(changes) as ListedRow[])
+        .sort((a, b) => a.position - b.position)
+        .map(({ position: _at, committedAt, ...change }) => ({
+            ...change,
+            committedAt: committedAt === null ? null : new Date(committedAt)
+        }))
 })
 
 /** The release columns a change sets; undefined fields are left alone. */
@@ -84,7 +108,9 @@ function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert
         readyAt: set.readyAt === undefined ? undefined : isoOrNull(set.readyAt),
         supersededBy: set.supersededBy,
         buildPending: set.buildPending,
-        buildAttempt: set.buildAttempt
+        buildAttempt: set.buildAttempt,
+        changesCount: set.changesCount,
+        buildUrl: set.buildUrl
     }
 
     return Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
@@ -93,6 +119,35 @@ function changeColumns(set: ReleaseChanges): Partial<typeof release.$inferInsert
 /** True only inside the atomic group of the call that wrote this token. */
 const ownedBy = (releaseId: string, token: string) =>
     sql`EXISTS (SELECT 1 FROM release WHERE id = ${releaseId} AND op_token = ${token})`
+
+/** The rows of a release's changes, written only by the atomic group that owns the release. */
+function changeRowsIf(releaseId: string, changes: readonly KeptChange[], token: string): Statement[] {
+    // One parameter for the whole list: D1 takes 100 to a statement.
+    const rows = JSON.stringify(
+        changes.map((change, position) => ({ ...change, id: crypto.randomUUID(), position }))
+    )
+
+    return [
+        (db) =>
+            db.run(sql`
+                INSERT INTO change (id, org_id, release_id, position, sha, author_name, author_login, message,
+                                    pr_number, pr_url, issue_keys, committed_at)
+                SELECT json_extract(sent.value, '$.id'), release.org_id, release.id,
+                       json_extract(sent.value, '$.position'), json_extract(sent.value, '$.sha'),
+                       json_extract(sent.value, '$.authorName'), json_extract(sent.value, '$.authorLogin'),
+                       json_extract(sent.value, '$.message'), json_extract(sent.value, '$.prNumber'),
+                       json_extract(sent.value, '$.prUrl'), json_extract(sent.value, '$.issueKeys'),
+                       json_extract(sent.value, '$.committedAt')
+                FROM release, json_each(${rows}) AS sent
+                WHERE release.id = ${releaseId} AND release.op_token = ${token}`)
+    ]
+}
+
+/** The list is replaced whole. */
+const dropChangesIf =
+    (releaseId: string, token: string): Statement =>
+    (db) =>
+        db.run(sql`DELETE FROM change WHERE release_id = ${releaseId} AND ${ownedBy(releaseId, token)}`)
 
 function eventsIf(releaseId: string, events: readonly NewReleaseEvent[], now: Date, token: string) {
     return events.map(
@@ -310,9 +365,11 @@ function sideEffects(
 export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
     const { db } = driver
 
+    const withChanges = { ...getColumns(release), changes: changeList }
+
     const getRelease = async (scope: OrgScope, id: string) => {
         const [row] = await db
-            .select()
+            .select(withChanges)
             .from(release)
             .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
             .limit(1)
@@ -322,7 +379,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
     const findRelease = async (scope: OrgScope, projectId: string, releaseTypeId: string, tag: string) => {
         const [row] = await db
-            .select()
+            .select(withChanges)
             .from(release)
             .where(
                 and(
@@ -406,6 +463,8 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                         source: input.source,
                         fields: JSON.stringify(input.fields),
                         authors: JSON.stringify(input.authors ?? []),
+                        changesCount: input.changesCount ?? 0,
+                        buildUrl: input.buildUrl ?? null,
                         revision: input.revision,
                         configRevisionId: input.configRevisionId,
                         announcedBy: input.announcedBy,
@@ -419,6 +478,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
             const [inserted] = await driver.atomic([
                 insert,
+                ...(input.changes?.length ? changeRowsIf(input.id, input.changes, token) : []),
                 ...sideEffects(input.id, write, input.createdAt, token, 1)
             ])
 
@@ -467,6 +527,8 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             const levels = write.restore ? (await pendingRebuilds(id)) + 1 : 1
             const [updated] = await driver.atomic([
                 update,
+                ...(set.changes ? [dropChangesIf(id, token)] : []),
+                ...(set.changes?.length ? changeRowsIf(id, set.changes, token) : []),
                 ...(expireOpenRuns ? expireRunsIf(id, expireOpenRuns, now, token) : []),
                 ...sideEffects(id, write, now, token, levels)
             ])
@@ -478,7 +540,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             return updated === 1 ? getRelease(scope, id) : undefined
         },
 
-        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]> {
+        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]> {
             const { after } = query
 
             // As on Postgres, where ids are uuids: Grant writes them lowercase, and compares them so.
@@ -517,7 +579,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
                 .orderBy(desc(release.createdAt), desc(release.id))
                 .limit(query.limit)
 
-            return rows.map(toRecord)
+            return rows.map(toSummary)
         },
 
         async listReleaseEvents(
