@@ -12,7 +12,7 @@ import {
     type HealthCheck,
     saidOf
 } from '@grantgate/connector-sdk'
-import { GitHubClient, githubError } from './client.ts'
+import { GitHubClient, githubError, holdsRepositories } from './client.ts'
 
 /** GitHub's answer when the JWT's times are off, not its key: the fix is the server's clock. */
 const CLOCK = /\b(iat|exp)\b|issued at|expiration time/i
@@ -100,15 +100,6 @@ function missing(permissions: unknown): string[] | undefined {
 }
 
 /**
- * Whether an installation can be judged on repository permissions. One on an enterprise account is given none,
- * whatever the App asks for ("Installing a GitHub App on your enterprise": only enterprise permissions are
- * granted), so it would be warned of for ever. One that does carry Actions is judged like any other.
- */
-const holdsRepositories = ({ target_type, permissions }: Installation) =>
-    target_type !== 'Enterprise' ||
-    (typeof permissions === 'object' && permissions !== null && 'actions' in permissions)
-
-/**
  * Whether the App may start workflows: what it asks for, then what each account has given it. An account
  * keeps what it had until an owner there approves what the App has asked for since.
  */
@@ -125,6 +116,7 @@ function permissionChecks(app: unknown, installations: Installation[]): HealthCh
         ]
     }
 
+    // An enterprise account would be warned of for ever: it is judged only where it has repositories.
     const judged = installations.filter(holdsRepositories).map((each) => ({
         account: accountName(each.account),
         lacks: missing(each.permissions)

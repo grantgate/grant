@@ -5,6 +5,7 @@
 import { ConnectorError, type ConnectorInstance } from '@grantgate/connector-sdk'
 import {
     createTestContext,
+    type FakeFailure,
     type FakeGitHubOptions,
     type FakeRepo,
     fakeGitHub
@@ -19,6 +20,15 @@ const repo = (installationId: number, more: Partial<FakeRepo> = {}): FakeRepo =>
     workflows: {},
     ...more
 })
+
+/** `count` repositories of one installation, `acme/r0000` and up. */
+const many = (count: number, installationId = 41) =>
+    Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+            `acme/r${installationId}-${String(index).padStart(4, '0')}`,
+            repo(installationId)
+        ])
+    )
 
 async function connected(options: FakeGitHubOptions = {}) {
     const fake = await fakeGitHub({
@@ -60,10 +70,308 @@ const values = (found: { items: { value: string }[] }) => found.items.map((item)
 describe('the lists a GitHub connection offers', () => {
     it('says which lists it has, and what each is of', () => {
         expect(github.manifest.lookups).toEqual([
+            { resource: 'repos' },
             { resource: 'workflows', params: ['repo'] },
             { resource: 'branches', params: ['repo'] },
             { resource: 'tags', params: ['repo'] }
         ])
+    })
+})
+
+describe('the repositories of a GitHub connection', () => {
+    const repos = {
+        'acme/shop': repo(41, { private: true, defaultBranch: 'trunk' }),
+        'acme/old': repo(41, { archived: true }),
+        'acme/off': repo(41, { disabled: true }),
+        'Beta/app': repo(42),
+        'gone/app': repo(43)
+    }
+
+    it('reads them across installations, leaving out what runs nothing and suspended accounts', async () => {
+        const { ctx, lookup, sent, tokens } = await connected({ repos, suspended: [43] })
+
+        expect(await lookup('repos')).toEqual({
+            items: [
+                { value: 'acme/shop', label: 'acme/shop', description: 'private, default branch trunk' },
+                { value: 'Beta/app', label: 'Beta/app', description: 'default branch main' }
+            ],
+            incomplete: false
+        })
+        // A token for all of an account, to read no more than what its repositories are.
+        expect(tokens()).toEqual([
+            { permissions: { metadata: 'read' } },
+            { permissions: { metadata: 'read' } }
+        ])
+        expect(sent().filter((path) => path.includes('/43/'))).toEqual([])
+        expect(ctx.logs).toEqual([])
+    })
+
+    it('asks for pages too large for the usual cap', async () => {
+        const { ctx, lookup } = await connected({ repos })
+        const http = ctx.http
+        const caps: (number | undefined)[] = []
+        ctx.http = Object.assign(
+            (...[input, init]: Parameters<typeof http>) => {
+                if (String(input).includes('/installation/repositories')) caps.push(init?.maxResponseBytes)
+                return http(input, init)
+            },
+            { recorder: http.recorder }
+        )
+
+        await lookup('repos')
+
+        expect(new Set(caps)).toEqual(new Set([4 * 1024 * 1024]))
+    })
+
+    /** GitHub's primary limit, spent: it starts again in two minutes. */
+    const spent = {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(now.getTime() / 1000 + 120) },
+        body: { message: 'API rate limit exceeded' }
+    }
+
+    it.each<[string, 'token' | 'installationRepositories', FakeFailure]>([
+        ['refuses its token', 'token', { status: 403 }],
+        ['refuses its list', 'installationRepositories', { status: 404 }],
+        ['has used up its own limit', 'installationRepositories', spent]
+    ])('reads the other accounts when one %s', async (_, route, failure) => {
+        const { fake, ctx, lookup } = await connected({ repos, suspended: [43] })
+        fake.failNext(route, failure)
+
+        const found = await lookup('repos')
+
+        expect([values(found), found.incomplete]).toEqual([['Beta/app'], true])
+        expect(ctx.logs).toEqual([
+            {
+                level: 'debug',
+                message: 'An installation’s repositories were not read',
+                fields: expect.objectContaining({
+                    installationId: 41,
+                    status: (failure as { status: number }).status
+                })
+            }
+        ])
+    })
+
+    it.each<[string, 'token' | 'installationRepositories', FakeFailure, string]>([
+        ['a server error on its token', 'token', { status: 502 }, 'unavailable'],
+        ['a server error on its list', 'installationRepositories', { status: 500 }, 'unavailable'],
+        ['an unusable answer', 'installationRepositories', { status: 200, body: {} }, 'unknown'],
+        ['no answer', 'installationRepositories', { network: 'timeout' }, 'timeout']
+    ])('reads the other accounts after %s from one', async (_, route, failure, code) => {
+        const { fake, ctx, lookup } = await connected({ repos, suspended: [43] })
+        fake.failNext(route, failure)
+
+        const found = await lookup('repos')
+
+        expect([values(found), found.incomplete]).toEqual([['Beta/app'], true])
+        expect(ctx.logs).toMatchObject([{ level: 'debug', fields: { installationId: 41, code } }])
+        expect(JSON.stringify(ctx.logs)).not.toContain('acme')
+    })
+
+    it('reads a page of each account before the second page of any', async () => {
+        const { lookup, sent } = await connected({ repos: { ...many(1100), ...many(2, 42) } })
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([1000, true])
+        expect(values(found)).toContain('acme/r42-0001')
+        // Both tokens and first pages, then the second page of the large one.
+        expect(
+            sent()
+                .slice(1, 6)
+                .map((path) => path.split('?')[1] ?? path)
+        ).toEqual([
+            '/app/installations/41/access_tokens',
+            'per_page=100&page=1',
+            '/app/installations/42/access_tokens',
+            'per_page=100&page=1',
+            'per_page=100&page=2'
+        ])
+    })
+
+    it('keeps what it read of an account whose later page fails', async () => {
+        const { fake, ctx, lookup } = await connected({ repos: many(150) })
+        const http = ctx.http
+        ctx.http = Object.assign(
+            (...[input, init]: Parameters<typeof http>) => {
+                if (String(input).endsWith('&page=2')) {
+                    fake.failNext('installationRepositories', { status: 500 })
+                }
+
+                return http(input, init)
+            },
+            { recorder: http.recorder }
+        )
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([100, true])
+    })
+
+    it('says why when it can read no account', async () => {
+        const nothing = { actions: 'write' }
+        const { lookup } = await connected({
+            repos: { 'acme/shop': repo(41, { granted: nothing }), 'beta/app': repo(42, { granted: nothing }) }
+        })
+
+        const error = await refusal(lookup('repos'))
+
+        expect(error.options.providerStatus).toBe(422)
+    })
+
+    it.each<[string, 'installations' | 'token' | 'installationRepositories', FakeFailure]>([
+        ['its limit on the App', 'installations', spent],
+        ['its limit on asking for a token', 'token', spent],
+        ['a secondary limit', 'installationRepositories', { status: 403, headers: { 'retry-after': '60' } }],
+        ['the limit of the only account', 'installationRepositories', spent]
+    ])('fails with a wait on %s', async (name, route, failure) => {
+        const only = name === 'the limit of the only account'
+        const { fake, lookup } = await connected({ repos: only ? { 'acme/shop': repo(41) } : repos })
+        fake.failNext(route, failure)
+
+        const error = await refusal(lookup('repos'))
+
+        expect([error.code, error.options.retryAfterMs]).toEqual([
+            'rate_limited',
+            name === 'a secondary limit' ? 60_000 : 120_000
+        ])
+    })
+
+    it('asks nothing of an enterprise account, which has no repositories', async () => {
+        const { lookup, sent } = await connected({ repos: { 'acme/shop': repo(41) }, enterprise: [99] })
+
+        const found = await lookup('repos')
+
+        expect([values(found), found.incomplete]).toEqual([['acme/shop'], false])
+        expect(sent().filter((path) => path.includes('/99/'))).toEqual([])
+    })
+
+    it('does not count what runs nothing towards its thousand', async () => {
+        const archived = Object.fromEntries(
+            Object.keys(many(600)).map((name) => [`${name}-old`, repo(41, { archived: true })])
+        )
+        const { lookup } = await connected({ repos: { ...archived, ...many(500) } })
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([500, false])
+    })
+
+    it('goes on past a short page while GitHub links a next one, for accounts too', async () => {
+        const { lookup } = await connected({
+            repos: { ...many(90), ...many(1, 42), ...many(1, 43) },
+            pageSize: 2 * 20
+        })
+        const few = await connected({ repos: { ...many(3), ...many(1, 42), ...many(1, 43) }, pageSize: 2 })
+
+        const found = await lookup('repos')
+        const short = await few.lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([92, false])
+        expect([short.items.length, short.incomplete]).toEqual([5, false])
+    })
+
+    it('says to check the App’s key when GitHub refuses it', async () => {
+        const { fake, lookup } = await connected({ repos })
+        fake.failNext('installations', { status: 401 })
+
+        const error = await refusal(lookup('repos'))
+
+        expect([error.code, error.message]).toEqual(['auth_failed', 'GitHub refused the App credentials.'])
+    })
+
+    it('asks once for a new token when GitHub refuses one it had', async () => {
+        const { fake, ctx, lookup } = await connected({ repos: { 'acme/shop': repo(41) } })
+        await lookup('repos')
+        fake.failNext('installationRepositories', { status: 401 })
+
+        expect(values(await lookup('repos'))).toEqual(['acme/shop'])
+        expect([fake.counts.token, ctx.logs]).toEqual([2, []])
+    })
+
+    it('says so when GitHub refuses the new token too, and forgets it', async () => {
+        const { fake, ctx, lookup } = await connected({ repos: { 'acme/shop': repo(41) } })
+        const http = ctx.http
+        let refusing = true
+        ctx.http = Object.assign(
+            (...[input, init]: Parameters<typeof http>) => {
+                if (refusing && String(input).includes('/installation/repositories')) {
+                    fake.failNext('installationRepositories', { status: 401 })
+                }
+
+                return http(input, init)
+            },
+            { recorder: http.recorder }
+        )
+
+        const error = await refusal(lookup('repos'))
+
+        expect([error.message, error.options.retryable]).toEqual([
+            'GitHub refused the installation token.',
+            true
+        ])
+        expect(fake.counts.token).toBe(2)
+        refusing = false
+        expect(values(await lookup('repos'))).toEqual(['acme/shop'])
+        expect(fake.counts.token).toBe(3)
+    })
+
+    it('reads page after page', async () => {
+        const { lookup, sent } = await connected({ repos: many(250) })
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([250, false])
+        expect(sent().filter((path) => path.startsWith('/installation/repositories'))).toEqual([
+            '/installation/repositories?per_page=100&page=1',
+            '/installation/repositories?per_page=100&page=2',
+            '/installation/repositories?per_page=100&page=3'
+        ])
+    })
+
+    it('stops at a thousand', async () => {
+        const { lookup, sent } = await connected({ repos: many(1100) })
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete]).toEqual([1000, true])
+        expect(sent().filter((path) => path.startsWith('/installation/repositories'))).toHaveLength(10)
+    })
+
+    it('starts on no account once most of its time is gone, and answers those it has read', async () => {
+        const installations = Object.assign({}, ...Array.from({ length: 6 }, (_, at) => many(1, 100 + at)))
+        const { ctx, lookup, sent } = await connected({ repos: installations })
+        const http = ctx.http
+        // Two seconds a request: the fourth account would start fourteen seconds in.
+        ctx.http = Object.assign(
+            async (...[input, init]: Parameters<typeof http>) => {
+                const response = await http(input, init)
+                ctx.clock.advance(2_000)
+                return response
+            },
+            { recorder: http.recorder }
+        )
+
+        const found = await lookup('repos')
+
+        expect([found.items.length, found.incomplete, sent().length]).toEqual([3, true, 7])
+    })
+
+    it('stops at its number of requests, then at twenty installations once their tokens are kept', async () => {
+        const installations = Object.assign({}, ...Array.from({ length: 25 }, (_, at) => many(1, 100 + at)))
+        const { lookup, sent } = await connected({ repos: installations })
+
+        const first = await lookup('repos')
+
+        expect(sent().length).toBeLessThanOrEqual(30)
+        expect([first.items.length, first.incomplete]).toEqual([14, true])
+
+        const before = sent().length
+        const second = await lookup('repos')
+
+        expect(sent().length - before).toBeLessThanOrEqual(30)
+        expect([second.items.length, second.incomplete]).toEqual([20, true])
     })
 })
 
@@ -163,6 +471,7 @@ describe('the lists of one repository', () => {
     it('reads the lists of a managed user’s repository', async () => {
         const { lookup } = await connected({ repos: { 'mona-cat_octo/app': repo(41) } })
 
+        expect(values(await lookup('repos'))).toEqual(['mona-cat_octo/app'])
         expect(values(await lookup('branches', { repo: 'mona-cat_octo/app' }))).toEqual(['main'])
     })
 
