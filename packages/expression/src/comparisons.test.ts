@@ -25,7 +25,11 @@ describe('comparisonsOf', () => {
         ])
         expect(sides('release.url == null && size(release.tag) == release.changes.size()')).toEqual([
             [name('release.url'), '==', literal(null)],
-            [{ call: 'size' }, '==', { call: 'size' }]
+            // What `size()` counts is told, where it is a name.
+            [{ call: 'size', of: ['release', 'tag'] }, '==', { call: 'size', of: ['release', 'changes'] }]
+        ])
+        expect(sides('size(release.tag + "a") > int(release.tag)')).toEqual([
+            [{ call: 'size' }, '>', { call: 'int' }]
         ])
         expect(sides('release.changes[0] == release.authors')).toEqual([
             [{ name: ['release', 'changes', 0] }, '==', name('release.authors')]

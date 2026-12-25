@@ -365,8 +365,9 @@ type Said = 'error' | 'always fails' | 'may fail' | 'never true' | 'nothing'
 /** The findings of the names in the one condition a change adds. */
 function findings(change: Change) {
     const checked = checkConfig(documentOf(change), { connections, guardrails: DEFAULT_GUARDRAILS })
-    const names = [...checked.errors, ...checked.warnings].filter(({ code }) =>
-        /^(EXP-|CFG-209|CFG-210)/.test(code)
+    // Advice on the lists of a release (EXP-123) claims nothing of what the condition comes to.
+    const names = [...checked.errors, ...checked.warnings].filter(
+        ({ code }) => /^(EXP-|CFG-209|CFG-210)/.test(code) && code !== 'EXP-123'
     )
 
     if (checked.errors.length > names.filter(({ severity }) => severity === 'error').length) {

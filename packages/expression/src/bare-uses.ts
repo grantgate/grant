@@ -141,3 +141,43 @@ export function bareUses(
         return plain ? [{ path, by }] : []
     })
 }
+
+/** One side of the `||`s a condition is at its top, as far as it matters to a guard. */
+export interface OrSide {
+    /** The name the side is, or is the opposite of, with nothing else. */
+    alone?: Path
+    /** The name the side asks `== null` of, with nothing else. */
+    isNull?: Path
+    /** The names the side, or a part of the `&&` it is, asks `!= null` of. */
+    notNull: Path[]
+}
+
+/** The name `node` compares with null by `op`. */
+function againstNull(node: Node, op: '==' | '!=') {
+    if (node.op !== op) return undefined
+
+    const [left, right] = node.args as [Node, Node]
+    const isNull = (side: Node) => side.op === 'value' && side.args === null
+
+    return isNull(right) ? pathOf(left) : isNull(left) ? pathOf(right) : undefined
+}
+
+const split = (node: Node, op: '||' | '&&'): Node[] =>
+    node.op === op ? (node.args as Node[]).flatMap((each) => split(each, op)) : [node]
+
+/** The sides of the top `||` of a condition, which is itself the only one where it has none. */
+export function orSides(source: string, context: ContextId): OrSide[] {
+    if (!compileCel(source, context).program) return []
+
+    return split(parseCel(source) as Node, '||').map((side) => {
+        const alone = pathOf(side.op === '!_' ? (side.args as Node) : side)
+        const isNull = againstNull(side, '==')
+        const notNull = split(side, '&&').flatMap((part) => {
+            const path = againstNull(part, '!=')
+
+            return path ? [path] : []
+        })
+
+        return { ...(alone && { alone }), ...(isNull && { isNull }), notNull }
+    })
+}

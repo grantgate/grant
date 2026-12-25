@@ -35,4 +35,16 @@ describe('the names a condition mentions', () => {
     it('has none of a condition that does not compile', () => {
         expect(mentioned('event.status ==')).toEqual([])
     })
+
+    it('says which mentions only ask whether a name is there, which a null answers too', () => {
+        const asked = 'has(event.release.url) || "url" in event.release || event.release.tag == null'
+
+        expect(
+            mentionedNames(asked, 'routing.when').map(({ path, present }) => [path.join('.'), present])
+        ).toEqual([
+            ['event.release.url', true],
+            ['event.release.url', true],
+            ['event.release.tag', undefined]
+        ])
+    })
 })
