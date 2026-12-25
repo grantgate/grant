@@ -29,8 +29,17 @@ import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import { failureOf, foundRefOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
 import { lookedFor } from './run-lookup.ts'
 
-/** A provider that asks for more is asked again this soon, so that the run's time limit is still seen. */
+/**
+ * A provider that asks for more is asked again this soon, so that the run's time limit is still seen. Past the
+ * limit, reconcileRun says how long to wait, and that is kept to.
+ */
 const MAX_LOOKUP_WAIT_MS = 60_000
+
+/**
+ * How long past its time limit a run waits for Grant to read what it needs of its own, in case the failure is
+ * a moment's. Counted from the limit: the job may have failed long before it, for other reasons.
+ */
+const LIMIT_GRACE_MS = 2 * 60_000
 
 const UNKEPT_REFERENCE =
     'What the provider calls this run is not kept: it may quote a credential, or cannot be stored.'
@@ -246,11 +255,18 @@ export function runReconcileHandler({
         try {
             binding = await bind(run, scope, calls)
         } catch (error) {
-            // Grant failing to read is no verdict on a run: try again later. Past its time limit a run ends
-            // whatever can be read.
-            if (!run.timeoutAt || run.timeoutAt > (await store.databaseTime())) throw error
+            // Grant failing to read is no verdict on a run: try again later. A while past its time limit a
+            // run ends whatever can be read.
+            const limit = run.timeoutAt?.getTime()
+            if (limit === undefined || (await store.databaseTime()).getTime() < limit + LIMIT_GRACE_MS)
+                throw error
             calls.warn(error)
-            binding = blind(error)
+            binding = blind(
+                unable(
+                    'Grant could not read what it needs to ask the provider.',
+                    'Check the run at the provider, and Grant’s server log and database.'
+                )
+            )
         }
         const outcome = await reconcileRun(
             { runs: store, clock: { now: () => store.databaseTime() } },
@@ -262,7 +278,7 @@ export function runReconcileHandler({
             const wait = Math.max(outcome.afterMs, Math.min(calls.waitMs, MAX_LOOKUP_WAIT_MS))
             throw new DeferJob(
                 new Date(clock.now().getTime() + wait),
-                'what became of an uncertain dispatch is not known yet'
+                'what became of the run is not known yet'
             )
         }
         if (outcome.kind === 'timed_out' || outcome.kind === 'dispatch_failed')
