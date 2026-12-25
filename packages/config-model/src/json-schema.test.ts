@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { EXAMPLES, minimal } from './examples.fixtures.ts'
-import { projectConfigJsonSchema } from './json-schema.ts'
+import { projectConfigJsonSchema, schemaWords } from './json-schema.ts'
 import { parseConfig } from './parse.ts'
 
 // Read back by a reader of JSON Schema, which refuses a keyword it cannot apply.
@@ -50,5 +50,52 @@ describe('the JSON Schema of the config document', () => {
         expect(parseConfig(minimal).config).toBeDefined()
         expect(parseConfig(written).config).toBeUndefined()
         expect(reader.safeParse(written).success).toBe(false)
+    })
+})
+
+describe('the words of the schema along a pointer', () => {
+    const words = (pointer: string, file: 'document' | 'export' = 'document') =>
+        schemaWords(
+            pointer.split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part)),
+            file
+        )
+            .map((word, at) => (word ? pointer.split('.')[at] : '?'))
+            .join('.')
+
+    it.each([
+        // A field at its place, through lists and each branch of a union.
+        ['releaseTypes.0.detection.sources.1.workflow', 'releaseTypes.?.detection.sources.?.workflow'],
+        ['environments.0.health.application', 'environments.?.health.application'],
+        ['actions.0.availability.visibleWhen', 'actions.?.availability.visibleWhen'],
+        // The keys of a record over fixed names are the schema's own.
+        [
+            'environments.0.policies.businessHours.days.mon.0.1',
+            'environments.?.policies.businessHours.days.mon.?.?'
+        ],
+        [
+            'environments.0.policies.businessHours.days.someday',
+            'environments.?.policies.businessHours.days.?'
+        ],
+        // A key a user chooses is not, whatever it says, nor anything under an unknown value.
+        ['actions.0.mapping.workflow.label', 'actions.?.mapping.?.?'],
+        ['actions.0.mapping.a.0.b', 'actions.?.mapping.?.?.?'],
+        ['actions.0.executor.config.workflow.name', 'actions.?.executor.config.?.?'],
+        // A word of the schema elsewhere is not one here.
+        ['project.license', 'project.?'],
+        ['document.project', '?.?'],
+        ['constructor', '?'],
+        ['project.__proto__', 'project.?']
+    ])('reads %s', (pointer, shown) => {
+        expect(words(pointer)).toBe(shown)
+    })
+
+    it.each([
+        ['kind', 'kind'],
+        ['metadata.requires.connectors.0', 'metadata.requires.connectors.?'],
+        ['placeholders.workflow.options', 'placeholders.?.options'],
+        ['document.actions.0.mapping.kind', 'document.actions.?.mapping.?'],
+        ['releaseTypes', '?']
+    ])('reads %s of an export', (pointer, shown) => {
+        expect(words(pointer, 'export')).toBe(shown)
     })
 })
