@@ -4,7 +4,7 @@
 import { type ConnectorContext, ConnectorError, type DispatchResult } from '@grantgate/connector-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { memoryKv } from './connector-runtime.ts'
-import { acceptedOf, failureOf, watch, watched } from './run-dispatch-withholding.ts'
+import { acceptedOf, failureOf, foundRefOf, watch, watched } from './run-dispatch-withholding.ts'
 
 const SECRET = 'sentinel-secret-5c1f'
 const TOKEN = 'installation-token-9a2b'
@@ -298,6 +298,30 @@ describe('what an accepted call leaves on the run', () => {
             accepted: { needsCorrelation: true, state: {} },
             withheld: ['state']
         })
+    })
+})
+
+describe('the reference to a run a lookup found', () => {
+    const found = (ref: Parameters<typeof foundRefOf>[0], ...held: string[]) =>
+        foundRefOf(ref, RUN, holding(...held))
+    const address = 'https://deploy.acme.example/b/7'
+
+    it('keeps its id when only its address or its data quote a credential', () => {
+        const ref = { id: 'build-7', url: address, data: { repo: 'acme/app', echo: SECRET } }
+
+        expect(found(ref, 'acme.example', SECRET)).toEqual({
+            ref: { id: 'build-7', data: { repo: 'acme/app' } },
+            withheld: ['externalRef.url', 'externalRef.data']
+        })
+        expect(found({ id: RUN }, '7000')).toEqual({ ref: { id: RUN }, withheld: [] })
+    })
+
+    it.each([
+        ['quotes a credential', SECRET],
+        ['no store would take', 'build\u0000'],
+        ['is empty', '']
+    ])('is none where the id %s', (_case, id) => {
+        expect(found({ id, url: address }, SECRET).ref).toBeUndefined()
     })
 })
 

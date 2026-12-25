@@ -53,6 +53,7 @@ import {
     renderChecklist
 } from './run-dispatch-request.ts'
 import { acceptedOf, failureOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
+import { lookupOf } from './run-lookup.ts'
 import { projectRolesOf } from './run-shared.ts'
 
 /** How often one delivery judges again when what it judged moved under it. */
@@ -128,6 +129,8 @@ function targetOf(
     warn: (withheld: string[]) => void
 ): DispatchTarget {
     return {
+        // What the reconciler looks for the run with, should the answer not say which it is.
+        ...(executor.correlate && { lookup: lookupOf(built.request('')) }),
         async dispatch(token, claimedAt) {
             const refusal = await whyNotToSend(claimedAt, now, signal)
             if (refusal) throw refusal
