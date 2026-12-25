@@ -18,6 +18,8 @@ export interface FakeWorkflow {
 export interface FakeRepo {
     installationId: number
     workflows: Record<string, FakeWorkflow>
+    /** `main` unless given. */
+    defaultBranch?: string
 }
 
 export interface FakeGitHubOptions {
@@ -47,6 +49,7 @@ export interface FakeRun {
 }
 
 export type FakeRoute =
+    | 'repository'
     | 'app'
     | 'installations'
     | 'installation'
@@ -187,7 +190,12 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
     }
 
     /** The installation token's grant for `repo`, or the error GitHub would answer. */
-    function authorize(request: Request, repo: string, permission: 'read' | 'write'): Response | undefined {
+    function authorize(
+        request: Request,
+        repo: string,
+        permission: 'read' | 'write',
+        scope = 'actions'
+    ): Response | undefined {
         const token = request.headers.get('authorization')?.replace(/^(Bearer|token) /, '') ?? ''
         const grant = tokens.get(token)
 
@@ -205,7 +213,7 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             return notFound()
         }
 
-        const level = grant.permissions.actions as keyof typeof PERMISSION_LEVEL | undefined
+        const level = grant.permissions[scope] as keyof typeof PERMISSION_LEVEL | undefined
 
         if (!level || PERMISSION_LEVEL[level] < PERMISSION_LEVEL[permission]) {
             return json({ message: 'Resource not accessible by integration', status: '403' }, 403)
@@ -350,6 +358,7 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             return failure
         }
         const installationMatch = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(path)
+        const repositoryMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(path)
         const tokenMatch = /^\/app\/installations\/(\d+)\/access_tokens$/.exec(path)
         const dispatchMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/dispatches$/.exec(path)
         const runsMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs$/.exec(path)
@@ -396,6 +405,19 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             const repo = repos[installationMatch[1] as string]
 
             return repo ? json({ id: repo.installationId, app_slug: 'grant-fake' }) : notFound()
+        }
+
+        if (repositoryMatch && request.method === 'GET') {
+            const failure = route('repository')
+
+            if (failure) {
+                return fail(failure)
+            }
+
+            const name = repositoryMatch[1] as string
+            const denied = authorize(request, name, 'read', 'metadata')
+
+            return denied ?? json({ full_name: name, default_branch: repos[name]?.defaultBranch ?? 'main' })
         }
 
         if (tokenMatch && request.method === 'POST') {

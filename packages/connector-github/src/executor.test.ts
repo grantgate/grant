@@ -8,6 +8,7 @@ import {
 import {
     createTestContext,
     decodeJwtClaims,
+    type FakeFailure,
     type FakeGitHub,
     fakeGitHub,
     type TestContext
@@ -30,6 +31,7 @@ async function setup(
         returnRunDetails?: boolean
         rejectsRunDetailsKey?: boolean
         privateKey?: 'pkcs1' | 'pkcs8'
+        defaultBranch?: string
     } = {}
 ) {
     const now = new Date('2026-12-07T08:00:00Z')
@@ -42,6 +44,7 @@ async function setup(
         repos: {
             'acme/app': {
                 installationId: 41,
+                ...(options.defaultBranch && { defaultBranch: options.defaultBranch }),
                 workflows: {
                     'deploy.yml': { inputs: ['release_tag', 'grant_context'], runName },
                     'bare.yml': { inputs: ['release_tag'] },
@@ -425,6 +428,74 @@ describe('dispatch', () => {
         })
         expect(error.message).toMatch(message)
         expect(requests()).toEqual([])
+    })
+})
+
+describe('a dispatch without a ref (03 §4)', () => {
+    const unnamed = () => request({ ref: undefined })
+
+    it('reads the repository’s default branch, then starts the workflow on it', async () => {
+        await setup({ defaultBranch: 'trunk' })
+        await executor.dispatch(unnamed())
+
+        expect(fake.runs.map((run) => run.ref)).toEqual(['trunk'])
+
+        const paths = requests().map((entry) => new URL(entry.url).pathname)
+
+        expect(paths.indexOf('/repos/acme/app')).toBeGreaterThan(-1)
+        expect(paths.indexOf('/repos/acme/app')).toBeLessThan(
+            paths.findIndex((path) => path.endsWith('/dispatches'))
+        )
+        // The one permission every App with a repository permission has.
+        expect(
+            requests()
+                .filter((entry) => entry.url.endsWith('/access_tokens'))
+                .map((entry) => JSON.parse(entry.body ?? '').permissions)
+        ).toEqual([{ actions: 'write' }, { metadata: 'read' }])
+    })
+
+    it('asks nothing of the repository when the action names a ref', async () => {
+        await executor.dispatch(request())
+
+        expect(requests().map((entry) => new URL(entry.url).pathname)).not.toContain('/repos/acme/app')
+    })
+
+    it('says which branch it read in what GitHub then refuses', async () => {
+        await setup({ defaultBranch: 'trunk' })
+        fake.failNext('dispatch', { status: 404 })
+
+        expect((await dispatchError(executor.dispatch(unnamed()))).message).toContain('on trunk')
+    })
+
+    it('does not tell the person to correct a ref they never wrote', async () => {
+        const gone = { status: 422, body: { message: 'No ref found for: trunk' } }
+
+        await setup({ defaultBranch: 'trunk' })
+        fake.failNext('dispatch', gone)
+        const read = await dispatchError(executor.dispatch(unnamed()))
+
+        fake.failNext('dispatch', gone)
+        const written = await dispatchError(executor.dispatch(request({ ref: 'trunk' })))
+
+        expect(read.message).toContain('trunk as the default branch of acme/app')
+        expect(read.options.hint).not.toContain('ref')
+        expect(written.options.hint).toContain('Set the action’s ref')
+    })
+
+    it.each<[string, FakeFailure, boolean]>([
+        ['a 500', { status: 500 }, true],
+        ['a 404', { status: 404 }, false],
+        ['a refused token', { status: 401 }, true],
+        ['a time-out', { network: 'timeout' }, true],
+        ['a failed connection', { network: 'connect' }, true],
+        ['an answer without a branch', { status: 200, body: {} }, true],
+        ['an empty branch', { status: 200, body: { default_branch: '' } }, true]
+    ])('sends nothing when reading the branch meets %s', async (_, failure, retryable) => {
+        fake.failNext('repository', failure)
+        const error = await dispatchError(executor.dispatch(unnamed()))
+
+        expect(error.options).toMatchObject({ sentToProvider: 'no', retryable })
+        expect(fake.counts.dispatch).toBe(0)
     })
 })
 
