@@ -16,7 +16,13 @@ import type {
     RenderedChild,
     RichText
 } from '../types.ts'
-import { cardHash, chatParameters, GOOGLE_CHAT_LIMITS, renderGoogleChat } from './google-chat.ts'
+import {
+    cardHash,
+    chatParameters,
+    chatPlainText,
+    GOOGLE_CHAT_LIMITS,
+    renderGoogleChat
+} from './google-chat.ts'
 import { renderSlack, SLACK_LIMITS } from './slack.ts'
 
 const EVENTS = Object.keys(DEFAULT_CARDS) as CardEvent[]
@@ -310,6 +316,35 @@ describe('Google Chat message', () => {
 
         expect(message).not.toHaveProperty('text')
         expect(message.fallbackText).toBe('Release ready · Acme Web · v1.4.2')
+    })
+
+    it('breaks every link in plain text, and drops what is hidden there', () => {
+        /** `·` marks where a zero-width space breaks a link or markup. */
+        const broken = (text: string) => text.replaceAll('·', '\u200B')
+        const written = 'v1.2.0 at www.acme.com/a_b, https://x.test, ตัวอย่าง.ไทย\u202E\u200B a@acme.com. Done.'
+
+        expect(chatPlainText(written)).toBe(
+            broken('v1.2.0 at www.·acme.·com/a_·b, https:·//x.·test, ตัวอย่าง.·ไทย a@acme.·com. Done.')
+        )
+    })
+
+    it('leaves a value in a card as it can be copied', () => {
+        const typical = FIXTURES.find((each) => each.name === 'typical') as (typeof FIXTURES)[number]
+        const card = renderCard(
+            {
+                event: 'release.ready',
+                channel: null,
+                releaseTypes: [],
+                updateMode: 'in_place',
+                blocks: [{ type: 'facts', includeReleaseFields: true }]
+            },
+            {
+                ...typical.input('release.ready'),
+                releaseFields: [{ label: 'Image', value: 'registry.acme.com/web\u200B:1.2.0', mono: true }]
+            }
+        )
+
+        expect(chatMarkup(renderGoogleChat(card, chatApp).message)).toContain('registry.acme.com/web:1.2.0')
     })
 })
 

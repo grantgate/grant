@@ -26,12 +26,19 @@ export function truncate(text: string, limit: number): { text: string; cut: bool
           }
 }
 
-// Bidirectional overrides and isolates can make text read differently from what it is (spoofing).
-const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g
+/**
+ * What is not seen, yet changes how a text reads or what it is once copied: controls other than a tab and a
+ * line break, format characters such as bidirectional overrides and zero-width spaces, and lone surrogates.
+ * Kept are a joiner between two characters past ASCII, which is part of a Persian or Indic word or of an emoji,
+ * and the Arabic and Syriac format characters that are drawn.
+ */
+const HIDDEN =
+    /(?![\t\n\r\u0600-\u0605\u06DD\u070F\u0890\u0891\u08E2]|(?<=\P{ASCII})[\u200C\u200D](?=\P{ASCII}))[\p{Cc}\p{Cf}\p{Cs}]/gu
 
-/** An interpolated value as shown on a card: no bidi controls, no NUL. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
-export const sanitizeValue = (text: string): string => text.replace(BIDI_CONTROLS, '').replace(/\u0000/g, '')
+/** An interpolated value as shown on a card: nothing in it that is not seen. */
+export const sanitizeValue = (text: string): string =>
+    // A separator of lines or paragraphs parts words: it becomes a space.
+    text.replace(/[\u2028\u2029]/g, ' ').replace(HIDDEN, '')
 
 /** A run of template output: the builder's literal text, or a value that must stay plain. */
 export interface Piece {

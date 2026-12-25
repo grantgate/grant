@@ -98,6 +98,32 @@ describe('values and truncation', () => {
         expect(sanitizeValue(`a${RLO}b${LRI}c${String.fromCharCode(0)}d`)).toBe('abcd')
     })
 
+    it.each([
+        ['a bell', '\u0007'],
+        ['an escape', '\u001B'],
+        ['a soft hyphen', '\u00AD'],
+        ['a zero-width space', '\u200B'],
+        ['a direction mark', '\u200F'],
+        ['a word joiner', '\u2060'],
+        ['a byte order mark', '\uFEFF'],
+        ['a lone surrogate', '\uD800'],
+        ['a tag character', '\u{E0041}']
+    ])('removes %s from a value', (_, unseen) => {
+        expect(sanitizeValue(`v1${unseen}.2`)).toBe('v1.2')
+    })
+
+    it('removes a joiner beside ASCII, and keeps the one that is part of a word or an emoji', () => {
+        expect(sanitizeValue('v1\u200D.2\u200C app\u200C:1')).toBe('v1.2 app:1')
+
+        const kept = 'می\u200Cروم क्\u200Dष 👩\u200D💻 🏳️\u200D🌈 \u06001 รุ่น\n\t2\r\n'
+
+        expect(sanitizeValue(kept)).toBe(kept)
+    })
+
+    it('makes a space of what only separates lines', () => {
+        expect(sanitizeValue('one\u2028two\u2029three')).toBe('one two three')
+    })
+
     it('counts and cuts Thai by grapheme, never splitting a vowel or tone mark', () => {
         const thai = 'ที่นี่มีน้ำ'
 
