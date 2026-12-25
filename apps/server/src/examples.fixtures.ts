@@ -16,6 +16,7 @@ import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { type ConnectorRuntimeOptions, connectorContext, memoryKv } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { createJobRunner } from './jobs.ts'
+import { createLinkTokens } from './link-token.ts'
 import { releaseCardHandler } from './release-cards.ts'
 import { composeRuns } from './run-composition.ts'
 import { RECONCILE_SCAN_MS } from './run-reconcile-scan.ts'
@@ -48,8 +49,11 @@ export const envelopeOf = (name: Example) =>
         document: { actions: unknown[] }
     }
 
-/** One server with an organization, its owner, and a GitHub and a Google Chat connection. */
-export async function startServer() {
+/**
+ * One server with an organization, its owner, and a GitHub and a Google Chat connection. `runActions` is
+ * what its cards and its hooks are given once runs are turned on.
+ */
+export async function startServer({ runActions = false } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'grant-examples-'))
     const store = openSqlite(join(dir, 'grant.db'))
     const clock = { now: () => new Date() }
@@ -155,12 +159,23 @@ export async function startServer() {
     const queueClock = { now: () => new Date(Date.now() + ahead) }
     const runLog = { warn: record, error: record }
     const composed = composeRuns({ role: 'all', store, runtime, clock: queueClock, ids, log: runLog })
+    const tokens = createLinkTokens({ masterKeys: [Buffer.alloc(32, 7).toString('base64')], clock, ids })
     const scheduler = createScheduler({ tasks: composed.tasks, clock: queueClock, log: runLog })
     const app = createApp({
         version: '0.0.0-test',
         baseUrl: BASE,
         runs: composed.callbacks,
         identity: {
+            hooks: {
+                store,
+                runtime,
+                tokens,
+                baseUrl: BASE,
+                runActions,
+                clock,
+                log: { info: record, ...runLog }
+            },
+            links: { store, tokens },
             runStart: { store, clock, ids },
             runDecisions: { store, clock, ids, log: runLog },
             runWork: { store, clock, log: runLog },
@@ -279,6 +294,7 @@ export async function startServer() {
                         return notifier && manifest ? { notifier, manifest } : undefined
                     },
                     baseUrl: BASE,
+                    runActions,
                     clock,
                     ids,
                     log: { warn: record, info: record }
@@ -313,9 +329,50 @@ export async function startServer() {
         }
     }
 
+    /**
+     * A button of a card in Chat pressed: Chat sends what the button carries to where it says, and the person
+     * who pressed is answered in words, with a link.
+     */
+    async function pressInChat({ url, parameters }: CardButton) {
+        const event = chat.addonEvent('button', {
+            user: { name: 'users/1001', displayName: 'Owner' },
+            parameters
+        })
+        const token = await chat.idToken({ email: chat.addonSigner, email_verified: true, aud: url })
+        const answered = await app.request(url, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(event)
+        })
+        const sent = await json(answered)
+
+        return sent.hostAppDataAction.chatDataAction.createMessageAction.message.text as string
+    }
+
+    /** What the confirm page does with a link: reads what it is for, and starts that. */
+    async function confirm(link: string): ReturnType<typeof json> {
+        const read = await json(await asOwner('GET', `/links/${link.slice(`${BASE}/l/`.length)}`))
+        const response = await asOwner(
+            'POST',
+            '/runs',
+            {
+                releaseId: read.release.id,
+                releaseRevision: read.pressedRevision,
+                rev: read.configRevisionId,
+                actionId: read.action.id,
+                environmentId: read.environment.id
+            },
+            { 'idempotency-key': ids.next(), 'x-grant-confirm': 'yes' }
+        )
+
+        return { http: response.status, ...(await json(response)) }
+    }
+
     return {
         store,
         orgId,
+        pressInChat,
+        confirm,
         logs,
         github,
         work,
@@ -357,4 +414,31 @@ export function shown(message: ExampleServer['messages'][number] | undefined) {
             (widget.buttonList?.buttons ?? []).map((button: any) => button.text as string)
         )
     }
+}
+
+export interface CardButton {
+    label: string
+    /** Filled, as the recommended button is. */
+    filled: boolean
+    /** Where Chat sends a press of it. */
+    url: string
+    parameters: Record<string, string>
+}
+
+/** The buttons of a posted card that can be pressed, those that only open an address left out. */
+export function pressable(message: ExampleServer['messages'][number] | undefined): CardButton[] {
+    const card = (message?.body as any)?.cardsV2?.[0]?.card
+
+    return (card?.sections ?? [])
+        .flatMap((section: any) => section.widgets ?? [])
+        .flatMap((widget: any) => widget.buttonList?.buttons ?? [])
+        .filter((button: any) => button.onClick.action)
+        .map((button: any) => ({
+            label: button.text,
+            filled: button.type === 'FILLED',
+            url: button.onClick.action.function,
+            parameters: Object.fromEntries(
+                button.onClick.action.parameters.map(({ key, value }: any) => [key, value])
+            )
+        }))
 }

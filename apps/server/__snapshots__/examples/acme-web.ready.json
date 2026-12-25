@@ -1,0 +1,49 @@
+{
+  "fallbackText": "A web build is ready · acme/web · v1.4.2",
+  "cardsV2": [
+    {
+      "cardId": "<card>",
+      "card": {
+        "header": {
+          "title": "A web build is ready",
+          "subtitle": "acme/web · v1.4.2"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "topLabel": "Image",
+                  "text": "-",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "topLabel": "Commit",
+                  "text": "a1b2c3d4e",
+                  "wrapText": true
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Release notes",
+                      "type": "OUTLINED",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://ci.acme.example/builds/7"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

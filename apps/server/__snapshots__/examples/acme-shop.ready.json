@@ -1,0 +1,56 @@
+{
+  "fallbackText": "A mobile release is ready · acme/shop · mobile-v2.0.0",
+  "cardsV2": [
+    {
+      "cardId": "<card>",
+      "card": {
+        "header": {
+          "title": "A mobile release is ready",
+          "subtitle": "acme/shop · mobile-v2.0.0"
+        },
+        "sections": [
+          {
+            "widgets": [
+              {
+                "decoratedText": {
+                  "topLabel": "Runtime version",
+                  "text": "-",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "topLabel": "Commit",
+                  "text": "a1b2c3d4e",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "topLabel": "Suggested",
+                  "text": "Build and submit to the stores · Production",
+                  "wrapText": true
+                }
+              },
+              {
+                "buttonList": {
+                  "buttons": [
+                    {
+                      "text": "Release notes",
+                      "type": "OUTLINED",
+                      "onClick": {
+                        "openLink": {
+                          "url": "https://ci.acme.example/builds/7"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
