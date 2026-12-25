@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the reconciler does with one run (.plan/09 §9, 10 §12.1): ends it at its time limit, looks for the run
+// of an uncertain dispatch, and follows a running run's status at its provider. Every write is bound to the
+// version read, so a callback's result or a person's cancellation made at the same moment wins or loses whole.
+// Of a finished run only one thing is written, without that bond: where it ran, when a search finds it after
+// its result or cancellation. A run that ends here leaves the statuses that hold a lock in that same write.
+// Every time is the database's.
+
+import type { ResultMode } from '@grantgate/config-model'
+import {
+    type DispatchTarget,
+    dispatchDiagnostic,
+    type LookupError,
+    lookupError,
+    type ReconcilePorts,
+    readClock,
+    readClockOr,
+    reconcileUncertainDispatch,
+    STATUS_BACKOFF_MS,
+    wasAccepted
+} from './dispatch.ts'
+import type { ExternalRunRef, NewRunEvent, RunDetail, RunLink } from './ports.ts'
+import { storedText } from './redact.ts'
+
+const LONGEST_WAIT_MS = 5 * 60_000
+/** A provider's longer wait is cut to this: the run is not forgotten on its word. */
+const LONGEST_ASKED_WAIT_MS = 60 * 60_000
+
+/** What the provider says of a run: the connector SDK's StatusReport, read structurally. */
+export interface ProviderStatus {
+    status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+    providerStatus: string
+    note?: string
+    links?: readonly RunLink[]
+}
+
+export interface ReconcileTarget {
+    /**
+     * Absent when the executor cannot look for a run it may have started: an uncertain dispatch then has
+     * only its report and its time limit.
+     */
+    correlate?: DispatchTarget['correlate']
+    /** Absent when the executor has no status to ask: the run then has only its time limit. */
+    status?(ref: ExternalRunRef, state: Record<string, unknown> | undefined): Promise<ProviderStatus>
+}
+
+export interface ReconcileRunInput {
+    runId: string
+    target: ReconcileTarget
+    /** The action's result mode: it says what the provider's word settles. */
+    resultMode: ResultMode
+    /** True once Grant is stopping: a look cut short by that is no verdict. */
+    abandoned?(): boolean
+}
+
+export type ReconcileRunOutcome =
+    /** The run is settled. */
+    | { kind: 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'dispatch_failed' }
+    /** The run of an uncertain dispatch was found. */
+    | { kind: 'running' }
+    /** Still looking for the run of an uncertain dispatch: look again `afterMs` from now. */
+    | { kind: 'pending'; afterMs: number }
+    /** Still running: the time of its next look is recorded on it. */
+    | { kind: 'checked' }
+    /** Not the reconciler's, or written since it was read: the next scan sees how it stands. */
+    | { kind: 'skipped'; status: string }
+
+/** What is kept on the run of the looks at its status. */
+interface StatusCheck {
+    providerStatus?: string
+    /** Looks in a row that found nothing new, which spaces them out. */
+    unchanged: number
+    error?: LookupError
+}
+
+interface Look {
+    said?: ProviderStatus
+    failed?: LookupError
+    /** How long the provider asked to be left alone. */
+    waitMs?: number
+    /** Of an uncertain dispatch: its executor has no way to look for the run. */
+    unsearchable?: boolean
+}
+
+/** The wait a failed call asked for, or none when what it said is no wait. */
+function askedWait(error: unknown): number {
+    const asked = (error as { options?: { retryAfterMs?: unknown } } | null)?.options?.retryAfterMs
+
+    return Number.isSafeInteger(asked) && (asked as number) > 0
+        ? Math.min(asked as number, LONGEST_ASKED_WAIT_MS)
+        : 0
+}
+
+type Final = ProviderStatus & { status: 'succeeded' | 'failed' | 'cancelled' }
+
+const actor = 'system'
+
+/**
+ * Whether the provider's word ends the run. Under `callback` the workflow reports its own result: a failure
+ * or cancellation at the provider says that none is coming, but a success does not say what it would have
+ * been.
+ */
+const settles = (mode: ResultMode, said: ProviderStatus): said is Final =>
+    said.status === 'failed' ||
+    said.status === 'cancelled' ||
+    (said.status === 'succeeded' && mode === 'provider_status')
+
+/** A report as it may be kept: its texts cut and cleaned, and only web links. */
+function kept({ status, providerStatus, note, links }: ProviderStatus): ProviderStatus {
+    const web = links
+        ?.filter(({ url }) => /^https?:\/\//i.test(url))
+        .slice(0, 10)
+        .map(({ label, url }) => ({ label: storedText(label, 100), url: storedText(url, 2000) }))
+
+    return {
+        status,
+        providerStatus: storedText(providerStatus, 200),
+        ...(note && { note: storedText(note, 4000) }),
+        ...(web?.length && { links: web })
+    }
+}
+
+function checkOf(run: RunDetail): StatusCheck {
+    const stored = run.executorState?.statusCheck as Partial<StatusCheck> | undefined
+
+    return {
+        ...stored,
+        unchanged: Number.isSafeInteger(stored?.unchanged) ? (stored?.unchanged as number) : -1
+    }
+}
+
+/** A run does not end before it started or was last written, whatever the clock says now. */
+const notBefore = (at: Date, run: RunDetail) =>
+    new Date(Math.max(at.getTime(), run.updatedAt.getTime(), run.startedAt?.getTime() ?? 0))
+
+export async function reconcileRun(
+    ports: ReconcilePorts,
+    input: ReconcileRunInput
+): Promise<ReconcileRunOutcome> {
+    const run = await ports.runs.getRunDetail(input.runId)
+    const unconfirmed = run?.status === 'queued' && run.dispatchUncertain
+
+    if (!run || (!unconfirmed && run.status !== 'running')) {
+        return { kind: 'skipped', status: run?.status ?? 'missing' }
+    }
+
+    const now = await readClock(ports)
+
+    if (!unconfirmed) return checkRunning(ports, run, input, now)
+    // Past its time limit there is nothing left to wait for, whatever could or could not be searched.
+    if (run.timeoutAt && run.timeoutAt <= now)
+        return timeOut(ports, run, now, { unsearchable: !input.target.correlate })
+
+    const outcome = await reconcileUncertainDispatch(ports, {
+        ...input,
+        fireAndForget: input.resultMode === 'fire_and_forget'
+    })
+
+    return outcome.kind === 'pending' ? { kind: 'pending', afterMs: outcome.afterMs } : outcome
+}
+
+async function checkRunning(
+    ports: ReconcilePorts,
+    run: RunDetail,
+    { target, resultMode, abandoned }: ReconcileRunInput,
+    now: Date
+): Promise<ReconcileRunOutcome> {
+    // A person decides a manual run, so the provider is not asked.
+    const followed = resultMode === 'provider_status' || resultMode === 'callback'
+    const ref = followed && target.status ? run.externalRef : null
+    const look: Look = {}
+
+    if (ref) {
+        try {
+            const said = await target.status?.(ref, run.executorState ?? undefined)
+            look.said = said && kept(said)
+        } catch (error) {
+            if (abandoned?.()) return { kind: 'skipped', status: 'stopped' }
+            look.failed = lookupError(error)
+            look.waitMs = askedWait(error)
+        }
+    }
+
+    const at = await readClockOr(ports, now)
+
+    // The provider is asked first: what it says of a run that ended is kept, however late it is read.
+    if (look.said && settles(resultMode, look.said)) return settle(ports, run, look.said, at)
+    if (run.timeoutAt && run.timeoutAt <= now) return timeOut(ports, run, at, look)
+
+    return lookLater(ports, run, ref !== null, look, at)
+}
+
+async function settle(
+    ports: ReconcilePorts,
+    run: RunDetail,
+    { status, providerStatus, note, links }: Final,
+    at: Date
+): Promise<ReconcileRunOutcome> {
+    const finishedAt = notBefore(at, run)
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: ['running'],
+        to: status,
+        now: finishedAt,
+        expectedVersion: run.version,
+        patch: {
+            dispatchUncertain: false,
+            finishedAt,
+            nextReconcileAt: null,
+            result: {
+                conclusion: status,
+                providerStatus,
+                ...(note && { note }),
+                ...(links && { links: [...links] })
+            }
+        },
+        events: [
+            {
+                type: 'status_changed',
+                fromStatus: 'running',
+                toStatus: status,
+                actor,
+                payload: { providerStatus, ...(status === 'cancelled' && { cancelReason: 'provider' }) }
+            }
+        ]
+    })
+
+    return won ? { kind: status } : { kind: 'skipped', status: 'changed' }
+}
+
+/** What an uncertain dispatch past its time limit is told: nothing says that it did not start. */
+function unknownStart(run: RunDetail, unsearchable: boolean) {
+    const lost = run.executorState?.correlationError as LookupError | undefined
+    const diagnostic = dispatchDiagnostic(run)
+    const searched = lost
+        ? `Its last search for the run failed: ${lost.message}`
+        : unsearchable && 'Its executor has no way to look for it.'
+    const accepted = wasAccepted(run)
+
+    return {
+        code: 'run_timed_out',
+        message: [
+            diagnostic,
+            accepted
+                ? 'The provider accepted this dispatch, but Grant could not find the run it started, and its time limit has passed.'
+                : 'Grant does not know whether this run was started, and its time limit has passed.',
+            searched
+        ]
+            .filter(Boolean)
+            .join(' '),
+        hint: [
+            diagnostic && 'Check the configured API URL.',
+            'Check the provider for a run before running the action again.',
+            accepted &&
+                !unsearchable &&
+                'Set run-name in the workflow as the action snippet shows, so that Grant can find later runs.',
+            lost?.hint
+        ]
+            .filter(Boolean)
+            .join(' ')
+    }
+}
+
+/** What a run past its time limit is told, by what Grant last learned of it. */
+function timeoutError(run: RunDetail, { said, failed, unsearchable = false }: Look) {
+    const code = 'run_timed_out'
+    const error = failed ?? checkOf(run).error
+
+    if (run.status === 'queued') return unknownStart(run, unsearchable)
+
+    if (said?.status === 'succeeded') {
+        return {
+            code,
+            message: `The provider reports that this run succeeded (${said.providerStatus}), but its result did not reach Grant within the time limit.`,
+            hint: 'Check the run at the provider. If the workflow is meant to report its result, check that step.'
+        }
+    }
+
+    if (!said && error) {
+        return {
+            code,
+            message: `This run passed its time limit, and Grant could not read its status: ${error.message}`,
+            hint: ['Check the run at the provider before running the action again.', error.hint]
+                .filter(Boolean)
+                .join(' ')
+        }
+    }
+
+    return {
+        code,
+        message: 'This run did not finish within its time limit, so Grant ended it. It may still be working.',
+        hint: 'Check it where it was started before running the action again.'
+    }
+}
+
+/**
+ * The run token is left in place, so a result the workflow reports while it is still valid replaces the
+ * timeout (D-10.6).
+ */
+async function timeOut(
+    ports: ReconcilePorts,
+    run: RunDetail,
+    at: Date,
+    look: Look
+): Promise<ReconcileRunOutcome> {
+    const finishedAt = notBefore(at, run)
+    const error = timeoutError(run, look)
+    const providerStatus = look.said?.providerStatus ?? checkOf(run).providerStatus
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: [run.status],
+        to: 'timed_out',
+        now: finishedAt,
+        expectedVersion: run.version,
+        patch: {
+            dispatchUncertain: false,
+            finishedAt,
+            nextReconcileAt: null,
+            result: { error, ...(providerStatus && { providerStatus }) }
+        },
+        events: [
+            {
+                type: 'status_changed',
+                fromStatus: run.status,
+                toStatus: 'timed_out',
+                actor,
+                payload: { error }
+            }
+        ]
+    })
+
+    return won ? { kind: 'timed_out' } : { kind: 'skipped', status: 'changed' }
+}
+
+/** Nothing ended it: record what is new, and when to look again. */
+async function lookLater(
+    ports: ReconcilePorts,
+    run: RunDetail,
+    asked: boolean,
+    { said, failed, waitMs = 0 }: Look,
+    at: Date
+): Promise<ReconcileRunOutcome> {
+    const last = checkOf(run)
+    const changed = said !== undefined && said.providerStatus !== last.providerStatus
+    const unchanged = changed ? 0 : last.unchanged + 1
+    const backoff = STATUS_BACKOFF_MS[Math.min(unchanged, STATUS_BACKOFF_MS.length - 1)] as number
+    let next = new Date(at.getTime() + (asked ? Math.max(backoff, waitMs) : LONGEST_WAIT_MS))
+    // Its time limit is looked at when it comes; a run with nothing to ask waits for only that.
+    if (run.timeoutAt && (!asked || run.timeoutAt < next)) next = run.timeoutAt
+
+    const events: NewRunEvent[] = []
+    if (changed) {
+        const { providerStatus, note } = said
+        events.push({ type: 'provider_update', actor, payload: { providerStatus, ...(note && { note }) } })
+    }
+    // Once for each reason, not for each look that meets it.
+    if (failed && failed.message !== last.error?.message) {
+        events.push({ type: 'error', actor, payload: { during: 'status', ...failed } })
+    }
+
+    const providerStatus = said?.providerStatus ?? last.providerStatus
+    const statusCheck: StatusCheck = {
+        unchanged,
+        ...(providerStatus !== undefined && { providerStatus }),
+        ...(failed && { error: failed })
+    }
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: ['running'],
+        to: 'running',
+        now: at,
+        expectedVersion: run.version,
+        patch: { nextReconcileAt: next, executorState: { ...run.executorState, statusCheck } },
+        events
+    })
+
+    return won ? { kind: 'checked' } : { kind: 'skipped', status: 'changed' }
+}
