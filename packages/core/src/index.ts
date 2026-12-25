@@ -45,6 +45,7 @@ export {
     mayWorkOnChecklist,
     missingForSuccess
 } from './checklist.ts'
+export { conditionTypeCheck } from './condition-types.ts'
 export {
     type ConfigCheck,
     type ConfigCheckContext,
