@@ -383,6 +383,22 @@ describe('what a failed call is recorded as', () => {
         )
     })
 
+    it.each([
+        ['Grant’s hint in place of one that quotes', SECRET, false, true],
+        ['the connector’s, which looks first', 'Look first.', true, true],
+        ['the connector’s, which does not', 'Try later.', false, undefined]
+    ] as const)('says whether the hint kept looks first: %s', (_case, hint, theirs, looksFirst) => {
+        const error = new ConnectorError('invalid_request', `said ${SECRET}`, {
+            ...options,
+            hint,
+            ...(theirs && { hintLooksFirst: theirs })
+        })
+
+        const failure = failureOf(error, running, holding(SECRET)) as ConnectorError
+
+        expect(failure.options.hintLooksFirst).toBe(looksFirst)
+    })
+
     it('may be tried again when Grant stopped before anything left', () => {
         const stop = new AbortController()
         stop.abort()

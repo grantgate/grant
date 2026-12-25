@@ -59,9 +59,14 @@ export interface RunReconcileJobOptions {
     log: { warn(fields: object, message: string): void }
 }
 
-/** Why a provider could not be asked, as the run keeps it. */
+/** Why a provider could not be asked, as the run keeps it. Its hint says to look first. */
 const unable = (message: string, hint: string) =>
-    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
+    new ConnectorError('invalid_request', message, {
+        retryable: false,
+        sentToProvider: 'no',
+        hint,
+        hintLooksFirst: true
+    })
 
 /** Stopping is no verdict on a run; a job out of time is one on its provider. */
 const stopping = (signal: AbortSignal) =>
@@ -148,7 +153,7 @@ export function runReconcileHandler({
             return blind(
                 unable(
                     'The settings this run was started with could not be read, so Grant cannot ask its provider.',
-                    'Check the run at the provider, and ask a Grant administrator to check the stored configuration revisions.'
+                    'Check the run at the provider before running the action again, and ask a Grant administrator to check the stored configuration revisions.'
                 )
             )
 
@@ -171,12 +176,12 @@ export function runReconcileHandler({
             if (!connection)
                 throw unable(
                     'The connection of this run no longer exists, so Grant cannot ask its provider.',
-                    'Check the run at the provider. Choose a connection for the action and publish, for later runs.'
+                    'Check the run at the provider before running the action again. Choose a connection for the action and publish, for later runs.'
                 )
             if (connection.status === 'disabled')
                 throw unable(
                     `The connection \`${connection.name}\` is turned off, so Grant cannot ask its provider.`,
-                    'Turn the connection on, or check the run at the provider.'
+                    'Turn the connection on, or check the run at the provider before running the action again.'
                 )
 
             try {
@@ -189,12 +194,15 @@ export function runReconcileHandler({
             }
             throw unable(
                 `This Grant cannot ask about a \`${kind}\` run on the connection \`${connection.name}\`.`,
-                'Check the run at the provider.'
+                'Check the run at the provider before running the action again.'
             )
         }
 
         const lacks = (what: string) =>
-            unable(`This Grant cannot ${what} of \`${kind}\`.`, 'Check the run at the provider.')
+            unable(
+                `This Grant cannot ${what} of \`${kind}\`.`,
+                'Check the run at the provider before running the action again.'
+            )
         const target: ReconcileTarget = {
             ...(searchable && {
                 async correlate(since) {
@@ -211,7 +219,11 @@ export function runReconcileHandler({
 
                     const { ref, withheld } = foundRefOf(found, run.id, calls.seen)
                     // A run whose id may not be kept is not taken for "nothing found" either.
-                    if (!ref) throw unable(UNKEPT_REFERENCE, 'Check the provider for the run.')
+                    if (!ref)
+                        throw unable(
+                            UNKEPT_REFERENCE,
+                            'Check the provider for the run before running the action again.'
+                        )
                     if (withheld.length)
                         log.warn(
                             { runId: run.id, withheld },
@@ -279,7 +291,7 @@ export function runReconcileHandler({
             binding = blind(
                 unable(
                     'Grant could not read what it needs to ask the provider.',
-                    'Check the run at the provider, and Grant’s server log and database.'
+                    'Check the run at the provider, and Grant’s server log and database, before running the action again.'
                 )
             )
         }

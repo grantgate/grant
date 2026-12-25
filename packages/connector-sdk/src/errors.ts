@@ -28,6 +28,11 @@ export interface ConnectorErrorOptions {
     /** Trimmed to 500 characters. */
     providerMessage?: string
     hint?: string
+    /**
+     * Of `hint`: it says to look at the provider before anything is run again. Grant then adds no advice of its
+     * own to it. It belongs to that hint, so `amended` drops it with a hint that replaces it.
+     */
+    hintLooksFirst?: boolean
 }
 
 /** A `providerMessage` this long may have been cut. */
@@ -56,7 +61,11 @@ export class ConnectorError extends Error {
 
     /** The same failure said or judged anew, by whoever knows more of it: its code and cause stay. */
     amended(changes: Partial<ConnectorErrorOptions>, message = this.message): ConnectorError {
-        return new ConnectorError(this.code, message, { ...this.options, ...changes }, this.cause)
+        const { hintLooksFirst, ...rest } = this.options
+        // Also `hint: undefined`, which takes the hint away.
+        const kept = 'hint' in changes ? rest : this.options
+
+        return new ConnectorError(this.code, message, { ...kept, ...changes }, this.cause)
     }
 
     /**
@@ -83,10 +92,11 @@ export class ConnectorError extends Error {
             (code === 'rate_limited' && override.rateLimitOnRetryAfter ? undefined : override.message) ??
             `${operation} failed: the provider answered HTTP ${status}.`
 
-        const hint =
-            code === 'rate_limited' && override.rateLimitOnRetryAfter
-                ? 'Wait for the provider rate limit before trying again.'
-                : (override.hint ?? DEFAULT_HINTS[code])
+        const waits = code === 'rate_limited' && override.rateLimitOnRetryAfter
+        const hint = waits
+            ? 'Wait for the provider rate limit before trying again.'
+            : (override.hint ?? DEFAULT_HINTS[code])
+        const hintLooksFirst = !waits && override.hint === undefined && HINTS_THAT_LOOK_FIRST.has(code)
         return new ConnectorError(code, message, {
             retryable,
             // A 5xx may come from a proxy after the provider acted, so a dispatch cannot tell.
@@ -94,7 +104,8 @@ export class ConnectorError extends Error {
             providerStatus: status,
             ...(providerMessage && { providerMessage }),
             ...(retryAfterMs !== undefined && { retryAfterMs }),
-            ...(hint !== undefined && { hint })
+            ...(hint !== undefined && { hint }),
+            ...(hintLooksFirst && { hintLooksFirst })
         })
     }
 }
@@ -121,6 +132,9 @@ const DEFAULT_HINTS: Partial<Record<ConnectorErrorCode, string>> = {
     unknown:
         'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address and any proxy between Grant and the provider.'
 }
+
+/** The codes whose default hint says to look at the provider first. */
+const HINTS_THAT_LOOK_FIRST: ReadonlySet<ConnectorErrorCode> = new Set(['conflict', 'unavailable', 'unknown'])
 
 /** A ConnectorError's message and hint, both in Grant's own words. */
 export const saidOf = (error: ConnectorError) => `${error.message} ${error.options.hint ?? ''}`.trim()

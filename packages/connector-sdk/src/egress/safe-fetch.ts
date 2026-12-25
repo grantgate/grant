@@ -424,7 +424,8 @@ export function createSafeFetch(options: SafeFetchOptions): SafeFetch {
                       {
                           retryable: false,
                           sentToProvider: status > 0 ? 'yes' : 'unknown',
-                          hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address in the connection’s settings and any proxy between Grant and the provider.'
+                          hint: 'Check at the provider whether anything already happened before you try again; if it keeps happening, check the address in the connection’s settings and any proxy between Grant and the provider.',
+                          hintLooksFirst: true
                       },
                       error
                   )

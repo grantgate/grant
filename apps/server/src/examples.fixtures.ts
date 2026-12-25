@@ -420,10 +420,11 @@ export async function startServer({ runActions = false, reports = '', runners = 
      * A button of a card in Chat pressed: Chat sends what the button carries to where it says, and the person
      * who pressed is answered in words, with a link.
      */
-    async function pressInChat({ url, parameters }: CardButton) {
+    async function pressInChat({ url, parameters, message }: CardButton) {
         const event = chat.addonEvent('button', {
             user: { name: 'users/1001', displayName: 'Owner' },
-            parameters
+            parameters,
+            message
         })
         const token = await chat.idToken({ email: chat.addonSigner, email_verified: true, aud: url })
         const answered = await app.request(url, {
@@ -511,6 +512,8 @@ export interface CardButton {
     filled: boolean
     /** Where Chat sends a press of it. */
     url: string
+    /** The name of the message that carries it, which a press names too. */
+    message: string
     parameters: Record<string, string>
 }
 
@@ -526,6 +529,7 @@ export function pressable(message: ExampleServer['messages'][number] | undefined
             label: button.text,
             filled: button.type === 'FILLED',
             url: button.onClick.action.function,
+            message: message?.name as string,
             parameters: Object.fromEntries(
                 button.onClick.action.parameters.map(({ key, value }: any) => [key, value])
             )

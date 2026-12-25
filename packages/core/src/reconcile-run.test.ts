@@ -273,6 +273,21 @@ describe('a running run the provider is asked about', () => {
 })
 
 describe('a running run past its time limit', () => {
+    // Kept by an earlier look, as where the last one cannot be made.
+    it('says once what to do of a status it could not read, also from what it had kept', async () => {
+        const hint = 'Look at the run in the provider, then decide.'
+        running({
+            timeoutAt: at(1),
+            executorState: { limitRetries: LIMIT_RETRIES }
+        })
+
+        await reconcile(fails(failure('unavailable', { hint, hintLooksFirst: true })))
+        clock.advance(1)
+        await reconcile({})
+
+        expect(run().result?.error?.hint).toBe(hint)
+    })
+
     it.each([
         [
             'its provider still runs it',
@@ -658,8 +673,37 @@ describe('an uncertain dispatch', () => {
 
         expect(run().result?.error).toMatchObject({
             code: 'correlation_timeout',
-            message: expect.stringContaining('could not find the run')
+            message:
+                'Grant does not know whether the provider started a run: Grant searched for one and found none.',
+            hint: expect.stringContaining('Run the action again only if nothing started.')
         })
+    })
+
+    const GENERIC = 'Check the provider for a run before running the action again.'
+    const LOOK = 'Look at the run in the provider, then decide.'
+
+    // Whatever its words: the error says of itself that its hint gives the advice.
+    it.each<[string, string, boolean, string]>([
+        ['says it looks first', LOOK, true, LOOK],
+        ['does not say so', LOOK, false, `${GENERIC} ${LOOK}`]
+    ])('says once what to do, when the search’s hint %s', async (_, hint, hintLooksFirst, advice) => {
+        uncertain()
+        clock.advance(CORRELATION_WINDOW_MS + HOUR)
+        const refused = failure('auth_failed', { retryable: false, hint, hintLooksFirst })
+
+        expect(await reconcile({ correlate: () => Promise.reject(refused) })).toEqual({ kind: 'timed_out' })
+
+        expect(run().result?.error?.hint).toBe(advice)
+    })
+
+    it('still says what to do of an error that claims to, and gives no hint', async () => {
+        uncertain()
+        clock.advance(CORRELATION_WINDOW_MS + HOUR)
+        const bare = failure('auth_failed', { retryable: false, hintLooksFirst: true })
+
+        expect(await reconcile({ correlate: () => Promise.reject(bare) })).toEqual({ kind: 'timed_out' })
+
+        expect(run().result?.error?.hint).toBe(GENERIC)
     })
 
     const unknown = 'does not know whether this run was started'
@@ -748,7 +792,9 @@ describe('an uncertain dispatch', () => {
         await reconcile({})
 
         expect(run().result?.error).toMatchObject({
-            message: expect.stringContaining('redirected the dispatch (HTTP 307)'),
+            // Nothing here reads as if nothing started, and that is said once.
+            message:
+                'The provider redirected the dispatch (HTTP 307); Grant could not confirm whether it started a run. Its time limit has passed. Its executor has no way to look for it.',
             hint: expect.stringContaining('API URL')
         })
     })
