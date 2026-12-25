@@ -172,6 +172,125 @@ function saying(template: CardTemplate, text: string): CardTemplate {
     return { ...template, blocks }
 }
 
+/** A run's card drawn for a channel, and what is written down when it is sent. */
+export function drawRunCard(
+    { facts, published }: RunCardRead,
+    placement: RunCardPlacement,
+    {
+        channel,
+        card,
+        connection,
+        updateMode,
+        baseUrl,
+        runActions,
+        now,
+        log
+    }: {
+        channel: Channel
+        card: CardNotifier
+        connection: ConnectionRow
+        updateMode: CardUpdateMode
+        baseUrl: string
+        runActions: boolean | undefined
+        now: Date
+        log: CardDeliveryOptions['log']
+    }
+) {
+    const { run, release, project, config } = facts
+    const { event } = placement
+    const news = newsOf(placement)
+    const mode = (channel.mode ?? 'app') as ChannelMode
+    const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
+    // How to approve the run is said only while it can be.
+    const how = howToApprove(channel.locale)
+    const asked =
+        placement.status === 'awaiting_approval'
+            ? chosen
+            : {
+                  ...chosen,
+                  blocks: chosen.blocks.filter((block) => block.type !== 'context' || block.text !== how)
+              }
+    const replaced = placement.card === 'release' && builtAgain(release, run.releaseRevision)
+    const build = facts.snapshot?.commitSha?.slice(0, 9) ?? `#${run.releaseRevision}`
+    const template = replaced
+        ? saying(asked, `${strings(channel.locale).defaults.earlierBuild}: ${build}`)
+        : asked
+    // The next steps, as the release's ready card offers them: a webhook cannot send a press back.
+    const offers =
+        runActions &&
+        placement.card === 'release' &&
+        event === 'run.finished' &&
+        release.status === 'ready' &&
+        !replaced &&
+        mode !== 'webhook'
+    const buttons = offers
+        ? releaseButtons({ release, config, project, now, revision: published.number })
+        : undefined
+    const { input, warnings } = runCardInput({
+        ...facts,
+        placement,
+        now,
+        baseUrl,
+        channel,
+        revision: published.number,
+        ...(buttons && { buttons })
+    })
+    let document = renderCard(template, input)
+    let message: RenderedMessage
+
+    try {
+        message = card.notifier.render(document, { mode })
+    } catch (error) {
+        // A connection set up to post only cannot take a press: its card still goes, without buttons.
+        const refused = error instanceof ConnectorError && error.code === 'invalid_request'
+
+        if (!buttons || !refused) throw error
+        document = renderCard(template, { ...input, buttons: { auto: [] } })
+        message = card.notifier.render(document, { mode })
+        log.warn(
+            { project: project.slug, channel: channel.id, ...logFields(error) },
+            'a run card has no buttons: its connection cannot take a press'
+        )
+    }
+    const hash = hashOf(card, document, { connection, mode, target: channel.target })
+
+    for (const { code, path, message: said } of [...warnings, ...document.warnings, ...message.warnings]) {
+        log.warn(
+            { project: project.slug, channel: channel.id, code, path, message: said },
+            'a run card was rendered with a warning'
+        )
+    }
+
+    const threadKey = `grant-${channel.id}-${release.id}`
+    const carried = [news, run.id, connection.id, mode, channel.target].join(' ')
+    const record = (ref: MessageRef | null): Sent => ({
+        ref,
+        record: {
+            renderHash: ref === null ? null : hash,
+            runId: run.id,
+            connectionId: connection.id,
+            updateMode,
+            target: channel.target,
+            channelMode: mode,
+            platformRef: ref === null ? null : { ...ref },
+            threadKey: updateMode === 'thread' ? threadKey : null,
+            lastEvent: news,
+            releaseVersion: release.rowVersion,
+            releaseRevision: release.revision,
+            configRevisionId: published.id
+        }
+    })
+
+    return {
+        message,
+        hash,
+        threadKey,
+        record,
+        /** What a post carries, and where: what a later holder looks for in the card's `lapsedSend`. */
+        carried
+    }
+}
+
 const samePlacement = (one: RunCardPlacement) => (other: RunCardPlacement) =>
     one.card === other.card && one.event === other.event && one.status === other.status
 
@@ -340,8 +459,8 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         // Gone, or moved on: the change that moved it queues its own job.
         if (!found || !still) return undefined
 
-        const { facts, published, newsAt } = found
-        const { run, release, project, config } = facts
+        const { facts, newsAt } = found
+        const { run, release } = facts
         const { event } = placement
         const news = newsOf(placement)
         const mode = (channel.mode ?? 'app') as ChannelMode
@@ -370,93 +489,18 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             return 'moved'
         }
 
-        const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
-        // How to approve the run is said only while it can be.
-        const how = howToApprove(channel.locale)
-        const asked =
-            placement.status === 'awaiting_approval'
-                ? chosen
-                : {
-                      ...chosen,
-                      blocks: chosen.blocks.filter((block) => block.type !== 'context' || block.text !== how)
-                  }
-        const replaced = placement.card === 'release' && builtAgain(release, run.releaseRevision)
-        const build = facts.snapshot?.commitSha?.slice(0, 9) ?? `#${run.releaseRevision}`
-        const template = replaced
-            ? saying(asked, `${strings(channel.locale).defaults.earlierBuild}: ${build}`)
-            : asked
-        // The next steps, as the release's ready card offers them: a webhook cannot send a press back.
-        const offers =
-            options.runActions &&
-            placement.card === 'release' &&
-            event === 'run.finished' &&
-            release.status === 'ready' &&
-            !replaced &&
-            mode !== 'webhook'
-        const now = clock.now()
-        const buttons = offers
-            ? releaseButtons({ release, config, project, now, revision: published.number })
-            : undefined
-        const { input, warnings } = runCardInput({
-            ...facts,
-            placement,
-            now,
-            baseUrl,
+        const { message, hash, threadKey, record, carried } = drawRunCard(found, placement, {
             channel,
-            revision: published.number,
-            ...(buttons && { buttons })
+            card,
+            connection,
+            updateMode,
+            baseUrl,
+            runActions: options.runActions,
+            now: clock.now(),
+            log
         })
-        let document = renderCard(template, input)
-        let message: RenderedMessage
-
-        try {
-            message = card.notifier.render(document, { mode })
-        } catch (error) {
-            // A connection set up to post only cannot take a press: its card still goes, without buttons.
-            const refused = error instanceof ConnectorError && error.code === 'invalid_request'
-
-            if (!buttons || !refused) throw error
-            document = renderCard(template, { ...input, buttons: { auto: [] } })
-            message = card.notifier.render(document, { mode })
-            log.warn(
-                { project: project.slug, channel: channel.id, ...logFields(error) },
-                'a run card has no buttons: its connection cannot take a press'
-            )
-        }
-        const hash = hashOf(card, document, { connection, mode, target: channel.target })
-
-        for (const { code, path, message: said } of [
-            ...warnings,
-            ...document.warnings,
-            ...message.warnings
-        ]) {
-            log.warn(
-                { project: project.slug, channel: channel.id, code, path, message: said },
-                'a run card was rendered with a warning'
-            )
-        }
-
-        const threadKey = `grant-${channel.id}-${release.id}`
-        const carried = [news, run.id, connection.id, mode, channel.target].join(' ')
         // A new card of the release may be out and unrecorded: the one in the row is then not the newest.
         const newer = leased.lapsedSend?.startsWith(NEW) === true
-        const record = (ref: MessageRef | null): Sent => ({
-            ref,
-            record: {
-                renderHash: ref === null ? null : hash,
-                runId: run.id,
-                connectionId: connection.id,
-                updateMode,
-                target: channel.target,
-                channelMode: mode,
-                platformRef: ref === null ? null : { ...ref },
-                threadKey: updateMode === 'thread' ? threadKey : null,
-                lastEvent: news,
-                releaseVersion: release.rowVersion,
-                releaseRevision: release.revision,
-                configRevisionId: published.id
-            }
-        })
         const { post, edit } = cardSender({
             scope: { orgId },
             channel,

@@ -6,7 +6,11 @@
 // whose event changed meanwhile leaves the card to the job the change queued. How it is then sent is every
 // card job's (card-delivery.ts).
 //
-// A job's payload may name `channels`: it then sends to those of the routed channels only (see `finish` in card-delivery.ts).
+// A card that shows newer news of a run of the present build than the release has keeps it, drawn again
+// (`keepRunNews`). News of an earlier build's run does not: the card is about the build there is now.
+//
+// A job's payload may name `channels`: it then sends to those of the routed channels only (see `finish` in
+// card-delivery.ts).
 //
 // A job with `newCard` asks for the card to be posted again though one is there. It posts nothing itself: it
 // queues one job that holds the channels routed then (`holdChannels`), which queues one job for each
@@ -25,6 +29,7 @@ import {
 } from '@grantgate/config-model'
 import { ConnectorError, type MessageRef, type RenderedMessage } from '@grantgate/connector-sdk'
 import {
+    builtAgain,
     type Clock,
     channelCardJobKey,
     type IdGenerator,
@@ -37,11 +42,13 @@ import {
     releaseCardKey,
     releaseEventNamespace,
     routeEvent,
+    runCardPlacements,
     selectCardTemplate
 } from '@grantgate/core'
 import type {
     CardMessageRow,
     CardMessageStore,
+    CardUpdateMode,
     ConfigStore,
     ConnectionRow,
     ConnectionStore,
@@ -67,15 +74,18 @@ import {
 import { logFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import { releaseRecommendations } from './release-recommendations.ts'
+import { type RunCardStore, readRunCard, runNewsAt } from './run-card-facts.ts'
+import { drawRunCard } from './run-cards.ts'
 
 export { type CardNotifier, feasibleMode, mayHaveArrived } from './card-delivery.ts'
 
 export interface ReleaseCardOptions {
-    store: Pick<ReleaseStore, 'getRelease'> &
+    store: Pick<ReleaseStore, 'getRelease' | 'getReleaseNewsAt'> &
         Pick<ConfigStore, 'getProject' | 'getPublished'> &
         Pick<ConnectionStore, 'getConnection'> &
         Pick<RunStore, 'enqueue' | 'amendJob' | 'hasOpenJob'> &
-        Omit<CardMessageStore, 'listCardMessages'>
+        Omit<CardMessageStore, 'listCardMessages'> &
+        RunCardStore
     /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
     notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
     /** GRANT_BASE_URL. */
@@ -309,6 +319,71 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         })
     }
 
+    /**
+     * The release's card as the run it shows has it, brought up to date with the release as it is now;
+     * nothing to send where there is no card to edit.
+     */
+    async function keepRunNews(
+        scope: { orgId: string },
+        runId: string,
+        {
+            channel,
+            card,
+            connection,
+            updateMode,
+            leased,
+            holder
+        }: {
+            channel: Channel
+            card: CardNotifier
+            connection: ConnectionRow
+            updateMode: CardUpdateMode
+            leased: CardMessageRow
+            holder: string
+        }
+    ): Promise<Sent | 'busy' | undefined> {
+        const found = await readRunCard(
+            store,
+            { error: (fields, message) => log.warn(fields, message) },
+            scope.orgId,
+            runId,
+            { draw: true }
+        )
+        const placement = found && runCardPlacements(found.facts.run).find((each) => each.card === 'release')
+
+        if (!found || !placement || leased.platformRef === null || !editing(card.notifier)) return undefined
+
+        const { message, threadKey, record, carried } = drawRunCard(found, placement, {
+            channel,
+            card,
+            connection,
+            updateMode,
+            baseUrl: options.baseUrl,
+            runActions: options.runActions,
+            now: clock.now(),
+            log
+        })
+        const { edit } = cardSender({
+            scope,
+            channel,
+            card,
+            leased,
+            holder,
+            anew: undefined,
+            event: placement.event,
+            carried,
+            posting: carried,
+            target: { mode: (channel.mode ?? 'app') as ChannelMode, address: channel.target },
+            message,
+            updateMode,
+            threadKey,
+            record,
+            reposts: true
+        })
+
+        return edit(card.notifier, leased.platformRef)
+    }
+
     async function deliver(job: JobRow, channel: Channel, context: Routed): Promise<Outcome> {
         const scope = { orgId: job.orgId as string }
         const onTheWay = channelCardJobKey(context.releaseId, channel.id)
@@ -468,6 +543,25 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 configRevisionId: context.revisionId
             }
         })
+
+        if (!anew && updateMode === 'in_place' && sameHome && !newer && leased.runId !== null) {
+            const at = await store.getReleaseNewsAt(scope, release.id)
+            const run = await store.viewRun(scope, { id: leased.runId })
+            const current = run && !builtAgain(release, run.releaseRevision ?? release.revision)
+
+            // The card shows news of a run of this build that came after the release's: that stays.
+            if (current && (at === undefined || runNewsAt(run, null) > at)) {
+                // Drawn from this release and configuration already: a retry or a deferral of this job.
+                const drawn =
+                    leased.releaseVersion === release.rowVersion &&
+                    leased.configRevisionId === context.revisionId
+
+                return drawn
+                    ? undefined
+                    : keepRunNews(scope, run.id, { channel, card, connection, updateMode, leased, holder })
+            }
+        }
+
         const { post, edit } = cardSender({
             scope,
             channel,
