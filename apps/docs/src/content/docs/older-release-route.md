@@ -54,6 +54,12 @@ curl -fsS https://grant.acme.example/internal/release -H 'content-type: applicat
 | `changes`     | what is in the release: a message for each. The first line of each is kept, with no email address                                   |
 | `run_url`     | the link to the build log, `https` only                                                                                             |
 
+The `artifact` has to be a value its field takes. A field of type image reference takes a name in lowercase
+with a tag, a digest or both, such as `registry.example.com/acme/web:v1.4.2`, `acme/web:v1.4.2` or
+`acme/web@sha256:` followed by 64 hexadecimal digits. A version alone such as `v1.4.2`, a name with no tag
+or digest, and capital letters in the repository name are refused. **A refused value refuses the whole
+announcement of a good build**: there is no release and no card, so check what your pipeline sends.
+
 A failed build is recorded even when part of the payload cannot be used. Left out, with a line in the server
 log, are: an `artifact` with no field that can hold it; a `release_url` that is not a usable `https` link; an
 `artifact`, `release_url` or `run_url` that is not text of at most 2,000 characters; `changes` or `authors`

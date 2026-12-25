@@ -105,7 +105,6 @@ describe('a first announce', () => {
             expect(card?.dedupeKey).toBe(newCardJobKey(s.stored().id, card?.id as string))
         }
 
-        // Enrichment is as for any announce.
         expect(s.jobs(0)).toEqual(['notify.card'])
     })
 

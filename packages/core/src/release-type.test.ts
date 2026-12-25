@@ -302,6 +302,14 @@ describe('resolveFields', () => {
             'Team/app:1'
         ],
         ['image_ref with __', { type: 'image_ref' }, 'my_org__app:2', 'my_org___app:2'],
+        ['image_ref with no registry', { type: 'image_ref' }, 'acme/web:v1.4.2', 'v1.4.2'],
+        ['image_ref of a name alone', { type: 'image_ref' }, 'acme/web:v1', 'web-1.4.2'],
+        [
+            'image_ref in lowercase',
+            { type: 'image_ref' },
+            'registry.example.com/acme/web:v1.4.2',
+            'registry.example.com/Acme/Web:v1.4.2'
+        ],
         ['datetime', { type: 'datetime' }, '2026-12-08T10:00:00Z', '2026-12-08 10:00'],
         ['json', { type: 'json' }, { a: [1, 2] }, { big: 'x'.repeat(17 * 1024) }],
         ['text', { type: 'text' }, 'ok', { not: 'text' }],
