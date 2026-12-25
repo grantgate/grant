@@ -11,6 +11,7 @@ import type { Config } from './config.ts'
 import type { ConnectorRuntimeOptions } from './connector-runtime.ts'
 import { logFields } from './error-text.ts'
 import type { JobHandler } from './jobs.ts'
+import { rateLimit } from './rate-limit.ts'
 import { runDispatchHandler } from './run-dispatch-job.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 import { warnOfMismatch } from './run-mismatch.ts'
@@ -19,6 +20,9 @@ import { RUN_RECONCILE_JOB, runReconcileScan } from './run-reconcile-scan.ts'
 import type { ScheduledTask } from './scheduler.ts'
 
 export const RUN_DISPATCH_JOB = 'run.dispatch'
+
+/** Lines a minute about callbacks whose token could not be checked, which anyone can bring about. */
+export const UNCHECKED_LINES_PER_MINUTE = 60
 
 export interface RunCompositionOptions {
     role: Config['GRANT_ROLE']
@@ -45,6 +49,7 @@ export function composeRuns(options: RunCompositionOptions): RunComposition {
     const { role, store, runtime, clock, ids, modules, log } = options
     const tokens = createRunTokens()
     const work = role !== 'web'
+    const unchecked = rateLimit({ max: UNCHECKED_LINES_PER_MINUTE, windowMs: 60_000, clock })
     const handlers: Record<string, JobHandler> = work
         ? {
               [RUN_DISPATCH_JOB]: runDispatchHandler({ store, runtime, tokens, clock, modules, log }),
@@ -69,6 +74,11 @@ export function composeRuns(options: RunCompositionOptions): RunComposition {
                           if (issue.kind === 'mismatch') return warnOfMismatch(log, issue)
 
                           const { kind, operation, runId } = issue
+                          // While the database cannot be read, every request with a token of the right shape
+                          // makes a line, good or not. Past a token check the limit per run bounds them.
+                          const beforeToken = operation === 'authenticate'
+
+                          if (beforeToken && !unchecked.take(operation)) return
 
                           log.warn(
                               {
@@ -81,6 +91,13 @@ export function composeRuns(options: RunCompositionOptions): RunComposition {
                               },
                               'a run callback may not have been recorded as it was sent'
                           )
+
+                          if (beforeToken && unchecked.spent(operation)) {
+                              log.warn(
+                                  { kind, operation },
+                                  'further run tokens that cannot be checked are not logged for a minute'
+                              )
+                          }
                       }
                   }
     }

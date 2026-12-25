@@ -2,6 +2,7 @@
 // composeRuns: what each role of process gets, and runs that end well, from POST /runs to their result, over
 // the API, the job runner and the scheduler wired from it.
 
+import { createRunToken } from '@grantgate/auth'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { lookIsDue, publishFor, server, started, startRun, workflow } from './run-composition.fixtures.ts'
 import {
@@ -15,7 +16,16 @@ import {
     store,
     tearDown
 } from './run-decision.fixtures.ts'
-import { eventsOf, github, logs, received, run, sends, startProviders } from './run-dispatch-job.fixtures.ts'
+import {
+    eventsOf,
+    github,
+    later,
+    logs,
+    received,
+    run,
+    sends,
+    startProviders
+} from './run-dispatch-job.fixtures.ts'
 
 beforeEach(async () => {
     await setUp()
@@ -164,7 +174,7 @@ describe('a callback that may not have been recorded', () => {
         const runId = `${'0'.repeat(36)}${'x'.repeat(200)}`
         vi.spyOn(store, 'getRunDetail').mockRejectedValue(new Error('the store’s own words'))
 
-        expect((await finishWith(grant, runId, 'no-token')).status).toBe(503)
+        expect((await finishWith(grant, runId, createRunToken())).status).toBe(503)
 
         expect(logs).toEqual([
             {
@@ -178,6 +188,30 @@ describe('a callback that may not have been recorded', () => {
                 message: 'a run callback may not have been recorded as it was sent'
             }
         ])
+    })
+
+    it('is logged 60 times a minute where no token could be checked, which anyone can bring about', async () => {
+        const grant = server()
+        vi.spyOn(store, 'getRunDetail').mockRejectedValue(new Error('the store’s own words'))
+        const unchecked = async (times: number) => {
+            logs.length = 0
+            for (let sent = 0; sent < times; sent++) {
+                expect((await finishWith(grant, 'r', createRunToken())).status).toBe(503)
+            }
+        }
+
+        await unchecked(70)
+
+        expect(logs).toHaveLength(61)
+        expect(logs.at(-1)).toEqual({
+            fields: { kind: 'unread', operation: 'authenticate' },
+            message: 'further run tokens that cannot be checked are not logged for a minute'
+        })
+
+        later(60_000)
+        await unchecked(1)
+
+        expect(logs).toHaveLength(1)
     })
 
     it('is logged when the store refuses what the token allows', async () => {

@@ -63,7 +63,13 @@ const identity: Everything = {
 const options = { version: '1.0.0', baseUrl: 'https://grant.example', identity }
 /** What the server mounts today: no run callbacks. */
 const production = createApp(options)
-const all: Required<AppOptions> = { ...options, log: unused, requestIds: unused, runs: unused }
+const all: Required<AppOptions> = {
+    ...options,
+    log: unused,
+    requestIds: unused,
+    runs: unused,
+    clock: unused
+}
 const everything = createApp(all)
 
 /** Left out on purpose: the probes, Better Auth's own routes, and `/hooks`, which only a chat platform calls. */
@@ -156,6 +162,7 @@ function verifyingApp() {
         ...all,
         log: { error: nothing },
         requestIds: { next: () => 'r' },
+        clock,
         runs: {
             results: {
                 getRunDetail: async () => ({

@@ -292,13 +292,16 @@ async function databaseNow(
 /**
  * Checks the token before anything reads the request body. One answer for a wrong token, another run's
  * token, a missing run and an expired token, so a caller learns nothing about runs it has no token for. A
- * failed read of the run or of the database clock answers 503, again alike for every token and id.
+ * token of the wrong shape gets that answer with nothing read. For the others a failed read of the run or of
+ * the database clock answers 503, again alike for every token and id.
  */
 export async function authenticateRunToken(
     ports: CallbackPorts,
     runId: string,
     token: string
 ): Promise<{ ok: true; run: AuthenticatedRun } | CallbackError> {
+    if (ports.tokens.isWellFormed?.(token) === false) return unauthenticated
+
     let run: GuardedRunDetail | undefined
     try {
         run = await ports.results.getRunDetail(runId)

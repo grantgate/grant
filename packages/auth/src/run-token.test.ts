@@ -47,6 +47,8 @@ describe('run tokens', () => {
         const tokens = createRunTokens()
         const { token, hash } = await tokens.issue()
 
+        expect(tokens.isWellFormed?.(token)).toBe(true)
+        expect(tokens.isWellFormed?.(token.slice(0, -1))).toBe(false)
         expect(hash).toMatch(/^[0-9a-f]{64}$/)
         expect(hash).toBe(await hashRunToken(token))
         expect(hash).not.toContain(token.slice(10))

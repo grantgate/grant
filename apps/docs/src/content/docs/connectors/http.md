@@ -81,6 +81,18 @@ these, `Host`, `Content-Type`, `Content-Length` or the other headers of the conn
 
 Use `callback`, `manual` or `fire_and_forget`. Grant cannot read a status from an HTTP target.
 
+A target that reports back reads `X-Grant-Context`, which needs `includeGrantContext`: base64url JSON with
+`v`, `runId`, `runUrl`, `callbackUrl` and `token`. It calls these with `Authorization: Bearer <token>`:
+
+- `POST <callbackUrl>/finish` with `{"status": "succeeded"}`, `"failed"` or `"cancelled"`, to say how the run
+  ended. Under `callback` this is what ends the run; under `manual` it is only noted.
+- `POST <callbackUrl>/events` with a `note`, `links` (a list of `label` and `url`), or both, to report
+  progress.
+
+A `finish` may carry `note` and `links` too. Each server process takes 60 results and, apart from them, 60
+events a minute for one run. Past that Grant answers `429` with `Retry-After`: the report was not recorded, so
+send it again after that time.
+
 A link or run address from an answer is kept only when it is `https` (or on the origin of an `http` base URL)
 and holds no backslash. Nothing is kept that holds a secret or the run token, the base URL's own host aside,
 so a short value kept as a secret, such as a user name, can cost you a link. When a value is missing or

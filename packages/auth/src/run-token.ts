@@ -40,6 +40,7 @@ export function createRunTokens(random?: () => Uint8Array): RunTokens {
 
             return { token, hash: await hashRunToken(token) }
         },
+        isWellFormed: isWellFormedRunToken,
         verify: verifyRunToken,
         normalizeHash
     }

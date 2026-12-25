@@ -657,6 +657,22 @@ describe('the two credentials of a finish', () => {
         expect(await run(runId)).toMatchObject({ status: 'running' })
     })
 
+    it.each([false, true])(
+        'answers a signed-in person as ever with the run callbacks mounted: %s',
+        async (callbacks) => {
+            const runId = await running({ completedBy: 'requester', requireAllRequired: false })
+            const server = app({ callbacks })
+
+            // A mistyped path is not one of the callbacks’: it is not asked for a run token.
+            const mistyped = await post(server, requester, `/${runId}/aprove`, {})
+            expect(mistyped.status).toBe(404)
+            expect(mistyped.headers.get('www-authenticate')).toBeNull()
+            expect(
+                await read(post(server, requester, `/${runId}/finish`, { status: 'failed' }))
+            ).toMatchObject({ http: 200, run: { status: 'failed' } })
+        }
+    )
+
     it('takes another bearer beside a session as no credential of this path', async () => {
         const runId = await running()
         const other = { authorization: 'Bearer something-else' }

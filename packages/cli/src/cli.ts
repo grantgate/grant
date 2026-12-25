@@ -27,23 +27,41 @@ export interface CliIo {
     sleep?: (ms: number) => Promise<void>
 }
 
-/** Attempts at `finish` and `event` while Grant answers that it has not confirmed them (503 `run.busy`). */
+/**
+ * Attempts at `finish` and `event` while Grant answers that it has not confirmed them (503 `run.busy`), or
+ * that too many were sent (429).
+ */
 export const FINISH_ATTEMPTS = 4
 
-const isBusy = (error: unknown) =>
-    error instanceof GrantApiError && error.status === 503 && error.code === 'run.busy'
+/** The longest wait a 429 gets, and the one where it names none: Grant's limits count a minute. */
+const MAX_LIMIT_WAIT_SECONDS = 60
 
-/** Sends a callback again while Grant answers that it has not confirmed it. */
+/** How long to wait before a callback is sent again, or undefined when sending it again cannot help. */
+function resendAfter(error: unknown, attempt: number): number | undefined {
+    if (!(error instanceof GrantApiError)) return undefined
+    if (error.status === 503 && error.code === 'run.busy') return 1000 * attempt
+    // Refused before anything was done, by Grant or by a proxy in front of it. A token that was refused stays
+    // refused, however long the wait.
+    if (error.status === 429 && error.code !== 'auth.too_many_refusals') {
+        return 1000 * Math.min(error.retryAfter ?? MAX_LIMIT_WAIT_SECONDS, MAX_LIMIT_WAIT_SECONDS)
+    }
+
+    return undefined
+}
+
+/** Sends a callback again while Grant answers that it has not confirmed it, or asks to wait. */
 async function whileBusy<T>(send: () => Promise<T>, sleep: (ms: number) => Promise<void>): Promise<T> {
     for (let attempt = 1; ; attempt++) {
         try {
             return await send()
         } catch (error) {
-            if (!isBusy(error) || attempt >= FINISH_ATTEMPTS) {
+            const wait = resendAfter(error, attempt)
+
+            if (wait === undefined || attempt >= FINISH_ATTEMPTS) {
                 throw error
             }
 
-            await sleep(1000 * attempt)
+            await sleep(wait)
         }
     }
 }
