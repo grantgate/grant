@@ -228,7 +228,8 @@ async function webApp() {
                 store,
                 vault,
                 releases: { releases: store, clock, ids },
-                log: log.child({ component: 'legacy-release' })
+                log: log.child({ component: 'legacy-release' }),
+                onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             hooks: {
                 store,
