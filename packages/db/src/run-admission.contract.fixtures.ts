@@ -16,7 +16,7 @@ import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { clock, type Harness, ids } from './harness.fixtures.ts'
 import { createPgConfigStore } from './pg-config-store.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
 import { createPgRunDecisionStore } from './pg-run-decision.ts'
@@ -89,7 +89,7 @@ const HISTORIES: [Ending[], boolean][] = [
     [['succeeded', 'stopped, token since cleared'], true]
 ]
 
-describe.each(harnesses)('run admission on %s', (dialect, make) => {
+export const runAdmission = (dialect: string, make: () => Harness) => {
     let harness: Harness
     let store: Store
     let projectId: string
@@ -5819,4 +5819,4 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             })
         })
     })
-})
+}

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import { Miniflare } from 'miniflare'
 import { Client } from 'pg'
-import { it } from 'vitest'
+import { expect, it } from 'vitest'
 import { openD1 } from './d1.ts'
 import { migrationsFolder, openPg, openSqlite } from './open.ts'
 import type { Store } from './store.ts'
@@ -145,6 +145,7 @@ if (process.env.GRANT_REQUIRE_PG && !pgUrl) {
 
 if (pgUrl) {
     harnesses.push(['postgres', () => pgHarness(pgUrl)])
-} else {
+} else if (!/\.(sqlite|d1)\.contract\.test\.ts$/.test(expect.getState().testPath ?? '')) {
+    // A file of one other database leaves the notice to its Postgres sibling, so a suite says it once.
     it.skip('postgres (set GRANT_TEST_PG_URL to run)', () => {})
 }
