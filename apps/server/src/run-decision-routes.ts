@@ -4,7 +4,7 @@
 // on the word of a person who checked the target, one that may have been: not until 60 seconds after its
 // claim, and what its workflow reports later is noted on it without reviving it.
 
-import type { Clock, IdGenerator, RunApprovalDecision } from '@grantgate/core'
+import { type Clock, type IdGenerator, type RunApprovalDecision, storedText } from '@grantgate/core'
 import type { RunCompletion, RunDecisionStore } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -42,12 +42,17 @@ export interface RunDecisionRouteOptions {
     log?: { error(fields: object, message: string): void }
 }
 
+/** The most a stored comment holds: the store's limit too. */
+const MAX_COMMENT = 2000
 const comment = z
     .string()
     .trim()
     .min(1)
-    .max(2000)
+    .max(MAX_COMMENT)
     .refine((value) => !UNSTORABLE.test(value), 'Send valid text.')
+    // Free text is where a token gets pasted by mistake, and others read it. Hiding one can lengthen a
+    // comment past what the store takes, so it is cut again.
+    .transform((value) => storedText(value, MAX_COMMENT))
 const optionalComment = z.strictObject({ comment: comment.optional() })
 const rejectionBody = z.strictObject({ comment })
 const sendOptional = 'Send {} or {"comment": "…"}, with a comment of 1 to 2000 characters.'

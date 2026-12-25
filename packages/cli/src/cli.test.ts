@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { FetchLike } from '@grantgate/sdk'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { runCli } from './cli.ts'
 
 const TOKEN = 'grant_run_supersecret'
@@ -13,16 +16,19 @@ const GRANT_CONTEXT = JSON.stringify({
 })
 
 const slept: number[] = []
+/** Both streams of the last command, in the order they were written. */
+let printed: string[] = []
 
 async function cli(args: string[], fetch?: FetchLike, env: Record<string, string> = { GRANT_CONTEXT }) {
     const out: string[] = []
     const err: string[] = []
+    printed = []
     const code = await runCli(
         args,
         env,
         {
-            out: (line) => out.push(line),
-            err: (line) => err.push(line),
+            out: (line) => printed.push(line) && out.push(line),
+            err: (line) => printed.push(line) && err.push(line),
             sleep: async (ms) => {
                 slept.push(ms)
             },
@@ -540,5 +546,121 @@ describe('grant release announce', () => {
         const busy: FetchLike = async () =>
             Response.json({ code: 'release.contended', detail: 'busy' }, { status: 503 })
         expect((await cli(['release', 'announce', '--tag', 'v1.2.3'], busy, env)).code).toBe(1)
+    })
+})
+
+describe('the run context in GitHub Actions', () => {
+    let dir: string
+    beforeAll(() => {
+        dir = mkdtempSync(join(tmpdir(), 'grant-cli-'))
+    })
+    afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+    let files = 0
+    /** An environment as the runner gives it, with `event` as the file it wrote. */
+    const runner = (event: unknown, env: Record<string, string> = {}) => {
+        const path = join(dir, `event-${++files}.json`)
+        writeFileSync(path, typeof event === 'string' ? event : JSON.stringify(event))
+        return { GITHUB_ACTIONS: 'true', GITHUB_EVENT_PATH: path, ...env }
+    }
+    const started = { inputs: { grant_context: GRANT_CONTEXT } }
+    const finish = ['run', 'finish', '--status', 'success']
+    const recorded = (seen: Array<{ url: string; body: unknown }>) =>
+        answering(200, { run: { id: 'r1', number: 4, status: 'succeeded' } }, seen)
+
+    it.each([
+        ['run finish', finish],
+        ['run event', ['run', 'event', '--note', 'Half way']]
+    ])('%s reads it from the event file, and masks the token on stderr first', async (_case, args) => {
+        const seen: Array<{ url: string; body: unknown }> = []
+
+        const result = await cli(args, recorded(seen), runner(started))
+
+        expect(result.code).toBe(0)
+        expect(printed).toEqual([`::add-mask::${TOKEN}`, expect.stringContaining('run #4')])
+        // What keeps the result keeps no token.
+        expect(result.err).toBe(`::add-mask::${TOKEN}`)
+        expect(result.out).not.toContain(TOKEN)
+        expect(seen[0]?.url).toContain('https://grant.example.com/api/v1/runs/r1/')
+    })
+
+    it('takes GRANT_CONTEXT first, and masks its token too', async () => {
+        const seen: Array<{ url: string; body: unknown }> = []
+        const other = GRANT_CONTEXT.replaceAll('r1', 'r2').replace(TOKEN, 'grant_run_other')
+
+        const result = await cli(finish, recorded(seen), runner(started, { GRANT_CONTEXT: other }))
+
+        expect(result.err).toBe('::add-mask::grant_run_other')
+        expect(seen[0]?.url).toBe('https://grant.example.com/api/v1/runs/r2/finish')
+    })
+
+    it('prints no command outside GitHub Actions, where it would show the token', async () => {
+        const event = runner(started)
+
+        const without: Record<string, string>[] = [
+            { GRANT_CONTEXT },
+            { GITHUB_EVENT_PATH: event.GITHUB_EVENT_PATH }
+        ]
+
+        for (const env of without) {
+            const result = await cli(finish, recorded([]), env)
+            expect(result).toMatchObject({ code: 0, out: 'Grant recorded run #4 as succeeded.' })
+        }
+    })
+
+    it('keeps a token with a line break inside one command', async () => {
+        const context = JSON.stringify({ ...JSON.parse(GRANT_CONTEXT), token: 'a%\n::error::b\r' })
+
+        const result = await cli(finish, recorded([]), runner({ inputs: { grant_context: context } }))
+
+        expect(result.err.split('\n')[0]).toBe('::add-mask::a%25%0A::error::b%0D')
+    })
+
+    it.each<[string, unknown, string]>([
+        ['is not JSON', `{"inputs": {"grant_context": "${TOKEN}"`, 'is not JSON'],
+        ['has no such input', { inputs: { other: TOKEN } }, 'has no grant_context input'],
+        ['has no inputs', { ref: TOKEN }, 'has no grant_context input'],
+        [
+            'holds something else there',
+            { inputs: { grant_context: { token: TOKEN } } },
+            'has no grant_context'
+        ],
+        ['is null', 'null', 'has no grant_context input']
+    ])('says what to do when the event %s, with nothing read from it', async (_case, event, why) => {
+        const result = await cli(finish, undefined, runner(event))
+
+        expect(result).toMatchObject({ code: 1, out: '', err: expect.stringContaining(why) })
+        expect(result.err).toContain('GRANT_CONTEXT')
+        expect(result.err).not.toContain(TOKEN)
+    })
+
+    it('says what to do when the event file cannot be read', async () => {
+        const env = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_PATH: join(dir, 'gone.json') }
+
+        expect(await cli(finish, undefined, env)).toMatchObject({
+            code: 1,
+            out: '',
+            err: expect.stringMatching(
+                /^GRANT_CONTEXT is not set, and the event file at GITHUB_EVENT_PATH cannot be read \(ENOENT\)\. Declare grant_context under on\.workflow_dispatch\.inputs/
+            )
+        })
+    })
+
+    it.each<[string, () => Record<string, string>]>([
+        ['no variable and no event file', () => ({})],
+        ['an event without the input', () => runner({ inputs: {} })]
+    ])('offers the env only with a step that masks the token first, given %s', async (_case, env) => {
+        const { err } = await cli(finish, undefined, env())
+
+        expect(err).toContain('on.workflow_dispatch.inputs')
+        expect(err).toMatch(
+            /env GRANT_CONTEXT instead, first mask its token with ::add-mask:: in an earlier step/
+        )
+    })
+
+    it('says so when the input is no run context', async () => {
+        const result = await cli(finish, undefined, runner({ inputs: { grant_context: 'nope' } }))
+
+        expect(result).toMatchObject({ code: 1, out: '', err: expect.stringContaining('is not JSON') })
     })
 })

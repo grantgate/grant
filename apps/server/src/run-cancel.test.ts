@@ -100,6 +100,17 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
         await waiting()
     })
 
+    it('hides a credential pasted into a comment before storing it', async () => {
+        const runId = await waiting()
+        expect(await cancel(requester, runId, { comment: 'Leaked xoxb-0123456789' })).toMatchObject({
+            http: 200
+        })
+        expect((await events(runId)).at(-1)?.payload).toEqual({
+            cancelReason: 'requester',
+            comment: 'Leaked [REDACTED:slack-token]'
+        })
+    })
+
     it.each(['blocked', 'queued'])('cancels a %s run, leaving no job to run', async (from) => {
         const runId = from === 'queued' ? await queued() : await waiting()
         exec('UPDATE run SET status = ? WHERE id = ?', from, runId)

@@ -146,6 +146,18 @@ describe.each(variants)('$what: access and input', (chosen) => {
         expect(votes()).toMatchObject([{ comment }])
     })
 
+    it('hides a credential pasted into a comment before storing it, and keeps to the store’s limit', async () => {
+        const runId = await waiting()
+        // The marker is longer than this token, so a comment that just fitted no longer does.
+        const token = 'xoxb-0123456789'
+        const text = 'x'.repeat(2000 - token.length - 1)
+
+        expect(await send(approver, runId, { comment: `${text} ${token}` })).toMatchObject({ http: 200 })
+
+        const stored = votes()[0]?.comment
+        expect(stored).toBe(`${text} [REDACTED:slack-token]`.slice(0, 2000))
+    })
+
     it('passes a refusal on with its status, code and extensions', async () => {
         const runId = await waiting()
         expect(await send(requester, runId)).toMatchObject({ http: 403, code: 'approval.self_approval' })
