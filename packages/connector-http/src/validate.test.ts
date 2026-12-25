@@ -9,6 +9,21 @@ const codes = (config: unknown, more: Partial<ExecutorValidationInput> = {}) =>
         issue.code.replace('executor.http.', '')
     )
 
+// The test runs on Node; the package's own types stay free of it.
+type CpuUsage = { user: number; system: number }
+const node = globalThis as unknown as { process: { threadCpuUsage(since?: CpuUsage): CpuUsage } }
+
+/** The CPU time `work` takes, in milliseconds: the least of three. */
+const cpuMs = (work: () => void) =>
+    Math.min(
+        ...[1, 2, 3].map(() => {
+            const before = node.process.threadCpuUsage()
+            work()
+            const { user, system } = node.process.threadCpuUsage(before)
+            return (user + system) / 1000
+        })
+    )
+
 describe('validateHttpRequest', () => {
     it('accepts the defaults and a full config with templates', () => {
         expect(codes({})).toEqual([])
@@ -112,10 +127,20 @@ describe('validateHttpRequest', () => {
         expect(codes({ links: [{ label: template, pointer: '/u' }] })).toEqual([])
     })
 
-    it('reads a template in one pass, however many braces it holds', () => {
-        for (const piece of ['{', '{{ "', '\\{{', '{{}}']) {
-            expect(codes({ headers: { 'X-A': `${piece.repeat(1_000_000)}\n` } })).toEqual(['invalid_header'])
-        }
+    // Each text is also read at an eighth of its length. Linear work takes about eight times as long on the
+    // whole text, and work that grows with the square of the length about sixty-four times. CPU time does not
+    // count the wait for a busy machine, and the floor covers a CPU clock that moves a few milliseconds at a
+    // time.
+    it.each([
+        ['{', 400_000],
+        ['{{ "', 100_000],
+        ['\\{{', 400_000],
+        ['{{}}', 400_000]
+    ])('reads %j, %i times over, in one pass', { timeout: 60_000 }, (piece, count) => {
+        const checking = (times: number) => () =>
+            expect(codes({ headers: { 'X-A': `${piece.repeat(times)}\n` } })).toEqual(['invalid_header'])
+
+        expect(cpuMs(checking(count))).toBeLessThan(24 * Math.max(cpuMs(checking(count / 8)), 10))
     })
 
     it.each([
