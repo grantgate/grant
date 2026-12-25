@@ -17,6 +17,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not
   overwritten. The project keeps its current slug, and the answer says so in `slugKept` when the old document
   had another.
+- Publishing or approving a configuration change that can affect a protected environment needs a sign-in from
+  the last 5 minutes. Otherwise Grant answers `403 auth.step_up_required` and changes nothing: sign in again
+  and send the same request. With several organizations the new sign-in has none chosen, so choose this one
+  again first: on the home page, or with `POST /api/v1/me/active-org`. Saving, submitting, rejecting,
+  discarding and restoring a draft need none.
 - Connect a GitHub App, Google Chat or an [HTTP endpoint](/connectors/http/) and test the connection.
   Background jobs check enabled, testable connections about every 15 minutes.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send

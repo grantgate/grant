@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SESSION } from '@grantgate/auth'
 import { documentHash, SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
@@ -12,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
 import type { ErrorLog } from './app-error.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
-import type { ConfigEvent } from './project-config.ts'
+import { CHECK_CONTEXT, type ConfigEvent } from './project-config.ts'
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-09T10:00:00Z')
@@ -197,6 +198,21 @@ describe('projects and their configuration over HTTP', () => {
         expect(submitted.status).toBe(202)
         return { ...((await submitted.json()) as { revisionId: string }), etag: await tagOf(who) }
     }
+
+    const named = (name: string) =>
+        documentOf('web', (document) => {
+            document.project.name = name
+        })
+
+    /** Publishes a document over the revision named; answers the new one's id. */
+    async function published(who: Who, document: unknown, base: string | null) {
+        expect((await write(who, document, undefined, 'web', base)).status).toBe(201)
+        const response = await publish(who, await tagOf(who))
+        expect(response.status).toBe(200)
+        return ((await response.json()) as { revisionId: string }).revisionId
+    }
+
+    const codeOf = async (response: Response) => ((await response.json()) as { code: string }).code
 
     describe('POST /api/v1/projects', () => {
         it('creates an empty project for anyone who may, and refuses a taken or malformed slug', async () => {
@@ -1465,19 +1481,6 @@ describe('projects and their configuration over HTTP', () => {
     })
 
     describe('POST …/config/revisions/{revisionId}/restore-draft', () => {
-        const named = (name: string) =>
-            documentOf('web', (document) => {
-                document.project.name = name
-            })
-
-        /** Publishes a document over the revision named; answers the new one's id. */
-        async function published(who: Who, document: unknown, base: string | null) {
-            expect((await write(who, document, undefined, 'web', base)).status).toBe(201)
-            const response = await publish(who, await tagOf(who))
-            expect(response.status).toBe(200)
-            return ((await response.json()) as { revisionId: string }).revisionId
-        }
-
         /** Revision 1 named One, then revision 2 named Two. */
         async function twice(who: Who) {
             await create(who)
@@ -1489,8 +1492,6 @@ describe('projects and their configuration over HTTP', () => {
 
         const restore = (who: Who, revisionId: string, baseRevisionId: string, ref = 'web') =>
             call(who, 'POST', `/${ref}/config/revisions/${revisionId}/restore-draft`, { baseRevisionId })
-
-        const codeOf = async (response: Response) => ((await response.json()) as { code: string }).code
 
         const hasDraft = async (who: Who) => (await call(who, 'GET', '/web/config/draft')).status !== 404
 
@@ -1863,6 +1864,270 @@ describe('projects and their configuration over HTTP', () => {
             expect(refused.status).toBe(status)
             expect(await codeOf(refused)).toBe(code)
             expect(events).toEqual([])
+        })
+    })
+
+    describe('a recent sign-in to publish a protected change', () => {
+        const WINDOW = SESSION.freshSeconds * 1000
+        const DAY = 24 * 60 * 60_000
+        const yes = { acknowledgeWarnings: true }
+        const ages = [
+            ['just now', 200, 0],
+            ['exactly 5 minutes ago', 200, WINDOW],
+            ['just over 5 minutes ago', 403, WINDOW + 1]
+        ] as const
+
+        const signedInAgo = (who: { id: string }, age: number) => {
+            const found = people.get(who.id)
+            if (!found) throw new Error('the person is missing')
+            found.signedInAt = new Date(now.getTime() - age)
+        }
+
+        async function project() {
+            const found = await store.findProject(org, 'web')
+            if (!found) throw new Error('the project is missing')
+            return found
+        }
+
+        /** Everything that a refusal is to leave alone. */
+        async function state(who: Who) {
+            const { id, publishedRevisionId } = await project()
+            const open = await store.getOpenRevision(id)
+            return { publishedRevisionId, open, etag: await tagOf(who), events: [...events] }
+        }
+
+        /** Held as the submit of someone who may configure and not publish would hold it: no role is so today. */
+        async function hold(by: string) {
+            const draft = await store.getOpenRevision((await project()).id)
+            if (!draft) throw new Error('there is no draft to hold')
+            const summary = { added: 0, removed: 0, changed: 1, touchesProtected: false }
+            expect(await store.requestApproval(draft.id, draft.draftVersion, summary, now, by)).toBe(true)
+            return draft.id
+        }
+
+        /** The app, reading this in place of what the revision holds. */
+        const reading = (revisionId: string, document: unknown) =>
+            build({
+                getRevision: async (...args) => {
+                    const revision = await store.getRevision(...args)
+                    return revision?.id === revisionId ? { ...revision, document } : revision
+                }
+            })
+
+        it.each(ages)('on approval, answers a sign-in of %s with %i', async (_, status, age) => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            signedInAgo(admin, age)
+
+            expect((await decide(admin, revisionId, 'approve', etag, yes)).status).toBe(status)
+        })
+
+        it('changes nothing when it asks, and takes the same request once signed in', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            signedInAgo(admin, WINDOW + 1)
+            const before = await state(owner)
+
+            const refused = await decide(admin, revisionId, 'approve', etag, yes)
+
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({
+                code: 'auth.step_up_required',
+                title: 'Sign in again',
+                detail: 'Publishing a change that can affect a protected environment needs a sign-in from the last 5 minutes. Sign in again, then send the request again.'
+            })
+            expect(await state(owner)).toEqual(before)
+
+            signedInAgo(admin, 0)
+            const approved = await decide(admin, revisionId, 'approve', etag, yes)
+            expect(await approved.json()).toMatchObject({ status: 'published', revisionId })
+        })
+
+        it('says a slug is taken before it asks for a sign-in that would not help', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            await create(owner, 'shop')
+            const taken = withProduction()
+            taken.project.slug = 'shop'
+            const { revisionId, etag } = await submit(owner, taken)
+            signedInAgo(admin, WINDOW + 1)
+
+            const refused = await decide(admin, revisionId, 'approve', etag, yes)
+
+            expect(refused.status).toBe(409)
+            expect(await codeOf(refused)).toBe('project.slug_taken')
+        })
+
+        it('takes the request once a person of several organizations has chosen this one again', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            const found = people.get(admin.id)
+            if (!found) throw new Error('the person is missing')
+            found.roles[ids.next()] = 'member'
+            const pinned = { ...admin, headers: { ...admin.headers, 'x-grant-organization': org } }
+            const approve = (who: Who) => decide(who, revisionId, 'approve', etag, yes)
+            signedInAgo(admin, WINDOW + 1)
+            expect(await codeOf(await approve(pinned))).toBe('auth.step_up_required')
+
+            // Signed in again: a new session, with none of the organizations chosen.
+            signedInAgo(admin, 0)
+            found.active = null
+            // The header names the organization a request is meant for, and chooses none.
+            expect(await codeOf(await approve(pinned))).toBe('auth.organization_changed')
+            expect(await codeOf(await approve(admin))).toBe('auth.no_organization')
+            const chosen = await app.request(`${BASE}/api/v1/me/active-org`, {
+                method: 'POST',
+                headers: { ...admin.headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ organizationId: org })
+            })
+
+            expect(chosen.status).toBe(200)
+            expect((await approve(pinned)).status).toBe(200)
+        })
+
+        it('asks nothing of an old session where no protected environment is touched', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            signedInAgo(owner, DAY)
+            signedInAgo(admin, DAY)
+            const first = await published(owner, documentOf(), null)
+            await write(owner, named('Renamed'), undefined, 'web', first)
+            const held = await hold(owner.id)
+
+            expect((await decide(admin, held, 'approve', await tagOf(owner), yes)).status).toBe(200)
+        })
+
+        it('asks nothing for what publishes nothing', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            signedInAgo(owner, DAY)
+            signedInAgo(admin, DAY)
+            const first = await published(owner, documentOf(), null)
+            const submitted = async () => {
+                const response = await publish(owner, await tagOf(owner))
+                expect(response.status).toBe(202)
+                return ((await response.json()) as { revisionId: string }).revisionId
+            }
+
+            expect((await write(owner, withProduction(), undefined, 'web', first)).status).toBe(201)
+            const id = await submitted()
+            // Withdrawn by its author, saved, submitted again, sent back, then discarded.
+            expect((await decide(owner, id, 'reject', await tagOf(owner))).status).toBe(200)
+            expect((await write(owner, withProduction(), await tagOf(owner))).status).toBe(200)
+            await submitted()
+            const reason = { reason: 'Not yet' }
+            expect((await decide(admin, id, 'reject', await tagOf(owner), reason)).status).toBe(200)
+            const tag = { 'if-match': await tagOf(owner) }
+            expect((await call(owner, 'DELETE', '/web/config/draft', undefined, tag)).status).toBe(204)
+            const path = `/web/config/revisions/${first}/restore-draft`
+            expect((await call(owner, 'POST', path, { baseRevisionId: first })).status).toBe(201)
+        })
+
+        it('answers everything else first, so only who may publish it learns that it is protected', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            const member = person('member')
+            await create(owner)
+            const { revisionId, etag } = await submit(owner, withProduction())
+            for (const who of [owner, admin, member]) signedInAgo(who, DAY)
+            const approve = async (who: Who, tag?: string, body: unknown = yes) =>
+                codeOf(await decide(who, revisionId, 'approve', tag, body))
+
+            expect(await approve(member, etag)).toBe('auth.forbidden')
+            expect(await codeOf(await publish(member, etag))).toBe('auth.forbidden')
+            expect(await approve(owner, etag)).toBe('approval.self_approval')
+            expect(await approve(admin)).toBe('config.draft_conflict')
+            expect(await approve(admin, `"${revisionId}.9"`)).toBe('config.draft_conflict')
+            expect(await approve(admin, etag, {})).toBe('config.unacknowledged_warnings')
+        })
+
+        it('asks when the published document cannot be read: what the change removes is unknown', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            app = reading(first, { schemaVersion: SCHEMA_VERSION })
+            await write(owner, named('Renamed'), undefined, 'web', first)
+            const submitted = await publish(owner, await tagOf(owner))
+            expect(submitted.status).toBe(202)
+            const { revisionId } = (await submitted.json()) as { revisionId: string }
+            signedInAgo(admin, DAY)
+
+            const refused = await decide(admin, revisionId, 'approve', await tagOf(owner), yes)
+
+            expect(await codeOf(refused)).toBe('auth.step_up_required')
+        })
+
+        it('judges the change against the base as it is on approval, not as it was on submit', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            await write(owner, named('Renamed'), undefined, 'web', first)
+            const held = await hold(owner.id)
+            const etag = await tagOf(owner)
+            signedInAgo(admin, DAY)
+            // A waiting revision keeps anything else from being published, so the base changes underneath it:
+            // one with production, which this revision would remove.
+            app = reading(first, withProduction())
+
+            expect(await codeOf(await decide(admin, held, 'approve', etag, yes))).toBe(
+                'auth.step_up_required'
+            )
+
+            // Were the pointer to move, that is said first.
+            app = build({
+                findProject: async (...args) => {
+                    const found = await store.findProject(...args)
+                    return found && { ...found, publishedRevisionId: ids.next() }
+                }
+            })
+            expect(await codeOf(await decide(admin, held, 'approve', etag, yes))).toBe(
+                'config.rebase_required'
+            )
+        })
+
+        describe('published directly, as an organization that turns approval off would have it', () => {
+            beforeEach(() => {
+                CHECK_CONTEXT.requireApprovalForProtectedScope = false
+            })
+            afterEach(() => {
+                CHECK_CONTEXT.requireApprovalForProtectedScope = true
+            })
+
+            it.each(ages)('answers a sign-in of %s with %i', async (_, status, age) => {
+                const owner = person('owner')
+                await create(owner)
+                await write(owner, withProduction())
+                signedInAgo(owner, age)
+                const before = await state(owner)
+
+                const response = await publish(owner, before.etag)
+
+                expect(response.status).toBe(status)
+                if (status === 403) expect(await state(owner)).toEqual(before)
+                else expect((await project()).publishedRevisionId).not.toBeNull()
+            })
+
+            it('reports the errors of a document before asking', async () => {
+                const owner = person('owner')
+                await create(owner)
+                const broken = withProduction()
+                broken.actions[0].availability.environments.push('nowhere')
+                await write(owner, broken)
+                signedInAgo(owner, DAY)
+
+                expect(await codeOf(await publish(owner, await tagOf(owner)))).toBe('config.invalid')
+            })
         })
     })
 })

@@ -8,12 +8,13 @@ import {
     type AuthSession,
     type Permission,
     permissionsOfOrgRole,
-    permissionsOfProjectRoles
+    permissionsOfProjectRoles,
+    SESSION
 } from '@grantgate/auth'
 import type { ProjectRoleStore } from '@grantgate/db'
 import type { Context } from 'hono'
 import { passHeaders } from './headers.ts'
-import { problem } from './problem.ts'
+import { type Problem, problem } from './problem.ts'
 
 export type OrgAuth = Pick<Auth, 'getSession' | 'organizations' | 'memberRole'>
 
@@ -155,6 +156,20 @@ export async function inProject(
         ? access
         : { ...access, permissions: new Set([...access.permissions, ...permissionsOfProjectRoles(held)]) }
 }
+
+/** The answer to what needs a recent sign-in (12 §6). The detail says what, and what to send again. */
+export const stepUpRequired = (detail: string): Problem => ({
+    status: 403,
+    code: 'auth.step_up_required',
+    title: 'Sign in again',
+    detail
+})
+
+/** The same, naming how recent the sign-in has to be. */
+export const signInTooOld = (what: string, then: string) =>
+    stepUpRequired(
+        `${what} needs a sign-in from the last ${SESSION.freshSeconds / 60} minutes. Sign in again, then ${then}.`
+    )
 
 export const forbidden = (c: Context, permission: Permission, detail: string) =>
     problem(c, { status: 403, code: 'auth.forbidden', title: `Needs ${permission}`, detail, permission })

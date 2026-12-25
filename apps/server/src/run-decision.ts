@@ -8,7 +8,6 @@ import {
     permissionsOfOrgRole,
     permissionsOfProjectRoles,
     rolesCancellingOthers,
-    SESSION,
     sessionValidUntil
 } from '@grantgate/auth'
 import {
@@ -40,7 +39,7 @@ import type {
     RunStore,
     StoredRunDetail
 } from '@grantgate/db'
-import type { OrgAccess } from './org-access.ts'
+import { type OrgAccess, signInTooOld } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
@@ -390,14 +389,7 @@ export async function evaluateRunDecision(
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(sessionChanged)
     const stepUpUntil = needsStepUp(action, environment) ? (sessionValidUntil(session, true) as number) : null
     if (stepUpUntil !== null && !(isFresh(session, clock.now()) && now.getTime() < stepUpUntil))
-        return refuseUnlessMoved(
-            refusal(
-                403,
-                'auth.step_up_required',
-                'Sign in again',
-                `This decision needs a sign-in from the last ${SESSION.freshSeconds / 60} minutes. Sign in again, then send your decision again.`
-            )
-        )
+        return refuseUnlessMoved(signInTooOld('This decision', 'send your decision again'))
 
     const evidence: EvaluatedVote = {
         voteId: ids.next(),

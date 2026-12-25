@@ -5,6 +5,7 @@
 // draft, which is then published like any other. Project roles arrive in Phase 2: until then the
 // organization role decides (owners and admins configure and publish).
 
+import { type AuthSession, isFresh } from '@grantgate/auth'
 import {
     type ChangeSummary,
     canonicalJson,
@@ -39,7 +40,8 @@ import {
     type OrgAccess,
     type OrgAuth,
     orgAccess,
-    type ProjectRoles
+    type ProjectRoles,
+    signInTooOld
 } from './org-access.ts'
 import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
@@ -439,16 +441,46 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         project: ProjectRow,
         revision: RevisionRow,
         prepared: Extract<PreparedPublish, { ok: true }>,
-        actor: { orgId: string; userId: string },
+        actor: { orgId: string; userId: string; session: AuthSession },
         approved: boolean
     ) {
         const { config } = prepared
+        const hash = await documentHash(config)
+        const slugTaken = () =>
+            problem(c, {
+                status: 409,
+                code: 'project.slug_taken',
+                title: 'Slug taken',
+                detail: `Another project in this organization is ${config.project.slug}.`,
+                hint: approved
+                    ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
+                    : 'Change project.slug in the draft.'
+            })
+
+        // 12 §6.1, §17.2: published directly or approved, a protected change needs a recent sign-in. The
+        // session is the one read after the body, and the write does not check it: one revoked since still
+        // publishes, as no configuration write checks its session.
+        if (prepared.summary.touchesProtected && !isFresh(actor.session, options.clock.now())) {
+            // A new sign-in would not free a slug that is taken, so that is said first. A request that goes on
+            // has it checked by the write, which also sees one taken meanwhile.
+            const holder = await store.findProject(actor.orgId, config.project.slug)
+            if (holder && holder.id !== project.id && holder.slug === config.project.slug) return slugTaken()
+
+            return problem(
+                c,
+                signInTooOld(
+                    'Publishing a change that can affect a protected environment',
+                    'send the request again'
+                )
+            )
+        }
+
         const result = await store.publish({
             id: revision.id,
             expectedStatus: approved ? 'pending_approval' : 'draft',
             expectedVersion: revision.draftVersion,
             document: config,
-            documentHash: await documentHash(config),
+            documentHash: hash,
             schemaVersion: SCHEMA_VERSION,
             changeSummary: prepared.summary,
             projections: projectConfig(config),
@@ -486,15 +518,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         switch (result.reason) {
             case 'slug_taken':
-                return problem(c, {
-                    status: 409,
-                    code: 'project.slug_taken',
-                    title: 'Slug taken',
-                    detail: `Another project in this organization is ${config.project.slug}.`,
-                    hint: approved
-                        ? 'Reject the revision with that reason, so its author changes project.slug and submits it again.'
-                        : 'Change project.slug in the draft.'
-                })
+                return slugTaken()
             case 'connection_missing':
                 return problem(c, {
                     status: 409,
@@ -1244,7 +1268,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
         }
 
-        return publishRevision(c, project, draft, prepared, { orgId: access.orgId, userId }, false)
+        const actor = { orgId: access.orgId, userId, session: current.access.session }
+        return publishRevision(c, project, draft, prepared, actor, false)
     })
 
     /** A revision waiting for approval, for someone who may decide on it. */
@@ -1342,7 +1367,8 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             return warningsToAcknowledge(c, prepared, 'approve')
         }
 
-        return publishRevision(c, project, revision, prepared, { orgId: access.orgId, userId }, true)
+        const actor = { orgId: access.orgId, userId, session: current.access.session }
+        return publishRevision(c, project, revision, prepared, actor, true)
     })
 
     const rejectLimit = bodyLimit({

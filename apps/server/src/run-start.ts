@@ -40,7 +40,7 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody } from './body.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRequired } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -674,12 +674,11 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     freshUntil !== null &&
                     !(isFresh(access.session, now) && storeTime.getTime() < freshUntil)
                 ) {
-                    return refuse({
-                        status: 403,
-                        code: 'auth.step_up_required',
-                        title: 'Sign in again',
-                        detail: 'Sign in again to confirm your identity, then retry with the same idempotency key.'
-                    })
+                    return refuse(
+                        stepUpRequired(
+                            'Sign in again to confirm your identity, then retry with the same idempotency key.'
+                        )
+                    )
                 }
                 if (
                     (typed || action.guards.reasonRequired) &&
