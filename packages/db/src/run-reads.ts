@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reading runs for the dashboard and the API (.plan/09 §13.4). Every read is scoped to an organization, and
+// gives the columns named here and no others: a run's row also holds its callback token's hash, its lock keys
+// and its idempotency key.
+
+import type { RunStatus } from '@grantgate/config-model'
+import type { ExternalRunRef, OrgScope, RunResult } from '@grantgate/core'
+import { sql } from 'drizzle-orm'
+import type { RunEventRow, RunSource } from './store.ts'
+
+/** Which runs to list, newest first by creation then id. Only what an index serves can be asked. */
+export type RunListQuery = {
+    limit: number
+    /** The last run of the page before. */
+    after?: { createdAt: Date; id: string }
+} & (
+    | {
+          projectId: string
+          /** Any of these; all when absent. */
+          statuses?: readonly RunStatus[]
+          actionId?: string
+          environmentId?: string
+      }
+    /** The runs of every project that wait for approval. */
+    | {
+          projectId?: undefined
+          statuses: readonly ['awaiting_approval']
+          actionId?: undefined
+          environmentId?: undefined
+      }
+)
+
+/** A run of a project that is in the organization, as a list shows it. */
+export interface ListedRun {
+    id: string
+    number: number
+    status: RunStatus
+    project: { id: string; slug: string; name: string }
+    actionId: string
+    environmentId: string | null
+    /** `tag` and `version` are null when Grant does not have the release. */
+    release: { id: string; tag: string | null; version: string | null }
+    /** `user:<id>`, or another actor. */
+    actorId: string
+    source: RunSource
+    /** The revision the run was admitted with, which names its action and environment. */
+    configRevisionId: string | null
+    approvalsRequired: number
+    /** Standard approvals given. */
+    approvalsGiven: number
+    dispatchUncertain: boolean
+    createdAt: Date
+    startedAt: Date | null
+    finishedAt: Date | null
+    updatedAt: Date
+    expiresAt: Date | null
+}
+
+/** One run with what its page is built from. Whoever answers with it picks what goes out. */
+export interface ViewedRun extends ListedRun {
+    /** Of the release, when the run was admitted. */
+    releaseRevision: number | null
+    /** Of the release now: another one once it was rebuilt, and then approving is refused. */
+    currentReleaseRevision: number | null
+    commitSha: string | null
+    /** As stored, secret inputs included. Null when there is none, or it cannot be read. */
+    inputs: unknown
+    reason: string | null
+    timeoutAt: Date | null
+    /** `data` is the connector's own. */
+    externalRef: ExternalRunRef | null
+    result: RunResult | null
+    /** What Grant keeps for the executor while the run goes on. */
+    executorState: Record<string, unknown> | null
+}
+
+export type RunRef = { id: string } | { projectId: string; number: number }
+
+export interface RunDecisionRow {
+    approverId: string
+    kind: 'standard' | 'break_glass'
+    decision: 'approved' | 'rejected'
+    comment: string | null
+    source: RunSource
+    createdAt: Date
+}
+
+/**
+ * The latest `last` events of a run, or the first `limit` after the event `after`. On Postgres an event gets
+ * its id as it is inserted, not as that commits, and two writers of a run can commit out of order: `after`
+ * pages through a history, and whoever follows a live run reads the latest page again.
+ */
+export type RunEventPage = { last: number } | { after: number; limit: number }
+
+export interface RunReadStore {
+    listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
+    /** Undefined when the organization has no such run. */
+    viewRun(scope: OrgScope, ref: RunRef): Promise<ViewedRun | undefined>
+    /** Oldest first. */
+    listRunDecisions(scope: OrgScope, runId: string): Promise<RunDecisionRow[]>
+    /** Oldest first. */
+    readRunEvents(scope: OrgScope, runId: string, page: RunEventPage): Promise<RunEventRow[]>
+    /**
+     * The names of these accounts, in no order; an id without one is left out. No organization scopes it, so
+     * that whoever has left one is still named: pass only ids read from its own rows.
+     */
+    listUserNames(ids: readonly string[]): Promise<{ id: string; name: string }[]>
+}
+
+/** Postgres cannot compare text with U+0000, so no run is asked for by it, on any dialect. */
+export const namesNothing = ({ actionId, environmentId }: RunListQuery) =>
+    [actionId, environmentId].some((value) => value?.includes('\u0000'))
+
+/** The number a run has within its project: what the column holds on every dialect. */
+export const isRunNumber = (value: number) => Number.isInteger(value) && value > 0 && value <= 2_147_483_647
+
+/** An event id to read on from: 0 reads from the start. */
+export const isEventCursor = (value: number) => Number.isSafeInteger(value) && value >= 0
+
+/** Standard approvals given to the run of the row. The same on every dialect. */
+export const approvalsGiven = sql`(SELECT count(*) FROM approval a
+    WHERE a.subject_type = 'run' AND a.subject_id = run.id AND a.kind = 'standard'
+    AND a.decision = 'approved' AND a.org_id = run.org_id)`.mapWith(Number)

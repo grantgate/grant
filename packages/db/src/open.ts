@@ -16,6 +16,7 @@ import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgRunDecisionStore } from './pg-run-decision.ts'
+import { createPgRunReadStore } from './pg-run-reads.ts'
 import { createPgRunWorkStore } from './pg-run-work.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import { createPgStore } from './pg-store.ts'
@@ -29,6 +30,7 @@ import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
+import { createSqliteRunReadStore } from './sqlite-run-reads.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import {
     createSqliteStore,
@@ -88,6 +90,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
         return {
             ...createSqliteStore(driver),
             ...createSqliteReleaseStore(driver),
+            ...createSqliteRunReadStore(driver),
             ...createSqliteConfigStore(driver),
             ...createSqliteSetupStore(driver),
             ...createSqliteApiTokenStore(driver),
@@ -126,6 +129,7 @@ export async function openPg(
             ...createPgRunDecisionStore(db),
             ...createPgRunWorkStore(db),
             ...createPgReleaseStore(db),
+            ...createPgRunReadStore(db),
             ...createPgConfigStore(db),
             ...createPgSetupStore(db),
             ...createPgApiTokenStore(db),

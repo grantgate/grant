@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+// Listing and reading runs: the same scenarios on SQLite, D1 and Postgres.
+
+import { type SQL, sql } from 'drizzle-orm'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import type { PgDb } from './pg-store.ts'
+import type { RunListQuery } from './run-reads.ts'
+import type { SqliteDb } from './sqlite-store.ts'
+import type { NewRun, Store } from './store.ts'
+
+describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
+    let harness: Harness
+    let store: Store
+    let orgId: string
+    let projectId: string
+    let releaseId: string
+    const scope = () => ({ orgId })
+
+    const execute = async (statement: SQL) => {
+        const { db, provider } = store.authDatabase
+        await (provider === 'pg' ? (db as PgDb).execute(statement) : (db as SqliteDb).run(statement))
+    }
+    const now = () => clock.now().toISOString()
+
+    const account = async (name: string) => {
+        const id = ids.next()
+        await execute(sql`INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${id}, ${name}, ${`${id}@acme.test`}, TRUE, ${now()}, ${now()})`)
+        return id
+    }
+
+    const organization = async () => {
+        const id = ids.next()
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${id}, 'Acme', ${id}, ${now()})`)
+        return id
+    }
+
+    const project = async (slug: string, org = orgId) => {
+        const id = ids.next()
+        await store.createProject({ id, orgId: org, slug: `${slug}-${id}`, name: slug, now: clock.now() })
+        return id
+    }
+
+    const release = async (inProject = projectId, tag = 'v1.4.0', org = orgId) => {
+        const id = ids.next()
+        await execute(sql`INSERT INTO release
+            (id, org_id, project_id, release_type_id, tag, version, version_sort, commit_sha, status, source,
+             revision, config_revision_id, announced_by, created_at, updated_at)
+            VALUES (${id}, ${org}, ${inProject}, 'app', ${tag}, ${JSON.stringify({ raw: tag.slice(1) })}, 'a',
+                    'abc123', 'ready', 'api', 2, ${ids.next()}, 'token:t', ${now()}, ${now()})`)
+        return id
+    }
+
+    /** A run admitted a second after the one before. */
+    const run = async (over: Partial<NewRun> = {}) => {
+        const id = ids.next()
+        clock.advance(1_000)
+        expect(
+            await store.createRun({
+                id,
+                orgId,
+                projectId,
+                releaseId,
+                actionId: 'ship',
+                environmentId: null,
+                status: 'awaiting_approval',
+                actorId: `user:${ids.next()}`,
+                source: 'web',
+                lockKey: null,
+                envKey: null,
+                envExclusive: false,
+                now: clock.now(),
+                ...over
+            })
+        ).toMatchObject({ created: true })
+        // A run that waits has a deadline, which is what the index of the waiting runs holds.
+        await execute(
+            sql`UPDATE run SET expires_at = ${now()} WHERE id = ${id} AND status = 'awaiting_approval'`
+        )
+        return id
+    }
+
+    const vote = (
+        runId: string,
+        approverId: string,
+        over: { kind?: string; decision?: string; comment?: string; org?: string } = {}
+    ) => {
+        clock.advance(1_000)
+        return execute(sql`INSERT INTO approval
+            (id, org_id, subject_type, subject_id, kind, decision, approver_id, comment, source, created_at)
+            VALUES (${ids.next()}, ${over.org ?? orgId}, 'run', ${runId}, ${over.kind ?? 'standard'},
+                    ${over.decision ?? 'approved'}, ${approverId}, ${over.comment ?? null}, 'web', ${now()})`)
+    }
+
+    const listed = async (query: Partial<RunListQuery> = {}) =>
+        (await store.listRuns(scope(), { projectId, limit: 50, ...query } as RunListQuery)).map(
+            ({ id }) => id
+        )
+
+    beforeAll(async () => {
+        harness = make()
+        store = await harness.open()
+    })
+    afterAll(async () => {
+        try {
+            await store?.close()
+        } finally {
+            await harness?.dispose()
+        }
+    })
+    beforeEach(async () => {
+        orgId = await organization()
+        projectId = await project('web')
+        releaseId = await release()
+    })
+
+    it('lists a project’s runs newest first, with its names and approvals counted', async () => {
+        const first = await run({ actorId: 'user:alex', environmentId: 'prod' })
+        const second = await run()
+        await vote(first, await account('Sam'))
+        await vote(first, await account('Kim'), { decision: 'rejected' })
+        await vote(first, await account('Ana'), { kind: 'break_glass' })
+        await vote(second, await account('Lee'))
+
+        const rows = await store.listRuns(scope(), { projectId, limit: 50 })
+
+        expect(rows.map(({ id, number }) => [id, number])).toEqual([
+            [second, 2],
+            [first, 1]
+        ])
+        expect(rows[1]).toEqual({
+            id: first,
+            number: 1,
+            status: 'awaiting_approval',
+            project: { id: projectId, slug: `web-${projectId}`, name: 'web' },
+            actionId: 'ship',
+            environmentId: 'prod',
+            release: { id: releaseId, tag: 'v1.4.0', version: '1.4.0' },
+            actorId: 'user:alex',
+            source: 'web',
+            configRevisionId: null,
+            approvalsRequired: 0,
+            approvalsGiven: 1,
+            dispatchUncertain: false,
+            createdAt: expect.any(Date),
+            startedAt: null,
+            finishedAt: null,
+            updatedAt: expect.any(Date),
+            expiresAt: expect.any(Date)
+        })
+    })
+
+    it('keeps a run whose release Grant does not have', async () => {
+        const gone = ids.next()
+        await run({ releaseId: gone })
+
+        const [row] = await store.listRuns(scope(), { projectId, limit: 50 })
+
+        expect(row?.release).toEqual({ id: gone, tag: null, version: null })
+    })
+
+    it('pages by creation then id, losing and repeating none', async () => {
+        const at = new Date(clock.now().getTime() + 60_000)
+        const together = [await run({ now: at }), await run({ now: at }), await run({ now: at })]
+        const older = await run({ now: new Date(at.getTime() - 1_000) })
+        const newest = await run({ now: new Date(at.getTime() + 1_000) })
+        const all = [newest, ...together.toReversed(), older]
+        const seen: string[] = []
+        let after: { createdAt: Date; id: string } | undefined
+        for (let page = 0; page < 4; page++) {
+            const rows = await store.listRuns(scope(), { projectId, limit: 2, ...(after && { after }) })
+            seen.push(...rows.map(({ id }) => id))
+            after = rows.at(-1)
+        }
+
+        expect(seen).toEqual(all)
+        expect(await listed({ after: { createdAt: at, id: 'no-id' } })).toEqual([])
+    })
+
+    it('filters by status, action and environment', async () => {
+        const queued = await run({ status: 'queued' })
+        const staging = await run({ environmentId: 'staging' })
+        const rollback = await run({ actionId: 'rollback', environmentId: 'prod' })
+
+        expect(await listed({ statuses: ['queued'] })).toEqual([queued])
+        expect(await listed({ statuses: ['queued', 'awaiting_approval'] })).toHaveLength(3)
+        expect(await listed({ actionId: 'rollback' })).toEqual([rollback])
+        expect(await listed({ environmentId: 'staging' })).toEqual([staging])
+        expect(await listed({ actionId: 'rollback', environmentId: 'staging' })).toEqual([])
+        // Text no dialect can be asked for, rather than an error on one and nothing on the others.
+        expect(await listed({ actionId: 'ship\u0000' })).toEqual([])
+        expect(await listed({ environmentId: 'staging\u0000' })).toEqual([])
+    })
+
+    it('lists the runs of every project that wait for approval, and no others', async () => {
+        const here = await run()
+        await run({ status: 'queued' })
+        const other = await project('api')
+        const there = await run({ projectId: other, releaseId: await release(other) })
+        const elsewhere = await organization()
+        const theirs = await project('web', elsewhere)
+        await run({ orgId: elsewhere, projectId: theirs })
+
+        const waiting = { statuses: ['awaiting_approval'] } as const
+        const rows = await store.listRuns(scope(), { ...waiting, limit: 50 })
+
+        expect(rows.map(({ id }) => id)).toEqual([there, here])
+        const after = rows[0] as { createdAt: Date; id: string }
+        expect((await store.listRuns(scope(), { ...waiting, limit: 50, after })).map(({ id }) => id)).toEqual(
+            [here]
+        )
+    })
+
+    it('reads nothing of another organization', async () => {
+        const id = await run()
+        await vote(id, await account('Sam'))
+        await store.appendRunEvent(id, { type: 'note', actor: 'system' }, clock.now())
+        const other = { orgId: await organization() }
+
+        expect(await store.listRuns(other, { projectId, limit: 50 })).toEqual([])
+        expect(await store.listRuns(other, { statuses: ['awaiting_approval'], limit: 50 })).toEqual([])
+        expect(await store.viewRun(other, { id })).toBeUndefined()
+        expect(await store.viewRun(other, { projectId, number: 1 })).toBeUndefined()
+        expect(await store.listRunDecisions(other, id)).toEqual([])
+        expect(await store.readRunEvents(other, id, { last: 50 })).toEqual([])
+    })
+
+    it('views a run by its id and by its number, with these columns and no others', async () => {
+        const id = await run({ actorId: 'user:alex' })
+        const at = now()
+        await execute(sql`UPDATE run SET
+            release_revision = 1, inputs = ${'{"region":"eu"}'}, reason = 'Ship it', timeout_at = ${at},
+            external_ref = ${'{"id":"42","url":"https://ci.acme.test/42","data":{"repo":"acme/web"}}'},
+            result = ${'{"conclusion":"success","note":"Done"}'}, executor_state = ${'{"ticks":{}}'},
+            callback_token_hash = ${'a'.repeat(64)}, lock_key = 'lock', idempotency_key = ${id}
+            WHERE id = ${id}`)
+
+        const view = await store.viewRun(scope(), { id })
+
+        expect(view).toEqual({
+            id,
+            number: 1,
+            status: 'awaiting_approval',
+            project: { id: projectId, slug: `web-${projectId}`, name: 'web' },
+            actionId: 'ship',
+            environmentId: null,
+            release: { id: releaseId, tag: 'v1.4.0', version: '1.4.0' },
+            actorId: 'user:alex',
+            source: 'web',
+            configRevisionId: null,
+            approvalsRequired: 0,
+            approvalsGiven: 0,
+            dispatchUncertain: false,
+            createdAt: expect.any(Date),
+            startedAt: null,
+            finishedAt: null,
+            updatedAt: expect.any(Date),
+            expiresAt: expect.any(Date),
+            releaseRevision: 1,
+            currentReleaseRevision: 2,
+            commitSha: 'abc123',
+            inputs: { region: 'eu' },
+            reason: 'Ship it',
+            timeoutAt: new Date(at),
+            externalRef: { id: '42', url: 'https://ci.acme.test/42', data: { repo: 'acme/web' } },
+            result: { conclusion: 'success', note: 'Done' },
+            executorState: { ticks: {} }
+        })
+        expect(await store.viewRun(scope(), { projectId, number: 1 })).toEqual(view)
+        expect(await store.viewRun(scope(), { id: id.toUpperCase() })).toEqual(view)
+    })
+
+    it('finds no run for what cannot name one', async () => {
+        await run()
+
+        for (const ref of [
+            { id: ids.next() },
+            { id: 'nope' },
+            { projectId, number: 2 },
+            { projectId, number: 0 },
+            { projectId, number: 1.5 },
+            { projectId, number: 2 ** 31 },
+            { projectId: 'nope', number: 1 }
+        ])
+            expect(await store.viewRun(scope(), ref)).toBeUndefined()
+    })
+
+    it('gives a run’s decisions oldest first', async () => {
+        const id = await run()
+        const sam = await account('Sam')
+        const kim = await account('Kim')
+        await vote(id, sam, { comment: 'Fine' })
+        await vote(id, kim, { decision: 'rejected', comment: 'Not now' })
+        await vote(await run(), sam)
+
+        expect(await store.listRunDecisions(scope(), id)).toEqual([
+            {
+                approverId: sam,
+                kind: 'standard',
+                decision: 'approved',
+                comment: 'Fine',
+                source: 'web',
+                createdAt: expect.any(Date)
+            },
+            {
+                approverId: kim,
+                kind: 'standard',
+                decision: 'rejected',
+                comment: 'Not now',
+                source: 'web',
+                createdAt: expect.any(Date)
+            }
+        ])
+    })
+
+    it('reads a run’s latest events, or those after one, oldest first', async () => {
+        const id = await run()
+        for (const text of ['one', 'two', 'three'])
+            await store.appendRunEvent(id, { type: 'note', actor: 'system', payload: { text } }, clock.now())
+        const all = await store.listRunEvents(id)
+        const textsOf = async (page: Parameters<Store['readRunEvents']>[2]) =>
+            (await store.readRunEvents(scope(), id, page)).map(({ payload }) => payload.text)
+
+        expect(await store.readRunEvents(scope(), id, { last: 50 })).toEqual(all)
+        expect(await textsOf({ last: 2 })).toEqual(['two', 'three'])
+        expect(await textsOf({ after: all.at(-3)?.id as number, limit: 1 })).toEqual(['two'])
+        expect(await textsOf({ after: all.at(-1)?.id as number, limit: 50 })).toEqual([])
+        expect(await textsOf({ after: 0, limit: 50 })).toHaveLength(all.length)
+        expect(await textsOf({ after: -1, limit: 50 })).toEqual([])
+        expect(await textsOf({ after: 1.5, limit: 50 })).toEqual([])
+    })
+
+    it('names accounts, however many, and gives no address', async () => {
+        const known: string[] = []
+        for (let i = 0; i < 101; i++) known.push(await account(`Person ${i}`))
+
+        const names = await store.listUserNames([...known, ...known, ids.next(), 'token:abc'])
+
+        expect(names.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(
+            known.map((id, i) => ({ id, name: `Person ${i}` })).toSorted((a, b) => a.id.localeCompare(b.id))
+        )
+        expect(await store.listUserNames([])).toEqual([])
+    })
+})
