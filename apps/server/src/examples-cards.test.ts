@@ -106,56 +106,142 @@ describe('the run cards of the example projects', () => {
 
 describe('a deploy result of the older release route, on the run cards', () => {
     const words = { result_title: 'Hotfix shipped', result_note: 'Ask Sam to look.' }
+    const actions = 'The build service carries on from here. Follow the build and the store review there.'
 
-    it('changes no card where it is only noted, and gives the scan nothing to do', async () => {
-        await released('acme-web', 'v1.4.2')
-        const run = await running()
+    /** A report about the run, by the URL of its workflow run. */
+    const report = (
+        project: Example,
+        tag: string,
+        run: { url: string },
+        given: Record<string, string> = words,
+        status = 'success'
+    ) =>
+        server.deployResult(project, {
+            release_tag: tag,
+            status,
+            run_url: run.url,
+            requested_by: 'sam',
+            ...given
+        })
+
+    /** A run of the app's release, whose action its provider ends. */
+    async function appRunning() {
+        await released('acme-app', 'v1.3.1')
+
+        return running()
+    }
+
+    const appReport = (run: { url: string }, given?: Record<string, string>, status?: string) =>
+        report('acme-app', 'v1.3.1', run, given, status)
+    /** The release's card of the run, without what says who asked for it. */
+    const finished = () => shown(server.messages[0])
+
+    it('changes no card while the run is going, and gives the finished one the report’s words', async () => {
+        const run = await appRunning()
         const before = JSON.stringify(server.messages)
 
-        expect(
-            await server.deployResult('acme-web', {
-                release_tag: 'v1.4.2',
-                status: 'success',
-                run_url: run.url,
-                ...words
-            })
-        ).toEqual({ ok: true })
-
+        expect(await appReport(run)).toEqual({ ok: true })
         expect((await server.store.getRun(run.id))?.status).toBe('running')
-        expect(await server.store.listRunEvents(run.id)).toContainEqual(
-            expect.objectContaining({ type: 'callback_event', actor: 'system:legacy_shim' })
-        )
         expect(await server.store.listDueRunCards({ limit: 10 })).toEqual([])
         await server.tellRuns()
         expect(JSON.stringify(server.messages)).toBe(before)
+        await endAtGitHub()
+
+        // Its status and requester stay Grant's own.
+        expect(finished()).toMatchObject({
+            title: 'Hotfix shipped: v1.3.1',
+            facts: { 'Requested by': 'Owner', Next: 'Ask Sam to look.' }
+        })
+        expect(server.messages).toHaveLength(2)
     })
 
-    it('gives a run it ends its finished card, with the action’s title and none of the report’s words', async () => {
+    it('ends a run that its workflow reports, with the report’s words on its card', async () => {
         await released('acme-web', 'v1.4.2', 'deploy')
         const run = await running()
 
-        await server.deployResult('acme-web', {
-            release_tag: 'v1.4.2',
-            status: 'success',
-            run_url: run.url,
-            requested_by: 'sam',
-            ...words
-        })
-        expect(await server.store.getRunDetail(run.id)).toMatchObject({
-            status: 'succeeded',
-            result: { note: 'Hotfix shipped\nAsk Sam to look.' }
-        })
-        expect(await server.store.listDueRunCards({ limit: 10 })).toMatchObject([{ runId: run.id }])
+        await report('acme-web', 'v1.4.2', run)
+        expect((await server.store.getRun(run.id))?.status).toBe('succeeded')
         await server.tellRuns()
 
-        // Its own card and the new message, as for a run that its provider ended.
         expect(server.messages).toHaveLength(2)
-        expect(shown(server.messages[0]).title).toBe('Web release shipped: v1.4.2')
+        expect(finished()).toMatchObject({
+            title: 'Hotfix shipped: v1.4.2',
+            facts: { 'Requested by': 'Owner', Next: 'Ask Sam to look.' }
+        })
         expect(outcome()).toContain('acme/web v1.4.2 ended as succeeded.')
-        // Grant's requester, not the report's, and no line for a note: the action has none of its own.
-        expect(shown(server.messages[0]).facts).toMatchObject({ 'Requested by': 'Owner' })
-        expect(shown(server.messages[0]).facts).not.toHaveProperty('Next')
-        expect(JSON.stringify(server.messages)).not.toMatch(/Hotfix|Ask Sam/)
-        expect(await server.store.listDueRunCards({ limit: 10 })).toEqual([])
+    })
+
+    // Too long in bytes for the event of the run’s history, which the card reads the words from.
+    it('keeps the words of a report with a very long note on the finished card', async () => {
+        await released('acme-web', 'v1.4.2', 'deploy')
+        const run = await running()
+
+        await report('acme-web', 'v1.4.2', run, { ...words, result_note: '🚀'.repeat(4000) })
+        await server.tellRuns()
+
+        expect(finished().title).toBe('Hotfix shipped: v1.4.2')
+        expect(finished().facts.Next).toMatch(/^(🚀){100}/u)
+    })
+
+    it('changes the card of a run that has ended once, and sends no new message', async () => {
+        const run = await appRunning()
+        await endAtGitHub()
+        const [updates, told] = [server.messages[0]?.updates as number, outcome()]
+
+        await appReport(run)
+        await server.tellRuns()
+
+        expect(finished()).toMatchObject({ title: 'Hotfix shipped: v1.3.1' })
+        expect(server.messages.map((message) => message.updates)).toEqual([updates + 1, 0])
+        expect(outcome()).toBe(told)
+        await appReport(run)
+        await server.tellRuns()
+        expect(server.messages.map((message) => message.updates)).toEqual([updates + 1, 0])
+    })
+
+    it('says the last of two reports, and the action’s note where the last has none', async () => {
+        const run = await appRunning()
+
+        await appReport(run)
+        await appReport(run, { result_title: 'Second wave shipped' })
+        await endAtGitHub()
+
+        expect(finished()).toMatchObject({
+            title: 'Second wave shipped: v1.3.1',
+            facts: { Next: actions }
+        })
+    })
+
+    it('keeps to the action’s words where the run ended otherwise than the report says', async () => {
+        const run = await appRunning()
+        const own = { title: 'Update hand-over done: v1.3.1', facts: { Next: actions } }
+
+        await appReport(run, words, 'failure')
+        await endAtGitHub()
+        expect(finished()).toMatchObject(own)
+        await appReport(run, { result_title: 'Rolled back' }, 'cancelled')
+        await server.tellRuns()
+
+        expect(finished()).toMatchObject(own)
+        expect(JSON.stringify(server.messages)).not.toMatch(/Hotfix|Ask Sam|Rolled back/)
+    })
+
+    it('shows the markup of a report as the text it is', async () => {
+        const run = await appRunning()
+        const markup = '<users/all> <https://evil.test|here> {{ project.name }}'
+
+        await appReport(run, { result_title: markup, result_note: markup })
+        await endAtGitHub()
+
+        // A card's header is plain text in Chat. Its other texts take HTML, so they are escaped.
+        expect(finished()).toMatchObject({
+            title: `${markup}: v1.3.1`,
+            facts: { Next: '&lt;users/all&gt; &lt;https://evil.test|here&gt; {{ project.name }}' }
+        })
+        for (const { body } of server.messages) {
+            // Mentions and links of a message are read from these two alone.
+            expect(body).not.toHaveProperty('text')
+            expect((body as { fallbackText: string }).fallbackText).not.toContain('users/all')
+        }
     })
 })

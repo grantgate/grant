@@ -17,11 +17,15 @@ import {
     type Clock,
     finishRunByReport,
     hasUnsafeChars,
+    type IdGenerator,
+    joinReportedWords,
     keptName,
     MAX_TAG_LENGTH,
     matchReleaseType,
+    type NewJob,
     noteRunByReport,
     type ReportedBy,
+    RUN_CARD_JOB,
     redactSecrets,
     storedText
 } from '@grantgate/core'
@@ -38,6 +42,7 @@ import {
     runUrlKey,
     type SentRun
 } from './legacy-release-run.ts'
+import { RUN_CARD_PRIORITY } from './run-cards.ts'
 import { admittedTarget, readAdmittedRevision } from './run-dispatch-snapshot.ts'
 import { linkUrl, MAX_LINK_URL, MAX_NOTE_LENGTH } from './runs.ts'
 
@@ -68,7 +73,7 @@ export interface LegacyDeployResultOptions {
         Pick<ReleaseStore, 'findRelease' | 'listReleaseEvents' | 'addExternalResult'> &
         Pick<RunStore, 'getRunAdmission' | 'listRunEvents'> &
         Pick<RunReadStore, 'listReportableRuns'>
-    releases: { clock: Clock }
+    releases: { clock: Clock; ids: IdGenerator }
     log: DeployLog
 }
 
@@ -128,7 +133,7 @@ function read(
 
 export function legacyDeployResult({
     store,
-    releases: { clock },
+    releases: { clock, ids },
     log,
     callbacks
 }: LegacyDeployResultOptions & { callbacks: CallbackPorts }) {
@@ -188,6 +193,16 @@ export function legacyDeployResult({
     const takes = (events: Array<{ payload: unknown; createdAt: Date }>, report: string, since: Date) =>
         events.filter((event) => reportOf(event) === report && event.createdAt >= since)
 
+    /** A note changes nothing that the card scan sees, so a report brings the job that draws the card. */
+    const redraw = ({ orgId, id }: { orgId: string; id: string }): NewJob => ({
+        id: ids.next(),
+        orgId,
+        type: RUN_CARD_JOB,
+        payload: { runId: id, redraw: true },
+        priority: RUN_CARD_PRIORITY,
+        runAt: clock.now()
+    })
+
     /**
      * The report on its run. Undefined when the run takes nothing of it any more: ended too long ago, or its
      * token run out.
@@ -203,10 +218,11 @@ export function legacyDeployResult({
             report: id,
             takenSince,
             status,
+            redraw: redraw(run),
             ...(title && { title }),
             ...(requestedBy && { requestedBy })
         }
-        const said = [title, note].filter(Boolean).join('\n')
+        const said = joinReportedWords({ title, note })
         const details = {
             ...(said && { note: storedText(said, MAX_NOTE_LENGTH) }),
             ...(runUrl && { links: [{ label: 'Deploy run', url: runUrl }] })

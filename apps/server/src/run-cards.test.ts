@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ConnectorError, type Notifier, type NotifierManifest } from '@grantgate/connector-sdk'
-import { channelCardJobKey, newCardJobKey, RUN_CARD_JOB, releaseCardKey, runCardKey } from '@grantgate/core'
+import {
+    channelCardJobKey,
+    joinReportedWords,
+    newCardJobKey,
+    RUN_CARD_JOB,
+    releaseCardKey,
+    runCardKey
+} from '@grantgate/core'
 import type { CardRecord, JobRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DeferJob, PermanentJobError } from './jobs.ts'
@@ -998,6 +1005,178 @@ describe('the release’s card job, on a card that shows a run', () => {
         await releaseJob()
 
         expect(sent).toEqual([])
+    })
+})
+
+describe('a run that a deploy result of the older release route spoke of', () => {
+    /** A report as the run's history keeps it. */
+    const reported = (
+        runId: string,
+        words: { status?: string; title?: string; note?: string },
+        actor = 'system:legacy_shim'
+    ) => {
+        const { status = 'succeeded', title, note } = words
+        const kept = joinReportedWords({ title, note })
+        const payload = {
+            source: 'legacy_shim',
+            report: ids.next(),
+            status,
+            title,
+            ...(kept && { note: kept })
+        }
+        exec(
+            "INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at) VALUES (?, ?, 'callback_event', ?, ?, ?)",
+            orgId,
+            runId,
+            JSON.stringify(payload),
+            actor,
+            clock.now().toISOString()
+        )
+    }
+    const redraw = (runId: string, over: Partial<RunCardOptions> = {}) =>
+        run(job({ runId, redraw: true }), over)
+    /** A run whose finished card is out. */
+    async function finishedCard() {
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        succeeded(runId)
+        await show(runId)
+        sent = []
+
+        return runId
+    }
+
+    it('says the title and note of the last report of how the run ended', async () => {
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        reported(runId, { title: 'Deployed', note: 'Smoke test passed' })
+        reported(runId, { title: 'Deployed again', note: 'Twice' })
+        reported(runId, { status: 'failed', title: 'Broken' })
+        reported(runId, { title: 'Not this route’s' }, 'run_token')
+        succeeded(runId)
+
+        await show(runId)
+
+        expect(sent.at(-1)).toMatchObject({ op: 'update', title: 'Deployed again: v1.2.0' })
+        expect(sent.at(-1)?.card).toContain('Twice')
+        expect(sent.at(-1)?.card).not.toContain('Smoke test passed')
+    })
+
+    it('keeps to the action’s own words where the run ended otherwise than the report says', async () => {
+        const runId = await approved()
+        started(runId)
+        reported(runId, { title: 'Deployed', note: 'Smoke test passed' })
+        ended(runId, 'failed', after(2))
+
+        await show(runId)
+
+        expect(sent.at(-1)?.title).toBe('Ship failed: v1.2.0')
+        expect(sent.at(-1)?.card).not.toContain('Deployed')
+        expect(sent.at(-1)?.card).not.toContain('Smoke test passed')
+    })
+
+    it('has its card changed once by a report that comes after it', async () => {
+        const runId = await finishedCard()
+        reported(runId, { title: 'Deployed' })
+
+        await redraw(runId)
+        await redraw(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Deployed: v1.2.0']])
+    })
+
+    /** Each end of a run is told in a message of its own. */
+    const toldAnew = () =>
+        publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+            cards: [
+                {
+                    event: 'run.finished',
+                    channel: null,
+                    releaseTypes: [],
+                    updateMode: 'new',
+                    blocks: [{ type: 'header', title: '{{ result.title }}' }]
+                }
+            ]
+        })
+
+    it('says them in the new message of the end', async () => {
+        await toldAnew()
+        const runId = await approved()
+        started(runId)
+        reported(runId, { title: 'Deployed' })
+        succeeded(runId)
+
+        await show(runId)
+
+        expect(sent.at(-1)).toMatchObject({ op: 'post', title: 'Deployed' })
+    })
+
+    it('posts nothing for a report that comes after such a message', async () => {
+        await toldAnew()
+        const runId = await finishedCard()
+        reported(runId, { title: 'Deployed' })
+
+        await redraw(runId)
+
+        expect(sent).toEqual([])
+    })
+
+    it('leaves a card that does not show its end yet to the job of the end', async () => {
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        succeeded(runId)
+        reported(runId, { title: 'Deployed' })
+        sent = []
+
+        await redraw(runId)
+        expect(sent).toEqual([])
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toContainEqual(['update', 'Deployed: v1.2.0'])
+    })
+
+    it('leaves the release’s card to the newer news that took it', async () => {
+        const runId = await finishedCard()
+        await releaseCard({ lastEvent: 'release.ready' })
+        reported(runId, { title: 'Deployed' })
+
+        await redraw(runId)
+
+        expect(sent).toEqual([])
+    })
+
+    it('posts no other card where the one it had is gone', async () => {
+        const runId = await finishedCard()
+        reported(runId, { title: 'Deployed' })
+        failUpdate = new ConnectorError('not_found', 'No such message.', {
+            retryable: false,
+            sentToProvider: 'no'
+        })
+
+        await redraw(runId).catch(() => {})
+
+        expect(sent).toEqual([])
+    })
+
+    it('is still to be changed by the job that takes over from one the chat held back', async () => {
+        const runId = await finishedCard()
+        reported(runId, { title: 'Deployed' })
+        failUpdate = new ConnectorError('rate_limited', 'Slow down.', {
+            retryable: true,
+            sentToProvider: 'no',
+            retryAfterMs: 30_000
+        })
+
+        await redraw(runId)
+
+        expect((await store.listJobs()).filter((item) => item.type === RUN_CARD_JOB)).toContainEqual(
+            expect.objectContaining({ payload: expect.objectContaining({ runId, redraw: true }) })
+        )
     })
 })
 

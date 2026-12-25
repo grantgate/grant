@@ -4,7 +4,14 @@
 // after another: a change made meanwhile raises the run's version, and queues a job of its own.
 
 import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
-import { type CardDecision, type CardPerson, type RunCardFacts, runWasSent } from '@grantgate/core'
+import {
+    CALLBACK_STATUSES,
+    type CardDecision,
+    type CardPerson,
+    type RunCardFacts,
+    runWasSent,
+    splitReportedWords
+} from '@grantgate/core'
 import type {
     ConfigStore,
     GuardedCallbackResultStore,
@@ -14,6 +21,7 @@ import type {
     RunStore,
     ViewedRun
 } from '@grantgate/db'
+import { LEGACY_ACTOR } from './legacy-release-ready.ts'
 import { eligibleApprovers } from './run-mine.ts'
 import { accountOf, admittedConfigs, type RunViewPorts } from './run-view.ts'
 
@@ -21,7 +29,7 @@ export type RunCardStore = Pick<
     RunReadStore,
     'viewRun' | 'listRunDecisions' | 'readStatusChange' | 'listUserIdentities'
 > &
-    Pick<RunStore, 'getRunAdmission'> &
+    Pick<RunStore, 'getRunAdmission' | 'listRunEvents'> &
     Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'> &
     Pick<ProjectRoleStore, 'listApprovalCandidates'> &
     Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
@@ -71,6 +79,9 @@ export async function readRunCard(
     const detail = await store.getRunDetail(run.id)
     const admitted = await admittedConfigs({ store, log }, orgId)(run)
     const queued = Boolean(admission?.queuedAt)
+    // Only to draw with: what was reported changes neither where a card goes nor whether one does.
+    const ended = draw && CALLBACK_STATUSES.some((status) => status === run.status)
+    const reported = ended ? await reportedWords(store, run.id, run.status) : undefined
 
     return {
         facts: {
@@ -100,11 +111,27 @@ export async function readRunCard(
             snapshot: admission?.releaseSnapshot ?? null,
             project: { id: project.id, slug: project.slug, name: project.name },
             config,
-            admitted: admitted ?? config
+            admitted: admitted ?? config,
+            ...(reported && { reported })
         },
         published: { id: published.id, number: published.number },
         newsAt: runNewsAt(run, admission?.queuedAt ?? null)
     }
+}
+
+/**
+ * The title and note that the older release route last gave of this end of the run, by the run's history. A
+ * report that says the run ended otherwise is left out whole: its words are about another outcome.
+ */
+async function reportedWords(store: RunCardStore, runId: string, status: string) {
+    const events = await store.listRunEvents(runId)
+    const last = events.findLast(
+        ({ actor, payload }) =>
+            actor === LEGACY_ACTOR && payload.status === status && payload.report !== undefined
+    )
+    const text = (value: unknown) => (typeof value === 'string' ? value : undefined)
+
+    return last && splitReportedWords(text(last.payload.title), text(last.payload.note))
 }
 
 /** The published configuration of a project cannot be read, so no card of it can be rendered. */

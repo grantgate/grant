@@ -17,6 +17,8 @@ channel when no route matches, and those the action's `notify` setting adds. The
   updated with how the run ended, whether or not the end is routed there.
 - The card of a finished run has the release's buttons for the next steps, as its ready card does. A webhook
   channel's card has none.
+- The title and note of a finished run are the action's, or those that a deploy result of the
+  [older release route](/older-release-route/) gave.
 - Once a release has been built again, its card is about that build. How a run of an earlier build ends is told
   on a card of the run's own, which says which build it was and has no buttons. The same card is used where the
   release's own card template posts a thread or a new message.

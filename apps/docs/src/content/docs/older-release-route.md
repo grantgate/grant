@@ -182,9 +182,23 @@ not at the page of the job. Where a run cannot have one, let a person finish it,
 result mode `manual`. A person cannot finish a `callback` run: one that was only noted stays open until the
 pipeline reports with its run token, or its time runs out.
 
-A run that a report ends gets its finished card like any other. The card shows the title and note that the
-action's result settings give, not `result_title` and `result_note`: those are kept on the run. A report that
-is only noted changes no card, and a result kept on a release posts none.
+### What the cards say
+
+A run that a report ends gets its finished card like any other. Its finished card, and a new message of how it
+ended, show the report's `result_title` and `result_note` where their template reads `result.title` and
+`result.note`, as the built-in one does. They stand in place of the action's `result.titles` and `result.note`;
+one that is absent or empty leaves the action's. They are shown as text, never as a template, the title on one
+line, and cut to 150 and 500 characters. The status, the buttons and who asked for the run stay Grant's own.
+
+- Only a report kept on the run counts: one that ended it or was noted on it, as where the run's provider ends
+  it. A result kept on a release posts no card.
+- Only a report of how the run did end counts. The words of one that says `success` of a run that failed are
+  not shown.
+- The last such report counts. One that arrives after the card is out changes that card in place, where it can
+  be edited and still shows how this run ended. Nothing is posted for it.
+
+Anyone who holds the secret can therefore put text on the finished card of a run that a report can be about,
+on a protected environment too.
 
 ## Answers
 

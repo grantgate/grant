@@ -101,6 +101,8 @@ interface Target {
     channel: Channel
     /** Whether a card may be posted there. False: the one that is there is only kept up to date. */
     posts: boolean
+    /** Nothing has happened to the run: only the card that shows its end may change. */
+    redraw?: boolean
 }
 
 /** A card under its lease, and how it goes to its channel. */
@@ -450,7 +452,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
     async function send(
         orgId: string,
         runId: string,
-        { placement, channel, posts }: Target,
+        { placement, channel, posts, redraw }: Target,
         { card, connection, updateMode, leased, holder }: Leased
     ): Promise<Sent | 'busy' | 'moved' | undefined> {
         const found = await read(orgId, runId, true)
@@ -483,6 +485,17 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         ) {
             return undefined
         }
+        // A new card of the release may be out and unrecorded: the one in the row is then not the newest.
+        const newer = leased.lapsedSend?.startsWith(NEW) === true
+        // What became of the run is for the job that its change queues; a redraw posts nothing.
+        const shows =
+            updateMode === 'in_place' &&
+            sameHome &&
+            !newer &&
+            leased.platformRef !== null &&
+            leased.runId === run.id &&
+            leased.lastEvent === news
+        if (redraw && !shows) return undefined
 
         // Asked again right before it goes: a new card of the release queued meanwhile would take its place.
         if (placement.card === 'release' && (await newCardAsked(orgId, release.id, channel.id))) {
@@ -499,8 +512,6 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             now: clock.now(),
             log
         })
-        // A new card of the release may be out and unrecorded: the one in the row is then not the newest.
-        const newer = leased.lapsedSend?.startsWith(NEW) === true
         const { post, edit } = cardSender({
             scope: { orgId },
             channel,
@@ -516,7 +527,7 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
             updateMode,
             threadKey,
             record,
-            reposts: posts
+            reposts: posts && !redraw
         })
 
         if (updateMode !== 'in_place') return post()
@@ -542,8 +553,10 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
     }
 
     return async (job, { signal }) => {
-        const payload = (job.payload ?? {}) as { runId?: unknown; channels?: unknown }
+        const payload = (job.payload ?? {}) as { runId?: unknown; channels?: unknown; redraw?: unknown }
         const { runId, channels: only } = payload
+        // Queued for words that changed on a run that had ended, and for nothing else.
+        const redraw = payload.redraw === true
 
         if (typeof runId !== 'string' || !job.orgId) {
             throw new PermanentJobError('invalid_payload', 'A notify.run_card job names no run.')
@@ -567,7 +580,9 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
         const found = await read(job.orgId, runId)
         if (!found) return
 
-        const placements = runCardPlacements(found.facts.run)
+        const placements = runCardPlacements(found.facts.run).filter(
+            ({ event }) => !redraw || event === 'run.finished'
+        )
 
         // A new card of the release on its way takes this news: sent before it, the news would be lost.
         if (
@@ -592,12 +607,12 @@ export function runCardHandler(options: RunCardOptions): JobHandler {
 
             if (only && !only.includes(channel.id)) continue
 
-            outcomes.push(await attempt(channel.id, () => deliver(job, target, found, signal)))
+            outcomes.push(await attempt(channel.id, () => deliver(job, { ...target, redraw }, found, signal)))
         }
 
         await finish(job, signal, outcomes, {
             type: RUN_CARD_JOB,
-            payload: (channels) => ({ runId, channels }),
+            payload: (channels) => ({ runId, channels, ...(redraw && { redraw }) }),
             busy: 'Another card job is posting this run’s card.',
             moved: 'This run’s release or its cards changed while the card was being sent.',
             priority: RUN_CARD_PRIORITY

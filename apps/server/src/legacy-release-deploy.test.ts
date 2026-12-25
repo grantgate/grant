@@ -412,6 +412,31 @@ describe('a report whose run URL is the URL of a run', () => {
     })
 })
 
+describe('the card of a run that has ended', () => {
+    const redraws = async () =>
+        (await store.listJobs()).filter(({ payload }) => (payload as { redraw?: unknown }).redraw === true)
+
+    it('is asked to be drawn again by a report noted on the run', async () => {
+        const id = await sentRun({ status: 'succeeded' })
+
+        await send({ ...success, result_title: 'Deployed' })
+
+        expect(await redraws()).toMatchObject([
+            { type: 'notify.run_card', orgId: ORG, payload: { runId: id, redraw: true } }
+        ])
+    })
+
+    it('is not asked for by a report that the run is still to end with', async () => {
+        await sentRun({ action: 'watch' })
+        await sentRun({ url: `${URL_OF}0` })
+
+        await send({ ...success, result_title: 'Deployed' })
+        await send({ ...success, run_url: `${URL_OF}0`, result_title: 'Shipped' })
+
+        expect(await redraws()).toEqual([])
+    })
+})
+
 describe('a report with no run URL', () => {
     const report = { status: 'success' }
 
