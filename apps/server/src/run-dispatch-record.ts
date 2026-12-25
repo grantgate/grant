@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The writes that record what a send led to: that the provider accepted it, or that nothing was started.
-// Lost, either leaves the run marked as possibly sent, so that it is not sent again and keeps its lock until
-// it is found or given up on. So they are tried again, for as long as the job's claim gives.
+// Lost, either leaves the run marked as possibly sent: it is not sent again, and keeps its lock until a
+// search or its report says what became of it, or its time limit passes. So they are tried again, for as
+// long as the job's claim gives.
 
 import type { RunRepository } from '@grantgate/core'
 import { logFields } from './error-text.ts'
@@ -23,7 +24,8 @@ export interface RecordingOptions {
 /**
  * The runs as dispatchRun is given them, for one delivery. A write that records an accepted run holds only to
  * the status it moves from: where a try was written and only its answer lost, the next does nothing.
- * (Recording where a run ran after its result keeps its status: written twice, it says the same thing twice.)
+ * (Recording where a run ran after its result, or an acceptance that named no run, keeps its status: written
+ * twice, it says the same thing twice.)
  * A run whose claim was released is still `queued`, so a later try of what records that nothing was started
  * holds to the version the claim left: it writes over neither a try that landed nor anything written since.
  */
@@ -62,8 +64,13 @@ export function recording(runs: RunRepository, { log, left, pause }: RecordingOp
                 : runs.getRunDetail(id),
         appendRunEvent: (id, event, now) => runs.appendRunEvent(id, event, now),
         async transition(change) {
+            // The last is an acceptance that named no run: lost, a search that finds none would end the run
+            // and free its lock, though it was started.
             const accepted =
-                change.to === 'running' || change.to === 'succeeded' || !!change.patch?.externalRef
+                change.to === 'running' ||
+                change.to === 'succeeded' ||
+                !!change.patch?.externalRef ||
+                change.patch?.executorState?.dispatchAccepted === true
             const unstarted = !accepted && change.patch?.dispatchUncertain === false
 
             if (!accepted && !unstarted) {

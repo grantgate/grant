@@ -923,6 +923,26 @@ describe('a write that records what a send led to, when the database drops it', 
         expect(await run(runId)).toMatchObject({ status: 'running', externalRef: { id: 'build-7' } })
     })
 
+    it('keeps that a run was accepted without being named, once the database is back', async () => {
+        const runId = await queuedFor('http')
+        const back = queueClock.now().getTime() + 8_000
+
+        await deliver({
+            ...saying(async () => ({ needsCorrelation: true })),
+            ...writing(async (change, real) => {
+                const accepted = change.patch?.executorState?.dispatchAccepted
+                if (accepted && queueClock.now().getTime() < back) throw died()
+                return real()
+            })
+        })
+
+        expect(await run(runId)).toMatchObject({
+            status: 'queued',
+            dispatchUncertain: true,
+            executorState: { dispatchAccepted: true }
+        })
+    })
+
     it.each(answers)('keeps a released claim released, the first try being %s', async (_case, written) => {
         const runId = await queuedFor('http')
 

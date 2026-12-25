@@ -15,6 +15,7 @@ import type {
     StoreClock,
     TimeWindow
 } from './ports.ts'
+import { storedText } from './redact.ts'
 
 /** Retries after an error that never reached the provider (09 §8.4). */
 export const MAX_DISPATCH_RETRIES = 3
@@ -31,6 +32,12 @@ export const IN_FLIGHT_GRACE_MS = 60_000
 export const TOKEN_GRACE_MS = 60 * 60_000
 export const DEFAULT_RUN_TIMEOUT_MS = 2 * 60 * 60_000
 const DEFAULT_RATE_LIMIT_WAIT_MS = 60_000
+const MAX_ERROR_TEXT = 1000
+/**
+ * The waits between looks while nothing new is found (09 §9): at a running run's status, and for the run of an
+ * uncertain dispatch once the correlation window has closed.
+ */
+export const STATUS_BACKOFF_MS = [30_000, 60_000, 120_000, 5 * 60_000] as const
 
 /** What the connector reported; the composition root adapts its executor to this. */
 export interface DispatchAccepted {
@@ -58,6 +65,12 @@ export interface DispatchTarget {
     /** `token` goes into grant_context; it is never logged. `claimedAt` is the database's time of the claim. */
     dispatch(token: string, claimedAt: Date): Promise<DispatchAccepted>
     correlate?(since: Date): Promise<ExternalRunRef | undefined>
+    /**
+     * What `correlate` needs to find the run, kept on the claim's `dispatch_attempt` event: the release and
+     * the project may have moved on by the time of a lookup, and no later write of the run can drop it.
+     * Never a secret.
+     */
+    lookup?: Record<string, unknown>
 }
 
 export interface DispatchPorts {
@@ -65,6 +78,9 @@ export interface DispatchPorts {
     tokens: RunTokens
     clock: StoreClock
 }
+
+/** What following up a dispatch needs: nothing is issued, so no tokens. */
+export type ReconcilePorts = Pick<DispatchPorts, 'runs' | 'clock'>
 
 export type DispatchOutcome =
     | { kind: 'running' | 'succeeded' | 'dispatch_failed' | 'uncertain' }
@@ -173,7 +189,7 @@ function skippedDispatch(run: RunDetail | undefined, expectedVersion?: number): 
 }
 
 /** The database's time. Throws when it cannot be read or is no date. */
-async function readClock(ports: DispatchPorts): Promise<Date> {
+export async function readClock(ports: ReconcilePorts): Promise<Date> {
     const now = await ports.clock.now()
     if (!Number.isFinite(now.getTime()))
         throw new Error('The database clock returned no usable time. Check the database server clock.')
@@ -186,7 +202,7 @@ async function readClock(ports: DispatchPorts): Promise<Date> {
  * worst times are early by the length of the request, and the claim and version checks, not the clock,
  * prevent a second dispatch.
  */
-async function readClockOr(ports: DispatchPorts, earlier: Date): Promise<Date> {
+export async function readClockOr(ports: ReconcilePorts, earlier: Date): Promise<Date> {
     try {
         return await readClock(ports)
     } catch {
@@ -298,7 +314,13 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
             callbackTokenExpiresAt: new Date(now.getTime() + timeoutMs + TOKEN_GRACE_MS),
             timeoutAt: new Date(now.getTime() + timeoutMs)
         },
-        events: [{ type: 'dispatch_attempt', actor, payload: { attempt } }]
+        events: [
+            {
+                type: 'dispatch_attempt',
+                actor,
+                payload: { attempt, ...(target.lookup && { lookup: target.lookup }) }
+            }
+        ]
     })
     let prepared: boolean
 
@@ -345,7 +367,13 @@ export async function dispatchRun(ports: DispatchPorts, input: DispatchInput): P
             })
         }
 
-        return markUncertain(ports, run, at, { ...accepted.state, dispatchedAt }, 'accepted')
+        return markUncertain(
+            ports,
+            run,
+            at,
+            { ...accepted.state, dispatchedAt, dispatchAccepted: true },
+            'accepted'
+        )
     }
 
     if (accepted.completed === 'succeeded' || fireAndForget) {
@@ -476,14 +504,12 @@ async function handleFailure(
 }
 
 async function finish(
-    ports: DispatchPorts,
+    ports: ReconcilePorts,
     run: RunDetail,
     to: 'running' | 'succeeded' | 'dispatch_failed',
     at: Date,
     patch: Parameters<RunRepository['transition']>[0]['patch'],
-    expectedVersion?: number,
-    /** What led to it, recorded ahead of the change of status. */
-    before: NonNullable<Parameters<RunRepository['transition']>[0]['events']> = []
+    expectedVersion?: number
 ): Promise<DispatchOutcome> {
     const won = await ports.runs.transition({
         id: run.id,
@@ -493,7 +519,6 @@ async function finish(
         expectedVersion,
         patch: { ...patch, dispatchUncertain: false },
         events: [
-            ...before,
             {
                 type: 'status_changed',
                 fromStatus: 'queued',
@@ -509,7 +534,7 @@ async function finish(
 
         // The workflow can report its result before the dispatch response arrives (D-09.21). The run's
         // status stays as reported, but where it ran is still worth keeping, for links, status and cancel.
-        if (current && patch?.externalRef && !current.externalRef) {
+        if (current && current.status !== 'queued' && patch?.externalRef && !current.externalRef) {
             await attachExternalRef(ports, current, at, patch.externalRef, patch.executorState ?? undefined)
         }
 
@@ -523,7 +548,7 @@ async function finish(
 
 /** Stores the provider's run on a run whose status already moved on, without touching that status. */
 async function attachExternalRef(
-    ports: DispatchPorts,
+    ports: ReconcilePorts,
     run: RunDetail,
     at: Date,
     externalRef: ExternalRunRef,
@@ -567,7 +592,8 @@ async function markUncertain(
     return won ? { kind: 'uncertain' } : { kind: 'skipped', status: 'changed' }
 }
 
-interface CorrelationError {
+/** Why a provider could not be asked about a run, as it is kept on the run. */
+export interface LookupError {
     code: string
     message: string
     hint?: string
@@ -575,16 +601,63 @@ interface CorrelationError {
     errorName?: string
 }
 
+export function lookupError(error: unknown): LookupError {
+    // Not a connector's words: it may quote what a proxy or a library was given.
+    if (!isFailure(error)) {
+        return {
+            code: 'error',
+            message: 'The lookup met an unexpected error.',
+            errorName: classOf(error),
+            hint: 'If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
+        }
+    }
+
+    const { hint } = error.options
+
+    return {
+        code: error.code,
+        message: storedText(error.message, MAX_ERROR_TEXT),
+        ...(hint !== undefined && { hint: storedText(hint, MAX_ERROR_TEXT) })
+    }
+}
+
 export type ReconcileOutcome =
-    | { kind: 'running' | 'dispatch_failed' }
+    | { kind: 'running' | 'succeeded' | 'dispatch_failed' }
     /** `nextAt` is a database time. Queue the next pass `afterMs` from now on the queue's own clock. */
     | { kind: 'pending'; afterMs: number; nextAt: Date }
     | { kind: 'skipped'; status: string }
 
-/** One reconciler pass over an uncertain dispatch: find its run, or give up after the window. */
+/** What the answer to a dispatch gave away, when it was a redirect or another status no dispatch ends in. */
+export function dispatchDiagnostic(run: RunDetail): string | undefined {
+    const status = run.executorState?.unexpectedStatus
+    if (!isUnexpectedDispatchStatus(status)) return undefined
+
+    return isRedirectStatus(status)
+        ? `The provider redirected the dispatch (HTTP ${status}).`
+        : `The provider sent an unexpected dispatch response (HTTP ${status}); Grant could not confirm whether it started a run.`
+}
+
+/** Whether the provider accepted the run's dispatch without saying which run it started. */
+const wasAccepted = (run: RunDetail) => run.executorState?.dispatchAccepted === true
+
+/**
+ * One reconciler pass over an uncertain dispatch: find its run, or give up once a search made after the
+ * window has found none, where nothing had confirmed the dispatch. A dispatch the provider accepted did
+ * start a run, so a search that finds none has only not found it. Such a run, one whose search failed, and
+ * one whose executor has no search stay uncertain, with their locks, until a report or their time limit,
+ * which the caller must enforce.
+ */
 export async function reconcileUncertainDispatch(
-    ports: DispatchPorts,
-    input: { runId: string; target: DispatchTarget }
+    ports: ReconcilePorts,
+    input: {
+        runId: string
+        /** Without `correlate`, the executor cannot look for a run it may have started. */
+        target: Pick<DispatchTarget, 'correlate'>
+        /** True once Grant is stopping: a lookup cut short by that is no verdict. */
+        abandoned?(): boolean
+        /** The action's result mode is `fire_and_forget`: that the run started is all there is to learn. */
+        fireAndForget?: boolean
+    }
 ): Promise<ReconcileOutcome> {
     const run = await ports.runs.getRunDetail(input.runId)
 
@@ -595,52 +668,50 @@ export async function reconcileUncertainDispatch(
     const now = await readClock(ports)
     const dispatchedAt = new Date(String(run.executorState?.dispatchedAt ?? run.updatedAt.toISOString()))
     let found: ExternalRunRef | undefined
-    let lookupError: CorrelationError | undefined
+    let failed: LookupError | undefined
+    /** The failure says that another try would not help. */
+    let lasting = false
 
     try {
         found = await input.target.correlate?.(dispatchedAt)
     } catch (error) {
-        // Keep looking until the window closes, but remember why the lookup failed: it is the likelier
-        // explanation when nothing turns up (a missing permission, a repository left the installation).
-        lookupError = isFailure(error)
-            ? {
-                  code: error.code,
-                  message: error.message,
-                  ...(error.options.hint !== undefined && { hint: error.options.hint })
-              }
-            : // Not a connector's words: it may quote what a proxy or a library was given.
-              {
-                  code: 'error',
-                  message: 'The lookup met an unexpected error.',
-                  errorName: classOf(error),
-                  hint: 'If the lookup fails this way again, report it to whoever runs Grant, with the run number.'
-              }
+        if (input.abandoned?.()) return { kind: 'skipped', status: 'stopped' }
+        failed = lookupError(error)
+        lasting = isFailure(error) && !error.options.retryable
     }
     const at = await readClockOr(ports, now)
+    const { correlationError, lateLookups, ...state } = run.executorState ?? {}
 
     if (found) {
-        const { correlationError: _resolved, ...state } = run.executorState ?? {}
-        const outcome = await finish(ports, run, 'running', at, {
-            externalRef: found,
-            // The lookup errors on the way are history now (they stay in run_event).
-            executorState: state,
-            startedAt: now,
-            nextReconcileAt: new Date(now.getTime() + RECONCILE_FIRST_MS)
-        })
+        // As dispatchRun records an acceptance that named its run.
+        const to = input.fireAndForget ? 'succeeded' : 'running'
+        // Held to the version read, so that the state a write made meanwhile left, such as a late record of
+        // the acceptance, is not written over: the next pass finds the run again, and records it then.
+        const outcome = await finish(
+            ports,
+            run,
+            to,
+            at,
+            {
+                externalRef: found,
+                // The lookup errors on the way are history now (they stay in run_event).
+                executorState: state,
+                // It started when it was sent, not when this search came upon it.
+                startedAt: dispatchedAt,
+                ...(to === 'succeeded'
+                    ? { finishedAt: now, nextReconcileAt: null }
+                    : { nextReconcileAt: new Date(now.getTime() + RECONCILE_FIRST_MS) })
+            },
+            run.version
+        )
 
-        return outcome.kind === 'running' ? { kind: 'running' } : { kind: 'skipped', status: 'changed' }
+        return outcome.kind === to ? { kind: to } : { kind: 'skipped', status: 'changed' }
     }
 
-    const lastError = lookupError ?? (run.executorState?.correlationError as CorrelationError | undefined)
+    const closed = now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS
 
-    const deadline = dispatchedAt.getTime() + CORRELATION_WINDOW_MS
-    if (now.getTime() >= deadline) {
-        const unexpectedStatus = run.executorState?.unexpectedStatus
-        const dispatchDiagnostic = isUnexpectedDispatchStatus(unexpectedStatus)
-            ? isRedirectStatus(unexpectedStatus)
-                ? `The provider redirected the dispatch (HTTP ${unexpectedStatus}).`
-                : `The provider sent an unexpected dispatch response (HTTP ${unexpectedStatus}); Grant could not confirm whether it started a run.`
-            : undefined
+    if (closed && !failed && input.target.correlate && !wasAccepted(run)) {
+        const diagnostic = dispatchDiagnostic(run)
         const outcome = await finish(
             ports,
             run,
@@ -649,42 +720,19 @@ export async function reconcileUncertainDispatch(
             {
                 finishedAt: now,
                 result: {
-                    error:
-                        dispatchDiagnostic !== undefined
-                            ? {
-                                  code: 'correlation_timeout',
-                                  message: lastError
-                                      ? `${dispatchDiagnostic} Grant could not complete its run lookup: ${lastError.message}`
-                                      : `${dispatchDiagnostic} Grant could not find the run within 2 minutes.`,
-                                  hint: [
-                                      'Check the configured API URL and look for the run at the provider before retrying.',
-                                      lastError?.hint
-                                  ]
-                                      .filter(Boolean)
-                                      .join(' ')
-                              }
-                            : lastError
-                              ? {
-                                    code: 'correlation_timeout',
-                                    message: `Grant could not look for the run the provider started: ${lastError.message}`,
-                                    // Said first, whatever the connector advises: a second dispatch
-                                    // beside the first is the harm to prevent.
-                                    hint: [
-                                        'Check the provider for a run before running the action again.',
-                                        lastError.hint ?? 'Then fix the connection.'
-                                    ].join(' ')
-                                }
-                              : {
-                                    code: 'correlation_timeout',
-                                    message:
-                                        'Grant could not find the run the provider started within 2 minutes.',
-                                    hint: 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
-                                }
+                    error: {
+                        // The code under which a result the workflow reports later is still taken.
+                        code: 'correlation_timeout',
+                        message: [diagnostic, 'Grant could not find the run the provider started.']
+                            .filter(Boolean)
+                            .join(' '),
+                        hint: diagnostic
+                            ? 'Check the configured API URL and look for the run at the provider before retrying.'
+                            : 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                    }
                 }
             },
-            run.version,
-            // The lookup that closed the window is recorded too: the passes before it may have been quiet.
-            lookupError ? [{ type: 'error', actor, payload: { during: 'correlation', ...lookupError } }] : []
+            run.version
         )
 
         return outcome.kind === 'dispatch_failed'
@@ -692,7 +740,17 @@ export async function reconcileUncertainDispatch(
             : { kind: 'skipped', status: 'changed' }
     }
 
-    const nextAt = new Date(at.getTime() + CORRELATION_INTERVAL_MS)
+    const longest = STATUS_BACKOFF_MS[3]
+    const limit = run.timeoutAt?.getTime() ?? at.getTime() + longest
+    // Past the window the searches thin out as looks at a status do, and at once where one would not help.
+    const late = Number.isSafeInteger(lateLookups) ? (lateLookups as number) : 0
+    const backoff = lasting ? longest : (STATUS_BACKOFF_MS[Math.min(late, 3)] as number)
+    const step = closed ? backoff : CORRELATION_INTERVAL_MS
+    // With nothing to search, only a report or the time limit is waited for.
+    const nextAt = new Date(input.target.correlate ? Math.min(at.getTime() + step, limit) : limit)
+    const before = correlationError as LookupError | undefined
+    // Once for each reason, not for each pass that meets it.
+    const news = failed && (failed.code !== before?.code || failed.message !== before.message)
 
     const won = await ports.runs.transition({
         id: run.id,
@@ -702,14 +760,16 @@ export async function reconcileUncertainDispatch(
         expectedVersion: run.version,
         patch: {
             nextReconcileAt: nextAt,
-            ...(lookupError && { executorState: { ...run.executorState, correlationError: lookupError } })
+            executorState: {
+                ...state,
+                ...(failed && { correlationError: failed }),
+                ...(closed && { lateLookups: late + 1 })
+            }
         },
-        events: lookupError
-            ? [{ type: 'error', actor, payload: { during: 'correlation', ...lookupError } }]
-            : []
+        events: news ? [{ type: 'error', actor, payload: { during: 'correlation', ...failed } }] : []
     })
 
     return won
-        ? { kind: 'pending', afterMs: CORRELATION_INTERVAL_MS, nextAt }
+        ? { kind: 'pending', afterMs: Math.max(0, nextAt.getTime() - at.getTime()), nextAt }
         : { kind: 'skipped', status: 'changed' }
 }

@@ -672,6 +672,46 @@ describe('dispatch errors', () => {
         expect(await executor.correlate?.(request(), ctx.clock.now())).toMatchObject({ id: '7' })
     })
 
+    it('cannot tell that nothing started after 500 runs with more to come', async () => {
+        const full = Array.from({ length: 100 }, () => theirs)
+
+        listRuns(full, full, full, full, full)
+        await expect(executor.correlate?.(request(), ctx.clock.now())).rejects.toMatchObject({
+            message: expect.stringContaining('read 500 runs of deploy.yml'),
+            options: { retryable: false }
+        })
+
+        // A last page that is not full holds all there is, and the run on the fifth page is still found.
+        listRuns(full, full, full, full, full.slice(1))
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toBeUndefined()
+        listRuns(full, full, full, full, [...full.slice(1), ours])
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toMatchObject({ id: '7' })
+    })
+
+    it.each([
+        ['titled by the workflow’s name', { id: 9, display_title: 'Deploy' }],
+        ['that names grant without an id', { id: 9, display_title: 'Deploy grant: nightly' }],
+        ['without a title', { id: 9 }]
+    ])('takes a run %s for one that may be this one, on any page', async (_case, unmarked) => {
+        const others = Array.from({ length: 99 }, () => theirs)
+
+        listRuns([unmarked, ...others], [theirs])
+        await expect(executor.correlate?.(request(), ctx.clock.now())).rejects.toMatchObject({
+            message: expect.stringContaining('carries no grant:<run id> marker'),
+            options: { retryable: false }
+        })
+
+        // The run that does carry this one's marker is found all the same.
+        listRuns([unmarked, ...others], [ours])
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toMatchObject({ id: '7' })
+    })
+
+    it('finds nothing where every run it read is marked for another run', async () => {
+        listRuns([theirs, theirs])
+
+        expect(await executor.correlate?.(request(), ctx.clock.now())).toBeUndefined()
+    })
+
     it('refuses the answer when the run is not found and an entry could not be read', async () => {
         listRuns([null, ...Array.from({ length: 99 }, () => theirs)], [theirs])
 
@@ -1134,7 +1174,7 @@ describe('status, cancel and correlate', () => {
             data: { repo: 'acme/app' }
         })
         expect(new URL(requests().at(-1)?.url ?? '').searchParams.get('created')).toBe(
-            '>=2026-12-07T07:59:00Z'
+            '2026-12-07T07:59:00Z..2026-12-07T08:10:00Z'
         )
     })
 
@@ -1166,11 +1206,60 @@ describe('status, cancel and correlate', () => {
         })
     })
 
-    it('does not correlate a workflow without the run-name marker', async () => {
+    it('cannot tell that nothing started where a run carries no marker at all', async () => {
         await setup({ returnRunDetails: false })
         const since = ctx.clock.now()
+        const bare = request({ workflow: 'bare.yml' })
+
+        // No run at all is an answer, whether or not the workflow sets run-name.
+        expect(await executor.correlate?.(bare, since)).toBeUndefined()
 
         await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
-        expect(await executor.correlate?.(request({ workflow: 'bare.yml' }), since)).toBeUndefined()
+        await expect(executor.correlate?.(bare, since)).rejects.toMatchObject({
+            code: 'unknown',
+            message: expect.stringContaining('carries no grant:<run id> marker'),
+            options: { retryable: false, sentToProvider: 'yes', hint: expect.stringContaining('run-name') }
+        })
+    })
+
+    it('cannot tell that nothing started when the run would carry no marker', async () => {
+        await setup({ returnRunDetails: false })
+        const unmarked = request({ workflow: 'bare.yml', includeGrantContext: false })
+
+        await expect(executor.correlate?.(unmarked, ctx.clock.now())).rejects.toMatchObject({
+            code: 'unknown',
+            message: expect.stringContaining('carry no grant:<run id> marker'),
+            options: { retryable: false, hint: expect.stringContaining('before running the action again') }
+        })
+        // No search could answer, so none is made.
+        expect(requests()).toEqual([])
+    })
+
+    it.each([
+        ['nine minutes after the dispatch counts', 9, true],
+        ['eleven minutes after it does not', 11, false]
+    ])(
+        'takes into account no more than its time: an unmarked run made %s',
+        async (_name, minutes, counts) => {
+            await setup({ returnRunDetails: false })
+            const since = ctx.clock.now()
+            ctx.clock.advance(minutes * 60_000)
+
+            // Someone's run from GitHub's own page carries no marker.
+            await executor.dispatch(request({ workflow: 'bare.yml', includeGrantContext: false }))
+            const search = executor.correlate?.(request({ workflow: 'bare.yml' }), since)
+
+            if (counts) await expect(search).rejects.toThrow('carries no grant:<run id> marker')
+            else expect(await search).toBeUndefined()
+        }
+    )
+
+    it('does not look for the run itself among those made later than that', async () => {
+        await setup({ returnRunDetails: false })
+        const since = ctx.clock.now()
+        ctx.clock.advance(11 * 60_000)
+        await executor.dispatch(request())
+
+        expect(await executor.correlate?.(request(), since)).toBeUndefined()
     })
 })
