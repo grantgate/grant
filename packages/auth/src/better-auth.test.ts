@@ -81,6 +81,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
     let other: FakeIdp
     let auth: Auth
     let allowOrganizations = true
+    const logged: Array<[string, string]> = []
     const askedToCreate: Array<{ id: string; isInstanceAdmin: boolean }> = []
 
     const json = (body: unknown): RequestInit => ({
@@ -156,7 +157,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             // Flows sign in many times a second from one address; the limit itself is tested below.
             rateLimit: false,
             // Several tests fail on purpose; keep their expected errors out of the output.
-            log: () => {}
+            log: (level, message) => logged.push([level, message])
         })
     })
 
@@ -834,10 +835,10 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         }
 
         /** A signed-in browser whose person has registered a passkey. */
-        async function enrolled() {
+        async function enrolled(who = person()) {
             const authenticator = createAuthenticator()
             const b = browser()
-            await signIn(b, person())
+            await signIn(b, who)
             const options = (await (
                 await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
             ).json()) as RegisterOptions
@@ -882,6 +883,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect(await rows(userId)).toEqual(held)
             expect((await sessionOf(b))?.session.passkeyAt).toBeNull()
 
+            // Adding one beside it needs a proof first.
+            expect((await prove(b, authenticator)).status).toBe(200)
             const options = (await (
                 await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
             ).json()) as RegisterOptions
@@ -1088,6 +1091,386 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
                 expect(read.status).toBe(200)
                 expect(await read.text()).not.toMatch(/passkey_?at/i)
             }
+        })
+
+        const codeOf = async (response: Response) => ({
+            status: response.status,
+            code: ((await response.json()) as { code?: string }).code
+        })
+        const needsProof = { status: 403, code: 'auth.step_up_required' }
+        const askToAdd = (b: Browser) => b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+        const add = (b: Browser, response: unknown, more: object = {}) =>
+            b.fetch(`${APP}/api/auth/passkey/verify-registration`, json({ response, ...more }))
+        const listed = async (b: Browser) =>
+            (await (await b.fetch(`${APP}/api/auth/passkey/list-user-passkeys`)).json()) as Array<{
+                id: string
+                name?: string
+            }>
+        /** Signed in, with no passkey yet, and a challenge to answer. */
+        const answered = async (b: Browser) => {
+            const options = (await (await askToAdd(b)).json()) as RegisterOptions
+
+            return createAuthenticator().register(options, APP)
+        }
+        async function setSession(userId: string, values: Record<string, unknown>) {
+            const { db, table: sessions, eq } = await table('auth_session')
+            await db.update(sessions).set(values).where(eq(sessions.userId, userId))
+        }
+        const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000)
+
+        it('adds, renames and removes beside a passkey only with a passkey proof, and logs it', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const [first] = await listed(b)
+            const rename = json({ id: first?.id, name: 'Renamed' })
+            const remove = (id: string | undefined) =>
+                b.fetch(`${APP}/api/auth/passkey/delete-passkey`, json({ id }))
+            logged.length = 0
+
+            expect(await codeOf(await askToAdd(b))).toEqual(needsProof)
+            expect(await codeOf(await add(b, {}))).toEqual(needsProof)
+            expect(await codeOf(await remove(first?.id))).toEqual(needsProof)
+            expect(await codeOf(await b.fetch(`${APP}/api/auth/passkey/update-passkey`, rename))).toEqual(
+                needsProof
+            )
+            expect(await listed(b)).toEqual([first])
+            const refused = `A passkey change that needs a passkey proof was refused for account ${userId}`
+            expect(logged).toEqual(Array(4).fill(['info', refused]))
+
+            await prove(b, authenticator)
+            logged.length = 0
+            expect((await add(b, await answered(b))).status).toBe(200)
+            expect((await b.fetch(`${APP}/api/auth/passkey/update-passkey`, rename)).status).toBe(200)
+            expect((await remove(first?.id)).status).toBe(200)
+            expect(await listed(b)).toHaveLength(1)
+            expect(logged).toEqual([
+                ['info', `A passkey was added to account ${userId}`],
+                ['info', `A passkey was removed from account ${userId}`]
+            ])
+        })
+
+        it('lets a proof count for five minutes, at both steps of adding', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            await prove(b, authenticator)
+
+            await setSession(userId, { passkeyAt: minutesAgo(4) })
+            const response = await answered(b)
+
+            await setSession(userId, { passkeyAt: minutesAgo(6) })
+            expect(await codeOf(await add(b, response))).toEqual(needsProof)
+            expect(await codeOf(await askToAdd(b))).toEqual(needsProof)
+            expect(await listed(b)).toHaveLength(1)
+        })
+
+        it('asks a person with no passkey for a recent sign-in, and signs nobody in by adding', async () => {
+            const b = browser()
+            await signIn(b, person())
+            const userId = (await sessionOf(b))?.user.id as string
+
+            const response = await answered(b)
+            expect(await codeOf(await add(b, response, { createSession: true }))).toEqual({
+                status: 400,
+                code: 'AUTH_PASSKEY_NO_SIGN_IN'
+            })
+            expect(await rows(userId)).toHaveLength(1)
+
+            await setSession(userId, { createdAt: minutesAgo(6) })
+            // The dashboard words this one, so the code is pinned here.
+            const stale = { status: 403, code: 'SESSION_NOT_FRESH' }
+            expect(await codeOf(await askToAdd(b))).toEqual(stale)
+            expect(await codeOf(await add(b, response))).toEqual(stale)
+            expect(await listed(b)).toEqual([])
+        })
+
+        /** One person in two browsers, both signed in before any passkey was added. */
+        async function twice() {
+            const user = person()
+            const first = browser()
+            const second = browser()
+            await signIn(first, user)
+            await signIn(second, user)
+            const userId = (await sessionOf(first))?.user.id as string
+
+            return { first, second, userId }
+        }
+
+        it('keeps a second first passkey out, whether it comes after or at the same time', async () => {
+            const later = await twice()
+            const kept = await answered(later.first)
+            const late = await answered(later.second)
+            expect((await add(later.first, kept)).status).toBe(200)
+            expect(await codeOf(await add(later.second, late))).toEqual(needsProof)
+            expect(await listed(later.first)).toHaveLength(1)
+
+            for (let round = 0; round < 3; round += 1) {
+                const { first, second } = await twice()
+                const responses = [await answered(first), await answered(second)]
+                const statuses = (
+                    await Promise.all([add(first, responses[0]), add(second, responses[1])])
+                ).map((response) => response.status)
+
+                expect(statuses.filter((status) => status === 200)).toHaveLength(1)
+                expect([403, 409]).toContain(statuses.find((status) => status !== 200))
+                expect(await listed(first)).toHaveLength(1)
+            }
+        })
+
+        /** The same person on a second device, signed in with the passkey. */
+        async function elsewhere(authenticator: SoftwareAuthenticator) {
+            const other = browser()
+            expect((await prove(other, authenticator)).status).toBe(200)
+
+            return other
+        }
+        const withdrawn = new Date(1000)
+        const remove = (b: Browser, id: string | undefined) =>
+            b.fetch(`${APP}/api/auth/passkey/delete-passkey`, json({ id }))
+
+        it('withdraws the proof of the other sessions when a passkey is removed, and of no other', async () => {
+            const who = person()
+            const { b, authenticator } = await enrolled(who)
+            const other = await elsewhere(authenticator)
+            const unproven = browser()
+            await signIn(unproven, who)
+            const someone = await enrolled()
+            await prove(someone.b, someone.authenticator)
+            await prove(b, authenticator)
+            const [first] = await listed(b)
+            expect((await add(b, await answered(b))).status).toBe(200)
+
+            expect((await remove(b, first?.id)).status).toBe(200)
+
+            expect((await sessionOf(b))?.session.passkeyAt).not.toBeNull()
+            expect((await sessionOf(someone.b))?.session.passkeyAt).not.toEqual(withdrawn)
+            expect((await sessionOf(unproven))?.session.passkeyAt).toBeNull()
+            // Still signed in, and no longer able to confirm with what was removed.
+            expect((await sessionOf(other))?.session.passkeyAt).toEqual(withdrawn)
+            expect(await codeOf(await askToAdd(other))).toEqual(needsProof)
+        })
+
+        it('lets a session whose proof was withdrawn add no passkey, though the account has none left', async () => {
+            const { b, authenticator } = await enrolled()
+            const other = await elsewhere(authenticator)
+            // Asked for while the other session was still proven.
+            const asked = await answered(other)
+            await prove(b, authenticator)
+            const [only] = await listed(b)
+
+            expect((await remove(b, only?.id)).status).toBe(200)
+
+            const signInAgain = { status: 403, code: 'AUTH_PASSKEY_SIGN_IN_AGAIN' }
+            expect(await codeOf(await askToAdd(other))).toEqual(signInAgain)
+            expect(await codeOf(await add(other, asked))).toEqual(signInAgain)
+            expect(await listed(b)).toEqual([])
+            // The session that removed it keeps its own proof, and can add one.
+            expect((await add(b, await answered(b))).status).toBe(200)
+        })
+
+        /**
+         * The database does `body` at `event`, such as `AFTER DELETE ON auth_passkey`, until what this returns
+         * is called: what another request would have done at that point.
+         */
+        async function databaseDoes(event: string, body: string) {
+            const { db, sql } = await table('auth_session')
+            const run = (text: string) =>
+                name === 'sqlite' ? db.run(sql.raw(text)) : db.execute(sql.raw(text))
+
+            if (name === 'sqlite') {
+                await run(`CREATE TRIGGER meanwhile ${event} BEGIN ${body}; END`)
+            } else {
+                const action = body.startsWith('SELECT RAISE') ? "RAISE EXCEPTION 'stuck'" : body
+                await run(
+                    `CREATE FUNCTION meanwhile() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${action}; RETURN COALESCE(NEW, OLD); END $$`
+                )
+                await run(`CREATE TRIGGER meanwhile ${event} FOR EACH ROW EXECUTE FUNCTION meanwhile()`)
+            }
+
+            return async () => {
+                const on = name === 'sqlite' ? '' : ` ON ${event.split(' ON ')[1]}`
+                await run(`DROP TRIGGER meanwhile${on}`)
+                if (name !== 'sqlite') await run('DROP FUNCTION meanwhile()')
+            }
+        }
+        const ends = (sessionId: string | undefined) => `DELETE FROM auth_session WHERE id = '${sessionId}'`
+
+        /** A passkey to remove, the session that removes it, and another one with a proof. */
+        async function removing() {
+            const { b, authenticator } = await enrolled()
+            const other = await elsewhere(authenticator)
+            await prove(b, authenticator)
+            const [first] = await listed(b)
+            const remover = (await sessionOf(b))?.session.id
+            const bystander = (await sessionOf(other))?.session.id
+
+            return { b, other, passkey: first?.id, remover, bystander }
+        }
+
+        it('gives no proof to a sign-in whose passkey was removed while it was checked', async () => {
+            const { authenticator } = await enrolled()
+            // Removes the passkey between the check of the answer and the end of the sign-in.
+            const done = await databaseDoes(
+                'AFTER INSERT ON auth_session',
+                'DELETE FROM auth_passkey WHERE user_id = NEW.user_id'
+            )
+
+            try {
+                const other = await elsewhere(authenticator)
+                const made = await sessionOf(other)
+                expect(made).not.toBeNull()
+                expect(made?.session.passkeyAt).toEqual(withdrawn)
+            } finally {
+                await done()
+            }
+        })
+
+        it('withdraws the proofs before the passkey is deleted, and can be tried again', async () => {
+            const { b, other, passkey } = await removing()
+            const done = await databaseDoes('BEFORE DELETE ON auth_passkey', "SELECT RAISE(ABORT, 'stuck')")
+
+            try {
+                await expect(remove(b, passkey)).rejects.toThrow('auth_passkey')
+            } finally {
+                await done()
+            }
+
+            expect(await listed(b)).toHaveLength(1)
+            expect((await sessionOf(other))?.session.passkeyAt).toEqual(withdrawn)
+            expect((await remove(b, passkey)).status).toBe(200)
+            expect(await listed(b)).toEqual([])
+        })
+
+        it.each([
+            ['', false],
+            [', though the removing session has ended by then, signed out or confirmed elsewhere', true]
+        ])('withdraws once more a proof made while the passkey was being removed%s', async (_what, gone) => {
+            const { b, other, passkey, remover, bystander } = await removing()
+            const proofs = `UPDATE auth_session SET passkey_at = (SELECT passkey_at FROM auth_session WHERE id = '${remover}') WHERE id = '${bystander}'`
+            const done = await databaseDoes(
+                'AFTER DELETE ON auth_passkey',
+                gone ? `${proofs}; ${ends(remover)}` : proofs
+            )
+
+            try {
+                expect((await remove(b, passkey)).status).toBe(200)
+            } finally {
+                await done()
+            }
+
+            expect((await sessionOf(other))?.session.passkeyAt).toEqual(withdrawn)
+        })
+
+        it('lets the next first registration in though the session of a failed one ended meanwhile', async () => {
+            const who = person()
+            const first = browser()
+            await signIn(first, who)
+            const response = await answered(first)
+            // Signed out in another tab once the registration holds the account.
+            const registering = (await sessionOf(first))?.session.id
+            const done = await databaseDoes('AFTER INSERT ON auth_verification', ends(registering))
+
+            try {
+                expect((await add(first, response)).status).toBe(401)
+            } finally {
+                await done()
+            }
+
+            const again = browser()
+            await signIn(again, who)
+            expect((await add(again, await answered(again))).status).toBe(200)
+        })
+
+        it('waits while another registration holds the account, and takes over one left behind', async () => {
+            const { first, userId } = await twice()
+            const response = await answered(first)
+            const { db, schema } = store.authDatabase as { db: any; schema: Record<string, any> }
+            const hold = (expiresAt: Date) =>
+                db.insert(schema.auth_verification).values({
+                    id: userId,
+                    identifier: `adding-passkey:${userId}`,
+                    value: 'held',
+                    expiresAt,
+                    createdAt: new Date(),
+                    updatedAt: new Date()
+                })
+
+            await hold(new Date(Date.now() + 60_000))
+            expect(await codeOf(await add(first, response))).toEqual({
+                status: 409,
+                code: 'AUTH_PASSKEY_BUSY'
+            })
+
+            const { eq } = await import('drizzle-orm')
+            await db.delete(schema.auth_verification).where(eq(schema.auth_verification.id, userId))
+            await hold(minutesAgo(1))
+            // The refused attempt used up its challenge.
+            expect((await add(first, await answered(first))).status).toBe(200)
+        })
+
+        /** Answers each insert of a hold with `attempt`, until what this returns is called. */
+        function onHold(attempt: (insert: () => any, row: { id: string }) => Promise<unknown>) {
+            const { db } = store.authDatabase as { db: any }
+            const insert = db.insert.bind(db)
+            const spy = vi.spyOn(db, 'insert').mockImplementation((into: any) => ({
+                values: (row: any) =>
+                    row.value === 'held'
+                        ? { returning: () => attempt(() => insert(into).values(row), row) }
+                        : insert(into).values(row)
+            }))
+
+            return () => spy.mockRestore()
+        }
+
+        it.each([
+            ['adds its passkey when that one added none', false, { status: 200 }],
+            ['asks for a proof when that one had added a passkey', true, needsProof]
+        ])(
+            'takes a hold let go between its refusal and the look for it, and %s',
+            async (_then, added, answer) => {
+                const { first, second } = await twice()
+                const ahead = await answered(first)
+                const response = await answered(second)
+                if (added) expect((await add(first, ahead)).status).toBe(200)
+                const { db, schema } = store.authDatabase as { db: any; schema: Record<string, any> }
+                const { eq } = await import('drizzle-orm')
+                const holds = schema.auth_verification
+                let attempts = 0
+                const done = onHold(async (insert, row) => {
+                    attempts += 1
+                    if (attempts > 1) return insert().returning()
+
+                    // The other registration holds the account, so this insert meets the database's own key.
+                    await insert()
+                    try {
+                        return await insert().returning()
+                    } finally {
+                        await db.delete(holds).where(eq(holds.id, row.id))
+                    }
+                })
+
+                try {
+                    expect(await codeOf(await add(second, response))).toEqual(answer)
+                } finally {
+                    done()
+                }
+                expect(attempts).toBe(2)
+                expect(await listed(second)).toHaveLength(1)
+            }
+        )
+
+        it('passes on an error of the database itself after a few tries, never as busy', async () => {
+            const { first } = await twice()
+            const response = await answered(first)
+            let attempts = 0
+            const done = onHold(async () => {
+                attempts += 1
+                throw new Error('the disk is full')
+            })
+
+            try {
+                await expect(add(first, response)).rejects.toThrow('the disk is full')
+            } finally {
+                done()
+            }
+            expect(attempts).toBe(3)
         })
     })
 

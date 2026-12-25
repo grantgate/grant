@@ -12,7 +12,8 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
-import { passkeySessions } from './passkey-session.ts'
+import { passkeyRules } from './passkey-rules.ts'
+import { passkeyProofOf, passkeySessions } from './passkey-session.ts'
 import { safeLogLine } from './safe-log.ts'
 
 /** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
@@ -274,6 +275,7 @@ export function createAuth(config: AuthConfig): Auth {
     // Better Auth does not name the provider in every line its callback logs.
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
     const passkeys = passkeySessions({ clock, log })
+    const rules = passkeyRules({ clock, log, proofSeconds: SESSION.freshSeconds })
 
     const auth = betterAuth({
         appName: 'Grant',
@@ -364,8 +366,12 @@ export function createAuth(config: AuthConfig): Auth {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)
                 }
+                return rules.before(ctx)
             }),
-            after: passkeys.endReplaced
+            after: createAuthMiddleware(async (ctx) => {
+                await passkeys.endReplaced(ctx)
+                await rules.after(ctx)
+            })
         },
         databaseHooks: {
             session: {
@@ -474,17 +480,6 @@ export function createAuth(config: AuthConfig): Auth {
 
             throw error
         }
-    }
-
-    /** `passkeyAt` is left out of what Better Auth answers, so it is read from the session's row. */
-    async function passkeyAt(sessionId: string) {
-        const context = await auth.$context
-        const row = await context.adapter.findOne<{ passkeyAt?: Date | string | null }>({
-            model: 'session',
-            where: [{ field: 'id', value: sessionId }]
-        })
-
-        return row?.passkeyAt ? new Date(row.passkeyAt) : null
     }
 
     /** What an answer to `request` may do to the browser's session cookie. */
@@ -602,7 +597,7 @@ export function createAuth(config: AuthConfig): Auth {
             }
 
             return {
-                session: toSession(found, await passkeyAt(found.session.id)),
+                session: toSession(found, await passkeyProofOf(await auth.$context, found.session.id)),
                 headers: await keepCookie(headers, result.headers)
             }
         },
