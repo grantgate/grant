@@ -37,6 +37,12 @@ export const tagResult = z.strictObject({
 export const tested = z.strictObject({
     config: z.enum(['draft', 'published']),
     revisionId: z.string(),
+    warning: z
+        .string()
+        .optional()
+        .describe(
+            'Set when the source asked about is not one that is sent today: nothing sends a release from it, or a part of it that no sender says was left out.'
+        ),
     results: z.array(tagResult)
 })
 

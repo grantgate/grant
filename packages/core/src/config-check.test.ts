@@ -192,6 +192,23 @@ describe('checkConfig', () => {
         })
     })
 
+    it('only warns of release settings that nothing acts on, so that a stored document still publishes', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.sources = [{ id: 'app', connection: GITHUB, kind: 'github', repo: 'acme/web' }]
+                document.releaseTypes[0].detection.sources.push({ kind: 'scm_tag', source: 'app' })
+                document.releaseTypes[0].matching.paths = ['apps/web/**']
+            }),
+            context
+        )
+
+        expect(checked.errors).toEqual([])
+        expect(codes(checked.warnings.filter((issue) => /^CFG-71[45]$/.test(issue.code)))).toEqual([
+            'CFG-714 releaseTypes[web].detection.sources[1].kind',
+            'CFG-715 releaseTypes[web].matching.paths'
+        ])
+    })
+
     it('stops at the shape when the document cannot be read', () => {
         const checked = checkConfig({ schemaVersion: SCHEMA_VERSION, project: { slug: 'web' } }, context)
 

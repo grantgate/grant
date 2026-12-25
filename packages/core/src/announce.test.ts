@@ -314,6 +314,100 @@ describe('a first announce', () => {
         expect(s.releases.writes).toEqual([])
     })
 
+    // An announcement says `api` and a release made by hand says `manual`, with no repository or workflow.
+    it.each([
+        ['api', { source: 'web' }],
+        ['api', { workflow: 'build.yml' }],
+        ['manual', { source: 'web' }],
+        ['manual', { workflow: 'build.yml' }]
+    ] as const)('takes no release from a `%s` source that has %o, type named or not', async (kind, extra) => {
+        const typeWith = (also: object) =>
+            releaseType('mobile', { detection: { sources: [{ kind, conclusion: ['success'], ...also }] } })
+        const s = setup()
+
+        for (const typeId of [undefined, 'mobile']) {
+            const result = await s.announce({ releaseTypes: [typeWith(extra)], source: { kind }, typeId })
+
+            expect(result).toMatchObject({ ok: false, error: { code: 'release.source_not_accepted' } })
+        }
+        expect(s.releases.writes).toEqual([])
+        // It is that field which stops it: without it the same source takes the release.
+        expect(await s.announce({ releaseTypes: [typeWith({})], source: { kind } })).toMatchObject({
+            ok: true
+        })
+    })
+
+    const addPlain = (kind: string) =>
+        `add the source \`${kind}\`, with no \`source\` or \`workflow\`, to a release type's detection sources.`
+
+    it.each([
+        [
+            'to take the repository off an `api` source',
+            { kind: 'api' },
+            [{ kind: 'api', source: 'web' }],
+            'Remove `source` from the `api` source of release type mobile, and publish: an announcement names no repository or workflow.'
+        ],
+        [
+            'to take both off a `manual` source, whatever else the type takes',
+            { kind: 'manual' },
+            [{ kind: 'manual', source: 'web', workflow: 'build.yml' }, { kind: 'api' }],
+            'Remove `source` and `workflow` from the `manual` source of release type mobile, and publish: a release made by hand names no repository or workflow.'
+        ],
+        [
+            'only what can be sent',
+            { kind: 'api' },
+            [{ kind: 'manual' }, { kind: 'ci_run', source: 'web', workflow: 'build.yml' }],
+            `They take: mobile from manual. Send from one of these, or ${addPlain('api')}`
+        ],
+        [
+            'what to add where nothing listed can be sent',
+            { kind: 'api' },
+            [
+                { kind: 'manual', source: 'web' },
+                { kind: 'scm_tag', source: 'web' }
+            ],
+            `A${addPlain('api').slice(1)}`
+        ],
+        [
+            'a build no source that can never match',
+            { kind: 'ci_run', source: 'web', workflow: 'release.yml' },
+            [
+                { kind: 'api', source: 'web' },
+                { kind: 'ci_run', source: 'web', workflow: 'build.yml' }
+            ],
+            'They take: mobile from ci_run from repository web, workflow build.yml, with conclusion success. Grant does not detect releases from ci_run yet, so adding it to a release type creates nothing.'
+        ],
+        [
+            'of a build that nothing sends what adding it would come to',
+            { kind: 'scm_tag', source: 'web' },
+            [{ kind: 'api', source: 'web' }],
+            'Grant does not detect releases from scm_tag yet, so adding it to a release type creates nothing.'
+        ]
+    ] as const)('tells a refused sender %s', async (_, source, sources, hint) => {
+        const type = releaseType('mobile', {
+            detection: { sources: sources.map((each) => ({ ...each, conclusion: ['success' as const] })) }
+        })
+        const result = await setup().announce({ releaseTypes: [type], source })
+
+        expect(result).toMatchObject({ ok: false, error: { code: 'release.source_not_accepted', hint } })
+    })
+
+    it('offers a choice where several types have a source of its kind that names something', async () => {
+        const narrowed = (id: string, more: object) =>
+            releaseType(id, { detection: { sources: [{ kind: 'api', conclusion: ['success'], ...more }] } })
+
+        const result = await setup().announce({
+            releaseTypes: [narrowed('mobile', { source: 'app' }), narrowed('web', { workflow: 'build.yml' })]
+        })
+
+        expect(result).toMatchObject({
+            ok: false,
+            error: {
+                hint: 'From the `api` source of the release type meant to take it, remove what it names: `source` from mobile, or `workflow` from web. Then publish: an announcement names no repository or workflow.'
+            }
+        })
+    })
+
     it('names the source it was sent and the sources the types take', async () => {
         const ci = releaseType('mobile', {
             detection: {

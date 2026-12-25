@@ -7,8 +7,11 @@
 import {
     type AnnounceStatus,
     canonicalJson,
+    isSentKind,
+    narrowedFields,
     type ReleaseStatus,
-    type ReleaseType
+    type ReleaseType,
+    unsentFields
 } from '@grantgate/config-model'
 import type {
     Clock,
@@ -184,6 +187,61 @@ function cardJob(
 
 type TagRead = Pick<AnnounceInput, 'releaseTypes' | 'source' | 'tag' | 'typeId' | 'ref'>
 
+type RefusedTypes = Extract<TypeMatch, { reason: 'source_not_accepted' }>['types']
+
+/**
+ * What a sender that no release type takes can do about it. Only sources that something can send are offered:
+ * an `api` or `manual` one that names a repository or a workflow takes nothing, and nothing sends the other
+ * kinds to whoever announces or creates a release by hand.
+ */
+function sourceHint(sent: TagSource, types: RefusedTypes): string {
+    const { kind } = sent
+    const offered = types.flatMap(({ type, sources }) => {
+        const usable = sources.filter((source) =>
+            isSentKind(source.kind) ? unsentFields(source).length === 0 : !isSentKind(kind)
+        )
+        const from = usable.map(({ conclusion, ...source }) =>
+            // Nothing sent says how a build ended, unless this sender did.
+            describeSource(isSentKind(source.kind) && !sent.conclusion ? source : { ...source, conclusion })
+        )
+
+        return from.length > 0 ? [`${type} from ${from.join(' or ')}`] : []
+    })
+
+    // Adding a source of this kind would create nothing: Grant does not detect releases from it yet.
+    if (!isSentKind(kind)) {
+        const taken = offered.length > 0 ? `They take: ${offered.join('; ')}. ` : ''
+
+        return `${taken}Grant does not detect releases from ${kind} yet, so adding it to a release type creates nothing.`
+    }
+
+    // A source of the sender's own kind is likely the one meant to take it.
+    const narrowed = types.flatMap(({ type, sources }) => {
+        const fields = narrowedFields(sources, kind)
+            .map((field) => `\`${field}\``)
+            .join(' and ')
+
+        return fields ? [{ type, fields }] : []
+    })
+    const [only, ...others] = narrowed
+    const names = `${kind === 'api' ? 'an announcement' : 'a release made by hand'} names no repository or workflow`
+
+    if (only && others.length === 0) {
+        return `Remove ${only.fields} from the \`${kind}\` source of release type ${only.type}, and publish: ${names}.`
+    }
+    if (only) {
+        const choices = narrowed.map(({ type, fields }) => `${fields} from ${type}`).join(', or ')
+
+        return `From the \`${kind}\` source of the release type meant to take it, remove what it names: ${choices}. Then publish: ${names}.`
+    }
+
+    const added = `the source \`${kind}\`, with no \`source\` or \`workflow\`,`
+
+    return offered.length > 0
+        ? `They take: ${offered.join('; ')}. Send from one of these, or add ${added} to a release type's detection sources.`
+        : `Add ${added} to a release type's detection sources.`
+}
+
 function matchError(input: TagRead, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
     const base = { status: 422 } as const
     const kind = input.source.kind
@@ -213,16 +271,7 @@ function matchError(input: TagRead, match: Exclude<TypeMatch, { ok: true }>): An
                 message: input.typeId
                     ? `Release type ${input.typeId} does not take releases from ${sent}.`
                     : `No release type in this project takes releases from ${sent}.`,
-                hint: match.types.some((type) => type.sources.length > 0)
-                    ? `They take: ${match.types
-                          .map(
-                              (type) =>
-                                  `${type.type} from ${type.sources.map(describeSource).join(' or ') || 'nothing'}`
-                          )
-                          .join(
-                              '; '
-                          )}. Send from one of these, or add this source to a release type's detection sources.`
-                    : "Add this source to a release type's detection sources.",
+                hint: sourceHint(input.source, match.types),
                 details: { sent: input.source, types: match.types }
             }
         }

@@ -3,7 +3,7 @@
 // and why the others do not, by the draft or the published configuration. It asks what announcing asks
 // (matchTag), so it cannot say otherwise. Nothing is written.
 
-import { RELEASE_SOURCE_KINDS, type ReleaseType } from '@grantgate/config-model'
+import { isSentKind, RELEASE_SOURCE_KINDS, type ReleaseType, unsentFields } from '@grantgate/config-model'
 import {
     type AnnounceError,
     type Clock,
@@ -66,6 +66,32 @@ const testBody = z.strictObject({
 })
 
 type Asked = z.infer<typeof testBody>
+
+/**
+ * The source to ask matching about, and what to say of the one asked for. No sender of `api` or `manual` says
+ * how a build ended, so that is left out; and a source that nothing sends is said to create nothing.
+ */
+function asSent(asked: Asked['source']): { source: Asked['source']; warning?: string } {
+    if (!isSentKind(asked.kind)) {
+        return {
+            source: asked,
+            warning: `Grant does not detect releases from \`${asked.kind}\` yet: no release is created from this source, whichever type takes the tag.`
+        }
+    }
+    const { conclusion, ...source } = asked
+    const sender = asked.kind === 'api' ? 'An announcement' : 'A release made by hand'
+    const fields = unsentFields(source).map((field) => `\`${field}\``)
+    const said = [
+        ...(conclusion ? [`${sender} says no \`conclusion\`, so it was left out of this test.`] : []),
+        ...(fields.length > 0
+            ? [
+                  `${sender} names no ${fields.join(' or ')}: no release is created from this source. Test without ${fields.join(' and ')} to see what happens.`
+              ]
+            : [])
+    ]
+
+    return { source, ...(said.length > 0 && { warning: said.join(' ') }) }
+}
 
 const refusalOf = ({ code, message, hint }: AnnounceError) => ({ code, message, ...(hint && { hint }) })
 
@@ -182,9 +208,11 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
             const pace = pacer(clock)
             const results: z.infer<typeof api.tagResult>[] = []
 
+            const { source, warning } = asSent(body.value.source)
+
             try {
                 for (const tag of tags) {
-                    results.push(await resultOf(tag, releaseTypes, body.value, pace))
+                    results.push(await resultOf(tag, releaseTypes, { ...body.value, source }, pace))
                 }
             } catch (error) {
                 if (!(error instanceof TooSlow)) throw error
@@ -199,7 +227,12 @@ export function tagTestRoutes(ports: ConfigToolPorts): Hono {
                 testing = false
             }
 
-            return c.json({ config, revisionId, results } satisfies z.infer<typeof api.tested>)
+            return c.json({
+                config,
+                revisionId,
+                ...(warning && { warning }),
+                results
+            } satisfies z.infer<typeof api.tested>)
         }
     )
 

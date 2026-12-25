@@ -24,11 +24,20 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   pressing one says that the project is archived. Restoring draws again the cards written while it was
   archived, so that they offer their actions once more: the cards Grant edits in place, not those of channels
   that hear each change as a reply or a new message.
+- A release type's detection sources say where its releases may come from. Two work today: `api`, for CI that
+  announces with the action, the CLI or the API, and `manual`, for creating one by hand. `scm_tag`,
+  `scm_release` and `ci_run` can be configured and published, but Grant detects no release from them yet, and
+  it does not read `matching.paths`: validating and publishing warn of each. They warn too of an `api` or
+  `manual` source that has a `source` or a `workflow`, which never matches; its `conclusion` is not read
+  either, without a warning. `enrich` does nothing yet, and there is no warning for it: a release has the
+  authors and changes that CI sends.
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,
   or with `"config": "published"` what is published. Add `"ref"` or `"source"` to test a branch or a detection
-  source; without `source` it asks as an announcement over the API or CLI does. It stores nothing.
+  source; without `source` it asks as an announcement over the API or CLI does. For a source that nothing
+  sends today, the answer has a `warning` that says so. A `conclusion` of `api` or `manual` is left out, as
+  no sender says one. It stores nothing.
   Matching that takes more than 5 seconds in one request is stopped: shorten the slow pattern, or send fewer tags.
   A server process runs one test at a time, and takes 30 a minute from a person.
 - Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from

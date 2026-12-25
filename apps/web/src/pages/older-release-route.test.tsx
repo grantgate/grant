@@ -44,7 +44,9 @@ const published = {
             // A name every object answers to.
             { id: 'constructor', name: 'Odd', detection: { sources: [{ kind: 'api' }] }, fields: [] },
             // Takes nothing from the API: a pipeline cannot announce it.
-            { id: 'hand', name: 'By hand', detection: { sources: [{ kind: 'manual' }] } }
+            { id: 'hand', name: 'By hand', detection: { sources: [{ kind: 'manual' }] } },
+            // An announcement names no repository, so this source takes none.
+            { id: 'narrow', name: 'Narrowed', detection: { sources: [{ kind: 'api', source: 'repo' }] } }
         ]
     }
 }
@@ -553,6 +555,7 @@ describe('the repositories of the older release route', () => {
         // Nothing saved for it: no stray option from a name every object has.
         expect(control(1, 'Artifact of Odd').options).toHaveLength(1)
         expect(control(1, 'Artifact of By hand')).toBeUndefined()
+        expect(control(1, 'Artifact of Narrowed')).toBeUndefined()
         // Under the key the other pages read a configuration with.
         expect(queries.getQueryData(['config', 'o-1', 'web'])).toBeDefined()
     })
@@ -629,10 +632,21 @@ describe('the repositories of the older release route', () => {
         await render()
 
         expect(control(1, 'Artifact of Web app').value).toBe('digest')
+        expect(control(1, 'Artifact of gone').selectedOptions[0]?.textContent).toBe('x (not in the project)')
         await fill(control(1, 'Artifact of gone'), '')
         await save()
 
         expect(sent()).toEqual([{ 'acme/web': { project: 'web', artifactField: { web: 'digest' } } }])
+    })
+
+    it('says of a type that is there that it takes nothing from the API', async () => {
+        server.settings = saved({
+            repositories: { 'acme/web': { project: 'web', artifactField: { narrow: 'image' } } }
+        })
+        await render()
+
+        const chosen = control(1, 'Artifact of Narrowed')
+        expect(chosen.selectedOptions[0]?.textContent).toBe('image (this type takes nothing from the API)')
     })
 
     it('does not send a repository listed twice, spaces aside', async () => {

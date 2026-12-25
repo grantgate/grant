@@ -3,7 +3,7 @@
 // takes its artifact. A save goes over the version the rows were copied from, so that nobody undoes a save
 // they have not seen.
 
-import { canonicalJson } from '@grantgate/config-model'
+import { canonicalJson, takesSent } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
@@ -319,8 +319,8 @@ const list = (value: unknown): Record<string, unknown>[] =>
 function announced(config: PublishedConfig | null | undefined) {
     return list(config?.document.releaseTypes)
         .filter((type) =>
-            list((type.detection as { sources?: unknown } | undefined)?.sources).some(
-                (source) => source.kind === 'api'
+            list((type.detection as { sources?: unknown } | undefined)?.sources).some((source) =>
+                takesSent(source, 'api')
             )
         )
         .map((type) => ({
@@ -371,9 +371,20 @@ function ArtifactFields({
 
     const types = announced(config.data)
     // What is saved for a type that is gone, or that takes nothing from the API now, stays in sight.
+    const published = new Map(
+        list(config.data?.document.releaseTypes).map((type) => [
+            String(type.id),
+            String(type.name ?? type.id)
+        ])
+    )
     const stale = Object.keys(chosen)
         .filter((id) => !types.some((type) => type.id === id))
-        .map((id) => ({ id, name: id, fields: [] }))
+        .map((id) => ({ id, name: published.get(id) ?? id, fields: [] }))
+    /** Why a saved field is not among those to choose from. */
+    const why = (id: string) =>
+        published.has(id) && !types.some((type) => type.id === id)
+            ? 'this type takes nothing from the API'
+            : 'not in the project'
 
     return (
         <>
@@ -408,7 +419,9 @@ function ArtifactFields({
                                 </option>
                             ))}
                             {value && !type.fields.some((field) => field.key === value) && (
-                                <option value={value}>{value} (not in the project)</option>
+                                <option value={value}>
+                                    {value} ({why(type.id)})
+                                </option>
                             )}
                         </select>
                     </label>

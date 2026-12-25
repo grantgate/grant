@@ -5,7 +5,7 @@
 
 import { createHash } from 'node:crypto'
 import { isFresh } from '@grantgate/auth'
-import { canonicalJson, type ReleaseType } from '@grantgate/config-model'
+import { canonicalJson, narrowedFields, type ReleaseType, takesSent } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import type { ConfigStore, LegacyShimStore, OrgSecretRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
@@ -102,7 +102,19 @@ type Repositories = z.infer<typeof settingBody>['repositories']
 
 const pointerPart = (part: string) => part.replaceAll('~', '~0').replaceAll('/', '~1')
 
-const takesApi = (type: ReleaseType) => type.detection.sources.some((source) => source.kind === 'api')
+const takesApi = (type: ReleaseType) => type.detection.sources.some((source) => takesSent(source, 'api'))
+
+/** What to change so that `type`, which takes nothing from the API, can be given an artifact. */
+function withoutApi(type: ReleaseType): string {
+    const fields = narrowedFields(type.detection.sources, 'api')
+        .map((field) => `\`${field}\``)
+        .join(' and ')
+    const change = fields
+        ? `its \`api\` source names ${fields}, which no announcement does. Remove ${fields} from that source`
+        : 'it has no detection source `api`. Add one'
+
+    return `${type.id} does not accept releases from the API: ${change} and publish, or choose no field for it.`
+}
 
 /** Field types the artifact of an old payload, one text, can be. */
 const ARTIFACT_FIELDS = new Set(['text', 'url', 'image_ref'])
@@ -241,7 +253,7 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 add(
                     'project',
                     'no_api_type',
-                    `No release type of ${slug} accepts releases from the API. Add it to a type's detection sources and publish.`
+                    `No release type of ${slug} accepts releases from the API. Give one a detection source \`api\` with no \`source\` or \`workflow\`, and publish.`
                 )
                 continue
             }
@@ -254,7 +266,7 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
                 if (!type) {
                     add(pointer, 'unknown_type', `${slug} has no release type ${typeId}.`)
                 } else if (!takesApi(type)) {
-                    add(pointer, 'type_without_api', `${typeId} does not accept releases from the API.`)
+                    add(pointer, 'type_without_api', withoutApi(type))
                 } else if (!field) {
                     add(pointer, 'unknown_field', `${typeId} has no field ${key}.`)
                 } else if (!ARTIFACT_FIELDS.has(field.type)) {
