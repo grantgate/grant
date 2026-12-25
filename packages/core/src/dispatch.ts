@@ -638,14 +638,14 @@ export function dispatchDiagnostic(run: RunDetail): string | undefined {
 }
 
 /** Whether the provider accepted the run's dispatch without saying which run it started. */
-const wasAccepted = (run: RunDetail) => run.executorState?.dispatchAccepted === true
+export const wasAccepted = (run: RunDetail) => run.executorState?.dispatchAccepted === true
 
 /**
  * One reconciler pass over an uncertain dispatch: find its run, or give up once a search made after the
  * window has found none, where nothing had confirmed the dispatch. A dispatch the provider accepted did
  * start a run, so a search that finds none has only not found it. Such a run, one whose search failed, and
  * one whose executor has no search stay uncertain, with their locks, until a report or their time limit,
- * which the caller must enforce.
+ * which `reconcileRun` enforces.
  */
 export async function reconcileUncertainDispatch(
     ports: ReconcilePorts,

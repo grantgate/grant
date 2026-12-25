@@ -120,6 +120,13 @@ export type {
     TimeWindow
 } from './ports.ts'
 export { MAX_SETUP_TOKENS } from './ports.ts'
+export {
+    type ProviderStatus,
+    type ReconcileRunInput,
+    type ReconcileRunOutcome,
+    type ReconcileTarget,
+    reconcileRun
+} from './reconcile-run.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
 export { redactSecrets } from './redact.ts'
 export {
