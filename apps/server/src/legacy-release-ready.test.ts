@@ -351,9 +351,18 @@ describe('release-ready', () => {
         [
             'a value the field cannot hold',
             { artifact: 'not an image' },
-            'Image must be an image reference such as registry/name:tag, name@sha256:… or both'
+            'Image must be an image reference such as registry.example.com/acme/web:v1.4.2, acme/web@sha256:… or acme/web:v1.4.2: a name in lowercase, with a tag, a digest or both'
         ]
     ] as const
+
+    it('ends the refusal of a value as a sentence, before what to do', async () => {
+        const [, answer] = await send({ ...web, artifact: 'v1.2.3' })
+
+        expect(JSON.parse(answer as string)).toEqual({
+            ok: false,
+            error: 'Image must be an image reference such as registry.example.com/acme/web:v1.4.2, acme/web@sha256:… or acme/web:v1.4.2: a name in lowercase, with a tag, a digest or both. Fix the field values and announce again.'
+        })
+    })
 
     it.each(unplaced)('refuses a good build with the artifact of %s', async (_, body, reason) => {
         const [status, answer] = await send({ ...web, ...body })

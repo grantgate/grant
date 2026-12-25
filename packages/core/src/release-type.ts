@@ -400,7 +400,10 @@ function coerce(def: FieldDef, value: unknown): { value: FieldValue } | { messag
         case 'image_ref':
             return typeof value === 'string' && value.length <= 512 && re2FullMatch(value, IMAGE_REF)
                 ? { value }
-                : { message: 'must be an image reference such as registry/name:tag, name@sha256:… or both' }
+                : {
+                      message:
+                          'must be an image reference such as registry.example.com/acme/web:v1.4.2, acme/web@sha256:… or acme/web:v1.4.2: a name in lowercase, with a tag, a digest or both'
+                  }
         case 'json': {
             // Before anything recursive (stringify, the checks below, canonicalJson later) walks it.
             if (deeperThan(value, MAX_JSON_DEPTH)) {

@@ -407,7 +407,8 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             return refuse({
                 code: 'release.invalid_fields',
                 status: 422,
-                message: resolved.issues.map((issue) => issue.message).join('; '),
+                // A sentence, so that the hint after it reads as another.
+                message: `${resolved.issues.map((issue) => issue.message).join('; ')}.`,
                 hint: 'Fix the field values and announce again.',
                 details: { issues: resolved.issues }
             })
