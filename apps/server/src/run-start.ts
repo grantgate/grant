@@ -572,13 +572,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     title: 'Action or environment not found',
                     detail: 'Choose an action and environment from the current published configuration.'
                 })
-            if (!inRunList(action, roles, current.verifiedEmail))
+            if (!inRunList(action, roles, current.verifiedEmail)) {
+                const allow = action.guards.run
+
                 return refuse({
                     status: 403,
                     code: 'run.not_in_run_list',
                     title: 'Not on the action’s run list',
-                    detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.'
+                    detail: 'Ask a project admin to allow your role or verified email in the action’s run guard. Team-only guards are not supported yet.',
+                    // Nobody is on such a list, whatever their role or email: the confirm page says so.
+                    ...(allow.groups.length > 0 &&
+                        allow.roles.length === 0 &&
+                        allow.users.length === 0 && { teamsOnly: true })
                 })
+            }
             const unavailableAction = (reason: 'AVAILABILITY' | 'VISIBLE_WHEN') =>
                 refuse({
                     status: 409,
@@ -973,13 +980,6 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         )
                     })
                 }
-                if (created.reason === 'lock_conflict')
-                    return problem(c, {
-                        status: 409,
-                        code: 'run.lock_conflict',
-                        title: 'The run request encountered a lock conflict',
-                        detail: 'Retry with the same idempotency key and request body after the lock is free.'
-                    })
                 if (created.reason === 'locked')
                     return refuse({
                         status: 409,
@@ -988,11 +988,20 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         detail: `Check the other run’s current status. If it has not been sent to your provider, ${mayCancel}. Retry with the same idempotency key and request body after the lock is free.`,
                         holder: runView(created.holder)
                     })
-                return refuse({
+                if (created.reason === 'rerun')
+                    return refuse({
+                        status: 409,
+                        code: 'run.rerun_not_allowed',
+                        title: 'Rerun not allowed',
+                        detail: 'The action’s rerun policy does not allow another run: one of this release revision and environment has already succeeded or is still active. Runs that ended without being sent to a provider do not count. Check that run or choose an eligible release revision.',
+                        blockedBy: runView(created.blocker)
+                    })
+                // What is left, `lock_conflict`: the holder is not one this caller may be shown.
+                return problem(c, {
                     status: 409,
-                    code: 'run.rerun_not_allowed',
-                    title: 'Rerun not allowed',
-                    detail: 'The action’s rerun policy does not allow another run: one of this release revision and environment has already succeeded or is still active. Runs that ended without being sent to a provider do not count. Check that run or choose an eligible release revision.'
+                    code: 'run.lock_conflict',
+                    title: 'The run request encountered a lock conflict',
+                    detail: 'Retry with the same idempotency key and request body after the lock is free.'
                 })
             }
         })

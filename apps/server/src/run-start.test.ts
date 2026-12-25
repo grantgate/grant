@@ -947,7 +947,15 @@ describe('POST /api/v1/runs', () => {
         app = build({
             createRun: async (run, jobs) => {
                 attemptedId = run.id
-                if (request === 'missing') return { created: false, reason: 'rerun' }
+                if (request === 'missing') {
+                    const at = { id: ids.next(), number: 1, version: 0, lockKey: null, actorId: owner }
+
+                    return {
+                        created: false,
+                        reason: 'rerun',
+                        blocker: { ...at, status: 'succeeded' as const }
+                    }
+                }
                 const admission =
                     request === 'different' && run.admission
                         ? { ...run.admission, requestHash: '0'.repeat(64) }
@@ -962,8 +970,10 @@ describe('POST /api/v1/runs', () => {
                     }))
                 )
                 if (!winner.created) throw new Error('test expected a committed concurrent winner')
-                return reason === 'locked'
-                    ? { created: false, reason, holder: winner.run }
+                if (reason === 'locked') return { created: false, reason, holder: winner.run }
+
+                return reason === 'rerun'
+                    ? { created: false, reason, blocker: winner.run }
                     : { created: false, reason }
             }
         })
@@ -2346,7 +2356,14 @@ describe('POST /api/v1/runs', () => {
     it('intersects the allowlist with role permission, and then looks at the freeze of the environment', async () => {
         const owner = person('owner')
         await publish({ action: { guards: { run: { groups: ['release-team'] } } } })
-        expect(await json(await start(owner))).toMatchObject({ code: 'run.not_in_run_list' })
+        expect(await json(await start(owner))).toMatchObject({ code: 'run.not_in_run_list', teamsOnly: true })
+        // With an address named beside the team, it is not the team that keeps this person out.
+        await publish({
+            action: { guards: { run: { groups: ['release-team'], users: ['else@acme.test'] } } }
+        })
+        const named = await json(await start(owner))
+        expect(named).toMatchObject({ code: 'run.not_in_run_list' })
+        expect(named).not.toHaveProperty('teamsOnly')
         await publish({
             environment: {
                 policies: {
@@ -2791,7 +2808,8 @@ describe('POST /api/v1/runs holds the write to the session', () => {
                 code: 'run.rerun_not_allowed',
                 detail: expect.stringContaining(
                     'Runs that ended without being sent to a provider do not count.'
-                )
+                ),
+                blockedBy: { number: 1, status: 'succeeded' }
             },
             async (run: Write) => {
                 await store.createRun(other(run))

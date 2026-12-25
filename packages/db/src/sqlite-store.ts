@@ -18,7 +18,7 @@ import {
     sqliteApprovalSessionCurrent
 } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
-import { lastRunAllows, type RunDecisionStore, rerunStillAllows } from './run-decision.ts'
+import { lastRunAllows, type RunDecisionStore, rerunBlocker, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import type { RunWorkStore } from './run-work.ts'
 import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/shared.ts'
@@ -316,6 +316,22 @@ export function createSqliteStore(
     const getRun = async (id: string) =>
         (await db.select(runColumns).from(run).where(eq(run.id, id)).limit(1))[0] as RunRow | undefined
 
+    /**
+     * Undefined where the run that was in the way is no longer, or `guard` has stopped holding, so that the
+     * insert is tried again and the refusal judged anew.
+     */
+    async function rerunRefusal(
+        input: NewRun,
+        admission: NonNullable<NewRun['admission']>,
+        guard?: SQL
+    ): Promise<CreateRunResult | undefined> {
+        if (admission.rerun === 'always') return undefined
+        const [blocker] = await db.all<RunRow>(
+            rerunBlocker(admission.rerun, sameRunTarget(input, admission), guard)
+        )
+        return blocker && { created: false, reason: 'rerun', blocker }
+    }
+
     /** Why a run was not inserted, or undefined when the cause is gone and the insert should be retried. */
     async function explain(input: NewRun, session?: SessionParameters): Promise<CreateRunResult | undefined> {
         const a = input.admission
@@ -358,7 +374,8 @@ export function createSqliteStore(
                     ...(input.idempotencyKey != null && matchesKey ? { requestHash } : {})
                 }
             }
-            // Diagnose every remaining reason against one snapshot without returning a run row.
+            // Diagnose every remaining reason in one statement, without returning a run row. The run a rerun
+            // refusal names is read by a second one, which has to pass the same guard.
             const [state] = await db.all<{
                 live: number
                 access: number
@@ -393,7 +410,7 @@ export function createSqliteStore(
             if (!state.window_open) return { created: false, reason: 'outside_window' }
             if (state.scoped_holder) return undefined
             if (state.blocked) return { created: false, reason: 'lock_conflict' }
-            if (!state.rerun) return { created: false, reason: 'rerun' }
+            if (!state.rerun) return rerunRefusal(input, a, guarded)
             return undefined
         } else {
             if (a) {
@@ -440,7 +457,7 @@ export function createSqliteStore(
             const [state] = await db.all<{ allowed: number }>(
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
-            if (!state?.allowed) return { created: false, reason: 'rerun' }
+            if (!state?.allowed) return rerunRefusal(input, input.admission)
         }
         return undefined
     }

@@ -314,11 +314,49 @@ describe('confirming a chat link', () => {
 
     it.each<[string, Answer, string]>([
         [
-            'another run holds the lock',
-            problem(409, 'run.lock_conflict', 'Check the other run’s current status.', {
-                holder: { id: 'run-0', number: 4, status: 'running' }
+            'another run that has started holds the lock',
+            problem(409, 'run.lock_conflict', 'Retry with the same idempotency key and request body.', {
+                holder: { id: 'run-0', number: 4, status: 'running', version: 3 }
             }),
-            'Run #4 holds it'
+            'Run #4 holds the lock this action needs and is running, so nothing was run. Wait until it ends, then press Run Ship again.'
+        ],
+        [
+            'a run that was not sent yet holds the lock',
+            problem(409, 'run.lock_conflict', 'Retry with the same idempotency key and request body.', {
+                holder: { id: 'run-0', number: 4, status: 'awaiting_approval', version: 1 }
+            }),
+            'Run #4 holds the lock this action needs and is awaiting approval, so nothing was run. Wait until it ends, then press Run Ship again. While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. Grant has no button for that yet: it is POST /api/v1/runs/run-0/cancel, signed in.'
+        ],
+        [
+            'a run it cannot name holds the lock',
+            problem(409, 'run.lock_conflict', 'Retry with the same idempotency key and request body.'),
+            'Another run holds the lock this action needs, so nothing was run. Wait until it ends, then press Run Ship again.'
+        ],
+        [
+            'the action succeeded for this build',
+            problem(409, 'run.rerun_not_allowed', 'Check that run.', {
+                blockedBy: { id: 'r', number: 6, status: 'succeeded' }
+            }),
+            'Run #6 of Ship has already succeeded for this build of v1.2.0 on Production, so nothing was run. Running it again takes a new build of v1.2.0, or another release.'
+        ],
+        [
+            'a run of this build waits for approval',
+            problem(409, 'run.rerun_not_allowed', 'Check that run.', {
+                blockedBy: { id: 'r', number: 7, status: 'awaiting_approval' }
+            }),
+            'Run #7 of Ship for this build of v1.2.0 on Production is waiting for approval, so nothing was run. Wait for it, and press Run Ship again if it does not succeed.'
+        ],
+        [
+            'a run of this build is under way',
+            problem(409, 'run.rerun_not_allowed', 'Check that run.', {
+                blockedBy: { id: 'r', number: 8, status: 'queued' }
+            }),
+            'Run #8 of Ship for this build of v1.2.0 on Production is still under way, so nothing was run. Wait for it, and press Run Ship again if it does not succeed.'
+        ],
+        [
+            'a rerun refusal names no run',
+            problem(409, 'run.rerun_not_allowed', 'Check that run or choose an eligible release revision.'),
+            'Check that run or choose an eligible release revision.'
         ],
         [
             'the link already asked for a run',
@@ -327,8 +365,15 @@ describe('confirming a chat link', () => {
         ],
         [
             'the role does not allow it',
-            problem(403, 'run.not_in_run_list', 'Ask a project admin.'),
-            'Ask a project admin.'
+            problem(403, 'run.not_in_run_list', 'Team-only guards are not supported yet.'),
+            'You are not allowed to run Ship, so nothing was run. Ask a project admin to allow your role or verified email in the action’s run guard.'
+        ],
+        [
+            'the run list names only teams',
+            problem(403, 'run.not_in_run_list', 'Team-only guards are not supported yet.', {
+                teamsOnly: true
+            }),
+            'Nobody can run Ship yet, so nothing was run: its run guard names only teams. Team-only guards are not supported yet. Ask a project admin to name roles or verified emails in it.'
         ],
         [
             // The page had sent its yes, so nothing changed: the server never saw it.

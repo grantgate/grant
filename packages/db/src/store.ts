@@ -207,6 +207,8 @@ export type CreateRunResult =
     | { created: true; run: RunRow }
     /** Someone holds the lock or the environment: the caller answers "Started by <holder.actorId>". */
     | { created: false; reason: 'locked'; holder: RunRow }
+    /** The action's rerun rule refuses another run of this build: `blocker` is the run it refuses for. */
+    | { created: false; reason: 'rerun'; blocker: RunRow }
     /** The same run id or idempotency key was used before: the caller returns the earlier run. */
     | { created: false; reason: 'duplicate'; existing: RunRow; requestHash?: string | null }
     /** A run ID or request key collided with a row this guarded caller cannot read. */
@@ -220,7 +222,6 @@ export type CreateRunResult =
               | 'stale'
               | 'access_changed'
               | 'outside_window'
-              | 'rerun'
               | 'revision_busy'
               | 'access_busy'
               | 'session_changed'
