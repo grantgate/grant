@@ -5,11 +5,12 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { documentHash, SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
+import type { ErrorLog } from './app-error.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import type { ConfigEvent } from './project-config.ts'
 
@@ -84,12 +85,13 @@ describe('projects and their configuration over HTTP', () => {
     })
 
     /** The app, with some store methods replaced to reach answers only a race produces. */
-    function build(overrides: Partial<Store> = {}, cacheControl?: string) {
+    function build(overrides: Partial<Store> = {}, cacheControl?: string, log?: ErrorLog) {
         const auth = fakeAuth(people, () => now)
         const getSession = auth.getSession
         return createApp({
             version: '0.0.0-test',
             baseUrl: BASE,
+            log,
             identity: {
                 auth: {
                     ...auth,
@@ -1459,6 +1461,325 @@ describe('projects and their configuration over HTTP', () => {
             const huge = await call(owner, 'POST', '', { slug: 'big', name: 'x'.repeat(5000) })
             expect(huge.status).toBe(413)
             expect(await huge.json()).toMatchObject({ code: 'request.too_large' })
+        })
+    })
+
+    describe('POST …/config/revisions/{revisionId}/restore-draft', () => {
+        const named = (name: string) =>
+            documentOf('web', (document) => {
+                document.project.name = name
+            })
+
+        /** Publishes a document over the revision named; answers the new one's id. */
+        async function published(who: Who, document: unknown, base: string | null) {
+            expect((await write(who, document, undefined, 'web', base)).status).toBe(201)
+            const response = await publish(who, await tagOf(who))
+            expect(response.status).toBe(200)
+            return ((await response.json()) as { revisionId: string }).revisionId
+        }
+
+        /** Revision 1 named One, then revision 2 named Two. */
+        async function twice(who: Who) {
+            await create(who)
+            const first = await published(who, named('One'), null)
+            const second = await published(who, named('Two'), first)
+            events.length = 0
+            return { first, second }
+        }
+
+        const restore = (who: Who, revisionId: string, baseRevisionId: string, ref = 'web') =>
+            call(who, 'POST', `/${ref}/config/revisions/${revisionId}/restore-draft`, { baseRevisionId })
+
+        const codeOf = async (response: Response) => ((await response.json()) as { code: string }).code
+
+        const hasDraft = async (who: Who) => (await call(who, 'GET', '/web/config/draft')).status !== 404
+
+        it('opens an older revision as the draft, which is then published like any other', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+
+            const restored = await restore(owner, first, second)
+
+            expect(restored.status).toBe(201)
+            const draft = (await restored.json()) as { id: string }
+            expect(restored.headers.get('etag')).toBe(`"${draft.id}.1"`)
+            expect(draft).toMatchObject({
+                status: 'draft',
+                draftVersion: 1,
+                baseRevisionId: second,
+                editors: [owner.id],
+                document: { project: { slug: 'web', name: 'One' } }
+            })
+            expect(draft).not.toHaveProperty('slugKept')
+            expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({ number: 2 })
+
+            const done = await publish(owner, `"${draft.id}.1"`)
+
+            expect(await done.json()).toMatchObject({ status: 'published', number: 3 })
+            expect(await (await call(owner, 'GET', '/web/config')).json()).toMatchObject({
+                revisionId: draft.id,
+                document: { project: { name: 'One' } }
+            })
+            expect(events.map(({ type }) => type)).toEqual([
+                'config.revision.restored',
+                'config.revision.published'
+            ])
+            expect(events[0]).toEqual({
+                type: 'config.revision.restored',
+                orgId: org,
+                projectId: expect.any(String),
+                revisionId: draft.id,
+                actor: `user:${owner.id}`,
+                source: { revisionId: first, number: 1 }
+            })
+        })
+
+        it('keeps the current slug, and says that the old document had another', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const first = await published(owner, documentOf('web'), null)
+            const second = await published(owner, documentOf('shop'), first)
+            const expected = {
+                document: { project: { slug: 'shop' } },
+                slugKept: { slug: 'shop', inRevision: 'web' }
+            }
+
+            const restored = await restore(owner, first, second, 'shop')
+            const again = await restore(owner, first, second, 'shop')
+
+            expect([restored.status, again.status]).toEqual([201, 200])
+            expect(await restored.json()).toMatchObject(expected)
+            expect(await again.json()).toMatchObject(expected)
+        })
+
+        it('answers the same request again with the draft it opened, while nobody has touched it', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            const { first, second } = await twice(owner)
+            const opened = await restore(owner, first, second)
+            const etag = opened.headers.get('etag') as string
+
+            const again = await restore(owner, first, second)
+
+            expect(again.status).toBe(200)
+            expect(again.headers.get('etag')).toBe(etag)
+            expect(await again.json()).toEqual(await opened.json())
+            expect(events.map(({ type }) => type)).toEqual(['config.revision.restored'])
+            // Not theirs, or not what they ask for now: a draft is open.
+            expect(await codeOf(await restore(admin, first, second))).toBe('config.draft_open')
+            expect(await codeOf(await restore(owner, second, second))).toBe('config.draft_open')
+
+            expect((await write(owner, named('One'), etag)).status).toBe(200)
+            expect(await codeOf(await restore(owner, first, second))).toBe('config.draft_open')
+        })
+
+        it('restores nothing twice once the restored draft is published', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            const opened = await restore(owner, first, second)
+            expect((await publish(owner, opened.headers.get('etag') as string)).status).toBe(200)
+
+            const again = await restore(owner, first, second)
+
+            expect(again.status).toBe(409)
+            expect(await codeOf(again)).toBe('config.rebase_required')
+            expect(await hasDraft(owner)).toBe(false)
+        })
+
+        it('never overwrites an open draft, nor one waiting for approval', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            await write(owner, named('Three'), undefined, 'web', second)
+            const etag = await tagOf(owner)
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(409)
+            expect(refused.headers.get('etag')).toBe(etag)
+            expect(await refused.json()).toMatchObject({ code: 'config.draft_open', draftVersion: 1 })
+            expect(await tagOf(owner)).toBe(etag)
+            // A draft is no part of the history.
+            expect((await restore(owner, etag.slice(1).split('.')[0] as string, second)).status).toBe(404)
+
+            await write(owner, withProduction(), etag)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(202)
+            expect(await codeOf(await restore(owner, first, second))).toBe('config.pending_approval')
+        })
+
+        it('holds a restore that touches a protected environment for someone else', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            await write(owner, withProduction(), undefined, 'web', first)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(202)
+            const added = (await tagOf(owner)).slice(1).split('.')[0] as string
+            const yes = { acknowledgeWarnings: true }
+            expect((await decide(admin, added, 'approve', await tagOf(owner), yes)).status).toBe(200)
+
+            const opened = await restore(owner, first, added)
+            const draft = (await opened.json()) as { id: string }
+            const submitted = await publish(owner, opened.headers.get('etag') as string)
+
+            expect(submitted.status).toBe(202)
+            const own = await decide(owner, draft.id, 'approve', await tagOf(owner), yes)
+            expect(await codeOf(own)).toBe('approval.self_approval')
+            const approved = await decide(admin, draft.id, 'approve', await tagOf(owner), yes)
+            expect(await approved.json()).toMatchObject({ status: 'published', number: 3 })
+        })
+
+        it('refuses a stale or missing base, and what is not in this project’s history', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            await create(owner, 'other')
+            await write(owner, documentOf('other'), undefined, 'other')
+            const tag = (await call(owner, 'GET', '/other/config/draft')).headers.get('etag') as string
+            const elsewhere = tag.slice(1).split('.')[0] as string
+            await call(
+                owner,
+                'POST',
+                '/other/config/publish',
+                { acknowledgeWarnings: true },
+                { 'if-match': tag }
+            )
+
+            expect(await codeOf(await restore(owner, first, first))).toBe('config.rebase_required')
+            for (const body of [undefined, {}, { baseRevisionId: null }, { baseRevisionId: second, to: 1 }]) {
+                const path = `/web/config/revisions/${first}/restore-draft`
+                expect((await call(owner, 'POST', path, body)).status, JSON.stringify(body)).toBe(422)
+            }
+            for (const id of [ids.next(), 'not-an-id', elsewhere]) {
+                expect((await restore(owner, id, second)).status, id).toBe(404)
+            }
+            expect(await hasDraft(owner)).toBe(false)
+        })
+
+        it('says nothing of the draft to someone who may no longer configure the project', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            expect((await restore(owner, first, second)).status).toBe(201)
+            const caller = people.get(owner.id)
+            if (!caller) throw new Error('test owner is missing')
+            caller.roles[org] = 'member'
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(403)
+            expect(await codeOf(refused)).toBe('auth.forbidden')
+            expect(refused.headers.get('etag')).toBeNull()
+        })
+
+        it('opens nothing for a caller who loses access while sending', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            const caller = people.get(owner.id)
+            if (!caller) throw new Error('test owner is missing')
+            const body = new ReadableStream(
+                {
+                    pull(controller) {
+                        caller.roles[org] = 'member'
+                        controller.enqueue(new TextEncoder().encode(`{"baseRevisionId":"${second}"}`))
+                        controller.close()
+                    }
+                },
+                { highWaterMark: 0 }
+            )
+
+            const response = await app.request(
+                `${BASE}/api/v1/projects/web/config/revisions/${first}/restore-draft`,
+                { method: 'POST', headers: owner.headers, body, duplex: 'half' } as RequestInit
+            )
+
+            expect(response.status).toBe(403)
+            expect(await hasDraft(person('owner'))).toBe(false)
+            expect(events).toEqual([])
+        })
+
+        it('never restores a stored document that does not match its hash, and logs that', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            const logged: unknown[] = []
+            app = build(
+                {
+                    getRevision: async (...args) => {
+                        const revision = await store.getRevision(...args)
+                        return revision && { ...revision, document: named('Changed in the database') }
+                    }
+                },
+                undefined,
+                { error: (...line) => logged.push(line) }
+            )
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(409)
+            expect(await codeOf(refused)).toBe('config.unreadable')
+            expect(logged).toEqual([
+                [
+                    { orgId: org, projectId: expect.any(String), revisionId: first },
+                    'a stored revision does not match its hash'
+                ]
+            ])
+            expect(await hasDraft(owner)).toBe(false)
+            expect(events).toEqual([])
+        })
+
+        it('refuses a revision written by a newer Grant', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            const later = { ...documentOf(), schemaVersion: SCHEMA_VERSION + 1 }
+            app = build({
+                getRevision: async (...args) => {
+                    const revision = await store.getRevision(...args)
+                    return (
+                        revision && { ...revision, document: later, documentHash: await documentHash(later) }
+                    )
+                }
+            })
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(409)
+            expect(await refused.json()).toMatchObject({
+                code: 'config.unreadable',
+                detail: expect.stringContaining('newer than this server supports')
+            })
+            expect(await hasDraft(owner)).toBe(false)
+        })
+
+        it.each([
+            [
+                'the revision cannot be read',
+                {
+                    getRevision: async () => {
+                        throw new Error('the database is away')
+                    }
+                },
+                503,
+                'config.revision_unavailable'
+            ],
+            [
+                'someone publishes before the draft is written',
+                {
+                    openDraft: async () => ({
+                        created: false as const,
+                        reason: 'rebase' as const,
+                        publishedRevisionId: null
+                    })
+                },
+                409,
+                'config.rebase_required'
+            ]
+        ])('opens nothing when %s', async (_, broken, status, code) => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            app = build(broken)
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(status)
+            expect(await codeOf(refused)).toBe(code)
+            expect(events).toEqual([])
         })
     })
 })

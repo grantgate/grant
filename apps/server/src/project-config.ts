@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's configuration over HTTP (.plan/09 §13.3, 03 §19): the published document, the one shared
 // draft (D-03.1) written with `If-Match`, checks, and publishing, which goes through approval when the
-// change touches a protected environment (12 §17). Project roles arrive in Phase 2: until then the
+// change touches a protected environment (12 §17). An older revision is taken back by restoring it as the
+// draft, which is then published like any other. Project roles arrive in Phase 2: until then the
 // organization role decides (owners and admins configure and publish).
 
 import {
     type ChangeSummary,
+    canonicalJson,
     configIssue,
     documentHash,
     headerNameHider,
     LIMITS,
+    migrate,
     type OrgConnection,
     type Permission,
     projectConfig,
@@ -27,6 +30,7 @@ import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
 import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
 import {
@@ -39,9 +43,10 @@ import {
 } from './org-access.ts'
 import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import { matchesRevisionHash } from './revision-hash.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
-/** 12 §18; `config.revision.discarded` and `config.revision.withdrawn` are Grant's own additions (12 D-12.30). */
+/** 12 §18; `discarded` and `withdrawn` (12 D-12.30) and `restored` are Grant's own additions. */
 export type ConfigEvent = {
     type:
         | 'config.revision.discarded'
@@ -50,6 +55,7 @@ export type ConfigEvent = {
         | 'config.revision.approved'
         | 'config.revision.changes_requested'
         | 'config.revision.published'
+        | 'config.revision.restored'
     projectId: string
     orgId: string
     revisionId: string
@@ -60,6 +66,8 @@ export type ConfigEvent = {
     summary?: ChangeSummary
     /** Changes requested: the comment. */
     reason?: string
+    /** Restored: the published revision that the new draft was made from. */
+    source?: { revisionId: string; number: number }
 }
 
 export interface ConfigRouteOptions {
@@ -85,6 +93,7 @@ export interface ConfigRouteOptions {
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
     connections: OrgConnections
     onEvent?: (event: ConfigEvent) => void
+    log?: ErrorLog
 }
 
 /** `GRANT_MAX_BODY_KB` default (09 §16): a document is at most 256 KB, with room for escaping. */
@@ -114,6 +123,10 @@ const draftBody = z.strictObject({
      * or null when the project has none. A later publish would otherwise undo it unseen (03 §19.2).
      */
     baseRevisionId: z.string().min(1).max(100).nullable().optional()
+})
+const restoreBody = z.strictObject({
+    /** The published revision the caller read: restoring over a later one would undo that one unseen. */
+    baseRevisionId: z.string().min(1).max(100)
 })
 const validateBody = z.strictObject({ document: z.record(z.string(), z.unknown()).optional() })
 const publishBody = z.strictObject({ acknowledgeWarnings: z.boolean().optional() })
@@ -320,13 +333,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             current ? { etag: etagOf(current) } : {}
         )
 
-    const rebaseRequired = (c: Context) =>
+    const rebaseRequired = (
+        c: Context,
+        hint = 'Read GET …/config again, reapply your change, and write it as a new draft.'
+    ) =>
         problem(c, {
             status: 409,
             code: 'config.rebase_required',
             title: 'Published since you read it',
             detail: 'Another revision was published after the document was read, so writing or publishing it would undo that one unseen.',
-            hint: 'Read GET …/config again, reapply your change, and write it as a new draft.'
+            hint
         })
 
     const approvalRebaseRequired = (c: Context) =>
@@ -497,6 +513,30 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
     }
 
+    /** A revision in this project's history: one that is published, or was. */
+    async function historyRevision(orgId: string, projectId: string, id: string) {
+        if (!cursorUuid(id)) return undefined
+        const revision = await store.getRevision(id, { orgId, projectId, exactId: true })
+        if (revision?.status !== 'published' && revision?.status !== 'superseded') return undefined
+        return revision.number === null ? undefined : { ...revision, number: revision.number }
+    }
+
+    const revisionMissing = (c: Context) =>
+        problem(c, {
+            status: 404,
+            code: 'not_found',
+            title: 'Published revision not found',
+            detail: 'Choose a revision from this project’s published history.'
+        })
+
+    const revisionUnavailable = (c: Context) =>
+        problem(c, {
+            status: 503,
+            code: 'config.revision_unavailable',
+            title: 'Could not load the published revision',
+            detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+        })
+
     app.get('/:project/config', async (c) => {
         const found = await projectFor(c)
 
@@ -583,30 +623,16 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     app.get('/:project/config/revisions/:revisionId', async (c) => {
-        const missing = () =>
-            problem(c, {
-                status: 404,
-                code: 'not_found',
-                title: 'Published revision not found',
-                detail: 'Choose a revision from this project’s published history.'
-            })
         try {
             // Older documents can contain settings since removed from the current public project view.
             const found = await projectFor(c, 'project.configure')
             if (!found.ok) return found.response
-            const id = c.req.param('revisionId')
-            if (!cursorUuid(id)) return missing()
-            const revision = await store.getRevision(id, {
-                orgId: found.access.orgId,
-                projectId: found.project.id,
-                exactId: true
-            })
-            if (
-                !revision ||
-                (revision.status !== 'published' && revision.status !== 'superseded') ||
-                revision.number === null
+            const revision = await historyRevision(
+                found.access.orgId,
+                found.project.id,
+                c.req.param('revisionId')
             )
-                return missing()
+            if (!revision) return revisionMissing(c)
             return c.json({
                 revisionId: revision.id,
                 number: revision.number,
@@ -615,13 +641,126 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 document: revision.document
             })
         } catch {
-            return problem(c, {
-                status: 503,
-                code: 'config.revision_unavailable',
-                title: 'Could not load the published revision',
-                detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
-            })
+            return revisionUnavailable(c)
         }
+    })
+
+    // An older configuration taken back as the draft (03 §19.1, 04 D-04.10). Publishing it is a publish like
+    // any other, so there is no second way past the checks and the approval there.
+    app.post('/:project/config/revisions/:revisionId/restore-draft', async (c) => {
+        const found = await projectFor(c, 'project.configure')
+        if (!found.ok) return found.response
+
+        const tooLarge = await limit(c, async () => {})
+        if (tooLarge) return tooLarge
+        const body = await readBody(c, restoreBody)
+        if (!body.ok)
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The request is not valid',
+                detail: 'Send {"baseRevisionId": "…"}: the revisionId that GET …/config answered.',
+                errors: body.issues
+            })
+
+        // Asked again before anything is said of the draft: the caller may have lost access meanwhile.
+        const refreshed = await refreshConfigAccess(c, found)
+        if (!refreshed.ok) return refreshed.response
+        const { project, access } = refreshed
+
+        let source: Awaited<ReturnType<typeof historyRevision>>
+        try {
+            source = await historyRevision(access.orgId, project.id, c.req.param('revisionId'))
+        } catch {
+            return revisionUnavailable(c)
+        }
+        if (!source) return revisionMissing(c)
+
+        const published = project.publishedRevisionId
+        const stale = () =>
+            rebaseRequired(
+                c,
+                'Read GET …/config again, then restore with its revisionId if you still want to.'
+            )
+        if (body.value.baseRevisionId.toLowerCase() !== published) return stale()
+
+        const unreadable = (detail: string, hint: string) =>
+            problem(c, {
+                status: 409,
+                code: 'config.unreadable',
+                title: 'The revision cannot be read',
+                detail,
+                hint
+            })
+        if (!matchesRevisionHash(source)) {
+            const ids = { orgId: access.orgId, projectId: project.id, revisionId: source.id }
+            ;(options.log ?? consoleLog).error(ids, 'a stored revision does not match its hash')
+            return unreadable(
+                'What is stored for this revision is not what was published, so it was not restored.',
+                'Ask a Grant administrator to check the stored revision.'
+            )
+        }
+        const migrated = migrate(source.document as Record<string, unknown>)
+        if (migrated.issue)
+            return unreadable(migrated.issue.message, 'Upgrade Grant, or restore another revision.')
+
+        // The slug is the project's address, so it stays as it is now.
+        const old = migrated.document.project as Record<string, unknown>
+        const document = { ...migrated.document, project: { ...old, slug: project.slug } }
+        const userId = access.session.user.id
+        const view = (draft: RevisionRow) => ({
+            ...draftView(draft),
+            ...(old.slug !== project.slug && { slugKept: { slug: project.slug, inRevision: old.slug } })
+        })
+
+        const opened = await store.openDraft({
+            id: options.ids.next(),
+            orgId: access.orgId,
+            projectId: project.id,
+            document,
+            baseRevisionId: published,
+            schemaVersion: SCHEMA_VERSION,
+            authorId: userId,
+            now: options.clock.now()
+        })
+
+        if (opened.created) {
+            options.onEvent?.({
+                type: 'config.revision.restored',
+                projectId: project.id,
+                orgId: access.orgId,
+                revisionId: opened.draft.id,
+                actor: `user:${userId}`,
+                source: { revisionId: source.id, number: source.number }
+            })
+            return c.json(view(opened.draft), 201, { etag: etagOf(opened.draft) })
+        }
+        if (opened.reason === 'rebase') return stale()
+
+        const { existing } = opened
+        if (existing.status === 'pending_approval') return pendingApproval(c)
+
+        // This request again, its first answer lost: the draft it opened, while nobody has touched it.
+        const untouched =
+            existing.draftVersion === 1 &&
+            existing.editors.length === 1 &&
+            existing.editors[0] === userId &&
+            existing.baseRevisionId === published &&
+            canonicalJson(existing.document) === canonicalJson(document)
+        if (untouched) return c.json(view(existing), 200, { etag: etagOf(existing) })
+
+        return problem(
+            c,
+            {
+                status: 409,
+                code: 'config.draft_open',
+                title: 'A draft is already open',
+                detail: `Project ${project.slug} has a draft, and restoring would throw its edits away.`,
+                hint: 'Publish it, or discard it with DELETE …/config/draft and its ETag, then restore again.',
+                draftVersion: existing.draftVersion
+            },
+            { etag: etagOf(existing) }
+        )
     })
 
     app.get('/:project/config/draft', async (c) => {

@@ -12,6 +12,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Browse published and superseded revisions from the Configuration page. Opening a revision document
   requires configuration permission in the project and does not modify the draft. If your configuration
   permissions come only from a project role, use the HTTP API to edit or manage drafts and to export.
+- Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
+  and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
+  publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not
+  overwritten. The project keeps its current slug, and the answer says so in `slugKept` when the old document
+  had another.
 - Connect a GitHub App, Google Chat or an [HTTP endpoint](/connectors/http/) and test the connection.
   Background jobs check enabled, testable connections about every 15 minutes.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send

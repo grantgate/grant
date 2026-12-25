@@ -226,7 +226,8 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
                     clock,
                     ids,
                     connections,
-                    onEvent: identity.projects.onConfigEvent
+                    onEvent: identity.projects.onConfigEvent,
+                    log
                 })
             )
 
