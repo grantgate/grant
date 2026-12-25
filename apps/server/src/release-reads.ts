@@ -7,9 +7,11 @@ import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
 import type { ReleaseRecord } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import * as api from './release-reads.docs.ts'
 import { releaseView } from './releases.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -115,6 +117,7 @@ function readFilter(c: Context): Filter {
 export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptions): Hono {
     const app = new Hono()
 
+    app.get('/projects/:project/releases', describe(api.listReleases))
     app.get('/projects/:project/releases', async (c) => {
         const allowed = await orgAccess(c, auth)
 
@@ -171,6 +174,7 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
         })
     })
 
+    app.get('/releases/:releaseId', describe(api.release))
     app.get('/releases/:releaseId', async (c) => {
         const allowed = await orgAccess(c, auth)
 

@@ -6,11 +6,13 @@
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import { describe } from './api-docs.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, MAX_LIMIT, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import type { RunDecisionReads } from './run-decision.ts'
 import { ATTEMPTS, type DecisionPorts, openApproval, openWork } from './run-mine.ts'
+import * as api from './run-read-routes.docs.ts'
 import {
     accountOf,
     admittedConfigs,
@@ -194,6 +196,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         })
     }
 
+    app.get('/runs/:runId', describe(api.getRun))
     app.get('/runs/:runId', async (c) => {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response
@@ -203,6 +206,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
 
     // `after` pages through a history. Whoever follows a live run sends none and gets the latest page each
     // time: on Postgres an event can commit after one with a later id was read.
+    app.get('/runs/:runId/events', describe(api.listRunEvents))
     app.get('/runs/:runId/events', async (c) => {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response
@@ -238,6 +242,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         })
     })
 
+    app.get('/projects/:project/runs/:number', describe(api.getProjectRun))
     app.get('/projects/:project/runs/:number', async (c) => {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response
@@ -250,6 +255,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
         return answerRun(c, allowed.access, { projectId: project.id, number: Number(number) })
     })
 
+    app.get('/runs', describe(api.listRuns))
     app.get('/runs', async (c) => {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response

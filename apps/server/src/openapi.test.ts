@@ -58,31 +58,6 @@ const everything = createApp(all)
 /** Left out on purpose: the probes, and Better Auth's own routes. */
 const LEFT_OUT = new Set(['GET /healthz', 'GET /readyz', 'GET /api/auth/*', 'POST /api/auth/*'])
 
-/** Described in the next change; the list may only shrink. */
-const NOT_YET = new Set([
-    'GET /api/v1/projects/:project/releases',
-    'POST /api/v1/projects/:project/releases',
-    'GET /api/v1/releases/:releaseId',
-    'GET /api/v1/connections',
-    'POST /api/v1/connections',
-    'GET /api/v1/connections/kinds',
-    'GET /api/v1/connections/:id',
-    'PATCH /api/v1/connections/:id',
-    'DELETE /api/v1/connections/:id',
-    'POST /api/v1/connections/:id/test',
-    'GET /api/v1/tokens',
-    'POST /api/v1/tokens',
-    'DELETE /api/v1/tokens/:id',
-    'GET /api/v1/runs',
-    'GET /api/v1/runs/:runId',
-    'GET /api/v1/runs/:runId/events',
-    'GET /api/v1/projects/:project/runs/:number',
-    'POST /api/v1/runs',
-    'POST /api/v1/runs/:runId/approve',
-    'POST /api/v1/runs/:runId/reject',
-    'POST /api/v1/runs/:runId/cancel'
-])
-
 /** The handlers of each method and path the app answers, middleware for whole prefixes aside. */
 function routesOf(app: Hono) {
     const routes = new Map<string, unknown[]>()
@@ -114,17 +89,13 @@ const operation = (document: any, at: string) =>
 
 describe('route descriptions', () => {
     it('has a description and a handler for every route that can be mounted', () => {
-        const routes = routesOf(everything)
-        const wrong = [...routes].flatMap(([at, handlers]) => {
-            if (NOT_YET.has(at))
-                return handlers.some((handler) => describedBy(handler)) ? [`${at} is listed`] : []
+        const wrong = [...routesOf(everything)].flatMap(([at, handlers]) => {
             if (!handlers.some((handler) => describedBy(handler))) return [`${at} has no description`]
             if (handlers.every((handler) => describedBy(handler))) return [`${at} is described, not answered`]
             return []
         })
 
         expect(wrong).toEqual([])
-        expect([...NOT_YET].filter((at) => !routes.has(at))).toEqual([])
     })
 
     it('has no description that no route carries', async () => {
@@ -141,17 +112,121 @@ describe('route descriptions', () => {
             }
         }
     })
+})
 
-    it('asks for a credential on exactly the routes that say they need one', async () => {
+/** A credential of each kind, good for the fakes below and as no other kind. */
+const CI_TOKEN = 'grant_ci_good'
+const RUN_TOKEN = 'grant_run_good'
+const SETUP_TOKEN = 'grant_setup_good'
+const COOKIE = '__Host-grant_session=p1'
+const CREDENTIALS: Record<string, Record<string, string>> = {
+    '': {},
+    session: { cookie: COOKIE },
+    ciToken: { authorization: `Bearer ${CI_TOKEN}` },
+    runToken: { authorization: `Bearer ${RUN_TOKEN}` },
+    setupToken: { authorization: `Bearer ${SETUP_TOKEN}` },
+    'setupToken session': { cookie: COOKIE, authorization: `Bearer ${SETUP_TOKEN}` }
+}
+
+/** Every route, with ports that know each credential. What a route asks for after it is let in fails. */
+function verifyingApp() {
+    const clock = { now: () => new Date() }
+    const later = new Date(Date.now() + 3_600_000)
+    const person = { id: 'p1', active: 'o1', roles: { o1: 'owner' } }
+    const ciToken = { id: 't1', kind: 'ci', projectId: 'x', revokedAt: null, expiresAt: later, scopes: [] }
+
+    return createApp({
+        ...all,
+        log: { error: nothing },
+        requestIds: { next: () => 'r' },
+        runs: {
+            results: {
+                getRunDetail: async () => ({
+                    id: 'x',
+                    orgId: 'o1',
+                    callbackTokenHash: 'run',
+                    callbackTokenExpiresAt: later
+                })
+            },
+            tokens: { verify: async (token: string) => token === RUN_TOKEN },
+            clock: { now: async () => new Date() },
+            onResultIssue: nothing
+        } as never,
+        identity: {
+            ...identity,
+            auth: fakeAuth(new Map([[person.id, person]])),
+            setup: {
+                setup: {
+                    getSetupState: async () => ({
+                        completed: false,
+                        tokens: [{ hash: 'setup', expiresAt: later }]
+                    })
+                },
+                tokens: { verify: async (token: string) => token === SETUP_TOKEN },
+                clock
+            } as never,
+            tokens: {
+                ...identity.tokens,
+                ports: {
+                    apiTokens: {
+                        findApiTokenByHash: async (hash: string) => (hash === CI_TOKEN ? ciToken : undefined),
+                        touchApiToken: nothing
+                    },
+                    tokens: {
+                        kindOf: (token: string) => (token.startsWith('grant_ci_') ? 'ci' : null),
+                        hash: async (token: string) => token
+                    },
+                    clock
+                } as never
+            }
+        }
+    })
+}
+
+describe('who the document says may call', () => {
+    const app = verifyingApp()
+    const send = (at: string, headers: Record<string, string>) => {
+        const [method = '', path = ''] = at.split(' ')
+
+        return app.request(`https://grant.example${path.replace(/\{\w+\}/g, 'x')}`, {
+            method,
+            headers: { origin: 'https://grant.example', ...headers }
+        })
+    }
+
+    it('lets past its 401 exactly the credentials each route names', async () => {
+        const wrong: string[] = []
+        const operations = operationsOf(await documentOf(app))
+
+        for (const { at, operation } of operations) {
+            for (const [held, headers] of Object.entries(CREDENTIALS)) {
+                // Each entry of `security` is enough on its own, and needs all it names.
+                const named =
+                    operation.security.length === 0 ||
+                    operation.security.some((needs: object) =>
+                        Object.keys(needs).every((kind) => held.split(' ').includes(kind))
+                    )
+                const { status } = await send(at, headers)
+
+                if (named === (status === 401)) wrong.push(`${at} with [${held}] answered ${status}`)
+            }
+        }
+
+        expect(operations.length).toBeGreaterThan(0)
+        expect(wrong).toEqual([])
+    })
+
+    it('checks X-Grant-Organization on exactly the routes that say they take it', async () => {
         const wrong: string[] = []
 
-        for (const [at, handlers] of routesOf(everything)) {
-            if (NOT_YET.has(at)) continue
-            const [method = '', path = ''] = at.split(' ')
-            const open = handlers.some((handler) => describedBy(handler)?.doc.caller === 'anyone')
-            const { status } = await everything.request(path.replace(/:\w+/g, 'x'), { method })
+        for (const { at, operation } of operationsOf(await documentOf(app))) {
+            const takes = operation.parameters.some(({ name }: any) => name === 'x-grant-organization')
+            const response = await send(at, { cookie: COOKIE, 'x-grant-organization': 'another' })
+            const checks =
+                response.status === 409 &&
+                ((await response.json()) as any).code === 'auth.organization_changed'
 
-            if (open === (status === 401)) wrong.push(`${at} answered ${status}`)
+            if (takes !== checks) wrong.push(`${at} answered ${response.status}`)
         }
 
         expect(wrong).toEqual([])
@@ -162,9 +237,7 @@ describe('GET /api/v1/openapi.json', () => {
     it('answers anyone with a document of the routes this app mounts', async () => {
         const response = await production.request('/api/v1/openapi.json')
         const document = (await response.json()) as any
-        const mounted = [...routesOf(production).keys()]
-            .filter((at) => !NOT_YET.has(at))
-            .map((at) => at.replace(/:(\w+)/g, '{$1}'))
+        const mounted = [...routesOf(production).keys()].map((at) => at.replace(/:(\w+)/g, '{$1}'))
 
         expect(response.status).toBe(200)
         expect(response.headers.get('content-type')).toBe('application/json')
@@ -239,17 +312,21 @@ describe('GET /api/v1/openapi.json', () => {
                 (parameter: any) => `${parameter.in} ${parameter.name}${parameter.required ? '!' : ''}`
             )
 
-        expect(takes('POST /api/v1/projects/{project}/config/publish')).toContain('header If-Match!')
-        expect(takes('GET /api/v1/projects')).toEqual(expect.arrayContaining(['query limit', 'query cursor']))
-        expect(takes('POST /api/v1/projects')).toEqual([
+        expect(takes('POST /api/v1/runs')).toEqual([
+            'header Idempotency-Key!',
+            'header X-Grant-Confirm',
             'header x-grant-organization',
             'header x-grant-viewer'
         ])
+        expect(takes('POST /api/v1/projects/{project}/config/publish')).toContain('header If-Match!')
+        expect(takes('GET /api/v1/projects')).toEqual(expect.arrayContaining(['query limit', 'query cursor']))
+        expect(takes('POST /api/v1/projects/{project}/releases')).toEqual(['path project!'])
 
         const security = (at: string) => operation(document, at).security
 
         expect(security('GET /api/v1/meta')).toEqual([])
         expect(security('GET /api/v1/me')).toEqual([{ session: [] }])
+        expect(security('POST /api/v1/projects/{project}/releases')).toEqual([{ ciToken: [] }])
         expect(security('POST /api/v1/setup')).toEqual([{ setupToken: [], session: [] }])
 
         const draft = operation(document, 'PUT /api/v1/projects/{project}/config/draft')
@@ -260,9 +337,7 @@ describe('GET /api/v1/openapi.json', () => {
             required: true,
             content: { 'application/json': { schema: { required: ['document'] } } }
         })
-        expect(
-            operation(document, 'DELETE /api/v1/projects/{project}/config/draft').responses['204']
-        ).toEqual({
+        expect(operation(document, 'DELETE /api/v1/tokens/{id}').responses['204']).toEqual({
             description: 'No content'
         })
     })

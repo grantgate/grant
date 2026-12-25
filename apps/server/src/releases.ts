@@ -9,11 +9,13 @@ import type { ConfigStore, RevisionRow } from '@grantgate/db'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
 import { readBody } from './body.ts'
 import type { ClientIp } from './client-ip.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
+import * as api from './releases.docs.ts'
 
 export interface ReleaseRouteOptions {
     tokens: ApiTokenPorts
@@ -113,6 +115,7 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
     const limit = options.limit ?? rateLimit({ ...ANNOUNCE_RATE, clock: options.releases.clock })
     const releaseTypesOf = releaseTypeReader()
 
+    app.post('/:project/releases', describe(api.announce, announceBody))
     app.post(
         '/:project/releases',
         requireApiToken({
