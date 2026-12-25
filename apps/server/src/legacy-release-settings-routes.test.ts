@@ -486,6 +486,8 @@ describe('the shared secret', () => {
         const refused = await setSecret(person('owner'), value)
 
         expect(refused.status).toBe(422)
+        // Said so that it reads on a page too, where no field is called `errors`.
+        expect(refused.body.detail).toBe('Fix what is listed and save again.')
         expect(refused.text).not.toContain(SECRET)
         await expect(store.readOrgSecret({ orgId: org }, 'LEGACY_SHARED_SECRET')).resolves.toBeUndefined()
     })

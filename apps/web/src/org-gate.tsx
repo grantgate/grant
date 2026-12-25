@@ -44,6 +44,8 @@ export interface PinnedOrganization {
      */
     stopped: boolean
     sessionEnded?: boolean
+    /** Someone else is signed in than when the page opened: what was typed here is not theirs. */
+    someoneElse?: boolean
 }
 
 export function OrgGate({
@@ -202,7 +204,7 @@ export function OrgGate({
                     on here.
                 </p>
             )}
-            {children(as, { ...organization, stopped, sessionEnded: me.data === null })}
+            {children(as, { ...organization, stopped, sessionEnded: me.data === null, someoneElse })}
         </Page>
     )
 }

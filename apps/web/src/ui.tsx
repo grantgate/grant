@@ -36,8 +36,8 @@ export function Button({
     )
 }
 
-/** What went wrong and what to do, read out to screen readers as it appears. */
-export function ErrorNote({ error }: { error: unknown }) {
+/** What went wrong and what to do, read out to screen readers as it appears; `children` with it. */
+export function ErrorNote({ error, children }: { error: unknown; children?: ReactNode }) {
     if (!error) {
         return null
     }
@@ -45,7 +45,10 @@ export function ErrorNote({ error }: { error: unknown }) {
     const { message, hint, code } = error as Partial<ApiError> & { message?: string }
 
     return (
-        <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+        <div
+            role="alert"
+            className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900 wrap-anywhere"
+        >
             <p>{message ?? 'Something went wrong. Try again.'}</p>
             {hint && <p className="mt-1">{hint}</p>}
             {/* A new tab, so that what the page holds stays. */}
@@ -56,6 +59,7 @@ export function ErrorNote({ error }: { error: unknown }) {
                     </a>
                 </p>
             )}
+            {children}
         </div>
     )
 }

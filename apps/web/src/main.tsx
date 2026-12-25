@@ -9,6 +9,7 @@ import { ExportProject } from './pages/export.tsx'
 import { ImportProject } from './pages/import.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
+import { OlderReleaseRoute } from './pages/older-release-route.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
@@ -44,6 +45,11 @@ const connectionRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/connections/$connection',
     component: ConnectionPage
+})
+const olderReleaseRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/older-release-route',
+    component: OlderReleaseRoute
 })
 const projectsRoute = createRoute({ getParentRoute: () => rootRoute, path: '/projects', component: Projects })
 const importRoute = createRoute({
@@ -88,6 +94,7 @@ const router = createRouter({
         connectionsRoute,
         newConnectionRoute,
         connectionRoute,
+        olderReleaseRoute,
         projectsRoute,
         importRoute,
         projectRoute,
