@@ -91,12 +91,14 @@ jobs:
 
 | Mode              | What ends the run                                                                                 |
 | ----------------- | ------------------------------------------------------------------------------------------------- |
-| `provider_status` | How GitHub says the workflow run ended. The default.                                              |
+| `provider_status` | How GitHub says the workflow run ended. The default. A report is only noted.                      |
 | `callback`        | The workflow's report. A failure or cancellation on GitHub ends it too; a success alone does not. |
 | `manual`          | A person, with `POST /api/v1/runs/{runId}/finish`. A report is only noted.                        |
 | `fire_and_forget` | GitHub accepting the dispatch: the run is `succeeded` at once.                                    |
 
-A report from the workflow ends a run in every mode but `manual`, `provider_status` included.
+A report from the workflow never ends a `provider_status` or `manual` run. Under `provider_status` GitHub's
+word stands, since the run token can be read by others than the workflow. A report that disagrees with it is
+logged and put on the run as `CALLBACK_MISMATCH`.
 
 Grant looks at GitHub 30 seconds after a run starts, and again 30 seconds after each change it sees. While
 nothing changes it looks after 1 minute, then 2 minutes, then every 5 minutes. **An end can therefore show up
@@ -133,17 +135,17 @@ For the `callback` result mode, add this as the last step. It calls Grant's API 
 The body may also hold a `note`. Grant must be reachable from the runner at the address it is configured with.
 
 `grant_context` is a workflow input, so **anyone who can read the repository's Actions may be able to see the
-run token**. It works for that one run only, but whoever holds it can report how that run ended. Use these
-actions only in repositories where every reader may be trusted with that.
+run token**. It works for that one run only, but whoever holds it can say how a `callback` run ended. Use
+that result mode only in repositories where every reader may be trusted with that.
 
 ## Time limit
 
 A run has 2 hours from when it is sent, or the action's `result.timeout`, from `1m` to `7d`. At the limit
 Grant asks GitHub once more, then ends the run `timed_out` and frees its lock. The workflow is not stopped.
 
-A `succeeded` or `failed` report that arrives up to an hour after the limit replaces `timed_out`. A run of
-result mode `manual` stays `timed_out`: a report is noted on it, if it arrives within 15 minutes after it
-ended.
+Under `callback`, a `succeeded` or `failed` report that arrives up to an hour after the limit replaces
+`timed_out`. Under `provider_status` and `manual` the run stays `timed_out`, even if the workflow then
+succeeds; a report that arrives within 15 minutes after it ended is noted.
 
 ## A send whose answer was lost
 
@@ -154,10 +156,14 @@ marker:
 - Found: the run is `running`. A `fire_and_forget` run is `succeeded`, and a report that comes later is
   refused with 409.
 - Not found by a search two minutes or more after sending: `dispatch_failed`, and the lock is free. **Check
-  GitHub before running it again.** A report that still arrives is taken.
-- The search fails, or GitHub accepted the dispatch without naming the run: Grant keeps searching until a
-  report or the time limit.
-- The action sends no `grant_context`: no search can find the run, which waits for its time limit.
+  GitHub before running it again.** A report that still arrives ends a `callback` or `fire_and_forget` run; on
+  the others it is only noted, and only within 15 minutes.
+- The search fails, or GitHub accepted the dispatch without naming the run: Grant keeps searching until the
+  time limit. A report ends the run under `callback` or `fire_and_forget`, and moves it to `running` under
+  `manual`. Under `provider_status` a report is only noted: the run stays `queued`, holding its lock, until a
+  search finds it, its time limit passes or a cancel is confirmed.
+- The action sends no `grant_context`: no search can find the run, which stays `queued`, holding its lock,
+  until its time limit or a confirmed cancel.
 
 ## Cancel
 

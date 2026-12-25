@@ -3,6 +3,7 @@
 import {
     CALLBACK_STATUSES,
     type CallbackEventEvidence,
+    type CallbackMismatch,
     type CallbackResultEvidence,
     type CallbackStartEvidence,
     isStorableText,
@@ -121,6 +122,12 @@ export function prepareCallbackEvent(input: CallbackEventEvidence) {
         type: late === undefined ? 'callback_event' : 'late_update',
         payload: JSON.stringify({ ...(status !== undefined && { status }), ...prepareDetails(input) })
     }
+}
+
+/** The ids and status of a mismatch, or undefined when unusable. */
+export function prepareCallbackMismatch({ runId, orgId, reported }: CallbackMismatch) {
+    const usable = [runId, orgId].every((id) => typeof id === 'string' && isUuid(id))
+    return usable && CALLBACK_STATUSES.includes(reported) ? { runId, orgId, reported } : undefined
 }
 
 /** Validate and capture the values of a start that a report proved. */

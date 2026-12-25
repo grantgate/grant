@@ -4,7 +4,7 @@
 // connection gone or turned off, a connector this server lacks or cannot start), the run says why, and keeps
 // its time limit. No server registers it yet.
 
-import { EXECUTOR_CAPABILITIES, resultModeOf } from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, type RunStatus, resultModeOf } from '@grantgate/config-model'
 import {
     ConnectorError,
     type ConnectorModule,
@@ -13,6 +13,7 @@ import {
 } from '@grantgate/connector-sdk'
 import {
     type Clock,
+    endedByProvider,
     type OrgScope,
     type ProviderStatus,
     type ReconcileRunInput,
@@ -25,9 +26,10 @@ import { type ConnectorRuntimeOptions, connectorContext } from './connector-runt
 import { MODULES } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
-import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+import { readResultMode, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import { failureOf, foundRefOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
 import { lookedFor } from './run-lookup.ts'
+import { compareEarlierReports } from './run-mismatch.ts'
 
 /**
  * A provider that asks for more is asked again this soon, so that the run's time limit is still seen. Past the
@@ -48,7 +50,7 @@ export interface RunReconcileJobOptions {
     store: Pick<RunStore, 'getRunAdmission' | 'transition' | 'appendRunEvent' | 'listRunEvents'> &
         Pick<ConfigStore, 'getRevision'> &
         Pick<ConnectionStore, 'getConnection'> &
-        Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
+        Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime' | 'recordCallbackMismatch'>
     /** What connectors are given. */
     runtime: ConnectorRuntimeOptions
     /** The queue's clock. */
@@ -248,6 +250,13 @@ export function runReconcileHandler({
         const scope = { orgId: job.orgId }
         const run = await store.getRunDetail(runId)
         if (run?.orgId !== scope.orgId) return
+        const compare = (provider: RunStatus) =>
+            compareEarlierReports({ store, log }, { id: runId, ...scope }, provider)
+        // The job that ended it may have stopped before comparing, and no scan looks at an ended run again.
+        if (endedByProvider(run)) {
+            if ((await readResultMode(store, scope, runId)) === 'provider_status') await compare(run.status)
+            return
+        }
         // Not the reconciler's: nothing is bound, nor asked.
         if (run.status !== 'running' && !(run.status === 'queued' && run.dispatchUncertain)) return
 
@@ -289,5 +298,10 @@ export function runReconcileHandler({
         }
         if (outcome.kind === 'timed_out' || outcome.kind === 'dispatch_failed')
             log.warn({ runId, outcome: outcome.kind }, 'a run was ended by the reconciler')
+
+        const ended =
+            outcome.kind === 'succeeded' || outcome.kind === 'failed' || outcome.kind === 'cancelled'
+        // The run has ended whatever happens here: a failure fails the job, so that it is tried again.
+        if (ended && binding.resultMode === 'provider_status') await compare(outcome.kind)
     }
 }

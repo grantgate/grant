@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { type CallbackEventEvidence, type CallbackEventOutcome, EVENTS_GRACE_MS } from '@grantgate/core'
+import {
+    CALLBACK_MISMATCH,
+    type CallbackEventEvidence,
+    type CallbackEventOutcome,
+    type CallbackMismatch,
+    EVENTS_GRACE_MS
+} from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
 import {
     CallbackResultBusyError,
     isSqliteBusy,
     prepareCallbackEvent,
+    prepareCallbackMismatch,
     sqliteCode
 } from './run-callback-result.ts'
 import { sqliteCallbackScope } from './sqlite-callback-result.ts'
@@ -55,6 +62,38 @@ export async function appendSqliteCallbackEvent(
         // Busy on the read above is after a write that added nothing, so this holds there too.
         if (isSqliteBusy(code)) throw new CallbackResultBusyError()
         // The driver error can quote the credential hash and the payload, so only its code is passed on.
+        const named = code ? ` (${code})` : ''
+        throw new Error(`Could not add the callback event${named}. Retry or contact an administrator.`)
+    }
+}
+
+/** As `recordCallbackMismatch`: one statement, so the run it judges is the one it writes beside. */
+export async function recordSqliteCallbackMismatch(
+    driver: SqliteDriver,
+    input: CallbackMismatch
+): Promise<boolean> {
+    const evidence = prepareCallbackMismatch(input)
+    if (!evidence) return false
+    const { runId, orgId, reported } = evidence
+    try {
+        const [added] = await driver.atomic([
+            (db) =>
+                db.run(sql`
+                    INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
+                    SELECT org_id, id, 'error', json_object('during', 'callback', 'code', ${CALLBACK_MISMATCH},
+                        'reported', ${reported}, 'provider', status), 'system', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    FROM run
+                    WHERE id = ${runId} AND org_id = ${orgId}
+                        AND status IN ('succeeded', 'failed', 'cancelled') AND status <> ${reported}
+                        AND json_extract(result, '$.providerStatus') IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM run_event AS told WHERE told.run_id = run.id
+                            AND told.type = 'error'
+                            AND json_extract(told.payload, '$.code') = ${CALLBACK_MISMATCH})`)
+        ])
+        return added === 1
+    } catch (error) {
+        const code = sqliteCode(error)
+        if (isSqliteBusy(code)) throw new CallbackResultBusyError()
         const named = code ? ` (${code})` : ''
         throw new Error(`Could not add the callback event${named}. Retry or contact an administrator.`)
     }

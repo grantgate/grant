@@ -14,6 +14,7 @@ import type {
     ApiTokenRepository,
     CallbackEventEvidence,
     CallbackEventOutcome,
+    CallbackMismatch,
     CallbackStartEvidence,
     Clock,
     DispatchEvidence,
@@ -328,6 +329,13 @@ export interface GuardedCallbackResultStore {
      * guardedCallbackDeadline and validated, redacted content. Does not authenticate the token.
      */
     appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
+    /**
+     * Add the one `error` event with code `CALLBACK_MISMATCH` that a run gets. The one statement that writes
+     * it judges the run of this organization: ended by its provider (`result.providerStatus`), with another
+     * status than `reported`, and not told so before. True only when it wrote. Errors as
+     * `appendCallbackEvent`. Takes no token: what was reported is the caller's to establish.
+     */
+    recordCallbackMismatch(input: CallbackMismatch): Promise<boolean>
 }
 
 /** A person of a run. `email` is one they have proved is theirs. */

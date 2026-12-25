@@ -13,6 +13,7 @@ import type {
     StoreClock
 } from './ports.ts'
 import {
+    CALLBACK_MISMATCH,
     type CallbackEventEvidence,
     type CallbackResultEvidence,
     type CallbackStartEvidence,
@@ -227,6 +228,22 @@ export function memoryRuns(clock: Clock): MemoryRuns {
                 at: clock.now()
             })
             return 'added'
+        },
+        async recordCallbackMismatch({ runId, orgId, reported }) {
+            const run = runs.get(runId)
+            const ended = run && ['succeeded', 'failed', 'cancelled'].includes(run.status)
+            const told = events.some((e) => e.runId === runId && e.payload?.code === CALLBACK_MISMATCH)
+            if (!ended || run.orgId !== orgId || run.status === reported || told) return false
+            if (run.result?.providerStatus === undefined) return false
+
+            events.push({
+                runId,
+                type: 'error',
+                actor: 'system',
+                payload: { during: 'callback', code: CALLBACK_MISMATCH, reported, provider: run.status },
+                at: clock.now()
+            })
+            return true
         },
         async appendRunEvent(runId, event, now) {
             if (!runs.has(runId)) {
