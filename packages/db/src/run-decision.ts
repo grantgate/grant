@@ -473,17 +473,37 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
 }
 
 /**
- * Under after_failure: whether the latest of `runs` that says something of their target leaves room for
- * another. A run that ended without ever being sent to a provider says nothing of it and is passed over. The
- * dispatch claim stores the run token's hash before it calls the provider. Core's dispatch.ts clears it when
- * a claim is released or ends with nothing sent; a request the provider itself refused keeps it. A workflow's
- * report keeps it too, and records a start.
+ * A run that says something of its target. One that ended without ever being sent to a provider says nothing
+ * of it and is passed over. The dispatch claim stores the run token's hash before it calls the provider.
+ * Core's dispatch.ts clears it when a claim is released or ends with nothing sent; a request the provider
+ * itself refused keeps it. A workflow's report keeps it too, and records a start.
  */
+const counts = sql`NOT (status IN ('rejected', 'expired', 'cancelled', 'dispatch_failed')
+    AND callback_token_hash IS NULL AND started_at IS NULL)`
+
+/** Under after_failure: whether the latest of `runs` that says something leaves room for another. */
 export const lastRunAllows = (runs: SQL) => sql`
     COALESCE((SELECT status <> 'succeeded' AND status NOT IN (${lockHoldingList}) FROM run
-              WHERE ${runs} AND NOT (status IN ('rejected', 'expired', 'cancelled', 'dispatch_failed')
-                  AND callback_token_hash IS NULL AND started_at IS NULL)
+              WHERE ${runs} AND ${counts}
               ORDER BY number DESC LIMIT 1), TRUE)`
+
+/**
+ * The run for which admission refuses another of `sameTarget`, for the refusal to name: under
+ * never_after_success its newest success, under after_failure the run lastRunAllows judges by. No row where
+ * that run no longer refuses one, or where `guard` does not hold: what allows a caller to read it. Not for
+ * `always`, which refuses none.
+ */
+export const rerunBlocker = (
+    rerun: Exclude<RerunPolicy, 'always'>,
+    sameTarget: SQL,
+    guard: SQL = sql`TRUE`
+) => sql`
+    SELECT id, number, status, lock_key AS "lockKey", actor_id AS "actorId", version FROM run
+    WHERE id = (SELECT id FROM run
+                WHERE ${sameTarget} AND ${rerun === 'never_after_success' ? sql`status = 'succeeded'` : counts}
+                ORDER BY number DESC LIMIT 1)
+      AND (status = 'succeeded' OR status IN (${lockHoldingList}))
+      AND (${guard})`
 
 /**
  * Admission's rerun rule, for a waiting run that is about to be queued. `self` is its id, and `sameTarget`

@@ -78,9 +78,72 @@ interface Typed {
 const asksForWords = (error: ApiError) =>
     error.code === 'run.confirm_required' && typeof error.body.expected === 'string'
 
+/** A run as a refusal names it: the one that holds a lock, or that bars another run. */
+interface Holder {
+    id: string
+    number: number
+    status: string
+}
+
+/** Another run has the lock: which, where the API says, and what to do about it. */
+function lockHeld(holder: Holder | undefined, label: string) {
+    const again = `then press Run ${label} again.`
+
+    if (!holder) {
+        return `Another run holds the lock this action needs, so nothing was run. Wait until it ends, ${again}`
+    }
+
+    const said = `Run #${holder.number} holds the lock this action needs and is ${holder.status.replaceAll('_', ' ')}, so nothing was run. Wait until it ends, ${again}`
+
+    // A run that has started cannot be cancelled here or anywhere in Grant.
+    return holder.status === 'running'
+        ? said
+        : `${said} While it has not been sent to your provider, its requester, a project admin or an organization owner or admin can also cancel it. Grant has no button for that yet: it is POST /api/v1/runs/${holder.id}/cancel, signed in.`
+}
+
+/** What was asked for, as the page shows it. */
+interface Asked {
+    label: string
+    tag: string
+    environment: string | undefined
+}
+
+/** The run for which the action allows no other of this build, and what that leaves to do. */
+function noRerun({ number, status }: Holder, { label, tag, environment }: Asked) {
+    const build = `this build of ${tag}${environment ? ` on ${environment}` : ''}`
+
+    if (status === 'succeeded') {
+        return `Run #${number} of ${label} has already succeeded for ${build}, so nothing was run. Running it again takes a new build of ${tag}, or another release.`
+    }
+
+    const state = status === 'awaiting_approval' ? 'is waiting for approval' : 'is still under way'
+
+    return `Run #${number} of ${label} for ${build} ${state}, so nothing was run. Wait for it, and press Run ${label} again if it does not succeed.`
+}
+
 /** What is said of a refusal: in the page's own words where the API's are written for a program. */
-function told(error: Error | null, sent: string | undefined, label: string) {
+function told(error: Error | null, sent: string | undefined, { label, tag, environment }: Asked) {
     if (!(error instanceof ApiError)) return error
+
+    if (error.code === 'run.lock_conflict') {
+        return { message: lockHeld(error.body.holder as Holder | undefined, label) }
+    }
+
+    // The API says what to ask for, and not that this is why nothing happened.
+    if (error.code === 'run.not_in_run_list') {
+        return {
+            message:
+                error.body.teamsOnly === true
+                    ? `Nobody can run ${label} yet, so nothing was run: its run guard names only teams. Team-only guards are not supported yet. Ask a project admin to name roles or verified emails in it.`
+                    : `You are not allowed to run ${label}, so nothing was run. Ask a project admin to allow your role or verified email in the action’s run guard.`
+        }
+    }
+
+    const blocker = error.body.blockedBy as Holder | undefined
+
+    if (error.code === 'run.rerun_not_allowed' && blocker) {
+        return { message: noRerun(blocker, { label, tag, environment }) }
+    }
 
     // The button under the note confirms in place.
     if (error.code === 'auth.step_up_required') {
@@ -179,7 +242,6 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
     // Held still while a passkey is asked for, and until what it confirmed has been answered.
     const held = confirming || (run.isPending && run.variables.confirmed === true)
     const refused = run.error instanceof ApiError ? run.error : null
-    const holder = refused?.body.holder as { number: number } | undefined
     const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
     // What no field shows is listed with the refusal.
     const elsewhere = issues.filter((issue) => !fields.some((field) => pointerOf(field) === issue.pointer))
@@ -307,14 +369,19 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                     card again to ask for another.
                 </p>
             ) : (
-                <ErrorNote error={told(run.error, run.variables?.confirm, action?.label ?? 'it')} />
+                <ErrorNote
+                    error={told(run.error, run.variables?.confirm, {
+                        label: action?.label ?? 'it',
+                        tag: release.tag,
+                        environment: environment?.name
+                    })}
+                />
             )}
             {elsewhere.map((issue) => (
                 <p key={issue.pointer + issue.message} className="text-sm">
                     <code>{issue.pointer}</code> {issue.message}
                 </p>
             ))}
-            {holder && <p className="text-sm">Run #{holder.number} holds it.</p>}
             {/* Sent as refused, under the link's own idempotency key, so it cannot run twice. Not offered, nor
                 sent, once the page shows something else. */}
             {refused?.code === 'auth.step_up_required' && run.variables?.holds === holds && (

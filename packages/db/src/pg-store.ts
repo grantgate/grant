@@ -35,7 +35,7 @@ import {
     pgApprovalSessionCurrent
 } from './run-approval-session.ts'
 import { isPgWriteBusy } from './run-callback-result.ts'
-import { lastRunAllows, rerunStillAllows } from './run-decision.ts'
+import { lastRunAllows, rerunBlocker, rerunStillAllows } from './run-decision.ts'
 import { prepareReplayExpiry, replayExpiryCutoff } from './run-replay-expiry.ts'
 import { approval, project, release, roleBinding, run, runEvent } from './schema/pg.ts'
 import { authUser } from './schema/pg-auth.ts'
@@ -398,7 +398,15 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             const state = await (tx ?? db).execute<{ allowed: boolean }>(
                 sql`SELECT (${rerunAllowed(input, input.admission)}) AS allowed`
             )
-            if (!state.rows[0]?.allowed) return { created: false, reason: 'rerun' }
+            const { rerun } = input.admission
+            if (!state.rows[0]?.allowed && rerun !== 'always') {
+                const blocking = await (tx ?? db).execute<RunRow>(
+                    rerunBlocker(rerun, sameRunTarget(input, input.admission))
+                )
+                const blocker = blocking.rows[0]
+                // Gone since: the insert is tried again.
+                return blocker && { created: false, reason: 'rerun', blocker }
+            }
         }
         return undefined
     }

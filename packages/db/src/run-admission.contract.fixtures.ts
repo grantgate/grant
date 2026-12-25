@@ -12,8 +12,9 @@ import {
 } from '@grantgate/config-model'
 import { CANCELLED_UNCONFIRMED, dispatchRun, parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import Database from 'better-sqlite3'
-import { eq, sql } from 'drizzle-orm'
+import { eq, type SQL, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
+import { SQLiteDialect } from 'drizzle-orm/sqlite-core'
 import type { PoolClient } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clock, type Harness, ids } from './harness.fixtures.ts'
@@ -2221,6 +2222,56 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             await refuses(request())
         })
 
+        // PostgreSQL asks again once it has read the run.
+        it.runIf(dialect !== 'postgres').each([
+            ['the session ends', () => sql`DELETE FROM auth_session WHERE id = ${session.sessionId}`],
+            ['a project role goes', () => sql`DELETE FROM role_binding WHERE project_id = ${projectId}`]
+        ] as const)('names no run when %s between the refusal and its read', async (what, broken) => {
+            const roles = ['deployer'] as const
+            const bound = { projectId, userId, roles, ids: [ids.next()], expiresAt: null }
+            await store.setProjectRoles(scope, { ...bound, by: 'admin', now: clock.now() })
+            const pressed = (rerun: 'always' | 'after_failure') => ({
+                ...press({
+                    session,
+                    rerun,
+                    projectAccess: { userId, orgRole: 'owner', verifiedEmail: null, roles }
+                }),
+                actorId: `user:${userId}`
+            })
+            const done = pressed('always')
+            expect(await store.createRun(done)).toMatchObject({ created: true })
+            expect(
+                await store.transition({ id: done.id, from: ['queued'], to: 'succeeded', now: clock.now() })
+            ).toBe(true)
+            expect(await store.createRun(pressed('after_failure'))).toMatchObject({
+                reason: 'rerun',
+                blocker: { id: done.id }
+            })
+
+            const all = sqlite().all.bind(sqlite())
+            const rendered = new SQLiteDialect()
+            let revoked = false
+            const spy = vi.spyOn(sqlite(), 'all').mockImplementation((async (query: SQL) => {
+                // Of the statements a refusal reads with, only the one for the run to name quotes this alias.
+                if (!revoked && rendered.sqlToQuery(query).sql.includes('AS "lockKey"')) {
+                    revoked = true
+                    await write(broken())
+                }
+                return all(query)
+            }) as never)
+            const input = pressed('after_failure')
+            try {
+                expect(await store.createRun(input, [jobFor(input)])).toEqual({
+                    created: false,
+                    reason: what === 'the session ends' ? 'session_changed' : 'access_changed'
+                })
+            } finally {
+                spy.mockRestore()
+            }
+            expect(revoked).toBe(true)
+            await noWrites(input)
+        })
+
         it('compares binding expiry with the database clock in a guarded insert', async () => {
             const expiresAt = new Date(session.createdAt.getTime() + 1)
             await store.setProjectRoles(scope, {
@@ -3890,7 +3941,10 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
     it('does not bypass rerun policy even with no lock, and allows a retry after failure', async () => {
         const first = press()
         expect((await store.createRun(first)).created).toBe(true)
-        expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+        expect(await store.createRun(press())).toMatchObject({
+            reason: 'rerun',
+            blocker: { id: first.id, status: 'queued' }
+        })
         expect(
             await store.transition({ id: first.id, from: ['queued'], to: 'failed', now: clock.now() })
         ).toBe(true)
@@ -3899,11 +3953,13 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         expect(
             await store.transition({ id: retry.id, from: ['queued'], to: 'succeeded', now: clock.now() })
         ).toBe(true)
-        expect(await store.createRun(press({ rerun: 'never_after_success' }))).toEqual({
-            created: false,
-            reason: 'rerun'
-        })
-        expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+        for (const rerun of ['never_after_success', 'after_failure'] as const) {
+            expect(await store.createRun(press({ rerun })), rerun).toMatchObject({
+                created: false,
+                reason: 'rerun',
+                blocker: { id: retry.id, status: 'succeeded' }
+            })
+        }
         expect((await store.createRun(press({ rerun: 'always' }))).created).toBe(true)
     })
 
@@ -3920,7 +3976,11 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             const second = await waitingRun('after_failure')
             expect(await store.transition(success(first, 'timed_out'))).toBe(true)
             await endWaiting(second, ending)
-            expect(await store.createRun(press())).toEqual({ created: false, reason: 'rerun' })
+            // The newer run says nothing of its target, so the one named is the success before it.
+            expect(await store.createRun(press())).toMatchObject({
+                reason: 'rerun',
+                blocker: { id: first.id }
+            })
         }
     )
 
@@ -3931,7 +3991,7 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             const lockKey = holding === 'the lock' ? `run:${releaseId}` : null
             const { run, due } = await waitingRun('always', lockKey)
             const next = { ...press({ clock: { now: () => due } }), lockKey }
-            expect(await store.createRun(next)).toEqual({ created: false, reason: 'rerun' })
+            expect(await store.createRun(next)).toMatchObject({ created: false, reason: 'rerun' })
             expect((await store.getRun(run.id))?.status).toBe('expired')
         }
     )
@@ -4045,7 +4105,10 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             const first = await timedOutRun()
             expect(await store.transition(success(first, 'timed_out'))).toBe(true)
             const retry = press({ rerun })
-            expect(await store.createRun(retry, [jobFor(retry)])).toEqual({ created: false, reason: 'rerun' })
+            expect(await store.createRun(retry, [jobFor(retry)])).toMatchObject({
+                reason: 'rerun',
+                blocker: { id: first.id, status: 'succeeded' }
+            })
             expect(await store.getRun(retry.id)).toBeUndefined()
             expect(await jobsOf(retry.id)).toEqual([])
         }
@@ -4104,7 +4167,10 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
                 await waitsFor(admitter.pid, writer.pid)
                 await holder.client.query('ROLLBACK')
                 expect(await finishing).toBe(true)
-                expect(await admitting).toEqual({ created: false, reason: 'rerun' })
+                expect(await admitting).toMatchObject({
+                    reason: 'rerun',
+                    blocker: { id: first.id, status: 'succeeded' }
+                })
                 expect(await store.getRun(retry.id)).toBeUndefined()
                 expect(await store.listRunEvents(retry.id)).toEqual([])
                 expect(await jobsOf(retry.id)).toEqual([])
