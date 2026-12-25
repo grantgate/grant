@@ -8,6 +8,8 @@ export interface Person {
     id: string
     active: string | null
     roles: Record<string, string>
+    /** When they signed in; each request is a sign-in just now when unset. */
+    signedInAt?: Date
 }
 
 export function fakeAuth(
@@ -28,7 +30,7 @@ export function fakeAuth(
             const person = personOf(headers)
             const responseHeaders = new Headers()
             if (!person) return { session: null, headers: responseHeaders }
-            const createdAt = now()
+            const createdAt = person.signedInAt ?? now()
             return {
                 session: {
                     user: {

@@ -153,6 +153,11 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
                 'This session now works in another organization than the one this page is for, so nothing was done.',
                 'Choose that organization again on the home page, then try again here.'
             )
+        case 'auth.step_up_required':
+            return say(
+                `This change can affect a protected environment, so ${standing === 'approving' ? 'approving' : 'publishing'} it needs a recent sign-in. Nothing was done.`,
+                'Sign in again in another tab, then try again here: what is on this page stays as it is. If you belong to several organizations, first choose this one again on the home page. If you cannot sign in, ask an administrator to restore your way of signing in.'
+            )
         case 'auth.unauthenticated':
             return say(
                 'Your session ended, so this was not done.',
@@ -519,7 +524,11 @@ function ConfigEditor({
                         {notice}
                     </p>
                 )}
-                <ErrorNote error={error} />
+                {/* Signing in again leaves several organizations with none chosen, and the step-up link would
+                    sign in once more and clear the next choice too. The gate says what to do. */}
+                {!(error instanceof ApiError && error.code === 'auth.step_up_required') && (
+                    <ErrorNote error={error} />
+                )}
                 {keptInView}
             </section>
         )

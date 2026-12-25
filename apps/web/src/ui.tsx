@@ -42,12 +42,20 @@ export function ErrorNote({ error }: { error: unknown }) {
         return null
     }
 
-    const { message, hint } = error as Partial<ApiError> & { message?: string }
+    const { message, hint, code } = error as Partial<ApiError> & { message?: string }
 
     return (
         <div role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
             <p>{message ?? 'Something went wrong. Try again.'}</p>
             {hint && <p className="mt-1">{hint}</p>}
+            {/* A new tab, so that what the page holds stays. */}
+            {code === 'auth.step_up_required' && (
+                <p className="mt-1">
+                    <a href="/login" target="_blank" rel="noopener" className="underline">
+                        Sign in again
+                    </a>
+                </p>
+            )}
         </div>
     )
 }

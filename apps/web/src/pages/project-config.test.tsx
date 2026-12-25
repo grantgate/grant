@@ -705,6 +705,65 @@ describe('a project configuration', () => {
         expect(container.textContent).toContain('Published as revision 1.')
     })
 
+    it.each([
+        ['approving', 'pending_approval', 'Approve and publish', '/revisions/r-1/approve'],
+        ['publishing', 'draft', 'Publish', '/config/publish']
+    ] as const)(
+        'asks for a recent sign-in when %s needs one, keeping what was ticked',
+        async (doing, status, label, path) => {
+            server.draft = { ...draftAt(4), status, editors: ['u-author'] }
+            server.check = {
+                valid: true,
+                errors: [],
+                warnings: [{ code: 'CFG-711', severity: 'warning', path: 'project', message: 'No channel' }]
+            }
+            await render('/projects/web')
+            if (status === 'draft') await press('Check')
+            const ticked = () => container.querySelector('input[type="checkbox"]') as HTMLInputElement
+            await act(async () => ticked().click())
+            server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
+
+            await press(label)
+
+            expect(alert()).toContain(`${doing} it needs a recent sign-in. Nothing was done.`)
+            const link = container.querySelector('[role="alert"] a')
+            expect(link?.textContent).toBe('Sign in again')
+            expect(link?.getAttribute('href')).toBe('/login')
+            expect(link?.getAttribute('target')).toBe('_blank')
+            expect(ticked().checked).toBe(true)
+
+            // Signed in again: the same request, from the same page.
+            await press(label)
+            const [refused, taken] = sent('POST', path)
+            expect(taken).toMatchObject({ ifMatch: refused?.ifMatch, body: { acknowledgeWarnings: true } })
+            expect(container.textContent).toContain('Published as revision 1.')
+        }
+    )
+
+    it('drops the sign-in link while the new sign-in has no organization chosen, then publishes', async () => {
+        server.draft = draftAt(1)
+        await render('/projects/web')
+        server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
+        await press('Publish')
+        expect(alert()).toContain('If you belong to several organizations, first choose this one again')
+
+        // Signed in again in another tab, as one of two organizations: neither is chosen.
+        server.working = null
+        const asked = () => act(async () => queries.refetchQueries({ queryKey: ['me'] }))
+        await asked()
+        await settle()
+
+        expect(container.textContent).toContain('This session works in no organization now')
+        expect(container.textContent).not.toContain('needs a recent sign-in')
+        expect(container.querySelector('a[href="/login"]')).toBeNull()
+
+        server.working = 'o-1'
+        await asked()
+        await settle()
+        await press('Publish')
+        expect(container.textContent).toContain('Published as revision 1.')
+    })
+
     it('blocks approval from cached findings when the reviewed draft changed', async () => {
         server.draft = { ...draftAt(4), status: 'pending_approval', editors: ['u-author'] }
         await render('/projects/web')
