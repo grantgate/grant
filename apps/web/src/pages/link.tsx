@@ -8,6 +8,16 @@ import { Link, Navigate, useParams, useRouter } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { ApiError, api, apiFor, type LinkView } from '../api.ts'
 import { Button, ErrorNote, Page } from '../ui.tsx'
+import {
+    blocking,
+    type Filled,
+    InputFields,
+    type InputIssue,
+    initialValues,
+    inputValues,
+    pointerOf,
+    unreadable
+} from './link-inputs.tsx'
 
 const TITLE = 'Confirm in Grant'
 
@@ -99,23 +109,33 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
     const [typed, setTyped] = useState<Typed | null>(null)
     const [words, setWords] = useState('')
     const [reason, setReason] = useState('')
+    // Only what was touched is kept: fields of a configuration published since still start at their defaults.
+    const [touched, setTouched] = useState<Filled>({})
     const { action, environment, release, project, requester } = view
+    const fields = action?.inputs ?? []
+    const filled = { ...initialValues(fields), ...touched }
+    const blocked = blocking(fields)
+    const unread = unreadable(fields, filled)
 
     const run = useMutation({
         // Pinned to the organization and the person shown: a switch in another tab refuses the request.
-        mutationFn: (confirm: string) =>
-            apiFor(view.organizationId, requester.id).startRun(
+        mutationFn: (confirm: string) => {
+            const inputs = inputValues(fields, touched)
+
+            return apiFor(view.organizationId, requester.id).startRun(
                 {
                     releaseId: release.id,
                     releaseRevision: view.pressedRevision,
                     actionId: action?.id ?? '',
                     environmentId: environment?.id ?? null,
                     rev: view.configRevisionId ?? '',
-                    ...(reason.trim() && { reason: reason.trim() })
+                    ...(reason.trim() && { reason: reason.trim() }),
+                    ...(inputs && { inputs })
                 },
                 view.link.id,
                 confirm
-            ),
+            )
+        },
         onError: (error) => {
             if (!(error instanceof ApiError)) return
 
@@ -145,6 +165,9 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
     })
     const refused = run.error instanceof ApiError ? run.error : null
     const holder = refused?.body.holder as { number: number } | undefined
+    const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
+    // What no field shows is listed with the refusal.
+    const elsewhere = issues.filter((issue) => !fields.some((field) => pointerOf(field) === issue.pointer))
     const toRelease = (
         <p className="text-sm">
             <Link
@@ -159,7 +182,7 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
 
     const submit = (event: FormEvent) => {
         event.preventDefault()
-        run.mutate(typed?.headerValue ?? 'yes')
+        if (blocked.length === 0 && unread.length === 0) run.mutate(typed?.headerValue ?? 'yes')
     }
 
     return (
@@ -195,6 +218,12 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                             Warning: {warning.reason}
                         </p>
                     ))}
+                    <InputFields
+                        fields={fields}
+                        filled={filled}
+                        issues={[...issues, ...unread]}
+                        onFill={(key, value) => setTouched((now) => ({ ...now, [key]: value }))}
+                    />
                     {typed && (
                         <label className="block text-sm">
                             Type <strong className="whitespace-pre-wrap">{typed.expected}</strong> to confirm
@@ -217,9 +246,21 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                             className="mt-1 w-full rounded-md border px-2 py-1"
                         />
                     </label>
+                    {blocked.length > 0 && (
+                        <p role="alert" className="text-sm">
+                            This action cannot be run yet: Grant cannot take{' '}
+                            {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project builder to
+                            change the action.
+                        </p>
+                    )}
                     <Button
                         type="submit"
-                        disabled={run.isPending || (typed !== null && words.trim() !== typed.expected)}
+                        disabled={
+                            run.isPending ||
+                            blocked.length > 0 ||
+                            unread.length > 0 ||
+                            (typed !== null && words.trim() !== typed.expected)
+                        }
                     >
                         Run {action.label}
                     </Button>
@@ -234,6 +275,11 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
             ) : (
                 <ErrorNote error={told(run.error, run.variables, action?.label ?? 'it')} />
             )}
+            {elsewhere.map((issue) => (
+                <p key={issue.pointer + issue.message} className="text-sm">
+                    <code>{issue.pointer}</code> {issue.message}
+                </p>
+            ))}
             {holder && <p className="text-sm">Run #{holder.number} holds it.</p>}
             {refused?.code === 'auth.step_up_required' && (
                 <Button disabled={signIn.isPending} onClick={() => signIn.mutate()}>
