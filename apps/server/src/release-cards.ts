@@ -478,19 +478,23 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const mode = (channel.mode ?? 'app') as ChannelMode
         const template = selectCardTemplate(context.config, event, channel, release.releaseTypeId)
         const updateMode = feasibleMode(template.updateMode, mode, card)
-        const document = renderCard(
-            template,
-            releaseCardInput({
-                release,
-                config: context.config,
-                project: context.project,
-                event,
-                channel,
-                revision: context.revision,
-                baseUrl: options.baseUrl,
-                now: clock.now()
-            })
-        )
+        const input = releaseCardInput({
+            release,
+            config: context.config,
+            project: context.project,
+            event,
+            channel,
+            revision: context.revision,
+            baseUrl: options.baseUrl,
+            now: clock.now()
+        })
+        if (release.url && !input.urls.releaseNotes) {
+            log.warn(
+                { project: context.project.slug, channel: channel.id, code: 'CARD-208' },
+                'the release notes link was left off a card: it carries a user name, a password or a credential, or is no address; announce the release with a plain link'
+            )
+        }
+        const document = renderCard(template, input)
         const message = card.notifier.render(document, { mode })
         // What a post carries, and where. The build is its revision, as for "already there" below, and not
         // the row version, which a change that is not a new build moves too.

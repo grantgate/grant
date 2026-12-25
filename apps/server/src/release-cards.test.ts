@@ -214,7 +214,7 @@ describe('release cards', () => {
         ).toMatchObject({ published: true })
     }
 
-    async function announce(status: NewRelease['status'] = 'ready', tag = 'v1.4.2') {
+    async function announce(status: NewRelease['status'] = 'ready', tag = 'v1.4.2', more = {}) {
         const version = parseVersion(tag, { scheme: 'semver' }) as ReleaseVersion
         const release: NewRelease = {
             id: ids.next(),
@@ -234,7 +234,8 @@ describe('release cards', () => {
             configRevisionId: ids.next(),
             announcedBy: 'token:ci',
             readyAt: status === 'ready' ? now : null,
-            createdAt: now
+            createdAt: now,
+            ...more
         }
 
         await store.createRelease(release, { events: [{ type: 'announced', actor: 'token:ci' }], jobs: [] })
@@ -475,14 +476,13 @@ describe('release cards', () => {
             getRelease: async (scope, id) => {
                 const release = await store.getRelease(scope, id)
                 // Thrown while the engine measures what the condition may read, ahead of its own handling.
-                const fields = Object.defineProperty({}, 'env', {
-                    enumerable: true,
-                    get: () => {
+                const createdAt = new Proxy(new Date(), {
+                    getPrototypeOf: () => {
                         throw new TypeError(SECRET)
                     }
                 })
 
-                return release && { ...release, fields }
+                return release && { ...release, createdAt }
             }
         })
 
@@ -565,6 +565,35 @@ describe('release cards', () => {
 
         expect(entries).toMatchObject([{ code: 'CARD-208', message: fix, path: 'blocks[0]' }])
         expect(JSON.stringify(entries)).not.toContain(SECRET)
+    })
+
+    it('posts a card without a release notes link that carries a password, and says so', async () => {
+        await publish()
+        const url = 'https://ci:hunter2@git.example.com/acme/web/releases/v1.4.2'
+
+        const { entries } = await runLogged(await announce('ready', 'v1.4.2', { url }))
+
+        expect(sent).toHaveLength(1)
+        expect(entries).toMatchObject([{ channel: 'releases', code: 'CARD-208' }])
+        expect(JSON.stringify(entries)).not.toContain('hunter2')
+    })
+
+    it.each([
+        ['ssh://git@git.example.com/acme/web', 'ssh://git@'],
+        ['https://ci:hunter2@git.example.com/releases/1', 'https://']
+    ])('routes by the url %s as it was announced, though the card does not carry it', async (url, start) => {
+        await publish((document) => {
+            document.project.defaultChannel = null
+            document.routing = [
+                { id: 'repo', when: `event.release.url.startsWith('${start}')`, channels: ['releases'] }
+            ]
+        })
+
+        const { entries } = await runLogged(await announce('ready', 'v1.4.2', { url }))
+
+        expect(sent).toHaveLength(1)
+        expect(JSON.stringify(sent)).not.toContain(url)
+        expect(JSON.stringify(entries)).not.toContain(url)
     })
 
     it('posts a ready release to its channel, and updates that card in place when it fails later', async () => {

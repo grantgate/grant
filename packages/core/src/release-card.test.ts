@@ -3,6 +3,8 @@ import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/conf
 import { describe, expect, it } from 'vitest'
 import type { ReleaseRecord } from './ports.ts'
 import {
+    cardReleaseNamespace,
+    projectNamespace,
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
@@ -454,6 +456,79 @@ describe('release cards', () => {
                 now: new Date('2026-12-11T10:00:00Z')
             }).releaseFields
         ).toEqual([])
+    })
+
+    it('gives a card no credential that a release was announced with', () => {
+        const token = `ghp_${'a'.repeat(36)}`
+        const config = configOf((document) => {
+            document.releaseTypes[0].fields.push(
+                { key: 'docs', label: 'Docs', type: 'url' },
+                { key: 'extra', label: 'Extra', type: 'json' }
+            )
+        })
+        const leaky = release({
+            tag: `v1.4.2-${token}`,
+            version: { scheme: 'semver', raw: `1.4.2-${token}`, prerelease: [token], build: [token] },
+            ref: `refs/heads/${token}`,
+            url: 'https://ci:hunter2@git.example.com/releases/1',
+            fields: {
+                note: `use ${token}`,
+                docs: 'https://ci:hunter2@docs.example.com/',
+                extra: { [token]: 'https://docs.example.com/', at: 'see https://hunter2@x.example/y' }
+            }
+        })
+        const input = releaseCardInput({
+            release: leaky,
+            config,
+            project,
+            event: 'release.ready',
+            channel: config.channels[0] as ProjectConfig['channels'][0],
+            revision: 1,
+            baseUrl: 'https://grant.example.com',
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+
+        // The card's context, its field list and its links.
+        const everything = JSON.stringify(input, (_, value) =>
+            typeof value === 'bigint' ? `${value}` : value
+        )
+
+        expect(everything).not.toContain('hunter2')
+        expect(everything).not.toContain(token)
+        expect(input.urls.releaseNotes).toBeUndefined()
+        expect(input.context.release).toMatchObject({ url: null, fields: { docs: '[REDACTED:link]' } })
+        expect(input.releaseFields).toContainEqual({ label: 'Note', value: 'use [REDACTED:github-token]' })
+    })
+
+    const routed = (when: string, announced: ReleaseRecord) => {
+        const config = configOf((document) => {
+            document.routing = [{ id: 'one', when, channels: ['oncall'], stop: true }]
+        })
+
+        return routeEvent(config, {
+            event: releaseEventNamespace(announced, config, 'release.ready'),
+            project: projectNamespace(project, config),
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+    }
+
+    it.each([
+        ["event.release.url.startsWith('ssh://git@git.example.com/')", 'ssh://git@git.example.com/acme/web'],
+        ["event.release.url.startsWith('https://')", 'https://ci:hunter2@git.example.com/releases/1']
+    ])('judges %s by the url as it was announced, which a card does not show', (when, url) => {
+        const announced = release({ url })
+
+        expect(routed(when, announced)).toMatchObject({ channels: [{ id: 'oncall' }], failed: [] })
+        expect(cardReleaseNamespace(announced, configOf()).url).toBeNull()
+    })
+
+    it('says why a route failed without a credential the condition read', () => {
+        const token = `ghp_${'a'.repeat(36)}`
+        const announced = release({ fields: { note: token } })
+        const { failed } = routed('int(event.release.fields.note) > 0', announced)
+
+        expect(failed).toMatchObject([{ routeId: 'one' }])
+        expect(JSON.stringify(failed)).not.toContain(token)
     })
 
     it('reads a release with no commit and fields that are not text', () => {

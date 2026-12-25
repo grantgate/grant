@@ -3,11 +3,13 @@
 // template it uses and what it is rendered with. Pure: the job that posts it reads and writes through ports.
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
-import type { CardEvent, Channel, ProjectConfig } from '@grantgate/config-model'
+import type { CardEvent, Channel, ProjectConfig, ReleaseType } from '@grantgate/config-model'
 import { ExpressionError, evaluateCondition } from '@grantgate/expression'
+import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
+import type { FieldValue } from './release-type.ts'
 
 export { releaseCardEvent }
 
@@ -83,7 +85,41 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
     }
 }
 
-/** The `event` namespace of a release event (07 §4.8): what a release event does not have is null. */
+const shown = <Value>(value: Value) => cardValue(value as FieldValue) as Value
+
+/** The `release` namespace as a card may show it: what was announced, without credentials. */
+export function cardReleaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
+    const value = releaseNamespace(release, config)
+
+    return {
+        ...value,
+        tag: cardText(value.tag),
+        version: shown(value.version),
+        commit: shown(value.commit),
+        url: cardLink(value.url),
+        fields: shown(value.fields)
+    }
+}
+
+/** The custom fields a card lists (08 §4.5), from values a card may already carry. */
+export function shownFields(type: ReleaseType | undefined, values: Record<string, FieldValue>) {
+    return (type?.fields ?? [])
+        .filter((field) => field.showOnCard && Object.hasOwn(values, field.key))
+        .map((field) => {
+            const value = values[field.key]
+
+            return {
+                label: field.label,
+                value: typeof value === 'string' ? value : JSON.stringify(value),
+                ...((field.type === 'image_ref' || field.type === 'json') && { mono: true })
+            }
+        })
+}
+
+/**
+ * The `event` namespace of a release event (07 §4.8), which routes are judged by: the release as it was
+ * announced, and null for what a release event does not have.
+ */
 export function releaseEventNamespace(release: ReleaseRecord, config: ProjectConfig, event: CardEvent) {
     return {
         type: event,
@@ -139,7 +175,8 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
             failed.push({
                 routeId: route.id,
                 ...(refusal
-                    ? { code: refusal.code, message: refusal.message }
+                    ? // The engine can quote the values the condition read.
+                      { code: refusal.code, message: cardText(refusal.message) }
                     : // Not the engine's words: whatever it is, only its class is kept.
                       {
                           errorName: classOf(error),
@@ -246,7 +283,7 @@ export function releaseCardInput(options: {
     now: Date
 }): CardInput {
     const { release, config, project, event, channel } = options
-    const releaseValue = releaseNamespace(release, config)
+    const releaseValue = cardReleaseNamespace(release, config)
     const type = config.releaseTypes.find((item) => item.id === release.releaseTypeId)
     const base = options.baseUrl.replace(/\/+$/, '')
 
@@ -258,7 +295,7 @@ export function releaseCardInput(options: {
             timezone: channel.timezone ?? config.project.timezone
         }),
         context: {
-            event: releaseEventNamespace(release, config, event),
+            event: { ...releaseEventNamespace(release, config, event), release: releaseValue },
             project: projectNamespace(project, config),
             release: releaseValue,
             now: options.now,
@@ -272,22 +309,12 @@ export function releaseCardInput(options: {
             result: null,
             freeze: null
         },
-        releaseFields: (type?.fields ?? [])
-            .filter((field) => field.showOnCard && Object.hasOwn(release.fields, field.key))
-            .map((field) => {
-                const value = release.fields[field.key]
-
-                return {
-                    label: field.label,
-                    value: typeof value === 'string' ? value : JSON.stringify(value),
-                    ...((field.type === 'image_ref' || field.type === 'json') && { mono: true })
-                }
-            }),
+        releaseFields: shownFields(type, releaseValue.fields),
         status: event === 'release.failed' ? 'failed' : null,
         buttons: { auto: [] },
         urls: {
             openInGrant: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`,
-            ...(release.url && { releaseNotes: release.url })
+            ...(releaseValue.url && { releaseNotes: releaseValue.url })
         }
     }
 }
