@@ -129,18 +129,21 @@ const EVENT_FIELDS: Record<RunEventType, readonly string[]> = {
         'note',
         'links',
         'detailsOmitted',
-        'error'
+        'error',
+        // Of a report by the older release route.
+        'title',
+        'requestedBy'
     ],
     dispatch_attempt: ['attempt'],
     dispatch_result: ['externalRef', 'afterResult', 'uncertain', 'reason', 'retry', 'code', 'stopped'],
     provider_update: ['providerStatus', 'note'],
-    callback_event: ['status', 'note', 'links'],
+    callback_event: ['source', 'status', 'note', 'links', 'title', 'requestedBy'],
     approval: ['decision', 'approvals', 'required'],
     checklist_item: ['itemId', 'checked'],
     note: [],
     link: [],
     card_updated: [],
-    late_update: ['source', 'status', 'note', 'links', 'detailsOmitted'],
+    late_update: ['source', 'status', 'note', 'links', 'title', 'requestedBy', 'detailsOmitted'],
     error: ['during', 'code', 'message', 'hint', 'reported', 'provider']
 }
 

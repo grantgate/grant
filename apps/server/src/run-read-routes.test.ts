@@ -532,6 +532,19 @@ describe('GET /api/v1/runs/{runId}', () => {
         expect(events[1]).toMatchObject({ actor: 'run_token', by: null })
     })
 
+    it('says who reported a result by the older release route, and not which report it was', async () => {
+        const id = await waiting()
+        const reported = { source: 'legacy_shim', title: PASTED, requestedBy: 'sam' }
+        const types = ['status_changed', 'callback_event', 'late_update']
+        for (const type of types) record(id, type, { ...reported, report: 'r-1' }, 'system:legacy_shim')
+
+        const { events } = await view(id)
+
+        expect(events.slice(1).map(({ payload }: { payload: object }) => payload)).toEqual(
+            types.map(() => ({ ...reported, title: HIDDEN }))
+        )
+    })
+
     it('redacts free text again as it reads it', async () => {
         const id = await waitingWithSecret()
         setRun(id, {
