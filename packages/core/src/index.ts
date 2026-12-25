@@ -9,8 +9,10 @@ export {
     type AppliedActionRule,
     actionAvailability,
     actionRuleVersion,
+    blockedByRules,
     evaluateActionRules,
     matchesActionTarget,
+    offeredEffects,
     ruleEffectsFor
 } from './action-rules.ts'
 export {
@@ -131,6 +133,7 @@ export {
 } from './reconcile-run.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
 export { redactSecrets, storedText } from './redact.ts'
+export { asksApproval, releaseButtons, releasePlaces, runRuleContext } from './release-actions.ts'
 export {
     type CardProject,
     type CardRecommendation,

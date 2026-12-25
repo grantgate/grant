@@ -18,6 +18,8 @@ import {
 export interface CardReferences {
     actions: readonly string[]
     environments: readonly string[]
+    /** The environments each action runs in: a button that names none of several is left off its card. */
+    actionEnvironments?: ReadonlyMap<string, readonly string[]>
 }
 
 /** Which button operations each event's card may carry (08 §4.9.1, CARD-107). */
@@ -368,6 +370,20 @@ class Checker {
 
                     if (typeof item.actionId === 'string' && !this.refs.actions.includes(item.actionId)) {
                         this.add('CARD-106', `\`${item.actionId}\` does not exist`, `${at}.actionId`)
+                    }
+
+                    const runsIn = this.refs.actionEnvironments?.get(item.actionId as string) ?? []
+
+                    const placed = item.op === 'run' || item.op === 'request'
+
+                    // As a release's card resolves it: with no environment named, never one of several.
+                    if (placed && item.environmentId === undefined && runsIn.length > 1) {
+                        this.issues.push({
+                            code: 'CARD-110',
+                            severity: 'warning',
+                            message: `\`${item.actionId}\` runs in more than one environment, so this button is left off the card; set \`environmentId\` to one of ${runsIn.map((id) => `\`${id}\``).join(', ')}`,
+                            path: at
+                        })
                     }
 
                     if (

@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+// What a release can be run with, judged as run start judges it (.plan/08 §4.9, 12 §13.2): what its cards
+// suggest and offer.
+
+import {
+    type ActionItem,
+    elide,
+    graphemeLength,
+    type RenderedButton,
+    truncate,
+    VALUE_LIMITS
+} from '@grantgate/card-model'
+import type { Environment, ProjectConfig } from '@grantgate/config-model'
+import {
+    type ActionRuleEffects,
+    actionRuleVersion,
+    evaluateActionRules,
+    offeredEffects
+} from './action-rules.ts'
+import { type CalendarState, calendarAt } from './calendar.ts'
+import type { ReleaseRecord } from './ports.ts'
+import { type CardProject, projectNamespace, releaseNamespace } from './release-card.ts'
+import { runApprovalRequirement } from './run-approval-policy.ts'
+import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
+
+/** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */
+export function runRuleContext({
+    release,
+    config,
+    project,
+    environment,
+    calendar,
+    now
+}: {
+    release: ReleaseRecord
+    config: ProjectConfig
+    project: CardProject
+    environment: Environment | null
+    calendar: CalendarState
+    now: Date
+}) {
+    const { commit, version, ...releaseFields } = releaseNamespace(release, config)
+    // Do not interpret unavailable history as an empty history, including in CEL presence checks.
+    return {
+        unavailableReleaseFacts: UNRECORDED_RELEASE_FACTS,
+        release: {
+            ...Object.fromEntries(
+                Object.entries(releaseFields).filter(([key]) => !UNRECORDED_RELEASE_FACTS.has(key))
+            ),
+            type: release.releaseTypeId,
+            status: release.status,
+            revision: BigInt(release.revision),
+            version: actionRuleVersion(version),
+            commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
+        },
+        project: projectNamespace({ ...project, slug: config.project.slug }, config),
+        environment: environment && {
+            id: environment.id,
+            name: environment.name,
+            order: BigInt(environment.order ?? config.environments.indexOf(environment)),
+            protected: environment.protected,
+            frozen: calendar.frozen,
+            freezeReason: calendar.freezeReason,
+            locked: false,
+            lockReason: null,
+            // True where there are no business hours (07 §4.3).
+            withinBusinessHours: calendar.withinBusinessHours ?? true
+        },
+        now
+    }
+}
+
+/**
+ * Whether one approval is asked for beside the guards: by a rule, or outside business hours that let a run
+ * be asked for (`require_approval`). Other hours hold a run back altogether, which is judged before this.
+ */
+export const asksApproval = (effects: ActionRuleEffects, calendar: CalendarState) =>
+    effects.requiresApproval ||
+    (calendar.withinBusinessHours === false && calendar.outsideHoursPolicy === 'require_approval')
+
+const inOrder = <Item extends { order?: number | undefined }>(items: readonly Item[]) =>
+    [...items].sort((left, right) => (left.order ?? 0) - (right.order ?? 0))
+
+/**
+ * The places the project's actions run for a release, its environments in their order and then none, each
+ * with its calendar and rules read at `now`.
+ */
+export function releasePlaces({
+    release,
+    config,
+    project,
+    now
+}: {
+    release: ReleaseRecord
+    config: ProjectConfig
+    project: CardProject
+    now: Date
+}) {
+    const environments = inOrder(config.environments)
+    // An action with no environments runs in none.
+    const places = config.actions.some(({ availability }) => availability.environments.length === 0)
+        ? [...environments, null]
+        : environments
+
+    return places.flatMap((environment) => {
+        const calendar = calendarAt(environment, now, config.project.timezone)
+
+        // Rules may read the calendar: where it cannot be read, nothing is suggested or offered.
+        if (calendar.kind !== 'known') return []
+
+        const context = runRuleContext({
+            release,
+            config,
+            project,
+            environment,
+            calendar: calendar.state,
+            now
+        })
+        const rules = evaluateActionRules(config.rules, context)
+
+        return [{ environment, calendar: calendar.state, context, rules }]
+    })
+}
+
+const SEPARATOR = ' · '
+/** The least of an action's label kept beside a long environment name. */
+const ACTION_ROOM = 8
+
+type Cut = (text: string, limit: number) => string
+
+const cutEnd: Cut = (text, limit) => truncate(text, limit).text
+
+/**
+ * A label in what a button holds. The environment's name tells two buttons of one action apart, so the
+ * action's label gives way first; a name that leaves it almost nothing is cut too, in its middle.
+ */
+function fitted(
+    action: string,
+    environment: string | null,
+    cut: Cut,
+    limit: number = VALUE_LIMITS.buttonLabel
+) {
+    if (environment === null) return cut(action, limit)
+
+    const room = limit - SEPARATOR.length
+    const name = elide(environment, room - Math.min(graphemeLength(action), ACTION_ROOM))
+
+    return `${cut(action, room - graphemeLength(name))}${SEPARATOR}${name}`
+}
+
+/** The buttons' labels, no two of which read the same unless their words in full do. */
+function buttonLabels(words: ReadonlyArray<{ action: string; environment: string | null }>) {
+    const full = words.map(({ action, environment }) => `${action}${SEPARATOR}${environment}`)
+    /** Whether a button of other words reads as the one at `at` does. */
+    const alike = (labels: readonly string[], at: number) =>
+        labels.some((label, other) => label === labels[at] && full[other] !== full[at])
+    const ends = words.map(({ action, environment }) => fitted(action, environment, cutEnd))
+    // Names that differ at their end stay apart when the middle is what is left out.
+    const middles = words.map(({ action, environment }, at) =>
+        alike(ends, at) ? fitted(action, environment, elide) : (ends[at] as string)
+    )
+
+    return words.map(({ action, environment }, at) => {
+        if (!alike(middles, at)) return middles[at] as string
+
+        // Cut alike whatever is left out: the button's place on the card tells them apart.
+        const place = ` ${at + 1}`
+
+        return `${fitted(action, environment, elide, VALUE_LIMITS.buttonLabel - place.length)}${place}`
+    })
+}
+
+/**
+ * The buttons of a release's card (08 §4.9): one for each action in each environment it can be run in at
+ * `now`, the recommended ones first. Everyone in a space sees the same card, so who may press one is not
+ * judged here, and nor is a freeze or closed business hours, which may be over by the time it is pressed:
+ * each is judged when the press is confirmed.
+ */
+export function releaseButtons({
+    release,
+    config,
+    project,
+    now,
+    revision
+}: {
+    release: ReleaseRecord
+    config: ProjectConfig
+    project: CardProject
+    now: Date
+    /** The published revision's number, carried in the buttons (08 §9.1). */
+    revision: number
+}) {
+    const actions = inOrder(config.actions)
+    const offered = releasePlaces({ release, config, project, now }).flatMap(
+        ({ environment, calendar, context, rules }) =>
+            actions.flatMap((action) => {
+                const effects = offeredEffects(action, context, rules)
+
+                if (!effects) return []
+
+                const asked = asksApproval(effects, calendar)
+                const { required } = runApprovalRequirement(action, environment, asked)
+
+                return [{ action, environment, recommended: effects.recommended, approval: required > 0 }]
+            })
+    )
+
+    offered.sort((left, right) => Number(right.recommended) - Number(left.recommended))
+
+    const labels = buttonLabels(
+        offered.map(({ action, environment }) => {
+            // The environment is named only where the card has the action for more than one.
+            const several = offered.filter((other) => other.action === action).length > 1
+
+            return { action: action.label, environment: environment && several ? environment.name : null }
+        })
+    )
+
+    const auto = offered.map(({ action, environment, recommended, approval }, at): RenderedButton => {
+        return {
+            label: labels[at] as string,
+            style: recommended && action.style !== 'danger' ? 'primary' : action.style,
+            recommended,
+            payload: {
+                op: approval ? 'request' : 'run',
+                releaseId: release.id,
+                releaseRevision: release.revision,
+                actionId: action.id,
+                ...(environment && { environmentId: environment.id }),
+                rev: revision
+            },
+            url: null
+        }
+    })
+
+    /** A button a template lists by hand: the one above for it, if there is one. */
+    const resolve = ({ op, actionId, environmentId }: ActionItem) => {
+        const environments = config.actions.find(({ id }) => id === actionId)?.availability.environments
+
+        if ((op !== 'run' && op !== 'request') || !environments) return undefined
+        // An item naming no environment means the action's only one, never one of several.
+        if (environmentId === undefined && environments.length > 1) return undefined
+
+        const wanted = environmentId ?? environments[0]
+
+        return auto.find(({ payload }) => payload?.actionId === actionId && payload?.environmentId === wanted)
+    }
+
+    return { auto, resolve }
+}

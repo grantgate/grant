@@ -14,6 +14,8 @@ import {
 import { canonicalJson, type Environment, parseConfig, slug } from '@grantgate/config-model'
 import {
     actionAvailability,
+    asksApproval,
+    blockedByRules,
     type Clock,
     calendarAt,
     evaluateActionRules,
@@ -23,6 +25,7 @@ import {
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
+    runRuleContext,
     storedText,
     validateRunInputs
 } from '@grantgate/core'
@@ -47,7 +50,6 @@ import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import {
-    asksApproval,
     calendarHold,
     calendarUnreadable,
     clockSkewAnswer,
@@ -57,7 +59,6 @@ import {
     needsStepUp,
     projectRolesOf,
     recheckAccess,
-    runRuleContext,
     runView,
     timeWindowOf
 } from './run-shared.ts'
@@ -624,7 +625,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 const available = actionAvailability(action, context)
                 if (!available.visible) return unavailableAction(available.reason)
                 const effects = ruleEffectsFor(evaluateActionRules(config.rules, context), action.id)
-                if (effects.visibility === 'hidden' || effects.visibility === 'disabled')
+                if (blockedByRules(effects))
                     return refuse({
                         status: 409,
                         code: 'run.rule_blocked',

@@ -150,6 +150,8 @@ export type RenderedBlock =
 export interface CardIssue {
     code: string
     message: string
+    /** Set on a template finding that is only warned of; any other stops a publish. */
+    severity?: 'warning'
     /**
      * The expression engine's explanation, for whoever writes the card (the builder). It may quote what the
      * expression was given, so it is not to be logged.

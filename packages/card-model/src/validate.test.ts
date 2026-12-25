@@ -116,6 +116,38 @@ describe('validateCardTemplate', () => {
         ).toEqual(['CARD-109 blocks[1]'])
     })
 
+    it('warns of a button naming no environment for an action of several', () => {
+        const issuesOf = (item: object, event: CardEvent = 'release.ready') =>
+            validateCardTemplate(
+                { event, blocks: [{ type: 'actions', items: [item] }] },
+                {
+                    ...refs,
+                    actionEnvironments: new Map([
+                        ['deploy', ['staging', 'production']],
+                        ['notify', ['staging']],
+                        ['tell', []]
+                    ])
+                }
+            ).filter((issue) => issue.code === 'CARD-110')
+
+        for (const op of ['run', 'request']) {
+            expect(issuesOf({ op, actionId: 'deploy' })).toEqual([
+                {
+                    code: 'CARD-110',
+                    severity: 'warning',
+                    message:
+                        '`deploy` runs in more than one environment, so this button is left off the card; set `environmentId` to one of `staging`, `production`',
+                    path: 'blocks[0].items[0]'
+                }
+            ])
+        }
+
+        expect(issuesOf({ op: 'run', actionId: 'deploy', environmentId: 'staging' })).toEqual([])
+        expect(issuesOf({ op: 'run', actionId: 'notify' })).toEqual([])
+        expect(issuesOf({ op: 'run', actionId: 'tell' })).toEqual([])
+        expect(issuesOf({ op: 'cancel', actionId: 'deploy' }, 'run.started')).toEqual([])
+    })
+
     it('limits a card to 30 blocks', () => {
         expect(check(Array.from({ length: 31 }, () => ({ type: 'divider' })))).toEqual(['CARD-102 blocks'])
     })

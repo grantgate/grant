@@ -11,12 +11,12 @@ import {
     projectNamespace,
     type ReleaseRecord,
     releaseEventNamespace,
-    resolveFields
+    resolveFields,
+    runRuleContext
 } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
 import { type ContextId, compileCel, evaluateCel } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
-import { runRuleContext } from './run-shared.ts'
 
 const NOW = new Date('2030-01-07T09:00:00Z')
 const options = { static: [{ value: 'a', label: 'A' }] }

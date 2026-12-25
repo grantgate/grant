@@ -358,7 +358,10 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
 
     const references = {
         actions: config.actions.map((action) => action.id),
-        environments: config.environments.map((environment) => environment.id)
+        environments: config.environments.map((environment) => environment.id),
+        actionEnvironments: new Map(
+            config.actions.map(({ id, availability }) => [id, availability.environments])
+        )
     }
 
     for (const [c, card] of config.cards.entries()) {
@@ -366,9 +369,9 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             { event: card.event as CardEvent, blocks: card.blocks },
             references
         )) {
-            issues.push(
-                configIssue(config, found.code, ['cards', c, ...cardPointer(found.path)], found.message)
-            )
+            const pointer = ['cards', c, ...cardPointer(found.path)]
+
+            issues.push(configIssue(config, found.code, pointer, found.message, undefined, found.severity))
         }
     }
 

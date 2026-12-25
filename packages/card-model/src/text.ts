@@ -26,6 +26,21 @@ export function truncate(text: string, limit: number): { text: string; cut: bool
           }
 }
 
+/** `text` in at most `limit` characters as a reader counts them, the middle of a longer one left out. */
+export function elide(text: string, limit: number): string {
+    const parts = graphemes(text)
+
+    if (parts.length <= limit) return text
+
+    const tail = Math.floor((limit - 1) / 2)
+    const head = parts.slice(0, limit - 1 - tail).join('')
+
+    return `${head.trimEnd()}…${parts
+        .slice(parts.length - tail)
+        .join('')
+        .trimStart()}`
+}
+
 /**
  * What is not seen, yet changes how a text reads or what it is once copied: controls other than a tab and a
  * line break, format characters such as bidirectional overrides and zero-width spaces, and lone surrogates.
