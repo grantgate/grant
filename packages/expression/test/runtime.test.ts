@@ -10,7 +10,8 @@ import { golden } from './golden.ts'
 
 // re2js is ~50 KB of it (Unicode tables) and has no smaller build; the dashboard loads this package as a
 // lazy chunk on builder and preview pages only (.plan/07 §10, D-07.18). Raised from 90 KB for what holds
-// the library to what a condition may do (cel-library.ts, calls.ts).
+// the library to what a condition may do (cel-library.ts, calls.ts) and keeps it from reading more loosely
+// than CEL does (strict.ts).
 const GZIP_BUDGET = 96 * 1024
 
 async function bundle(entry: string): Promise<string> {

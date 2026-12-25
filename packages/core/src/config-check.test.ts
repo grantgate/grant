@@ -153,6 +153,34 @@ describe('checkConfig', () => {
         expect(checkConfig(document, context).errors).toMatchObject([issue])
     })
 
+    it('only warns of a condition that is read otherwise than in CEL', () => {
+        const checked = checkConfig(
+            documentOf((doc) => {
+                doc.rules[0].when = 'environment.protected == release.tag < "v2"'
+            }),
+            context
+        )
+
+        expect(checked.errors).toEqual([])
+        expect(checked.warnings).toContainEqual(
+            expect.objectContaining({ code: 'EXP-124', path: 'rules[hotfix].when' })
+        )
+    })
+
+    it('warns during transfer only of the literals that are newly checked', () => {
+        const transfer = (when: string) =>
+            checkConfig(
+                documentOf((doc) => {
+                    doc.rules[0].when = when
+                }),
+                { ...context, transfer: true }
+            )
+
+        // A zone of getHours() was read only when the condition ran; one of timeOfDay() was always checked.
+        expect(transfer('now.getHours("Mars/Olympus") > 8').errors).toEqual([])
+        expect(transfer('timeOfDay(now, "Mars/Olympus") == "x"').errors).toMatchObject([{ code: 'EXP-404' }])
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

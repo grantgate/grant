@@ -6,7 +6,8 @@
 //   call that is not listed (calls.ts);
 // - per-context namespaces, so rules can never read actor, inputs or run (D-07.3);
 // - RE2 for every regex: the library's matches() uses the backtracking JS engine (ReDoS), so calls to
-//   matches() and pathsChanged() are renamed to RE2-backed functions before compiling;
+//   matches() and pathsChanged() are renamed to RE2-backed functions before compiling, and so are the calls
+//   the library answers more loosely than CEL does (strict.ts);
 // - no reading of what a value inherits: has() and the computed keys of `[]` (cel-library.ts);
 // - a static cost bound. The library cannot count cost or stop mid-evaluation, so a program is only
 //   accepted if its worst case, over the largest lists Grant ever passes in, fits the budget.
@@ -29,6 +30,7 @@ import {
     timeOfDay
 } from './functions.ts'
 import { ExpressionError, type Issue, issue } from './issues.ts'
+import { CONVERSIONS, LITERALS, ownMethod, registerStrict, STRICT_NAMES } from './strict.ts'
 
 export const LIMITS = {
     sourceChars: 2000,
@@ -86,14 +88,18 @@ const METHODS = new Map([
 ])
 
 /** What a user wrote, by what it is compiled as: for the messages about what was compiled. */
-const WRITTEN = new Map(
-    [...METHODS, ['pathsChanged', 'grant_paths_changed'], ['has', 'grant_has'], ['release', CHANGES_OF]].map(
-        ([as, own]) => [own as string, as as string]
-    )
-)
-const COMPILED_NAMES = new RegExp([...WRITTEN.keys()].join('|'), 'g')
+const WRITTEN = new Map<string, string>([
+    ...[...METHODS].map(([name, own]): [string, string] => [own, name]),
+    ...STRICT_NAMES.map((name): [string, string] => [`${RESERVED_PREFIX}${name}`, name]),
+    ['grant_paths_changed', 'pathsChanged'],
+    ['grant_has', 'has'],
+    [CHANGES_OF, 'release']
+])
+const COMPILED_NAMES = new RegExp(`\\b(?:${[...WRITTEN.keys()].join('|')})\\b`, 'g')
+/** The methods that take nothing but text, by what they are compiled as. */
+const TEXT_METHODS = new Map([...METHODS].map(([name, own]) => [own, name]))
 
-const base = registerInternals(new Environment({ limits: { maxAstNodes: LIMITS.astNodes } }))
+const base = registerStrict(registerInternals(new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })))
     .registerFunction('string.grant_re2_matches(string): bool', re2Matches)
     // Given the list alone: of a map, the library works out the type from what it holds first.
     .registerFunction('grant_paths_changed(dyn, string): bool', (paths: unknown, glob: string) => {
@@ -369,19 +375,35 @@ function inspect(node: Node, walk: Walk): number {
 const literal = (node: Node | undefined) =>
     node?.op === 'value' && typeof node.args === 'string' ? (node.args as string) : undefined
 
-const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>([
-    ['matches', [1, re2]],
-    ['glob', [1, globToRe2]],
-    ['pathsChanged', [0, globToRe2]],
-    ['semverSatisfies', [1, (range) => semverSatisfies('0.0.0', range)]],
-    ['timeOfDay', [1, (zone) => timeOfDay(new Date(0), zone)]]
-])
+/** A check that conditions were published without: an export or import only warns of what it refuses. */
+const sincePublished = (check: (value: string) => unknown) => (value: string) => {
+    try {
+        check(value)
+    } catch (error) {
+        const wrongArgument = (error as ExpressionError).code === 'EXP-200' && { code: 'EXP-121' }
+        throw Object.assign(error as Error, { wasAllowed: true }, wrongArgument)
+    }
+}
+
+const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>(
+    [
+        ...LITERALS.map(([name, index, check]) => [name, index, sincePublished(check)] as const),
+        ['matches', 1, re2] as const,
+        ['glob', 1, globToRe2] as const,
+        ['pathsChanged', 0, globToRe2] as const,
+        ['semverSatisfies', 1, (range: string) => semverSatisfies('0.0.0', range)] as const,
+        ['timeOfDay', 1, (zone: string) => timeOfDay(new Date(0), zone)] as const
+    ].map(([name, index, check]) => [name, [index, check]])
+)
 
 /** A literal that is certainly no text. */
 const noText = (node: Node | undefined) =>
     node?.op === 'list' || node?.op === 'map' || (node?.op === 'value' && typeof node.args !== 'string')
 
-/** Patterns, globs, ranges and time zones written as literals are checked when the expression is saved. */
+/**
+ * Patterns, globs, ranges, time zones, numbers, dates and durations written as literals are checked when the
+ * expression is saved.
+ */
 function checkLiteralArguments(name: string, args: Node[]): void {
     const textAt = TEXT_ARGUMENT.get(name)
 
@@ -436,9 +458,10 @@ function past(source: string, from: number, token: string, also = ''): number {
 }
 
 /**
- * The expression as it is compiled: as written, with matches(), join() and pathsChanged() renamed where
- * they stand, so that they run on RE2 and cap their results (D-07.19). It is never written out again from
- * the syntax tree: the library's serializer drops parentheses that carry meaning.
+ * The expression as it is compiled: as written, with the calls that Grant runs itself renamed where they
+ * stand (D-07.19): matches() and pathsChanged() run on RE2, join() caps its result, and strict.ts has the
+ * rest. The arguments of a conversion are wrapped. It is never written out again from the syntax tree: the
+ * library's serializer drops parentheses that carry meaning.
  */
 function renamed(source: string, root: Node): string {
     const edits: { start: number; end: number; text: string }[] = []
@@ -456,18 +479,27 @@ function renamed(source: string, root: Node): string {
         }
 
         if (value.op === 'rcall') {
-            const [name, receiver] = value.args as [string, Node, Node[]]
-            const own = METHODS.get(name)
+            const [name, receiver, args] = value.args as [string, Node, Node[]]
+            const own = METHODS.get(name) ?? ownMethod(name, args.length)
 
             if (own) {
                 // Between a receiver and its method there may be only the parentheses that close it.
                 replace(past(source, past(source, receiver.end, '.', ')'), name), name, own)
             }
         } else if (value.op === 'call') {
-            const [name] = value.args as [string, Node[]]
+            const [name, args] = value.args as [string, Node[]]
 
             if (name === 'has') {
                 replace(past(source, value.start, name), name, 'grant_has')
+            }
+
+            if (CONVERSIONS.has(name) && args.length === 1) {
+                const open = past(source, past(source, value.start, name), '(')
+                // The call ends with its parenthesis.
+                const close = past(source, value.end - 1, ')') - 1
+
+                edits.push({ start: open, end: open, text: `grant_${name}(` })
+                edits.push({ start: close, end: close, text: ')' })
             }
 
             if (name === 'pathsChanged') {
@@ -518,7 +550,8 @@ function givenNoText(value: unknown): string | undefined {
     }
 
     const { argTypes } = value as Node & { argTypes?: { kind: string; name: string }[] }
-    const written = value.op === 'rcall' ? WRITTEN.get((value.args as [string, Node, Node[]])[0]) : undefined
+    const written =
+        value.op === 'rcall' ? TEXT_METHODS.get((value.args as [string, Node, Node[]])[0]) : undefined
 
     // A parameter is a type that was never settled, as of an item of an empty list: it may be text.
     return written &&
@@ -526,6 +559,57 @@ function givenNoText(value: unknown): string | undefined {
         ? written
         : givenNoText(value.args)
 }
+
+// ── Warnings: what compiles, and means something else than in CEL ──────────────────────────────────
+
+/** The grouping of a syntax tree, with `==` and `!=` told apart from `<` no more than the probe below does. */
+const shape = (value: unknown): string => {
+    if (Array.isArray(value)) return value.map(shape).join()
+    if (!isNode(value)) return String(value)
+
+    return `${value.op === '==' || value.op === '!=' ? '<' : value.op}(${shape(value.args)})`
+}
+
+/**
+ * `a == b < c` is `(a == b) < c` in CEL and `a == (b < c)` here: the parser is asked, with `<` for every `==`
+ * and `!=`, which is how CEL ranks them.
+ */
+function groupedOtherwise(source: string, root: Node): boolean {
+    let probe = source
+
+    const visit = (value: unknown): void => {
+        if (Array.isArray(value)) value.forEach(visit)
+        if (!isNode(value)) return
+
+        if (value.op === '==' || value.op === '!=') {
+            const [left] = value.args as [Node, Node]
+            const at = past(source, left.end, value.op, ')') - 2
+            probe = `${probe.slice(0, at)}< ${probe.slice(at + 2)}`
+        }
+
+        visit(value.args)
+    }
+
+    visit(root)
+
+    return probe !== source && shape(parseCel(probe)) !== shape(root)
+}
+
+/** A duration plus a time is a time in CEL; the library takes the sum for a duration. */
+function durationFirst(value: unknown): boolean {
+    if (Array.isArray(value)) return value.some(durationFirst)
+    if (!isNode(value)) return false
+
+    const [left, right] = (value.op === '+' ? value.args : []) as { checkedType?: { name: string } }[]
+
+    return (
+        (left?.checkedType?.name === 'google.protobuf.Duration' &&
+            ['google.protobuf.Timestamp', 'dyn'].includes(right?.checkedType?.name ?? '')) ||
+        durationFirst(value.args)
+    )
+}
+
+const advice = (message: string): Issue => ({ code: 'EXP-124', severity: 'warning', message })
 
 const LIBRARY_CODES: Record<string, string> = {
     division_by_zero: 'EXP-201',
@@ -563,7 +647,8 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     } = error as { code?: string; message?: string; summary?: string; range?: Issue['range'] }
     const mapped = /maxAstNodes|maxDepth/.test(message) ? 'EXP-141' : (LIBRARY_CODES[code] ?? fallback)
     const said = summary ?? message.split('\n')[0] ?? message
-    // The library names the argument that was inserted as well, which nobody wrote.
+    // What a user wrote, in a message about what was compiled. The library names the argument that was
+    // inserted into pathsChanged() as well, which nobody wrote.
     const text = said.startsWith("found no matching overload for 'grant_paths_changed(")
         ? ONE_GLOB
         : said.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
@@ -648,7 +733,24 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
         const evaluate = (activation: Record<string, unknown>) =>
             guarded(compiled.ast, () => compiled(given(activation)))
 
-        return { program: { source, context, cost, evaluate }, issues: [] }
+        const issues = [
+            ...(groupedOtherwise(source, parsed)
+                ? [
+                      advice(
+                          'CEL reads `a == b < c` as `(a == b) < c`, Grant as `a == (b < c)`: add parentheses'
+                      )
+                  ]
+                : []),
+            ...(durationFirst(compiled.ast)
+                ? [
+                      advice(
+                          'A sum that starts with a duration is taken for a duration: where the other value is a time, write that first, as in `now + duration("1h")`'
+                      )
+                  ]
+                : [])
+        ]
+
+        return { program: { source, context, cost, evaluate }, issues }
     } catch (error) {
         return { issues: [toIssue(error, 'EXP-100', true)] }
     }
@@ -666,6 +768,15 @@ function normalize(value: unknown): unknown {
 
     if (Array.isArray(value)) {
         return value.map(normalize)
+    }
+
+    // A map literal comes back as a plain object, with its ints still bigint.
+    const proto = value !== null && typeof value === 'object' ? Object.getPrototypeOf(value) : undefined
+
+    if (proto === Object.prototype || proto === null) {
+        return Object.fromEntries(
+            Object.entries(value as object).map(([key, item]) => [key, normalize(item)])
+        )
     }
 
     return value
