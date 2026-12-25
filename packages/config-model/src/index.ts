@@ -32,6 +32,7 @@ export {
     type ExportEnvelope,
     exportEnvelopeSchema,
     findPlaceholders,
+    holdsSecretDefault,
     isNewerVersion,
     type PlaceholderDeclaration,
     type PlaceholderSlot,

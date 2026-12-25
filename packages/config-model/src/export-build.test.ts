@@ -272,6 +272,29 @@ describe('buildExport', () => {
         expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
     })
 
+    it('never lets a value written as a secret input’s default out', () => {
+        const config = published((document) => {
+            document.actions[0].inputs = [
+                { key: 'token', label: 'Token', type: 'secret', default: 's3cr3t-text' },
+                { key: 'keys', label: 'Keys', type: 'secret', default: ['s3cr3t-item'] },
+                { key: 'from', label: 'From', type: 'secret', default: { expr: "'s3cr3t-expr'" } },
+                { key: 'note', label: 'Note', type: 'text', default: 'kept' }
+            ]
+        })
+        const built = buildExport(config, options)
+
+        expect(JSON.stringify(built)).not.toContain('s3cr3t')
+        expect(built.document.actions[0]?.inputs.map((input) => input.default)).toEqual([
+            null,
+            null,
+            null,
+            'kept'
+        ])
+        // What was read to be exported is as it was.
+        expect(config.actions[0]?.inputs[0]?.default).toBe('s3cr3t-text')
+        expect(readExport(JSON.parse(JSON.stringify(built)), { grantVersion: '0.1.0' }).issues).toEqual([])
+    })
+
     it('never lets a webhook URL written as a channel’s target out, chosen or not', () => {
         const url = 'https://chat.googleapis.com/v1/spaces/AAA/messages?key=K&token=T'
         const built = buildExport(

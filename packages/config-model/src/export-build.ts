@@ -8,6 +8,7 @@
 import {
     EXPORT_VERSION,
     type ExportEnvelope,
+    holdsSecretDefault,
     type PlaceholderDeclaration,
     postsToWebhook,
     REPO_EXECUTORS,
@@ -207,6 +208,13 @@ export function buildExport(config: ProjectConfig, options: ExportOptions): Buil
 
         for (const use of each) {
             use.set(reference(placeholder))
+        }
+    }
+
+    // A secret input's default never leaves, as a webhook URL never does (D-18).
+    for (const action of document.actions) {
+        for (const input of action.inputs) {
+            if (holdsSecretDefault(input)) input.default = null
         }
     }
 
