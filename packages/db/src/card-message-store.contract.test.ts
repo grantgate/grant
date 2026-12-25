@@ -2,11 +2,14 @@
 // CardMessageStore contract (.plan/10 §10.1): the same scenarios on SQLite, D1 and Postgres.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { CardLease } from './card-message-store.ts'
+import type { CardLease, CardRecord } from './card-message-store.ts'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
+import { createPgCardMessageStore } from './pg-card-message-store.ts'
+import { lockWaits } from './pg-lock.fixtures.ts'
+import type { PgDb } from './pg-store.ts'
 import type { Store } from './store.ts'
 
-describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
+describe.each(harnesses)('CardMessageStore on %s', (dialect, make) => {
     let harness: Harness
     let store: Store
     let org: string
@@ -312,5 +315,119 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         ).toMatchObject({ channelId: 'other' })
         expect(await store.listCardMessages({ orgId: ids.next() }, project, `release:${release}`)).toEqual([])
         expect(await store.listCardMessages({ orgId: org }, 'not-a-uuid', `release:${release}`)).toEqual([])
+    })
+
+    scenario(
+        'queues, as a project is restored, a job for each card that was written while it was archived',
+        async () => {
+            const scope = { orgId: org }
+            const run = ids.next()
+            await store.createProject({
+                id: project,
+                orgId: org,
+                slug: `c-${project.slice(-6)}`,
+                name: 'C',
+                now: clock.now()
+            })
+            /** A card of `channelId`, sent now. */
+            const posted = async (channelId: string, more: Partial<CardRecord> = {}, key?: string) => {
+                const card = await store.leaseCardMessage(
+                    scope,
+                    lease('job-1', { channelId, ...(key && { cardKey: key }) })
+                )
+                await store.recordCardMessage(scope, { ...record(card?.id as string, 'job-1'), ...more })
+                return card?.id as string
+            }
+            /** What the card jobs queued since the last look were asked. */
+            const seen = new Set<string>()
+            const queued = async () => {
+                const jobs = (await store.listJobs()).filter(
+                    ({ id, orgId }) => orgId === org && !seen.has(id)
+                )
+                for (const { id } of jobs) seen.add(id)
+                const channel = (payload: unknown) => String((payload as { channels: string[] }).channels)
+                return jobs
+                    .sort((one, two) => channel(one.payload).localeCompare(channel(two.payload)))
+                    .map(({ type, payload }) => [type, payload])
+            }
+            const set = (archived: boolean, orgId = org) =>
+                store.setProjectArchived(orgId, project, archived, clock.now(), ids.next())
+            const before = await posted('before')
+
+            // Longer than two clocks may be apart.
+            clock.advance(16_000)
+            expect(await set(true)).toBe(true)
+            const during = await posted('during')
+            // Written since, by a worker whose clock runs behind that of the server that archived.
+            await posted('skewed', { now: new Date(clock.now().getTime() - 10_000) })
+            await posted('run-news', { runId: run })
+            await posted('own-card', { runId: run }, `release:${release}/run:${run}`)
+            // Nothing to edit: a reply or a new message is posted, or nothing is known to be out there.
+            await posted('thread', { updateMode: 'thread' })
+            await posted('unsure', { platformRef: null })
+            // No run waits for this one.
+            await posted('approval', { runId: run }, `run:${run}`)
+
+            // A card that a restore has yet to see.
+            await store.redrawIfRestored(scope, during, clock.now(), ids.next())
+            expect(await set(false, ids.next())).toBe(false)
+            expect(await queued()).toEqual([])
+
+            expect(await set(false)).toBe(true)
+            expect(await queued()).toEqual([
+                ['notify.card', { releaseId: release, channels: ['during'], redraw: true }],
+                ['notify.run_card', { runId: run, channels: ['own-card'], redraw: true }],
+                ['notify.run_card', { runId: run, channels: ['run-news'], redraw: true }],
+                ['notify.card', { releaseId: release, channels: ['skewed'], redraw: true }]
+            ])
+            expect(await set(false)).toBe(false)
+            expect(await queued()).toEqual([])
+
+            await store.redrawIfRestored({ orgId: ids.next() }, during, clock.now(), ids.next())
+            expect(await queued()).toEqual([])
+            // Whenever it was written: the job that drew it knows that it has nothing to press.
+            await store.redrawIfRestored(scope, before, clock.now(), ids.next())
+            expect(await queued()).toEqual([
+                ['notify.card', { releaseId: release, channels: ['before'], redraw: true }]
+            ])
+        }
+    )
+
+    describe.runIf(dialect === 'postgres')('while a restore is being committed', () => {
+        const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+        scenario('waits for it, and queues the card the restore could not see', async () => {
+            const scope = { orgId: org }
+            await store.createProject({
+                id: project,
+                orgId: org,
+                slug: `w-${project.slice(-6)}`,
+                name: 'W',
+                now: clock.now()
+            })
+            await store.setProjectArchived(org, project, true, clock.now())
+            const holder = await locks.connect()
+            // Under this default, only a transaction that asks for read committed reads the row anew.
+            const worker = await locks.connect('repeatable read')
+            await holder.client.query('BEGIN')
+            await holder.client.query('SELECT id FROM project WHERE id = $1 FOR NO KEY UPDATE', [project])
+            await holder.client.query('UPDATE project SET archived_at = NULL WHERE id = $1', [project])
+            // The restore has made its pick: this card is recorded after it, before it commits.
+            const card = await store.leaseCardMessage(scope, lease('job-1'))
+            await store.recordCardMessage(scope, record(card?.id as string, 'job-1'))
+
+            const cards = createPgCardMessageStore(worker.db)
+            const asking = locks.start(
+                cards.redrawIfRestored(scope, card?.id as string, clock.now(), ids.next())
+            )
+            await locks.waitsFor(worker.pid, holder.pid)
+            await holder.client.query('COMMIT')
+            await asking
+
+            const jobs = (await store.listJobs()).filter(({ orgId }) => orgId === org)
+            expect(jobs.map(({ type, payload }) => [type, payload])).toEqual([
+                ['notify.card', { releaseId: release, channels: ['releases'], redraw: true }]
+            ])
+        })
     })
 })

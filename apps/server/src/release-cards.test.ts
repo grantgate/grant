@@ -3079,7 +3079,9 @@ describe('release cards', () => {
             { newCard: true, channels: ['releases'], split: ['releases'] },
             { newCard: true, channels: ['releases'], posting: '1' },
             { newCard: true, channels: ['releases'], posting: 1, refused: '1' },
-            { newCard: true, channels: ['releases'], recorded: 'yes' }
+            { newCard: true, channels: ['releases'], recorded: 'yes' },
+            { redraw: 'yes' },
+            { newCard: true, redraw: true }
         ])('refuses a job that asks as %j', async (wrong) => {
             await expect(work({ ...job('r'), payload: { releaseId: 'r', ...wrong } })).rejects.toMatchObject({
                 code: 'invalid_payload'

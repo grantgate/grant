@@ -4,6 +4,7 @@
 
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import {
+    CLOCK_SKEW_SECONDS,
     type ConfigStore,
     changedRunTargets,
     isMissingConnection,
@@ -20,6 +21,7 @@ import {
     type StoredProjections,
     sameId
 } from './config-store.ts'
+import { pgRedraws } from './pg-card-message-store.ts'
 import { expireApprovals, type PgDb } from './pg-store.ts'
 import {
     configRevision,
@@ -228,21 +230,48 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return rows.length === 1
         },
 
-        async setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date) {
-            if (!isUuid(orgId) || !isUuid(projectId)) return false
+        async setProjectArchived(
+            orgId: string,
+            projectId: string,
+            archived: boolean,
+            now: Date,
+            jobSeed: string = crypto.randomUUID()
+        ) {
+            if (!isUuid(orgId) || !isUuid(projectId)) {
+                return false
+            }
 
-            const rows = await db
-                .update(project)
-                .set({ archivedAt: archived ? now : null, updatedAt: now })
-                .where(
-                    and(
-                        eq(project.orgId, orgId),
-                        eq(project.id, projectId),
-                        archived ? isNull(project.archivedAt) : isNotNull(project.archivedAt)
-                    )
-                )
-                .returning({ id: project.id })
-            return rows.length === 1
+            return db.transaction(
+                async (tx) => {
+                    if (!archived) {
+                        // Locked first: of two restores at once, one queues and one finds nothing to do.
+                        const held = await tx.execute<{ id: string }>(sql`
+                            SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
+                                AND archived_at IS NOT NULL FOR NO KEY UPDATE`)
+                        if (!held.rows.length) return false
+                        const written = sql`card_message.org_id = ${orgId}::uuid
+                            AND card_message.project_id = ${projectId}::uuid
+                            AND card_message.updated_at >= (SELECT archived_at FROM project
+                                WHERE id = ${projectId}::uuid) - ${`${CLOCK_SKEW_SECONDS} seconds`}::interval`
+                        await tx.execute(pgRedraws(written, jobSeed, now))
+                    }
+                    const changed = await tx
+                        .update(project)
+                        .set({ archivedAt: archived ? now : null, updatedAt: now })
+                        .where(
+                            and(
+                                eq(project.orgId, orgId),
+                                eq(project.id, projectId),
+                                archived ? isNull(project.archivedAt) : isNotNull(project.archivedAt)
+                            )
+                        )
+                        .returning({ id: project.id })
+
+                    return changed.length === 1
+                },
+                // Behind another restore, the row is read anew and not refused.
+                { isolationLevel: 'read committed' }
+            )
         },
 
         async openDraft(input: OpenDraft) {

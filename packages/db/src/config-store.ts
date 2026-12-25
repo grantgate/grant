@@ -302,6 +302,13 @@ export const PROJECTION_TABLES = [
     'project_connection_usage'
 ] as const
 
+/**
+ * How far apart the clocks of two processes may be, as the job system allows (09 D-09.32). A restore picks
+ * the cards written since the project was archived, by the clock of the worker that wrote each and of the
+ * server that archived: one drawn again for nothing is harmless, one passed over stays without its buttons.
+ */
+export const CLOCK_SKEW_SECONDS = 15
+
 export interface ConfigStore {
     createProject(project: NewProject): Promise<void>
     getProject(id: string): Promise<ProjectRow | undefined>
@@ -332,9 +339,17 @@ export interface ConfigStore {
     renameProject(orgId: string, projectId: string, name: string, now: Date): Promise<boolean>
     /**
      * Archives a project, or restores it, of this organization. True when this call changed it: false when it was
-     * already so, or the organization has no such project.
+     * already so, or the organization has no such project. A restore queues, in the same write, a card job for
+     * each card edited in place that was written since the project was archived, which offers nothing to press.
+     * `jobSeed`, an id from the IdGenerator, names those jobs.
      */
-    setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date): Promise<boolean>
+    setProjectArchived(
+        orgId: string,
+        projectId: string,
+        archived: boolean,
+        now: Date,
+        jobSeed?: string
+    ): Promise<boolean>
     /** Opens the project's single draft (D-03.1), based on the published revision. */
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */

@@ -21,8 +21,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   sent still runs to its end and says so: its reports, checklist ticks, finishing, cancelling and rejecting all
   work. Nothing is deleted and the slug stays. The configuration can still be edited and published: publishing
   starts nothing while the project is archived. Cards posted before keep their buttons until they next change;
-  pressing one says that the project is archived. Restoring lets it start things again; a card written while
-  it was archived offers its actions again with its next change.
+  pressing one says that the project is archived. Restoring draws again the cards written while it was
+  archived, so that they offer their actions once more: the cards Grant edits in place, not those of channels
+  that hear each change as a reply or a new message.
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,

@@ -6,6 +6,7 @@
 
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import {
+    CLOCK_SKEW_SECONDS,
     type ConfigStore,
     changedRunTargets,
     isMissingConnection,
@@ -31,6 +32,7 @@ import {
     projectEnvironment,
     projectReleaseType
 } from './schema/sqlite.ts'
+import { sqliteRedraws } from './sqlite-card-message-store.ts'
 import { expireApprovals, type SqliteDriver, type Statement } from './sqlite-store.ts'
 
 const iso = (date: Date) => date.toISOString()
@@ -316,8 +318,22 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return changes === 1
         },
 
-        async setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date) {
-            const [changes] = await driver.atomic([
+        async setProjectArchived(
+            orgId: string,
+            projectId: string,
+            archived: boolean,
+            now: Date,
+            jobSeed: string = crypto.randomUUID()
+        ) {
+            // Asked before the project says it is restored: it says since when it was archived.
+            const written = sql`card_message.org_id = ${sameId(orgId)} AND card_message.project_id = ${sameId(projectId)}
+                AND card_message.updated_at >= strftime('%Y-%m-%dT%H:%M:%fZ', (SELECT archived_at FROM project
+                    WHERE id = ${sameId(projectId)} AND org_id = ${sameId(orgId)}), ${`-${CLOCK_SKEW_SECONDS} seconds`})`
+            const redraws: Statement[] = archived
+                ? []
+                : [(db) => db.run(sqliteRedraws(written, jobSeed, now))]
+            const changes = await driver.atomic([
+                ...redraws,
                 (db) =>
                     db
                         .update(project)
@@ -330,7 +346,7 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                             )
                         )
             ])
-            return changes === 1
+            return changes.at(-1) === 1
         },
 
         async openDraft(input: OpenDraft) {

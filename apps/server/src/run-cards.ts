@@ -35,6 +35,7 @@ import {
     type IdGenerator,
     newCardJobKey,
     RUN_CARD_JOB,
+    RUN_CARD_PRIORITY,
     type RunCardPlacement,
     releaseButtons,
     releaseCardEvent,
@@ -78,8 +79,7 @@ import {
     UnreadableConfig
 } from './run-card-facts.ts'
 
-/** Behind every other job, so that a release's card never waits on the cards of runs. */
-export const RUN_CARD_PRIORITY = -1
+export { RUN_CARD_PRIORITY }
 
 export interface RunCardOptions extends Pick<CardDeliveryOptions, 'notifierFor' | 'clock' | 'wait' | 'pace'> {
     log: CardDeliveryOptions['log'] & Parameters<typeof readRunCard>[1]
@@ -268,6 +268,7 @@ export function drawRunCard(
     const carried = [news, run.id, connection.id, mode, channel.target].join(' ')
     const record = (ref: MessageRef | null): Sent => ({
         ref,
+        drawnArchived: archived,
         record: {
             renderHash: ref === null ? null : hash,
             runId: run.id,

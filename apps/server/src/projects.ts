@@ -213,7 +213,13 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
 
         if ('archived' in body.value) {
             const { archived } = body.value
-            const changed = await projects.setProjectArchived(access.orgId, project.id, archived, clock.now())
+            const changed = await projects.setProjectArchived(
+                access.orgId,
+                project.id,
+                archived,
+                clock.now(),
+                ids.next()
+            )
 
             // Already so, or changed by someone else just now: the answer is the same, and nothing to record.
             if (changed) onEvent?.({ type: archived ? 'project.archived' : 'project.restored', ...told })

@@ -113,6 +113,12 @@ export interface CardMessageStore {
     recordCardMessage(scope: OrgScope, record: CardRecord): Promise<boolean>
     /** Gives the lease up without recording anything (nothing was posted, or posting failed). */
     releaseCardMessage(scope: OrgScope, id: string, holder: string): Promise<void>
+    /**
+     * For a card just drawn for an archived project: queues, in one write, the job that draws it again, if the
+     * project is not archived by now. A restore made while the card was being sent did not see it. `jobSeed`, an
+     * id from the IdGenerator, names the job.
+     */
+    redrawIfRestored(scope: OrgScope, cardId: string, now: Date, jobSeed: string): Promise<void>
     /** A project's cards of one key, by channel: for tests and the release page. */
     listCardMessages(scope: OrgScope, projectId: string, cardKey: string): Promise<CardMessageRow[]>
 }

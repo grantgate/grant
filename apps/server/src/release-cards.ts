@@ -118,6 +118,8 @@ interface Routed {
     signal: AbortSignal
     /** One channel's job for a new card; undefined for a job that asks for none. */
     anew: JobRow | undefined
+    /** The cards that are there are edited, though nothing of the release changed, and none is posted. */
+    redraw: boolean
 }
 
 export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
@@ -133,8 +135,11 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             posting?: unknown
             refused?: unknown
             recorded?: unknown
+            redraw?: unknown
         }
         const { releaseId, newCard, split, posting, refused, recorded } = payload
+        // Queued for cards that offer nothing to press, after their project was restored.
+        const redraw = payload.redraw === true
         const only = payload.channels
 
         if (typeof releaseId !== 'string' || !job.orgId) {
@@ -153,6 +158,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             (split !== undefined && (!newCard || only !== undefined || !named(split))) ||
             (newCard && only !== undefined && only.length !== 1) ||
             (recorded !== undefined && typeof recorded !== 'boolean') ||
+            (payload.redraw !== undefined && typeof payload.redraw !== 'boolean') ||
+            (redraw && newCard) ||
             [posting, refused].some((attempt) => attempt !== undefined && !Number.isInteger(attempt))
         ) {
             throw new PermanentJobError('invalid_payload', 'A notify.card job asks for a new card wrongly.')
@@ -245,7 +252,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             revision: published.number,
             revisionId: published.id,
             signal,
-            anew: newCard ? job : undefined
+            anew: newCard ? job : undefined,
+            redraw
         }
         const outcomes: Outcome[] = []
 
@@ -263,7 +271,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
         await finish(job, signal, outcomes, {
             type: RELEASE_CARD_JOB,
-            payload: (channels) => ({ releaseId, channels }),
+            payload: (channels) => ({ releaseId, channels, ...(redraw && { redraw }) }),
             busy: 'Another card job is posting this release’s card.',
             moved: 'The release changed while its card was being routed.',
             anew: newCard === true
@@ -332,7 +340,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             connection,
             updateMode,
             leased,
-            holder
+            holder,
+            redraw
         }: {
             channel: Channel
             card: CardNotifier
@@ -340,6 +349,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             updateMode: CardUpdateMode
             leased: CardMessageRow
             holder: string
+            redraw: boolean
         }
     ): Promise<Sent | 'busy' | undefined> {
         const found = await readRunCard(
@@ -378,7 +388,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             updateMode,
             threadKey,
             record,
-            reposts: true
+            reposts: !redraw
         })
 
         return edit(card.notifier, leased.platformRef)
@@ -533,6 +543,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const threadKey = `grant-${channel.id}-${context.releaseId}`
         const record = (ref: MessageRef | null) => ({
             ref,
+            drawnArchived: context.project.archived,
             record: {
                 connectionId: connection.id,
                 updateMode,
@@ -556,12 +567,21 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             if (current && (at === undefined || runNewsAt(run, null) > at)) {
                 // Drawn from this release and configuration already: a retry or a deferral of this job.
                 const drawn =
+                    !context.redraw &&
                     leased.releaseVersion === release.rowVersion &&
                     leased.configRevisionId === context.revisionId
 
                 return drawn
                     ? undefined
-                    : keepRunNews(scope, run.id, { channel, card, connection, updateMode, leased, holder })
+                    : keepRunNews(scope, run.id, {
+                          channel,
+                          card,
+                          connection,
+                          updateMode,
+                          leased,
+                          holder,
+                          redraw: context.redraw
+                      })
             }
         }
 
@@ -580,11 +600,18 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             updateMode,
             threadKey,
             record,
-            reposts: true
+            // Restoring a project draws cards again where they are: it posts none for one that is gone.
+            reposts: !context.redraw
         })
 
         if (anew) {
             return post()
+        }
+
+        if (context.redraw) {
+            if (updateMode !== 'in_place' || !sameHome || newer || leased.platformRef === null)
+                return undefined
+            return editing(card.notifier) ? edit(card.notifier, leased.platformRef) : undefined
         }
 
         if (!sameHome || leased.platformRef === null || newer) {

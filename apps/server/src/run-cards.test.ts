@@ -4,12 +4,13 @@ import {
     channelCardJobKey,
     joinReportedWords,
     newCardJobKey,
+    RELEASE_CARD_JOB,
     RUN_CARD_JOB,
     releaseCardKey,
     runCardKey
 } from '@grantgate/core'
 import type { CardRecord, JobRow } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DeferJob, PermanentJobError } from './jobs.ts'
 import { releaseCardHandler } from './release-cards.ts'
 import { type RunCardOptions, runCardHandler } from './run-cards.ts'
@@ -915,7 +916,7 @@ describe('a card that says it already', () => {
 })
 
 /** The card job of the release, on the same store. */
-const releaseJob = (options: { runActions?: boolean } = {}) =>
+const releaseJob = (options: { runActions?: boolean } = {}, payload: unknown = { releaseId }) =>
     releaseCardHandler({
         ...options,
         store,
@@ -930,7 +931,7 @@ const releaseJob = (options: { runActions?: boolean } = {}) =>
             id: ids.next(),
             orgId,
             type: 'notify.card',
-            payload: { releaseId },
+            payload,
             attempts: 1,
             createdAt: clock.now()
         } as unknown as JobRow,
@@ -1349,5 +1350,216 @@ describe('a run card job', () => {
 
         await expect(show(runId)).rejects.toBeInstanceOf(PermanentJobError)
         await expect(show(runId)).rejects.toMatchObject({ code: 'invalid_config' })
+    })
+})
+
+describe('a project that is restored', () => {
+    const set = (archived: boolean, at = clock.now()) =>
+        store.setProjectArchived(orgId, projectId, archived, at, ids.next())
+    const seen = new Set<string>()
+    /** The card jobs queued since the last look, the release's before the runs'. */
+    async function queued() {
+        const jobs = (await store.listJobs()).filter(
+            ({ id, type }) => (type === RELEASE_CARD_JOB || type === RUN_CARD_JOB) && !seen.has(id)
+        )
+        for (const { id } of jobs) seen.add(id)
+
+        return jobs.sort((one, two) => one.type.localeCompare(two.type))
+    }
+    /** Restores the project, and gives the card jobs that the restore queued. */
+    async function restore() {
+        await queued()
+        expect(await set(false)).toBe(true)
+
+        return queued()
+    }
+    /** Runs a queued card job, as its worker would. */
+    const work = (next: JobRow | undefined, runActions = true) =>
+        next?.type === RELEASE_CARD_JOB
+            ? releaseJob({ runActions }, next.payload)
+            : run(job(next?.payload as object), { runActions })
+
+    beforeEach(() => seen.clear())
+
+    it('has the card written while it was archived drawn again, with its buttons', async () => {
+        const runId = await approved()
+        started(runId)
+        await set(true)
+        succeeded(runId)
+        await show(runId, { runActions: true })
+        expect(sent.at(-1)?.card).not.toContain('"op":')
+        sent = []
+
+        const jobs = await restore()
+
+        // The release's card shows the run, so it is the run's to draw.
+        expect(jobs).toMatchObject([
+            { type: RUN_CARD_JOB, payload: { runId, channels: ['releases'], redraw: true } }
+        ])
+        await work(jobs[0])
+        expect(sent).toMatchObject([{ op: 'update', title: 'Ship succeeded: v1.2.0' }])
+        expect(sent[0]?.card).toContain('"op":')
+        // Restored already: nothing is queued again.
+        expect(await set(false)).toBe(false)
+        expect(await queued()).toEqual([])
+    })
+
+    it('draws a run’s result again where the release’s own news is not routed', async () => {
+        await publish({
+            action: { notify: [{ events: ['run.finished'], channels: ['oncall'] }] },
+            project: { defaultChannel: 'releases' },
+            channels: [
+                { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' },
+                { id: 'oncall', kind: 'google_chat', connection, target: 'spaces/BBB' }
+            ]
+        })
+        const runId = await approved()
+        started(runId)
+        await set(true)
+        succeeded(runId)
+        await show(runId, { runActions: true })
+        expect(at('spaces/BBB')).toEqual(['Ship succeeded: v1.2.0'])
+        sent = []
+
+        for (const next of await restore()) await work(next)
+
+        const there = sent.filter(({ target }) => target !== 'spaces/AAA')
+        expect(there).toMatchObject([{ op: 'update', title: 'Ship succeeded: v1.2.0' }])
+        expect(there[0]?.card).toContain('"op":')
+    })
+
+    it('has a release’s card written while it was archived offer its actions, and posts none', async () => {
+        await set(true)
+        await releaseJob({ runActions: true })
+        expect(sent).toMatchObject([{ op: 'post' }])
+        expect(sent[0]?.card).not.toContain('"op":')
+        sent = []
+
+        const jobs = await restore()
+
+        expect(jobs).toMatchObject([
+            { type: RELEASE_CARD_JOB, payload: { releaseId, channels: ['releases'], redraw: true } }
+        ])
+        await work(jobs[0])
+        expect(sent).toMatchObject([{ op: 'update' }])
+        expect(sent[0]?.card).toContain('"op":')
+    })
+
+    it.each(['the release’s card', 'a run’s card'])(
+        'queues %s again when it was sent for the archived project and recorded after the restore',
+        async (which) => {
+            let runId = ''
+            if (which === 'a run’s card') {
+                runId = await approved()
+                started(runId)
+                succeeded(runId)
+            }
+            await set(true)
+            await queued()
+            const post = notifier.post
+            // Restored while the card is on its way.
+            notifier.post = async (...args) => {
+                expect(await set(false)).toBe(true)
+                return post(...args)
+            }
+            const edit = notifier.update
+            notifier.update = async (...args) => {
+                await set(false)
+                return edit?.(...args)
+            }
+
+            if (runId) await show(runId, { runActions: true })
+            else await releaseJob({ runActions: true })
+            notifier.post = post
+            notifier.update = edit
+            const jobs = await queued()
+
+            expect(jobs.length).toBeGreaterThan(0)
+            sent = []
+            for (const next of jobs) await work(next)
+            expect(sent.map(({ op }) => op)).toContain('update')
+            expect(sent.map(({ card }) => card).join()).toContain('"op":')
+        }
+    )
+
+    it.each([
+        ['the release’s own news', false],
+        ['a run’s news', true]
+    ])('posts no new card where the one that shows %s is gone from the chat', async (_what, ran) => {
+        await releaseJob()
+        if (ran) {
+            const runId = await approved()
+            started(runId)
+            await show(runId)
+        }
+        sent = []
+        failUpdate = new ConnectorError('not_found', 'The message is gone.', {
+            retryable: false,
+            sentToProvider: 'yes'
+        })
+
+        // The job a restore queued, which finds what the card shows when it runs.
+        await releaseJob({}, { releaseId, channels: ['releases'], redraw: true })
+
+        expect(sent).toEqual([])
+        expect(failUpdate).toBeUndefined()
+        expect(warnings).toContain('a release card could not be updated, and none is posted for this')
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([{ platformRef: null }])
+    })
+
+    it('posts nothing where the card can no longer be edited where it is', async () => {
+        await set(true)
+        await releaseJob({ runActions: true })
+        const jobs = await restore()
+        // Its channel points elsewhere since.
+        await configured('app')
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/CCC' }]
+        })
+        sent = []
+
+        await work(jobs[0])
+
+        expect(sent).toEqual([])
+    })
+
+    it('sends the card all the same, and says so, where it cannot ask about a restore', async () => {
+        await set(true)
+        const ask = vi
+            .spyOn(store, 'redrawIfRestored')
+            .mockRejectedValueOnce(new Error('the database is gone'))
+
+        await releaseJob({ runActions: true })
+        ask.mockRestore()
+
+        expect(sent).toMatchObject([{ op: 'post' }])
+        expect(warnings).toContain(
+            'a release card drawn for an archived project could not be checked for a restore made meanwhile'
+        )
+    })
+
+    it('has an approval card written while it was archived say how to approve again', async () => {
+        const runId = await waiting()
+        await set(true)
+        await show(runId)
+        expect(sent).toMatchObject([{ op: 'post', title: 'Approval needed: Ship' }])
+        expect(sent[0]?.card).not.toContain('/approve')
+
+        const jobs = await restore()
+
+        expect(jobs).toMatchObject([{ type: RUN_CARD_JOB, payload: { runId, channels: ['releases'] } }])
+        sent = []
+        await work(jobs[0])
+        expect(sent).toMatchObject([{ op: 'update' }])
+        expect(sent[0]?.card).toContain(`/api/v1/runs/${runId}/approve`)
+    })
+
+    it('leaves the cards from before it was archived as they are', async () => {
+        const runId = await waiting()
+        await show(runId)
+        await set(true, after(60))
+
+        expect(await restore()).toEqual([])
     })
 })

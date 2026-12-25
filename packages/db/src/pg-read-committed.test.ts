@@ -2,6 +2,8 @@
 // The isolation level PostgreSQL writers ask for after a lock wait, checked without a server.
 
 import { describe, expect, it } from 'vitest'
+import { createPgCardMessageStore } from './pg-card-message-store.ts'
+import { createPgConfigStore } from './pg-config-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
@@ -29,6 +31,8 @@ const writers: [string, (db: PgDb) => Promise<unknown>][] = [
                 nothing
             )
     ],
+    ['setProjectArchived', (db) => createPgConfigStore(db).setProjectArchived(id, id, false, now)],
+    ['redrawIfRestored', (db) => createPgCardMessageStore(db).redrawIfRestored({ orgId: id }, id, now, id)],
     [
         'setProjectRoles',
         (db) =>
