@@ -8,6 +8,7 @@ import { classifyAddress, parseAddress } from '@grantgate/connector-sdk'
 import type { Clock } from '@grantgate/core'
 import type { LegacyShimStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import { describe } from './api-docs.ts'
 import type { ClientIp } from './client-ip.ts'
 import { logFields } from './error-text.ts'
 import { BodyNotReceived, BodyTooLarge, boundedBody } from './hook-body.ts'
@@ -24,6 +25,7 @@ import {
     UNAUTHORIZED,
     UNKNOWN_KIND
 } from './legacy-release-answers.ts'
+import * as api from './legacy-release-routes.docs.ts'
 import { clientKey, rateLimit } from './rate-limit.ts'
 import type { SecretVault } from './secret-vault.ts'
 
@@ -207,6 +209,7 @@ export function legacyReleaseRoutes(options: LegacyReleaseOptions): Hono {
         return send(c, answer)
     }
 
+    app.post('/release', describe(api.announce, api.releaseReady))
     app.post('/release', async (c) => {
         const source = clientIp(c)
         const address = source ?? 'unknown'

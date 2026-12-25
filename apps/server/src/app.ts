@@ -22,6 +22,8 @@ import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
+import { type LegacyReleaseReadyOptions, legacyReleaseReady } from './legacy-release-ready.ts'
+import { type LegacyReleaseOptions, legacyReleaseRoutes } from './legacy-release-routes.ts'
 import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
@@ -91,6 +93,11 @@ export interface AppOptions {
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
+        /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
+        legacyRelease?: Pick<LegacyReleaseOptions, 'organization' | 'vault' | 'log'> & {
+            store: LegacyReleaseOptions['store'] & LegacyReleaseReadyOptions['store']
+            releases: LegacyReleaseReadyOptions['releases']
+        }
         /** What chat platforms send (09 §7.3). */
         hooks?: HookOptions
         /** The confirm page's reads of a chat link (08 §10.2). */
@@ -214,6 +221,21 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
             })
         )
         app.route('/api/v1/me', meRoutes(identity.auth))
+
+        // Outside /api/v1: the secret in the body is the only thing that lets a request in.
+        if (identity.legacyRelease) {
+            const legacy = identity.legacyRelease
+
+            app.route(
+                '/internal',
+                legacyReleaseRoutes({
+                    ...legacy,
+                    clock: legacy.releases.clock,
+                    clientIp,
+                    releaseReady: legacyReleaseReady(legacy)
+                })
+            )
+        }
 
         // Outside /api/v1: no session is read here, and each request is checked by its connector.
         if (identity.hooks) {

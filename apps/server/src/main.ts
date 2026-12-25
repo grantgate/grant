@@ -169,6 +169,15 @@ async function webApp() {
         )
     }
 
+    const legacyOrganization = config.GRANT_LEGACY_SHIM_ORG
+
+    if (legacyOrganization && !(await store.findOrganizationBySlug(legacyOrganization))) {
+        log.warn(
+            { organization: legacyOrganization },
+            'GRANT_LEGACY_SHIM_ORG names no organization: POST /internal/release answers 404 until one has that URL name'
+        )
+    }
+
     try {
         announceSetup(
             await startSetup(setup, config.GRANT_SETUP_TOKEN),
@@ -214,6 +223,13 @@ async function webApp() {
             runStart: { store, clock, ids, log },
             runReads: { store, clock, ids, log },
             links: { store, tokens: linkTokens },
+            legacyRelease: {
+                organization: config.GRANT_LEGACY_SHIM_ORG,
+                store,
+                vault,
+                releases: { releases: store, clock, ids },
+                log: log.child({ component: 'legacy-release' })
+            },
             hooks: {
                 store,
                 runtime,

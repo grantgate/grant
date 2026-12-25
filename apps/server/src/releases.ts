@@ -75,7 +75,7 @@ const READ_REVISIONS = 200
  * schemaVersion (03 §20), checked and given every default, never cast. A document stored by an older build
  * or another version reads the same as one published today, or says why it cannot.
  */
-function releaseTypeReader() {
+export function releaseTypeReader() {
     const read = new Map<string, ReadTypes>()
 
     return (published: Pick<RevisionRow, 'id' | 'document'>): ReadTypes => {
