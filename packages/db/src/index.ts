@@ -47,14 +47,16 @@ export {
     sqliteCode,
     sqlState
 } from './run-callback-result.ts'
-export type {
-    EvaluatedApproval,
-    EvaluatedCancellation,
-    EvaluatedCompletion,
-    EvaluatedRejection,
-    EvaluatedVote,
-    RunCompletion,
-    RunDecisionStore
+export {
+    type EvaluatedApproval,
+    type EvaluatedCancellation,
+    type EvaluatedCompletion,
+    type EvaluatedRejection,
+    type EvaluatedVote,
+    type RunCompletion,
+    type RunDecisionStore,
+    RunIdUnusableError,
+    usableAccountId
 } from './run-decision.ts'
 export type {
     ListedRun,

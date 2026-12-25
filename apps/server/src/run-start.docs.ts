@@ -33,7 +33,8 @@ export const startRun: RouteDoc = {
             'run.rerun_not_allowed',
             'run.rule_blocked',
             'run.stale_revision',
-            'run.unavailable'
+            'run.unavailable',
+            'run.unusable_id'
         ],
         422: ['idempotency.mismatch'],
         423: ['run.freeze_active'],

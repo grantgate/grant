@@ -5,7 +5,7 @@
 import { isStorableText, type OrgScope } from '@grantgate/core'
 import { isUuid } from './config-store.ts'
 import { approvalSessionParameters, type RunWriteSession } from './run-approval-session.ts'
-import { storableComment } from './run-decision.ts'
+import { refuseUnusableId, storableComment } from './run-decision.ts'
 import { projectAccessEvidence } from './run-replay-expiry.ts'
 import type { ProjectAccessSnapshot } from './store.ts'
 
@@ -62,6 +62,7 @@ export interface RunWorkStore {
 /** Validate and capture what a write was judged from, before the adapter waits for it. */
 function prepareRunWork(scope: OrgScope, input: EvaluatedRunWork, needsOpenProject: boolean) {
     const { runId, projectId, publishedRevisionId } = input
+    refuseUnusableId(input.session?.userId)
     const session = input.session && approvalSessionParameters(scope, input.session)
     // No qualifying roles are named: the roles must be exactly the ones read.
     const held = session && projectAccessEvidence(session.userId, input.access, undefined)
@@ -70,8 +71,7 @@ function prepareRunWork(scope: OrgScope, input: EvaluatedRunWork, needsOpenProje
         !held ||
         ![runId, projectId, publishedRevisionId].every((id) => typeof id === 'string' && isUuid(id)) ||
         // The actor and the run are named by these ids as stored: canonical, as in a cancellation.
-        runId !== runId.toLowerCase() ||
-        session.userId !== session.userId.toLowerCase()
+        runId !== runId.toLowerCase()
     )
         return undefined
 

@@ -63,8 +63,8 @@ const table = (name: string) => store.authDatabase.schema[name] as never
 const expiry = (at: Date) => new Date(at.getTime() + 3_600_000)
 
 /** A signed-in member whose session began at `at` and lasts an hour. */
-export function person(role: string, { org = orgId, at = requestTime } = {}) {
-    const [id, session] = [ids.next(), ids.next()]
+export function person(role: string, { org = orgId, at = requestTime, id = ids.next() } = {}) {
+    const session = ids.next()
     const stamps = { createdAt: at, updatedAt: at }
     const insert = (name: string, values: object) =>
         authDb().insert(table(name)).values(values).onConflictDoNothing().run()

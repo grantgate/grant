@@ -12,7 +12,8 @@ import {
     type EvaluatedCompletion,
     type EvaluatedRejection,
     RunDecisionBusyError,
-    type RunDecisionStore
+    type RunDecisionStore,
+    RunIdUnusableError
 } from './run-decision.ts'
 import {
     commitSqliteRunApproval,
@@ -192,6 +193,53 @@ describe.each(decisions)('committing a %s on SQLite and D1', (_write, sent, send
         ['nothing for a D1 error', new Error('D1_ERROR: database is locked: SQLITE_BUSY'), '']
     ])('names %s and nothing else of any other error', async (_case, error, named) => {
         expectOnly(await failing(error), generic(sent, named))
+    })
+})
+
+describe.each([
+    [
+        'PostgreSQL',
+        (reached: () => Promise<never>) =>
+            createPgRunDecisionStore({ transaction: reached } as unknown as PgDb)
+    ],
+    [
+        'SQLite and D1',
+        (reached: () => Promise<never>) =>
+            sqliteWriter({ atomic: reached, atomicResult: reached } as unknown as SqliteDriver)
+    ]
+])('the account id on %s', (_dialect, make) => {
+    const writes = (userId: unknown) => {
+        const reached = vi.fn(() => Promise.reject(failure()))
+        const writer = make(reached)
+        const session = { ...input.session, userId: userId as string }
+
+        return {
+            reached,
+            all: [
+                () => writer.commitRunRejection(scope, { ...input, session }),
+                () => writer.commitRunApproval(scope, { ...approval, session }),
+                () => writer.completeRunApproval(scope, { ...completion, session }),
+                () => writer.commitRunCancellation(scope, { ...cancellation, session })
+            ]
+        }
+    }
+
+    it.each([
+        ['no UUID', 'imported-account'],
+        ['empty', ''],
+        ['in capitals', id.toUpperCase()]
+    ])('refuses one that is %s for good, before reaching the database', async (_case, userId) => {
+        const { reached, all } = writes(userId)
+
+        for (const write of all) await expect(write()).rejects.toThrow(RunIdUnusableError)
+        expect(reached).not.toHaveBeenCalled()
+    })
+
+    it('leaves one that is not text to the checks of the evidence', async () => {
+        const { reached, all } = writes(42)
+
+        expect(await Promise.all(all.map((write) => write()))).toEqual([false, false, 'stale', false])
+        expect(reached).not.toHaveBeenCalled()
     })
 })
 

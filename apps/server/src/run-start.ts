@@ -38,7 +38,7 @@ import type {
     RunRow,
     RunStore
 } from '@grantgate/db'
-import { runJobKey } from '@grantgate/db'
+import { RunIdUnusableError, runJobKey, usableAccountId } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -60,7 +60,8 @@ import {
     projectRolesOf,
     recheckAccess,
     runView,
-    timeWindowOf
+    timeWindowOf,
+    unusableId
 } from './run-shared.ts'
 import * as api from './run-start.docs.ts'
 import { UNSTORABLE } from './unstorable.ts'
@@ -783,6 +784,8 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     let eligible = 0
                     let expiredBinding = false
                     for (const candidate of candidates) {
+                        // Not one to wait for: an id Grant cannot use never records an approval.
+                        if (!usableAccountId(candidate.userId)) continue
                         const roles = liveRoles(candidate, now)
                         expiredBinding ||= roles.length < candidate.projectRoles.length
                         if (
@@ -881,7 +884,14 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                 let created: Awaited<ReturnType<RunStore['createRun']>>
                 try {
                     created = await writeUnlessBusy(() => store.createRun(newRun, jobs), c.req.raw.signal)
-                } catch {
+                } catch (error) {
+                    if (error instanceof RunIdUnusableError) {
+                        log?.error('cannot start a run: an account id is not as Grant writes ids')
+                        return problem(
+                            c,
+                            unusableId('Until then, someone else who may run this action can start the run.')
+                        )
+                    }
                     log?.error('could not confirm run admission write outcome')
                     return problem(c, {
                         status: 503,

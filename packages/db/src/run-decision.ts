@@ -101,6 +101,28 @@ export class RunDecisionBusyError extends Error {
     }
 }
 
+/**
+ * Nothing can be recorded for this person, however often it is read: their account id is not stored as Grant
+ * writes ids, as imported data may not be. Ids are matched as stored and never folded, so this is not stale
+ * evidence, which reading again would mend. Thrown before anything is written.
+ */
+export class RunIdUnusableError extends Error {
+    readonly code = 'run.unusable_id'
+
+    constructor() {
+        super('Nothing was recorded: the account id is not stored the way Grant writes ids.')
+    }
+}
+
+/** Whether an account can ever start or decide a run: its id is a lowercase UUID, as Grant writes ids. */
+export const usableAccountId = (userId: string) => isUuid(userId) && userId === userId.toLowerCase()
+
+export function refuseUnusableId(userId: unknown) {
+    if (typeof userId === 'string' && !usableAccountId(userId)) {
+        throw new RunIdUnusableError()
+    }
+}
+
 /** For any other failure. The driver error can quote bound values, so only its code is passed on. */
 export const runDecisionFailure = (sent: Sent, code?: string) =>
     new Error(
@@ -118,10 +140,12 @@ export interface RunDecisionStore {
      * A trusted caller must verify the documents and evaluate policy before committing a veto.
      *
      * True: the rejection is recorded. False: the evidence does not match what is stored, or could never be
-     * stored (such as a malformed id); nothing was written, so read and evaluate again. An error with
-     * `code: 'run.busy'` lost to contention and rolled back completely: send the same input again, with a
-     * limit on retries. Any other error names at most the SQLSTATE or SQLite code, and the outcome may be
-     * unknown: read the run before retrying. D1 errors carry no code, so D1 contention is one of these.
+     * stored (such as a malformed run or session id); nothing was written, so read and evaluate again. A
+     * RunIdUnusableError says that the account id is one Grant cannot use, so reading again would not help:
+     * nothing was written. An error with `code: 'run.busy'` lost to contention and rolled back completely:
+     * send the same input again, with a limit on retries. Any other error names at most the SQLSTATE or
+     * SQLite code, and the outcome may be unknown: read the run before retrying. D1 errors carry no code, so
+     * D1 contention is one of these.
      */
     commitRunRejection(scope: OrgScope, input: EvaluatedRejection): Promise<boolean>
     /**
@@ -211,6 +235,7 @@ function prepareVote(scope: OrgScope, input: EvaluatedVote, acceptsText?: (value
         stepUpUntil,
         comment
     } = input
+    refuseUnusableId(session?.userId)
     if (
         !session ||
         !Number.isSafeInteger(session.validUntil) ||
@@ -408,6 +433,7 @@ const cancelledUnsure = {
 /** Validate and capture what a cancellation was judged from, before the adapter waits for a write. */
 export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancellation) {
     const { runId, projectId, runVersion, status, requesterActorId, comment } = input
+    refuseUnusableId(input.session?.userId)
     const session = input.session && approvalSessionParameters(scope, input.session)
     const held = session && projectAccessEvidence(session.userId, input.access, input.qualifyingRoles)
     if (
@@ -419,7 +445,6 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
         ![runId, projectId].every((id) => typeof id === 'string' && isUuid(id)) ||
         // The actor and the job's dedupe key are made from these ids as stored: canonical, as in a vote.
         runId !== runId.toLowerCase() ||
-        session.userId !== session.userId.toLowerCase() ||
         typeof requesterActorId !== 'string' ||
         !storableComment(comment)
     )

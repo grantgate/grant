@@ -35,7 +35,8 @@ import {
     prepareRunCompletion,
     prepareRunRejection,
     type RunCompletion,
-    type RunDecisionStore
+    type RunDecisionStore,
+    RunIdUnusableError
 } from './run-decision.ts'
 import type { SqliteDb } from './sqlite-store.ts'
 import {
@@ -2267,6 +2268,16 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 reason: 'outside_window'
             })
             await noWrites(input)
+        })
+
+        it('says an account id is one it cannot use, not that the session changed', async () => {
+            for (const unusable of ['imported-account', `ABCD${ids.next().slice(4)}`]) {
+                const input = request({ userId: unusable })
+                await expect(store.createRun(input, [jobFor(input)])).rejects.toThrow(RunIdUnusableError)
+                await noWrites(input)
+            }
+            // A session id that is no UUID is still only a session that does not match.
+            await refuses(request({ sessionId: 'not-a-session' }))
         })
 
         it('refuses mismatched identity, an expired observed bound and a shortened session', async () => {
@@ -5619,7 +5630,8 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             const run = await held('queued', { actorId: `user:${shouting.toLowerCase()}` })
             session = await liveSession(shouting)
             const access = { userId: shouting, orgRole: 'owner', verifiedEmail: null, roles: [] }
-            expect(await cancel(run, { access })).toBe(false)
+            // Said, not answered as stale: reading again would not help.
+            await expect(cancel(run, { access })).rejects.toThrow(RunIdUnusableError)
             await unwritten(run)
         })
 
