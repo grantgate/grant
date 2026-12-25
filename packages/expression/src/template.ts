@@ -5,6 +5,7 @@
 
 import { allows, type ContextId, STRICT_CONTEXTS } from './contexts.ts'
 import { type Issue, issue } from './issues.ts'
+import { dayExists } from './strict.ts'
 
 export const TEMPLATE_LIMITS = {
     sourceChars: 10_000,
@@ -675,14 +676,16 @@ const DATE_FORMATS: Record<string, string> = {
     time: 'HH:mm'
 }
 
-const RFC3339 = /^\d{4}-\d{2}-\d{2}(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2}))?$/
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2}))?$/
 
 /**
  * A timestamp from an RFC 3339 string with Z or an offset (or a plain date, which is UTC), else
  * undefined. Strings must carry their offset: `new Date('2026-03-08 06:59')` depends on the host's zone.
  */
 export function parseTimestamp(value: string): Date | undefined {
-    const date = RFC3339.test(value) ? new Date(value) : undefined
+    const [, year, month, day] = RFC3339.exec(value) ?? []
+    // `Date` reads a day the calendar does not have as one of the next month.
+    const date = year && dayExists(Number(year), Number(month), Number(day)) ? new Date(value) : undefined
 
     return date && !Number.isNaN(date.getTime()) ? date : undefined
 }
