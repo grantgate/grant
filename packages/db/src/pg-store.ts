@@ -470,7 +470,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
         },
         commitCallbackResult: (input) => commitPgCallbackResult(db, input),
         commitCallbackStart: (input) => commitPgCallbackStart(db, input),
-        appendCallbackEvent: (input) => appendPgCallbackEvent(db, input),
+        appendCallbackEvent: (input) => appendPgCallbackEvent(db, input, insertJob),
         recordCallbackMismatch: (input) => recordPgCallbackMismatch(db, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0

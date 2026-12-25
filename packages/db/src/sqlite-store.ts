@@ -510,7 +510,7 @@ export function createSqliteStore(
         },
         commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
         commitCallbackStart: (input) => commitSqliteCallbackStart(driver, input),
-        appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input),
+        appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input, jobIf),
         recordCallbackMismatch: (input) => recordSqliteCallbackMismatch(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {
             if (![orgId, projectId, revisionId].every(isUuid)) return undefined

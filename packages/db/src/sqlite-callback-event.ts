@@ -16,18 +16,20 @@ import {
     sqliteCode
 } from './run-callback-result.ts'
 import { sqliteCallbackScope } from './sqlite-callback-result.ts'
-import type { SqliteDriver } from './sqlite-store.ts'
+import type { jobIf, SqliteDriver } from './sqlite-store.ts'
 
 /** Canonical UTC text, or NULL for a time SQLite cannot read. */
 const utc = (time: SQL) => sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${time})`
 
 export async function appendSqliteCallbackEvent(
     driver: SqliteDriver,
-    input: CallbackEventEvidence
+    input: CallbackEventEvidence,
+    /** `jobIf`, which the store hands in: it uses this module. */
+    queue: typeof jobIf
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { runId, deadline, payload, type, afterCancel, actor, told } = evidence
+    const { runId, deadline, payload, type, afterCancel, actor, told, redraw } = evidence
     // SQLite keeps 'now' still while a statement runs, so one statement has one sample.
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const current = sql`${sqliteCallbackScope(evidence)} AND ${at} < ${deadline}`
@@ -48,13 +50,16 @@ export async function appendSqliteCallbackEvent(
         ? sql`EXISTS (SELECT 1 FROM run_event AS told WHERE told.run_id = ${runId}
             AND json_extract(told.payload, '$.report') = ${told.report} AND told.created_at >= ${told.since})`
         : sql`0`
+    // Where the event was added and the run has ended: its card is not drawn again for a note.
+    const ended = sql`changes() = 1 AND EXISTS (SELECT 1 FROM run WHERE id = ${runId} AND NOT (${active}))`
     try {
         const [added] = await driver.atomic([
             (db) =>
                 db.run(sql`
                     INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
                     SELECT org_id, id, ${type}, ${payload}, ${actor}, ${at}
-                    FROM run WHERE ${current} AND ${open} AND NOT ${taken}`)
+                    FROM run WHERE ${current} AND ${open} AND NOT ${taken}`),
+            ...(redraw ? [queue(redraw, ended)] : [])
         ])
         if (added === 1) return 'added'
         // Nothing was written, so this separate read only chooses the answer.

@@ -27,6 +27,9 @@ export class CallbackResultBusyError extends Error {
     }
 }
 
+/** Code points of a report's note kept where its audit row is too long: 8,000 bytes at the most. */
+const KEPT_NOTE = 2000
+
 /** Recognize rolled-back PostgreSQL contention without exposing driver exception messages. */
 export function isPgWriteBusy(error: unknown): boolean {
     const inner = error instanceof Error ? error.cause : undefined
@@ -149,6 +152,7 @@ export function prepareCallbackEvent(input: CallbackEventEvidence) {
         ...credential,
         actor,
         told,
+        redraw: input.by?.redraw,
         afterCancel: input.afterCancel !== undefined,
         type: late === undefined ? 'callback_event' : 'late_update',
         payload: JSON.stringify({
@@ -220,8 +224,14 @@ export function prepareCallbackResult(input: EvaluatedCallbackResult) {
         ...(result.note !== undefined && { note: result.note }),
         ...(result.links !== undefined && { links: result.links })
     })
-    // The full validated result remains visible on the run; keep the audit row bounded.
-    const kept = said && { report: said.report, status: said.status }
+    // The full validated result remains visible on the run; keep the audit row bounded. A run card reads a
+    // report's words from this row, so they stay: the title, and far more of the note than a card shows.
+    const kept = said && {
+        report: said.report,
+        status: said.status,
+        ...(said.title !== undefined && { title: said.title }),
+        ...(result.note !== undefined && { note: [...result.note].slice(0, KEPT_NOTE).join('') })
+    }
     const auditPayload =
         new TextEncoder().encode(payload).length <= 16_000
             ? payload

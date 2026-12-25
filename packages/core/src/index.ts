@@ -212,8 +212,11 @@ export {
     type GuardedCallbackResults,
     type GuardedRunDetail,
     isStorableText,
+    joinReportedWords,
     noteRunByReport,
-    type ReportedBy
+    type ReportedBy,
+    type ReportedWords,
+    splitReportedWords
 } from './run-callback.ts'
 export {
     builtAgain,

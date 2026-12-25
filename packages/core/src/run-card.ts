@@ -23,6 +23,7 @@ import {
     type UnknownNames
 } from './release-card.ts'
 import { parseVersion } from './release-version.ts'
+import type { ReportedWords } from './run-callback.ts'
 import { finishedRunCardTiming } from './run-card-timing.ts'
 import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 
@@ -161,6 +162,8 @@ export interface RunCardFacts {
     /** GRANT_BASE_URL. */
     baseUrl: string
     now: Date
+    /** What a deploy result of the older release route said of this end of the run (.plan/15 PV-25). */
+    reported?: ReportedWords
 }
 
 /** A person as a card names them: by name, or by a verified address where there is none. */

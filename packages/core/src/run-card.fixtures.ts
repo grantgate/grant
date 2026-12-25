@@ -3,6 +3,7 @@
 import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import type { ReleaseRecord } from './ports.ts'
 import type { KeptChange } from './release-changes.ts'
+import type { ReportedWords } from './run-callback.ts'
 import {
     type CardDecision,
     type CardPerson,
@@ -169,6 +170,7 @@ export interface Options {
     admitted?: ProjectConfig
     /** Which of the run's placements; the release card's when it has two. */
     card?: RunCardPlacement['card']
+    reported?: ReportedWords
 }
 
 export function factsOf(options: Options = {}): RunCardFacts {
@@ -185,6 +187,7 @@ export function factsOf(options: Options = {}): RunCardFacts {
         people: options.people ?? people(),
         release: options.release ?? release(),
         snapshot: options.snapshot,
+        reported: options.reported,
         project: { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' },
         config,
         admitted: options.admitted ?? config,

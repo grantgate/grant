@@ -2,13 +2,15 @@
 // A report that comes with no run token takes the same guarded path as `finish`.
 
 import type { ResultMode } from '@grantgate/config-model'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import {
     type CallbackPorts,
     finishRunByReport,
     type GuardedRunDetail,
+    joinReportedWords,
     noteRunByReport,
-    type ReportedBy
+    type ReportedBy,
+    splitReportedWords
 } from './run-callback.ts'
 import { fakeTokens, fixedClock, type MemoryRuns, memoryRuns, storeClock } from './runs.fixtures.ts'
 
@@ -121,4 +123,25 @@ it('ends nothing once the run token has run out', async () => {
 
     expect(await finish()).toMatchObject({ ok: false, status: 401 })
     expect(runs.events).toEqual([])
+})
+
+describe('the words of a report, kept as one note', () => {
+    it.each([
+        { title: 'Deployed', note: 'All good\nsecond line' },
+        { title: 'Deployed' },
+        { note: 'All good' },
+        { title: 'Deployed', note: 'Deployed' },
+        {}
+    ])('are read back from it, as %j', (words) => {
+        const kept = joinReportedWords(words) || undefined
+
+        expect(splitReportedWords(words.title, kept)).toEqual(words)
+    })
+
+    it('are the whole note where it does not start with the title', () => {
+        expect(splitReportedWords('Deploy', 'Deployed by hand')).toEqual({
+            title: 'Deploy',
+            note: 'Deployed by hand'
+        })
+    })
 })

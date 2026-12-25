@@ -9,7 +9,7 @@ import {
 } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { limitWriteWaits, pgCallbackScope } from './pg-callback-result.ts'
-import type { PgDb } from './pg-store.ts'
+import type { insertJob, PgDb } from './pg-store.ts'
 import {
     CallbackResultBusyError,
     isPgWriteBusy,
@@ -20,11 +20,13 @@ import {
 
 export async function appendPgCallbackEvent(
     db: PgDb,
-    input: CallbackEventEvidence
+    input: CallbackEventEvidence,
+    /** `insertJob`, which the store hands in: it uses this module. */
+    queue: typeof insertJob
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { runId, deadline, payload, type, afterCancel, actor, told } = evidence
+    const { runId, deadline, payload, type, afterCancel, actor, told, redraw } = evidence
     const { credential, owned } = pgCallbackScope(evidence)
     const active = sql`(run.status COLLATE "C" IN ('queued', 'running'))`
     // The audit event of the current status holds the real completion sample: a guarded finish can push
@@ -70,7 +72,16 @@ export async function appendPgCallbackEvent(
                     SELECT org_id, id, ${type}::text, ${payload}::jsonb, ${actor}::text, ${at}
                     FROM run WHERE ${current} AND ${open} AND NOT ${taken}
                     RETURNING id`)
-                if (written.rows.length) return 'added'
+                if (written.rows.length) {
+                    // The row is locked, so it has ended here or ends after the event is there.
+                    const ended = redraw
+                        ? await tx.execute<{ id: string }>(
+                              sql`SELECT id FROM run WHERE id = ${runId}::uuid AND NOT ${active}`
+                          )
+                        : undefined
+                    if (redraw && ended?.rows.length) await queue(tx, redraw)
+                    return 'added'
+                }
                 const there = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM run WHERE ${current} AND ${taken}`)
                 if (there.rows.length) return 'added'
