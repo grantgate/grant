@@ -95,6 +95,8 @@ interface Look {
     waitMs?: number
     /** Of an uncertain dispatch: its executor has no way to look for the run. */
     unsearchable?: boolean
+    /** A person is to say that the run is done. */
+    byHand?: boolean
 }
 
 /** The wait a failed call asked for, or none when what it said is no wait. */
@@ -244,7 +246,7 @@ async function checkRunning(
     // A person decides a manual run, so the provider is not asked.
     const followed = resultMode === 'provider_status' || resultMode === 'callback'
     const ref = followed && target.status ? run.externalRef : null
-    const look: Look = {}
+    const look: Look = { byHand: resultMode === 'manual' }
 
     if (ref) {
         try {
@@ -352,6 +354,15 @@ function timeoutError(run: RunDetail, look: Look) {
     const error = failed ?? checkOf(run).error
 
     if (run.status === 'queued') return unknownStart(run, look)
+
+    // Nothing else was to tell of it, and there may be no provider where it could be working.
+    if (look.byHand) {
+        return {
+            code,
+            message: 'Nobody marked this run as done within its time limit, so Grant ended it.',
+            hint: 'Check whether the work was done, or is still under way, before running the action again.'
+        }
+    }
 
     if (said?.status === 'succeeded') {
         return {

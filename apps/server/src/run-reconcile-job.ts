@@ -4,7 +4,7 @@
 // connection gone or turned off, a connector this server lacks or cannot start), the run says why, and keeps
 // its time limit. No server registers it yet.
 
-import { resultModeOf } from '@grantgate/config-model'
+import { EXECUTOR_CAPABILITIES, resultModeOf } from '@grantgate/config-model'
 import {
     ConnectorError,
     type ConnectorModule,
@@ -155,9 +155,12 @@ export function runReconcileHandler({
             .flatMap((module) => module.manifest.executors ?? [])
             .find((executor) => executor.kind === kind)
         const connection = connectionId ? await store.getConnection(scope, connectionId) : undefined
+        // An executor that takes no connection, such as a checklist, has no provider to ask.
+        const provided = EXECUTOR_CAPABILITIES[kind].connection
         // A kind this Grant has no connector for is asked all the same: opening it says why nothing can be,
         // and the run is looked at again as any other, so that a server that has the connector can settle it.
-        const searchable = manifest?.correlation !== 'none'
+        const searchable = provided && manifest?.correlation !== 'none'
+        const followable = provided && manifest?.supportsStatus !== false
         // Only an executor that can search for a run needs what its claim kept.
         const events = searchable && run.dispatchUncertain ? await store.listRunEvents(run.id) : []
 
@@ -216,7 +219,7 @@ export function runReconcileHandler({
                     return ref
                 }
             }),
-            ...(manifest?.supportsStatus !== false && {
+            ...(followable && {
                 async status(ref, state) {
                     const executor = open()
                     if (!executor.status) throw lacks('read the status of a run')
