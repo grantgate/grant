@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
-import { checkConfig, DEFAULT_GUARDRAILS, type ReleaseRecord } from '@grantgate/core'
+import {
+    checkConfig,
+    DEFAULT_GUARDRAILS,
+    type ReleaseRecord,
+    RUN_INPUT_NAMES,
+    RUN_NAMES,
+    type RunName
+} from '@grantgate/core'
 import { SecretRef, SecretString } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { buildDispatchRequest, type DispatchFacts, renderChecklist } from './run-dispatch-request.ts'
@@ -501,5 +508,88 @@ describe('a template that publishing accepts', () => {
 
         expect(checkConfig(documentOf(action), context).errors).toEqual([])
         expect(buildDispatchRequest(factsOf({ action, inputs }))).toMatchObject({ ok: true })
+    })
+})
+
+/** Where what a run renders under a name differs from what publishing is told the name holds. */
+function differences(value: unknown, name: RunName, path: string): string[] {
+    const map =
+        typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date)
+
+    if (name === 'open') return []
+    if (name === 'after_sending') return value === null ? [] : [`${path} has a value before it is sent`]
+    if (name === 'value') return map ? [`${path} has names of its own, which are not listed`] : []
+    if (typeof name === 'object' && 'list' in name) {
+        if (!Array.isArray(value)) return [`${path} is not a list`]
+
+        return value.flatMap((each, at) => differences(each, name.list, `${path}[${at}]`))
+    }
+    if (!map) return [`${path} is not a map`]
+    // Their names are the project's own.
+    if (typeof name !== 'object') return []
+
+    const rendered = value as Record<string, unknown>
+    const listed = Object.entries(name.keys).filter(([, each]) => each !== 'unrecorded')
+    const unlisted = Object.keys(rendered).filter((key) => !listed.some(([each]) => each === key))
+
+    return [
+        ...unlisted.map((key) => `${path}.${key} is rendered and not listed`),
+        ...listed.flatMap(([key, each]) =>
+            Object.hasOwn(rendered, key)
+                ? differences(rendered[key], each, `${path}.${key}`)
+                : [`${path}.${key} is listed and not rendered`]
+        )
+    ]
+}
+
+// Publishing refuses a template by these names: one more or fewer on either side misjudges it.
+describe('the names publishing judges a template by', () => {
+    const submitted = {
+        note: 'x',
+        count: 2,
+        ratio: 0.5,
+        dry: true,
+        at: '2030-01-07T10:00:00Z',
+        regions: ['a']
+    }
+
+    /** Every namespace as a run with every value renders it. */
+    function renderedNames() {
+        const mapping = Object.fromEntries(Object.keys(RUN_NAMES).map((name) => [name, `{{ ${name} }}`]))
+        const inputs = [...declared, { key: 'token', label: 'Token', type: 'secret' }]
+        const { mapping: sent } = requestOf({
+            action: { executor: http({}), mapping, inputs },
+            inputs: { ...submitted, target: null, where: null, who: null }
+        })
+        if (sent.kind !== 'json') throw new Error('the mapping is not a body')
+
+        return sent.value as Record<string, unknown>
+    }
+
+    it('are the names a run renders, no more and no fewer', () => {
+        const rendered = renderedNames()
+
+        expect(
+            Object.entries(RUN_NAMES).flatMap(([namespace, name]) =>
+                differences(rendered[namespace], name, namespace)
+            )
+        ).toEqual([])
+    })
+
+    it('are those of its inputs, by the type of each, and none of a secret', () => {
+        const inputs = renderedNames().inputs as Record<string, unknown>
+
+        expect(Object.keys(inputs).sort()).toEqual(declared.map(({ key }) => key).sort())
+        expect(
+            declared.flatMap(({ key, type }) => {
+                const name = RUN_INPUT_NAMES[type as keyof typeof RUN_INPUT_NAMES]
+
+                // A release, an environment or a user cannot be submitted yet, so there is none to compare.
+                return name === null || inputs[key] === null
+                    ? []
+                    : differences(inputs[key], name, `inputs.${key}`)
+            })
+        ).toEqual([])
+        expect(RUN_INPUT_NAMES.secret).toBeNull()
     })
 })
