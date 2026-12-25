@@ -203,6 +203,9 @@ describe('release-ready', () => {
             url: 'https://ci.acme.test/releases/v1.2.3',
             fields: { image: 'acme/web:1.2.3' },
             authors: [{ name: 'Somchai', login: null, commits: 2 }],
+            changes: [{ message: 'fix the thing', sha: '' }],
+            changesCount: 1,
+            buildUrl: 'https://ci.acme.test/runs/1',
             announcedBy: 'system:legacy_shim'
         })
         await expect(queued()).resolves.toBe(1)
@@ -232,6 +235,74 @@ describe('release-ready', () => {
         await expect(send({ ...web, commit_sha: SHA, authors: [] })).resolves.toEqual(card)
         await expect(send({ ...web, commit_sha: SHA })).resolves.toEqual(card)
         await expect(found()).resolves.toMatchObject({ revision: 1, authors: release?.authors })
+    })
+
+    it('keeps changes as lines, and takes no list away for one that says nothing', async () => {
+        const changes = ['Fix the cart (jane@acme.test)\nbody', { message: 'Bump', sha: 'a1b2c3d' }, 7]
+
+        await expect(send({ ...web, commit_sha: SHA, changes })).resolves.toEqual(card)
+
+        const release = await found()
+
+        expect(release?.changes.map(({ message }) => message)).toEqual(['Fix the cart ( )', 'Bump'])
+        expect(JSON.stringify([release, lines])).not.toContain('jane@acme.test')
+
+        for (const nothing of [[], [7], [{}], null]) {
+            await expect(send({ ...web, commit_sha: SHA, changes: nothing })).resolves.toEqual(card)
+        }
+        await expect(found()).resolves.toMatchObject({ revision: 1, changes: release?.changes })
+    })
+
+    it.each(['run 4 of acme/web', 'http://ci.acme.test/1', 'https://jane:hunter2@ci.acme.test/1'])(
+        'takes a good build whose run link is %s, without the link',
+        async (run_url) => {
+            await expect(send({ ...web, commit_sha: SHA, run_url })).resolves.toEqual(card)
+            await expect(found()).resolves.toMatchObject({ status: 'ready', buildUrl: null })
+            const warned = lines.flatMap((line: any) => line.warnings ?? [])
+            expect(warned.map(({ field }) => field)).toContain('run_url')
+            expect(JSON.stringify(lines)).not.toContain('hunter2')
+        }
+    )
+
+    // The link is another on every run of CI: a field that read it would make each re-run another build, or
+    // have it refused, where this route took it. A field of the list could be refused for its size.
+    it('keeps the run link and the changes, and gives neither to a field', async () => {
+        const release = await strict(
+            [
+                { key: 'run', label: 'Run', type: 'text', from: 'buildUrl' },
+                { key: 'list', label: 'List', type: 'text', from: 'changes' }
+            ],
+            { reannounce: 'reject' }
+        )
+
+        await expect(
+            send({ ...build, run_url: ' https://ci.acme.test/1 ', changes: ['one'] })
+        ).resolves.toEqual(card)
+        await expect(release()).resolves.toMatchObject({
+            buildUrl: 'https://ci.acme.test/1',
+            changesCount: 1,
+            fields: {}
+        })
+        await expect(
+            send({ ...build, run_url: 'https://ci.acme.test/2', changes: ['one'] })
+        ).resolves.toEqual(card)
+        await expect(release()).resolves.toMatchObject({
+            buildUrl: 'https://ci.acme.test/2',
+            revision: 1,
+            fields: {}
+        })
+    })
+
+    it('reads the first 5000 changes it is sent', async () => {
+        const changes = Array.from({ length: 5001 }, (_, at) => `change ${at}`)
+
+        await expect(send({ ...web, commit_sha: SHA, changes })).resolves.toEqual(card)
+        await expect(found()).resolves.toMatchObject({ changesCount: 5000 })
+        const warned = lines.flatMap((line: any) => line.warnings ?? [])
+        expect(warned).toContainEqual({
+            field: 'changes',
+            message: 'only the first 5000 changes sent were read'
+        })
     })
 
     it.each(['failure', 'cancelled', 'skipped', '', undefined])(
@@ -567,6 +638,27 @@ describe('release-ready', () => {
         await expect(release()).resolves.toMatchObject({ status: 'failed', authors: [{ name: 'Ann' }] })
     })
 
+    it('leaves out only the lists that a type taking no re-announcements refuses', async () => {
+        const release = await strict([], { reannounce: 'reject' })
+        const by = (name: string) => [{ name, commits: 1 }]
+        const left = () => lines.flatMap((line: any) => line.warnings ?? []).map(({ field }) => field)
+        const sent = async (body: object) => {
+            lines = []
+            await expect(send({ ...build, ...body })).resolves.toEqual(card)
+            return left()
+        }
+        const kept = { authors: [{ name: 'Ann' }], changes: [{ message: 'one' }] }
+
+        await sent({ authors: by('Ann') })
+        // The first list a release is told is added, though the authors sent with it are another.
+        await expect(sent({ authors: by('Bo'), changes: ['one'] })).resolves.toEqual(['authors'])
+        await expect(release()).resolves.toMatchObject({ revision: 1, ...kept })
+        await expect(sent({ authors: by('Ann'), changes: ['two'] })).resolves.toEqual(['changes'])
+        await expect(sent({ authors: by('Bo'), changes: ['two'] })).resolves.toEqual(['authors', 'changes'])
+        await expect(sent({ changes: ['two'] })).resolves.toEqual(['changes'])
+        await expect(release()).resolves.toMatchObject({ revision: 1, ...kept })
+    })
+
     it('gives fields that read the tag, commit, link or status what the API would give them', async () => {
         await expect(
             send({ ...web, commit_sha: SHA, release_url: 'https://ci.acme.test/releases/v1.2.3' })
@@ -669,6 +761,26 @@ describe('release-ready', () => {
             )
         )
         await expect(found('mobile-8', 'mobile')).resolves.toMatchObject({ status: 'building' })
+    })
+
+    it('says of a build that waits only what it waits for, and logs the rest', async () => {
+        const [status, answer] = await send({
+            ...web,
+            release_tag: 'mobile-9',
+            artifact: undefined,
+            changes: ['Ask ann@acme.test'],
+            run_url: 'run 9'
+        })
+
+        expect([status, JSON.parse(answer as string)]).toEqual([
+            200,
+            {
+                ok: false,
+                error: 'runtime is required before the release can be ready: it stays building until an announce sends it'
+            }
+        ])
+        const warned = lines.flatMap((line: any) => line.warnings ?? [])
+        expect(warned.map(({ field }) => field).sort()).toEqual(['changes', 'run_url'])
     })
 
     it('does not answer that a card was posted for a rebuild of a replaced release that waits', async () => {

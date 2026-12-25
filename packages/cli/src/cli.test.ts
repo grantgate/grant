@@ -364,7 +364,13 @@ describe('grant release announce', () => {
                 '--author',
                 'Ann Lee=3',
                 '--author',
-                ' Bo '
+                ' Bo ',
+                '--change',
+                'Fix the cart',
+                '--change',
+                'Bump',
+                '--build-url',
+                'https://ci.example.com/runs/1'
             ],
             answering(201, announced('created', { status: 'building' }), seen),
             github
@@ -382,7 +388,9 @@ describe('grant release announce', () => {
                 status: 'building',
                 attempt: 3,
                 fields: { image: 'registry.example.com/web:2.0.0', notes: 'a=b' },
-                authors: [{ name: 'Ann Lee', commits: 3 }, { name: 'Bo' }]
+                authors: [{ name: 'Ann Lee', commits: 3 }, { name: 'Bo' }],
+                changes: [{ message: 'Fix the cart' }, { message: 'Bump' }],
+                buildUrl: 'https://ci.example.com/runs/1'
             }
         })
     })
@@ -484,7 +492,12 @@ describe('grant release announce', () => {
             [['--set', 'a.b=1', '--set', 'a=2'], '--set a is given twice.'],
             [['--field', '__proto__=x'], '--field __proto__ cannot be a field key.'],
             [['--set', 'authors=Ann'], 'Set authors with --author <name>[=<commits>], not --set.'],
+            [['--set', 'changes=x'], 'Set changes with --change <message>, not --set.'],
+            [['--set', 'buildUrl=x'], 'Set buildUrl with --build-url <url>, not --set.'],
             [['--author', '=3'], '--author takes <name> or <name>=<commits>'],
+            // Only the first line of a message is kept: a list given as one value would be one change.
+            [['--change', 'Fix the cart\nBump'], '--change takes one change on one line: repeat --change'],
+            [['--change', 'Fix\rBump'], '--change takes one change on one line'],
             [['--author', 'Ann=many'], '--author takes <name> or <name>=<commits>'],
             [['--author', 'Ann=12345678'], '--author takes <name> or <name>=<commits>'],
             [['--author', 'Ann=1', '--author', 'Ann'], '--author Ann is given twice'],
