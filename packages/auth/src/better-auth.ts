@@ -43,6 +43,8 @@ export interface AuthConfig {
     oidc?: OidcProvider[]
     /** Passkey sign-in and registration (GRANT_AUTH_PASSKEY); off removes the routes. Default on. */
     passkey?: boolean
+    /** Why browsers cannot use a passkey at `baseURL`, for a step-up refusal to say. */
+    passkeyProblem?: string
     /** Who may create organizations (instance setting, 12 §3.2); nobody unless given. */
     canCreateOrganization?: (user: {
         id: string
@@ -205,20 +207,34 @@ export interface Auth {
     setActiveOrganization(headers: Headers, organizationId: string): Promise<Headers | null>
     /** The user's role in the organization as Better Auth stores it (`owner`, or `admin,member`), or null. */
     memberRole(userId: string, organizationId: string): Promise<string | null>
+    /**
+     * What the user lacks for step-up (12 §6): a confirmation with their passkey, a passkey to confirm with,
+     * or a server that can take one (`unavailable` says why it cannot). `refused` when a request was turned
+     * away for it, which is logged.
+     */
+    stepUpLacks(
+        userId: string,
+        refused: boolean
+    ): Promise<'confirmation' | 'passkey' | { unavailable: string }>
 }
 
-/** Exclusive epoch-millisecond deadline for an observed session, optionally requiring step-up.
- * This bounds the observed session in time; it does not revalidate revocation or membership.
+/** When a passkey proved the session's person, in epoch milliseconds; NaN when none did. */
+const provedAt = (session: AuthSession) => session.session.passkeyAt?.getTime() ?? Number.NaN
+
+/** Exclusive epoch-millisecond deadline for an observed session, optionally requiring step-up; undefined
+ * when it never met it. This bounds the observed session in time; it does not revalidate revocation or
+ * membership.
  */
 export function sessionValidUntil(session: AuthSession, requireStepUp: boolean): number | undefined {
     const created = session.session.createdAt.getTime()
     const expires = session.session.expiresAt.getTime()
     if (!Number.isFinite(created) || !Number.isFinite(expires)) return undefined
-    const age = requireStepUp
-        ? Math.min(SESSION.freshSeconds, SESSION.absoluteSeconds)
-        : SESSION.absoluteSeconds
     // The age checks include their last millisecond; the stored expiration does not.
-    return Math.min(expires, created + age * 1000 + 1)
+    const until = Math.min(expires, created + SESSION.absoluteSeconds * 1000 + 1)
+    if (!requireStepUp) return until
+
+    const proved = provedAt(session)
+    return Number.isFinite(proved) ? Math.min(until, proved + SESSION.freshSeconds * 1000 + 1) : undefined
 }
 
 /** Exclusive deadline for Grant's default step-up window and session lifetime. */
@@ -227,8 +243,8 @@ export function freshUntil(session: AuthSession): number | undefined {
 }
 
 /**
- * Step-up (12 §6): an operation on a protected scope needs a session started within the fresh-auth window.
- * Signing in again with a passkey or the identity provider creates a new session, which is fresh.
+ * Step-up (12 §6): an operation on a protected scope needs a passkey proof from within the fresh-auth window.
+ * A sign-in with a provider, however recent, is none: a provider can sign a person in without asking.
  */
 export function isFresh(
     session: AuthSession,
@@ -236,15 +252,15 @@ export function isFresh(
     windowSeconds: number = SESSION.freshSeconds
 ): boolean {
     const at = now.getTime()
-    const created = session.session.createdAt.getTime()
     const expires = session.session.expiresAt.getTime()
-    // This check does not change how the freshness window handles replica clock skew.
+    // This check does not change how the freshness window handles replica clock skew. A session with no
+    // proof compares as false.
     return (
         Number.isFinite(windowSeconds) &&
         windowSeconds >= 0 &&
         Number.isFinite(expires) &&
         at < expires &&
-        at - created <= windowSeconds * 1000
+        at - provedAt(session) <= windowSeconds * 1000
     )
 }
 
@@ -276,6 +292,10 @@ export function createAuth(config: AuthConfig): Auth {
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
     const passkeys = passkeySessions({ clock, log })
     const rules = passkeyRules({ clock, log, proofSeconds: SESSION.freshSeconds })
+    const noPasskeys =
+        config.passkey === false
+            ? 'passkeys are turned off (GRANT_AUTH_PASSKEY=false)'
+            : config.passkeyProblem
 
     const auth = betterAuth({
         appName: 'Grant',
@@ -376,7 +396,7 @@ export function createAuth(config: AuthConfig): Auth {
         databaseHooks: {
             session: {
                 create: {
-                    before: async (session, ctx) => passkeys.start(session.userId, ctx ?? undefined)
+                    before: async (session, ctx) => passkeys.start(session, ctx ?? undefined)
                 }
             },
             // Grant signs people in and never calls a provider on their behalf (repositories go through
@@ -618,6 +638,15 @@ export function createAuth(config: AuthConfig): Auth {
                 .map(({ id, name, slug, createdAt }) => ({ id, name, slug, createdAt: new Date(createdAt) }))
                 .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
                 .map(({ id, name, slug }) => ({ id, name, slug }))
+        },
+
+        async stepUpLacks(userId, refused) {
+            if (refused) log('info', `A step-up was refused for account ${userId}`)
+            if (noPasskeys) return { unavailable: noPasskeys }
+
+            const context = await auth.$context
+            const where = [{ field: 'userId', value: userId }]
+            return (await context.adapter.findOne({ model: 'passkey', where })) ? 'confirmation' : 'passkey'
         },
 
         async passkeyCount(headers) {

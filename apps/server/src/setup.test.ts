@@ -81,6 +81,7 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
             endIfAsked(headers)
             return userOf(headers) ? (organizations() as never) : null
         },
+        stepUpLacks: async () => 'confirmation',
         passkeyCount: async (headers) => {
             const user = userOf(headers)
 

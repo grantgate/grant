@@ -85,6 +85,8 @@ describe('passkeyProblem', () => {
 
         if (problem) {
             expect(found).toMatch(problem)
+            // Turning passkeys off fixes nothing: what needs a confirmation is then refused.
+            expect(found).not.toContain('GRANT_AUTH_PASSKEY')
         } else {
             expect(found).toBeUndefined()
         }

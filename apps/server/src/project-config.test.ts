@@ -2044,7 +2044,7 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
-    describe('a recent sign-in to publish a protected change', () => {
+    describe('a passkey confirmation to publish a protected change', () => {
         const WINDOW = SESSION.freshSeconds * 1000
         const DAY = 24 * 60 * 60_000
         const yes = { acknowledgeWarnings: true }
@@ -2114,8 +2114,8 @@ describe('projects and their configuration over HTTP', () => {
             expect(refused.status).toBe(403)
             expect(await refused.json()).toMatchObject({
                 code: 'auth.step_up_required',
-                title: 'Sign in again',
-                detail: 'Publishing a change that can affect a protected environment needs a sign-in from the last 5 minutes. Sign in again, then send the request again.'
+                title: 'Confirm with your passkey',
+                detail: 'Publishing a change that can affect a protected environment needs a passkey confirmation from the last 5 minutes. Confirm with your passkey, then send the request again.'
             })
             expect(await state(owner)).toEqual(before)
 
@@ -2123,6 +2123,36 @@ describe('projects and their configuration over HTTP', () => {
             const approved = await decide(admin, revisionId, 'approve', etag, yes)
             expect(await approved.json()).toMatchObject({ status: 'published', revisionId })
         })
+
+        it.each([
+            ['a confirmation', 'confirmation', 'auth.step_up_required', 'Confirm with your passkey'],
+            ['a passkey', 'passkey', 'auth.passkey_required', 'you have no passkey yet'],
+            [
+                'a server that takes one',
+                { unavailable: 'passkeys are turned off (GRANT_AUTH_PASSKEY=false)' },
+                'auth.passkey_unavailable',
+                'GRANT_AUTH_PASSKEY=false'
+            ]
+        ] as const)(
+            'refuses a provider sign-in made just now, saying it lacks %s',
+            async (_, lacks, code, said) => {
+                const owner = person('owner')
+                const admin = person('admin')
+                await create(owner)
+                const { revisionId, etag } = await submit(owner, withProduction())
+                const found = people.get(admin.id)
+                if (!found) throw new Error('the person is missing')
+                found.passkeyAt = null
+                found.lacks = lacks
+                const before = await state(owner)
+
+                const refused = await decide(admin, revisionId, 'approve', etag, yes)
+
+                expect(refused.status).toBe(403)
+                expect(await refused.json()).toMatchObject({ code, detail: expect.stringContaining(said) })
+                expect(await state(owner)).toEqual(before)
+            }
+        )
 
         it('says a slug is taken before it asks for a sign-in that would not help', async () => {
             const owner = person('owner')

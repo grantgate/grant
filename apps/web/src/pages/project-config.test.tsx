@@ -713,8 +713,9 @@ describe('a project configuration', () => {
         ['approving', 'pending_approval', 'Approve and publish', '/revisions/r-1/approve'],
         ['publishing', 'draft', 'Publish', '/config/publish']
     ] as const)(
-        'asks for a recent sign-in when %s needs one, keeping what was ticked',
+        'asks for a passkey when %s needs one, keeping what was ticked',
         async (doing, status, label, path) => {
+            server.passkey = true
             server.draft = { ...draftAt(4), status, editors: ['u-author'] }
             server.check = {
                 valid: true,
@@ -725,51 +726,21 @@ describe('a project configuration', () => {
             if (status === 'draft') await press('Check')
             const ticked = () => container.querySelector('input[type="checkbox"]') as HTMLInputElement
             await act(async () => ticked().click())
-            server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
+            server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }
 
             await press(label)
 
-            expect(alert()).toContain(`${doing} it needs a recent sign-in. Nothing was done.`)
-            const link = container.querySelector('[role="alert"] a')
-            expect(link?.textContent).toBe('Sign in again')
-            expect(link?.getAttribute('href')).toBe('/login')
-            expect(link?.getAttribute('target')).toBe('_blank')
+            expect(alert()).toContain(`${doing} it needs a passkey confirmation. Nothing was done.`)
+            // A provider sign-in would confirm nothing.
+            expect(container.querySelector('a[href="/login"]')).toBeNull()
             expect(ticked().checked).toBe(true)
-
-            // Signed in again: the same request, from the same page.
-            await press(label)
-            const [refused, taken] = sent('POST', path)
-            expect(taken).toMatchObject({ ifMatch: refused?.ifMatch, body: { acknowledgeWarnings: true } })
-            expect(container.textContent).toContain('Published as revision 1.')
-        }
-    )
-
-    it.each([
-        ['the same person', 'u-owner', 2],
-        ['someone else, once the session had ended', 'u-other', 1]
-    ])(
-        'confirms with a passkey of %s and sends the publish again only then',
-        async (_who, signed, posted) => {
-            server.draft = draftAt(1)
-            server.passkey = true
-            await render('/projects/web')
-            server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
-            await press('Publish')
-            passkey.signIn.mockImplementationOnce(async () => {
-                server.userId = signed
-            })
 
             await press('Confirm with your passkey')
 
-            const publishes = sent('POST', '/publish')
-            expect(publishes).toHaveLength(posted)
-            expect(publishes.at(-1)?.ifMatch).toBe(publishes[0]?.ifMatch)
-
-            if (posted === 2) {
-                expect(container.textContent).toContain('Published as revision 1.')
-            } else {
-                expect(container.textContent).not.toContain('Published as revision 1.')
-            }
+            expect(passkey.signIn).toHaveBeenCalled()
+            const [refused, taken] = sent('POST', path)
+            expect(taken).toMatchObject({ ifMatch: refused?.ifMatch, body: { acknowledgeWarnings: true } })
+            expect(container.textContent).toContain('Published as revision 1.')
         }
     )
 
@@ -855,22 +826,37 @@ describe('a project configuration', () => {
         expect(button('Confirm with your passkey')).toBeDefined()
     })
 
-    it('drops the sign-in link while the new sign-in has no organization chosen, then publishes', async () => {
+    it('sends nothing again when the passkey signed in someone else, once the session had ended', async () => {
         server.draft = draftAt(1)
+        server.passkey = true
         await render('/projects/web')
-        server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
+        server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }
         await press('Publish')
-        expect(alert()).toContain('If you belong to several organizations, first choose this one again')
+        passkey.signIn.mockImplementationOnce(async () => {
+            server.userId = 'u-other'
+        })
 
-        // Signed in again in another tab, as one of two organizations: neither is chosen.
+        await press('Confirm with your passkey')
+
+        expect(sent('POST', '/config/publish')).toHaveLength(1)
+        expect(container.textContent).not.toContain('Published as revision 1.')
+    })
+
+    it('offers nothing to confirm while the session works in no organization', async () => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        await render('/projects/web')
+        server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }
+        await press('Publish')
+
         server.working = null
         const asked = () => act(async () => queries.refetchQueries({ queryKey: ['me'] }))
         await asked()
         await settle()
 
         expect(container.textContent).toContain('This session works in no organization now')
-        expect(container.textContent).not.toContain('needs a recent sign-in')
-        expect(container.querySelector('a[href="/login"]')).toBeNull()
+        expect(container.textContent).not.toContain('needs a passkey confirmation')
+        expect(button('Confirm with your passkey')).toBeUndefined()
 
         server.working = 'o-1'
         await asked()

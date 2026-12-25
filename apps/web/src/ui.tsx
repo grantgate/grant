@@ -144,10 +144,10 @@ export function ErrorNote({
             {hint && <p className="mt-1">{hint}</p>}
             {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
-            {code === 'auth.step_up_required' && (
+            {code === 'auth.passkey_required' && (
                 <p className="mt-1">
-                    <a href="/login" target="_blank" rel="noopener" className="underline">
-                        Sign in again
+                    <a href="/account/passkeys" target="_blank" rel="noopener" className="underline">
+                        Add a passkey
                     </a>
                 </p>
             )}

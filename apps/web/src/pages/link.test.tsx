@@ -357,29 +357,38 @@ describe('confirming a chat link', () => {
         expect(button('Run Ship')).toBeUndefined()
     })
 
-    it('has the person sign in again for a step-up, and brings them back', async () => {
-        server.runs = [
-            problem(403, 'auth.step_up_required', 'Sign in again, then retry with the same idempotency key.')
-        ]
-        const router = await render()
+    it('sends a person with no passkey to add one', async () => {
+        server.runs = [problem(403, 'auth.passkey_required', 'Running this action needs a passkey.')]
+        await render()
 
         await press('Run Ship')
 
-        // The page's own button comes back to the link: no other way to sign in stands beside it.
-        expect(container.querySelector('a[href="/login"]')).toBeNull()
-        expect(container.textContent).toContain('needs a recent sign-in')
-        expect(container.textContent).not.toContain('idempotency key')
-        await press('Sign in again')
+        // The page's own words, not the API's.
+        expect(container.textContent).toContain('you have no passkey yet. Nothing was run.')
+        expect(container.textContent).toContain('press Run Ship again')
+        expect(container.querySelector('a[href="/account/passkeys"]')?.textContent).toBe('Add a passkey')
+        expect(button('Confirm with your passkey')).toBeUndefined()
+    })
 
-        expect(server.requests.some((request) => request.url === '/api/auth/sign-out')).toBe(true)
-        expect(router.state.location.pathname).toBe('/login')
-        expect(router.state.location.search).toEqual({ next: `/l/${TOKEN}` })
+    it('says in its own words that the server cannot take a passkey', async () => {
+        server.runs = [problem(403, 'auth.passkey_unavailable', 'GRANT_BASE_URL is an IP address.')]
+        await render()
+
+        await press('Run Ship')
+
+        expect(container.textContent).toContain('this server cannot take passkeys. Nothing was run.')
+        expect(container.textContent).toContain('Ask whoever runs Grant')
+        expect(button('Confirm with your passkey')).toBeUndefined()
     })
 
     it('confirms with a passkey in place and sends the same request again', async () => {
-        server.runs = [problem(403, 'auth.step_up_required', 'Confirm.'), created]
+        server.runs = [problem(403, 'auth.step_up_required', 'Send it with the same key.'), created]
         const router = await render()
         await press('Run Ship')
+        // The page's own words, and no other way to sign in: a provider would confirm nothing.
+        expect(container.textContent).toContain('needs a passkey confirmation')
+        expect(container.textContent).not.toContain('the same key')
+        expect(container.querySelector('a[href="/login"]')).toBeNull()
 
         await press('Confirm with your passkey')
 
@@ -421,7 +430,6 @@ describe('confirming a chat link', () => {
         await press('Confirm with your passkey')
 
         expect(container.querySelector('fieldset')?.disabled).toBe(true)
-        expect(button('Sign in again')?.disabled).toBe(true)
         await answer()
         const [refused, taken] = posts()
         expect(posts()).toHaveLength(2)

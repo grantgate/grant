@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { publishConfig } from './legacy-release.fixtures.ts'
 import type { LegacyReleaseEvent } from './legacy-release-settings-routes.ts'
 import { createDescribedApp } from './openapi.fixtures.ts'
@@ -484,7 +484,7 @@ describe('the shared secret', () => {
         await expect(announce(`${SECRET}-new`)).resolves.toBe('{"ok":true,"posted":"card"}')
     })
 
-    it('needs a recent sign-in', async () => {
+    it('needs a passkey confirmation', async () => {
         const stale = person('owner', org, new Date(now.getTime() - 16 * 60_000))
         const refused = await setSecret(stale, SECRET)
 
@@ -493,6 +493,29 @@ describe('the shared secret', () => {
         // Reading and saving the mapping do not: no secret passes.
         expect((await call(stale, 'GET')).status).toBe(200)
         expect((await save(stale, mapping)).status).toBe(200)
+    })
+
+    it('judges the sign-in the session has once the body is in, however long it is held back', async () => {
+        const owner = person('owner')
+        const body = heldBack({ value: SECRET }, () => {
+            const signedIn = people.get(owner.cookie.split('=')[1] as string) as Person
+            signedIn.passkeyAt = null
+        })
+
+        const answered = await app().request(`${BASE}/api/v1/legacy-release/secret`, {
+            method: 'PUT',
+            // With its length declared, as clients send one, the body is not read until the handler asks.
+            headers: {
+                ...owner,
+                'content-type': 'application/json',
+                'content-length': String(JSON.stringify({ value: SECRET }).length)
+            },
+            body,
+            duplex: 'half'
+        } as RequestInit)
+
+        expect(answered.status).toBe(403)
+        await expect(store.readOrgSecret({ orgId: org }, 'LEGACY_SHARED_SECRET')).resolves.toBeUndefined()
     })
 
     it.each([

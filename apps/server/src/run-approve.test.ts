@@ -4,6 +4,7 @@ import type { ReleaseStatus } from '@grantgate/config-model'
 import type { RunApprovalDecision } from '@grantgate/core'
 import type { RunDecisionStore } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { heldBack, type Person } from './auth.fixtures.ts'
 import {
     answer,
     appFor,
@@ -15,6 +16,7 @@ import {
     ids,
     intercept,
     oneApproval,
+    people,
     person,
     post,
     publish,
@@ -117,6 +119,22 @@ beforeEach(async () => {
 afterEach(tearDown)
 
 describe('POST /api/v1/runs/{runId}/approve', () => {
+    it.each(['approve', 'reject'])(
+        'judges the proof the session has once the body is in, however long it is held back: %s',
+        async (verb) => {
+            await publish({ action: { guards: { ...oneApproval, stepUp: true } } })
+            const runId = await waiting()
+            const body = heldBack({ comment: COMMENT }, () => {
+                ;(people.get(approver) as Person).passkeyAt = null
+            })
+
+            const answered = await answer(post(app, approver, `/${runId}/${verb}`, body))
+
+            expect(answered).toMatchObject({ http: 403, code: 'auth.step_up_required' })
+            expect(await votes()).toEqual([])
+        }
+    )
+
     it('records each vote once and queues the run at the quorum, with one dispatch job due at once', async () => {
         await quorumOfTwo()
         const other = person('admin')

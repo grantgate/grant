@@ -103,7 +103,9 @@ function auth() {
             const read = await fake.getSession(headers)
             const held = read.session && sessions.get(read.session.user.id)
             if (read.session && held) {
-                Object.assign(read.session.session, { id: held.id, createdAt: held.at })
+                // A passkey sign-in, unless the person's was with a provider.
+                const passkeyAt = read.session.session.passkeyAt && held.at
+                Object.assign(read.session.session, { id: held.id, createdAt: held.at, passkeyAt })
                 read.session.session.expiresAt = expiry(held.at)
             }
             return read
@@ -191,8 +193,10 @@ export const post = (
             ...(user && { cookie: `__Host-grant_session=${user}` }),
             ...headers
         },
-        body: typeof body === 'string' ? body : JSON.stringify(body)
-    })
+        body: typeof body === 'string' || body instanceof ReadableStream ? body : JSON.stringify(body),
+        // Node asks for it with a body that is a stream.
+        ...(body instanceof ReadableStream && { duplex: 'half' })
+    } as RequestInit)
 
 export const answer = async (response: Response | Promise<Response>) => {
     const read = await response

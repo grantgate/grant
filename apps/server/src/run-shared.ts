@@ -5,7 +5,7 @@ import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth
 import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
 import type { CalendarState } from '@grantgate/core'
 import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
-import type { Context } from 'hono'
+import type { Context, MiddlewareHandler } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
 
@@ -45,6 +45,22 @@ export async function recheckAccess(c: Context, auth: OrgAuth, first: OrgAccess,
         ? renewed
         : { ok: false as const, response: problem(c, changed) }
 }
+
+/**
+ * For a route, after its body limit: the session is read again once the whole body is in. A sender may hold a
+ * body back for as long as the server waits for a request, long enough for the proof the session had when it
+ * was first read to be withdrawn, or to run out (12 §6).
+ */
+export const accessOnceSent =
+    (auth: OrgAuth, changed: Problem): MiddlewareHandler<{ Variables: { access: OrgAccess } }> =>
+    async (c, next) => {
+        // A body that fails to arrive is the handler's to answer.
+        await c.req.text().catch(() => undefined)
+        const renewed = await recheckAccess(c, auth, c.get('access'), changed)
+        if (!renewed.ok) return renewed.response
+        c.set('access', renewed.access)
+        await next()
+    }
 
 /**
  * The answer to a write that did not find the session, when the database's clock has not reached that

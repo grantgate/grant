@@ -198,6 +198,24 @@ describe('starting', () => {
         expect(errorsLogged()).toMatchObject([{ ...DRIVER, msg: 'cannot prepare first-run setup' }])
     })
 
+    it.each([
+        ['turned off', { GRANT_AUTH_PASSKEY: 'false' }],
+        ['impossible at a plain http address', { GRANT_BASE_URL: 'http://grant.test' }]
+    ])('warns that step-up is refused where passkeys are %s', async (_, set) => {
+        Object.assign(process.env, set)
+
+        await start()
+
+        expect(logged()).toContainEqual(
+            expect.objectContaining({
+                level: 40,
+                msg: expect.stringMatching(
+                    /Grant refuses .+ step-up guard, and to set the secret of the older/
+                )
+            })
+        )
+    })
+
     it('gives the app a logger that never writes an error whole', async () => {
         await start()
         ;(state.app as AppOptions).log?.error({ err: driverError() }, 'failed')

@@ -6,13 +6,15 @@
 import { isRunApproverEligible } from '@grantgate/auth'
 import { redactSecrets } from '@grantgate/core'
 import type { ViewedRun } from '@grantgate/db'
-import type { OrgAccess } from './org-access.ts'
+import { type OrgAccess, type OrgAuth, stepUpRefusal } from './org-access.ts'
 import type { Problem } from './problem.ts'
-import { evaluateRunDecision } from './run-decision.ts'
+import { evaluateRunDecision, STEP_UP_DECISION } from './run-decision.ts'
 import type { admittedConfigs } from './run-view.ts'
 import { evaluateRunWork, type RunWorkReads, type RunWorkRequest } from './run-work.ts'
 
 export type DecisionPorts = Parameters<typeof evaluateRunDecision>[0]
+/** What says whether the reader could meet a step-up, too. */
+type ApprovalPorts = DecisionPorts & { auth: Pick<OrgAuth, 'stepUpLacks'> }
 type ConfigOf = ReturnType<typeof admittedConfigs>
 
 /** As often as the routes judge a run that moves under them. */
@@ -88,7 +90,7 @@ const blockedBy = (problem: Problem) => ({
 })
 
 async function refusalOf(
-    ports: DecisionPorts,
+    ports: ApprovalPorts,
     access: OrgAccess,
     runId: string,
     decision: 'approved' | 'rejected'
@@ -96,7 +98,12 @@ async function refusalOf(
     const judged = await evaluateRunDecision(ports, access, runId, { decision, comment: null })
     if (judged.kind === 'moved') return 'moved'
     if (judged.kind === 'ready') return null
-    if (judged.kind === 'refused') return blockedBy(judged.problem)
+    if (judged.kind === 'refused') {
+        // As a POST would answer it, with nothing refused: this is a read.
+        if (judged.problem.code !== 'auth.step_up_required') return blockedBy(judged.problem)
+        const { id } = access.session.user
+        return blockedBy(await stepUpRefusal(ports.auth, id, ...STEP_UP_DECISION, false))
+    }
     return { code: 'approval.duplicate', title: 'You have already decided', decision: judged.decision }
 }
 
@@ -127,7 +134,7 @@ async function mayApproveNow({ store }: DecisionPorts, configOf: ConfigOf, orgId
  * changed since it was read or between the reads made here: what would be said of it might not agree.
  */
 export async function openApproval(
-    ports: DecisionPorts,
+    ports: ApprovalPorts,
     access: OrgAccess,
     run: ViewedRun,
     configOf: ConfigOf

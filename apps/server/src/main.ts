@@ -154,11 +154,13 @@ const tester = createConnectionTester({
 /** Sign-in, first-run setup and the API: what a process that serves people needs, and a worker does not. */
 async function webApp() {
     const login = loginFrom(config)
+    const passkeyIssue = login.passkey ? passkeyProblem(config.GRANT_BASE_URL) : undefined
     const auth = createAuth({
         database: store.authDatabase,
         baseURL: config.GRANT_BASE_URL,
         secret: deriveSubkey(config.GRANT_MASTER_KEY, 'auth'),
         ...login.auth,
+        passkeyProblem: passkeyIssue,
         // Instance admins create organizations; everyone else is invited (12 §3.2).
         canCreateOrganization: (user) => user.isInstanceAdmin,
         clock,
@@ -167,11 +169,16 @@ async function webApp() {
     })
     const setup = { setup: store, tokens: createSetupTokens(), clock, ids }
 
-    const passkeyIssue = login.passkey ? passkeyProblem(config.GRANT_BASE_URL) : undefined
-
     if (passkeyIssue) {
         // Setup asks for a passkey, so it cannot finish until this is fixed.
         log.warn(passkeyIssue)
+    }
+
+    if (passkeyIssue || !login.passkey) {
+        // Step-up is a passkey confirmation (12 §6), and nothing stands in for it.
+        log.warn(
+            'without passkeys, Grant refuses to publish a change to a protected environment, to run or decide on a run in one or one with a step-up guard, and to set the secret of the older release route'
+        )
     }
 
     if (login.providers.length === 0) {

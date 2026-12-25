@@ -100,14 +100,14 @@ characters), using a signed-in session and a matching `Origin`. The approval tha
 run. It is refused if the action is not available for the release's current status, if the action's rerun policy
 no longer allows the run, during a freeze, and outside business hours unless their policy is `require_approval`;
 approvals short of the quorum and rejections are still recorded. One rejection closes the run and releases its
-lock. Protected environments and step-up guards require a recent sign-in.
+lock. Protected environments and step-up guards require a passkey confirmation.
 
 `POST /api/v1/runs/{runId}/cancel` cancels a run that has not been sent to your provider: one that awaits
 approval, is blocked, or is queued and not yet claimed for dispatch. It releases the run's lock. The person who
 asked for the run can cancel it, as can project admins and organization owners and admins; a deployer cancels
 only their own runs. It takes a signed-in session and a matching `Origin`, and an optional `{"comment": "…"}`.
 It works even when the release or the configuration has changed or the environment is frozen, and needs no
-recent sign-in. A run past its approval deadline that has not expired yet ends as cancelled. Sending it again
+passkey confirmation. A run past its approval deadline that has not expired yet ends as cancelled. Sending it again
 returns the cancelled run. A run that was sent returns `409 run.invalid_transition`: stop it in your CI or
 provider.
 

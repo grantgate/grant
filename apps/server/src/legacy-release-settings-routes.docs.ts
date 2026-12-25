@@ -57,8 +57,12 @@ export const save: RouteDoc = {
 export const saveSecret: RouteDoc = {
     id: 'setLegacyReleaseSecret',
     summary:
-        'Set the shared secret that pipelines send to the older release route. Owners only, signed in lately.',
+        'Set the shared secret that pipelines send to the older release route. Owners only, with a passkey confirmation from the last 5 minutes.',
     caller: 'member',
     answers: { 200: z.strictObject({ secret }) },
-    errors: { ...owners, 403: ['auth.forbidden', 'auth.step_up_required'], 409: ['legacy_shim.changed'] }
+    errors: {
+        ...owners,
+        403: ['auth.forbidden', 'auth.passkey_required', 'auth.passkey_unavailable', 'auth.step_up_required'],
+        409: ['legacy_shim.changed']
+    }
 }

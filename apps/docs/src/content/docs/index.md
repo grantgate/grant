@@ -17,11 +17,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not
   overwritten. The project keeps its current slug, and the answer says so in `slugKept` when the old document
   had another.
-- Publishing or approving a configuration change that can affect a protected environment needs a sign-in from
-  the last 5 minutes. Otherwise Grant answers `403 auth.step_up_required` and changes nothing: sign in again
-  and send the same request. With several organizations the new sign-in has none chosen, so choose this one
-  again first: on the home page, or with `POST /api/v1/me/active-org`. Saving, submitting, rejecting,
-  discarding and restoring a draft need none.
+- Publishing or approving a configuration change that can affect a protected environment needs a
+  [passkey confirmation](/passkeys/) from the last 5 minutes. Otherwise Grant answers `403` and changes nothing:
+  `auth.step_up_required` (confirm and send the same request), `auth.passkey_required` (add a passkey first) or
+  `auth.passkey_unavailable` (this server cannot take passkeys). Saving, submitting, rejecting, discarding and
+  restoring a draft need none.
 - Connect a GitHub App, Google Chat or an [HTTP endpoint](/connectors/http/) and test the connection.
   Background jobs check enabled, testable connections about every 15 minutes.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send
@@ -44,7 +44,7 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   quorum queues the run. It is refused if the action is not available for the release's current status, if the
   action's rerun policy no longer allows the run, during a freeze, and outside business hours unless their policy
   is `require_approval`; approvals short of the quorum and rejections are still recorded. One rejection closes the
-  run and releases its lock. Protected environments and step-up guards require a recent sign-in.
+  run and releases its lock. Protected environments and step-up guards require a [passkey confirmation](/passkeys/) to approve or to reject.
 - Submit an action request using `POST /api/v1/runs` with a signed-in session, an `Origin` matching the Grant
   instance, and a UUID `Idempotency-Key`. Grant checks the current release and configuration, permissions,
   action rules, and inputs. New requests that require approval also need enough eligible approvers. Run allowlists

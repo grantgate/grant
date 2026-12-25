@@ -16,7 +16,7 @@ import type { Context } from 'hono'
 import { passHeaders } from './headers.ts'
 import { type Problem, problem } from './problem.ts'
 
-export type OrgAuth = Pick<Auth, 'getSession' | 'organizations' | 'memberRole'>
+export type OrgAuth = Pick<Auth, 'getSession' | 'organizations' | 'memberRole' | 'stepUpLacks'>
 
 export interface OrgAccess {
     session: AuthSession
@@ -167,19 +167,48 @@ export async function inProject(
         : { ...access, permissions: new Set([...access.permissions, ...permissionsOfProjectRoles(held)]) }
 }
 
-/** The answer to what needs a recent sign-in (12 §6). The detail says what, and what to send again. */
-export const stepUpRequired = (detail: string): Problem => ({
+const NEEDS = `needs a passkey confirmation from the last ${SESSION.freshSeconds / 60} minutes`
+
+/** The answer to what needs step-up (12 §6): `what` names it, `then` says what to do once confirmed. */
+export const stepUpRequired = (what: string, then: string): Problem => ({
     status: 403,
     code: 'auth.step_up_required',
-    title: 'Sign in again',
-    detail
+    title: 'Confirm with your passkey',
+    detail: `${what} ${NEEDS}. Confirm with your passkey, then ${then}.`
 })
 
-/** The same, naming how recent the sign-in has to be. */
-export const signInTooOld = (what: string, then: string) =>
-    stepUpRequired(
-        `${what} needs a sign-in from the last ${SESSION.freshSeconds / 60} minutes. Sign in again, then ${then}.`
-    )
+/**
+ * The same, as this person can act on it: they confirm, add a passkey first, or learn that this server
+ * cannot take one. Nothing else meets step-up. `refused` is false where only a read asks what a request
+ * would be answered.
+ */
+export async function stepUpRefusal(
+    auth: Pick<OrgAuth, 'stepUpLacks'>,
+    userId: string,
+    what: string,
+    then: string,
+    refused = true
+): Promise<Problem> {
+    const lacks = await auth.stepUpLacks(userId, refused)
+
+    if (lacks === 'confirmation') return stepUpRequired(what, then)
+
+    if (lacks === 'passkey') {
+        return {
+            status: 403,
+            code: 'auth.passkey_required',
+            title: 'Add a passkey first',
+            detail: `${what} ${NEEDS}, and you have no passkey yet. Add one on the Passkeys page of the dashboard (/account/passkeys), then confirm with it and ${then}.`
+        }
+    }
+
+    return {
+        status: 403,
+        code: 'auth.passkey_unavailable',
+        title: 'Passkeys are not available',
+        detail: `${what} ${NEEDS}, and this server cannot take one: ${lacks.unavailable}. Ask whoever runs Grant to fix that.`
+    }
+}
 
 export const forbidden = (c: Context, permission: Permission, detail: string) =>
     problem(c, { status: 403, code: 'auth.forbidden', title: `Needs ${permission}`, detail, permission })
