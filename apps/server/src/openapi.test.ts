@@ -42,6 +42,7 @@ const identity: Everything = {
     runReads: stores,
     runDecisions: stores,
     runWork: stores,
+    links: { store: unused, tokens: unused },
     tokens: {
         ports: unused,
         projects: unused,

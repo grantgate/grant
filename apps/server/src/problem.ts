@@ -12,6 +12,9 @@ export interface Problem {
     [extension: string]: unknown
 }
 
+/** The dashboard's confirm page and its API hold a chat link in the path (08 §10.2). */
+const LINK_PATH = /^(\/api\/v1\/links|\/l)\/.*/s
+
 export function problem(c: Context, { status, code, title, detail, ...extensions }: Problem, headers = {}) {
     return c.body(
         JSON.stringify({
@@ -19,7 +22,8 @@ export function problem(c: Context, { status, code, title, detail, ...extensions
             title,
             status,
             detail,
-            instance: c.req.path,
+            // Every problem, whoever answers it: a path that holds a link is named without it.
+            instance: c.req.path.replace(LINK_PATH, '$1'),
             code,
             ...extensions
         }),

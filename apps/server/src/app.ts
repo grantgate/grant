@@ -21,6 +21,7 @@ import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
+import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
 import { openapiDocument } from './openapi.ts'
@@ -89,6 +90,8 @@ export interface AppOptions {
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
+        /** The confirm page's reads of a chat link (08 §10.2). */
+        links?: Omit<LinkRouteOptions, 'auth'>
         /** Deciding on runs that await approval (12 §14). */
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
@@ -166,6 +169,9 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
 
         return c.body(openapi, 200, { 'content-type': 'application/json' })
     })
+
+    // The dashboard's confirm page (08 §10.2) holds a chat link in its address.
+    app.use('/l/*', confidential)
 
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).
     // Better Auth checks its own routes; this covers Grant's.
@@ -275,6 +281,10 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
                 '/api/v1/connections',
                 connectionRoutes({ auth: identity.auth, ...identity.connections })
             )
+        }
+
+        if (identity.links) {
+            app.route('/api/v1/links', linkRoutes({ auth: identity.auth, ...identity.links }))
         }
 
         if (identity.runStart) {
