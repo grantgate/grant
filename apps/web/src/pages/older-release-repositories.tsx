@@ -3,10 +3,11 @@
 // takes its artifact. A save goes over the version the rows were copied from, so that nobody undoes a save
 // they have not seen.
 
+import { canonicalJson } from '@grantgate/config-model'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import type { Api, LegacyReleaseSettings, Project, PublishedConfig } from '../api.ts'
+import { type Api, ApiError, type LegacyReleaseSettings, type Project, type PublishedConfig } from '../api.ts'
 import type { PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
 import { legacyReleaseKey, Refused, Saved, useSave } from './older-release-save.tsx'
@@ -138,6 +139,24 @@ export function Repositories({
     const change = (key: string, patch: Partial<Row>) =>
         write(written.rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
 
+    /**
+     * What is stored once `repositories` is sent. A failure that is no refusal may have lost only the answer:
+     * what is stored then says whether the save was taken, so that nobody else gets the blame for it.
+     */
+    const put = async (repositories: LegacyReleaseSettings['repositories']) => {
+        try {
+            return await client.saveLegacyRelease(repositories, written.base as string)
+        } catch (caught) {
+            if (caught instanceof ApiError && caught.status >= 400 && caught.status < 500) throw caught
+
+            const read = await client.legacyRelease().catch(() => null)
+
+            if (!read || canonicalJson(read.repositories) !== canonicalJson(repositories)) throw caught
+
+            return read
+        }
+    }
+
     const submit = (event: FormEvent) => {
         event.preventDefault()
         const names = written.rows.map((row) => row.repository.trim())
@@ -156,8 +175,8 @@ export function Repositories({
         )
 
         save(async () => {
-            const etag = await client.saveLegacyRelease(repositories, written.base as string)
-            const now = { ...settings, repositories, readable: true, etag }
+            const stored = await put(repositories)
+            const now = { ...settings, repositories: stored.repositories, readable: true, etag: stored.etag }
 
             // A read that started before the save must not put the old rows back.
             await queryClient.cancelQueries({ queryKey: legacyReleaseKey(organization.id, viewer) })

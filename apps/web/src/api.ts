@@ -599,15 +599,14 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
 
             return { ...body, etag: settingsTag(etag) }
         },
-        /** Over the version read; answers the ETag of the new one. */
+        /** Over the version read; answers what is saved then, and its ETag. */
         async saveLegacyRelease(repositories: LegacyReleaseSettings['repositories'], etag: string) {
-            const saved = await send<unknown>(`${API_BASE_PATH}/legacy-release`, {
-                method: 'PUT',
-                body: JSON.stringify({ repositories }),
-                headers: { 'if-match': etag }
-            })
+            const saved = await send<Pick<LegacyReleaseSettings, 'repositories'>>(
+                `${API_BASE_PATH}/legacy-release`,
+                { method: 'PUT', body: JSON.stringify({ repositories }), headers: { 'if-match': etag } }
+            )
 
-            return settingsTag(saved.etag)
+            return { repositories: saved.body.repositories, etag: settingsTag(saved.etag) }
         },
         setLegacyReleaseSecret: (value: string) =>
             call<unknown>(`${API_BASE_PATH}/legacy-release/secret`, {
