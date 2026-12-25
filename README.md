@@ -142,7 +142,7 @@ packages/    config-model, expression, card-model, core, db, auth, ui, connector
 actions/     grant-action for GitHub Actions
 deploy/      docker (image + compose), helm
 templates/   reserved for built-in project templates
-examples/    reserved for anonymized example projects
+examples/    anonymized example projects
 ```
 
 ## Contributing, security and license

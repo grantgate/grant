@@ -1,0 +1,178 @@
+{
+    "kind": "grant.project",
+    "exportVersion": 1,
+    "grantVersion": "0.1.0",
+    "placeholders": {
+        "CONNECTION_GITHUB": {
+            "type": "connection",
+            "capability": "executor",
+            "connectorKind": "github",
+            "description": "GitHub App that may run the workflows of the repository"
+        },
+        "CONNECTION_GOOGLE_CHAT": {
+            "type": "connection",
+            "capability": "notifier",
+            "connectorKind": "google_chat",
+            "description": "Google Chat app that posts the release cards"
+        },
+        "CHAT_SPACE": {
+            "type": "value",
+            "description": "Space that receives the cards",
+            "example": "spaces/AAAAAAAA"
+        }
+    },
+    "secrets": [],
+    "document": {
+        "schemaVersion": 1,
+        "project": {
+            "slug": "acme-web",
+            "name": "Acme Web",
+            "description": "A web app released by tag, shipped with one button",
+            "defaultChannel": "releases"
+        },
+        "sources": [
+            {
+                "id": "repo",
+                "connection": "${CONNECTION_GITHUB}",
+                "kind": "github",
+                "repo": "acme/web",
+                "defaultBranch": "main"
+            }
+        ],
+        "environments": [{ "id": "production", "name": "Production" }],
+        "releaseTypes": [
+            {
+                "id": "web",
+                "name": "Web release",
+                "detection": { "sources": [{ "kind": "api" }] },
+                "matching": { "tagPattern": { "syntax": "regex", "value": "v\\d+\\.\\d+\\.\\d+" } },
+                "version": { "scheme": "semver" },
+                "fields": [{ "key": "image", "label": "Image", "type": "image_ref" }],
+                "lifecycle": { "supersede": false, "readyOn": "announce", "reannounce": "update" }
+            }
+        ],
+        "actions": [
+            {
+                "id": "deploy",
+                "label": "Ship to production",
+                "style": "primary",
+                "availability": {
+                    "releaseTypes": ["web"],
+                    "environments": ["production"],
+                    "releaseStatuses": ["ready"]
+                },
+                "executor": {
+                    "connection": "${CONNECTION_GITHUB}",
+                    "kind": "github.workflow_dispatch",
+                    "config": {
+                        "repo": "acme/web",
+                        "workflow": "ship.yml",
+                        "ref": "main",
+                        "includeGrantContext": false
+                    }
+                },
+                "mapping": { "release_tag": "{{ release.tag }}", "requested_by": "{{ actor.email }}" },
+                "guards": { "run": { "roles": ["deployer", "project_admin"] }, "confirm": "none" },
+                "lock": { "scope": "release", "group": "publish" },
+                "rerun": "after_failure",
+                "result": {
+                    "mode": "provider_status",
+                    "timeout": "2h",
+                    "titles": {
+                        "succeeded": "Web release shipped",
+                        "failed": "Web release failed",
+                        "cancelled": "Web release cancelled",
+                        "timedOut": "Web release took too long"
+                    }
+                }
+            }
+        ],
+        "rules": [],
+        "channels": [
+            {
+                "id": "releases",
+                "name": "Releases",
+                "connection": "${CONNECTION_GOOGLE_CHAT}",
+                "kind": "google_chat",
+                "target": "${CHAT_SPACE}",
+                "mode": "app"
+            },
+            {
+                "id": "outcomes",
+                "name": "Outcomes",
+                "connection": "${CONNECTION_GOOGLE_CHAT}",
+                "kind": "google_chat",
+                "target": "${CHAT_SPACE}",
+                "mode": "app"
+            }
+        ],
+        "routing": [
+            {
+                "id": "outcomes",
+                "name": "Outcomes",
+                "when": "event.type == 'run.finished'",
+                "channels": ["releases", "outcomes"],
+                "stop": true
+            },
+            { "id": "all", "name": "Everything else", "when": "true", "channels": ["releases"] }
+        ],
+        "cards": [
+            {
+                "event": "release.ready",
+                "channel": "releases",
+                "updateMode": "in_place",
+                "blocks": [
+                    {
+                        "type": "header",
+                        "title": "A web build is ready",
+                        "subtitle": "acme/web · {{ release.tag }}"
+                    },
+                    {
+                        "type": "facts",
+                        "items": [
+                            {
+                                "label": "Image",
+                                "value": "{{ release.fields.image | default('-') }}",
+                                "mono": true
+                            },
+                            {
+                                "label": "Commit",
+                                "value": "{{ release.commit.shortSha | default('-') }}",
+                                "mono": true
+                            }
+                        ]
+                    },
+                    { "type": "list", "title": "Who made it", "source": "authors", "maxItems": 20 },
+                    {
+                        "type": "collapsible",
+                        "title": "What changed",
+                        "countSource": "changes",
+                        "preview": 0,
+                        "blocks": [
+                            {
+                                "type": "list",
+                                "source": "changes",
+                                "item": "{{ item.message }}",
+                                "maxItems": 50
+                            }
+                        ]
+                    },
+                    { "type": "actions", "items": "auto" },
+                    { "type": "links", "items": ["release_notes", "build_log"] }
+                ]
+            },
+            {
+                "event": "run.finished",
+                "channel": "outcomes",
+                "updateMode": "new",
+                "blocks": [
+                    {
+                        "type": "text",
+                        "text": "acme/web {{ release.tag }} ended as {{ run.status }}. Asked for by {{ run.requestedBy.email | default('someone unknown') }}."
+                    },
+                    { "type": "links", "items": ["run_log"] }
+                ]
+            }
+        ]
+    }
+}
