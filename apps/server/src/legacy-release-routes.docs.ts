@@ -9,7 +9,7 @@ const said = (type: 'string' | 'array', description: string) =>
 
 export const releaseReady = z.looseObject({
     secret: z.string().describe('The shared secret of the older release route.'),
-    kind: z.literal('release-ready').describe('`deploy-result` is not taken yet.'),
+    kind: z.literal('release-ready'),
     repository: z.string().describe('The repository, as the settings of the route name it.'),
     release_tag: z.string(),
     status: said('string', '`success`. Anything else records a failed build.'),
@@ -30,19 +30,38 @@ export const releaseReady = z.looseObject({
     )
 })
 
+export const deployResult = z.looseObject({
+    secret: z.string().describe('The shared secret of the older release route.'),
+    kind: z.literal('deploy-result'),
+    repository: z.string().describe('The repository, as the settings of the route name it.'),
+    release_tag: z.string(),
+    status: z.string().describe('`success`, `failure` or `cancelled`.'),
+    requested_by: said('string', 'Who asked for the deploy. Kept with the result, without an email address.'),
+    run_url: said('string', 'The pipeline run. The run of Grant with the same URL is the one reported.'),
+    result_title: said('string', 'Kept as the first line of the result’s note.'),
+    result_note: said('string', 'What to keep with the result.'),
+    action: said('string', 'When sent, only a run of this action, by id or label, is the one reported.'),
+    environment: said('string', 'The same for the environment, by id or name.')
+})
+
+/** What the route takes: one of the two payloads. */
+export const body = z.union([releaseReady, deployResult])
+
 export const taken = z.strictObject({
     ok: z.literal(true),
     posted: z.enum(['card', 'failure', 'none'])
 })
+
+const reported = z.strictObject({ ok: z.literal(true) })
 
 const declined = z.strictObject({ ok: z.literal(false), error: z.string() })
 
 export const announce: RouteDoc = {
     id: 'announceOlderRelease',
     summary:
-        'Take a build from a pipeline of the older release bot, in its payload. The shared secret in the body is the only credential. A build that is not taken may be answered 200 with `ok: false`.',
+        'Take a build or a deploy result from a pipeline of the older release bot, in its payload. The shared secret in the body is the only credential. What is not taken may be answered 200 with `ok: false`.',
     caller: 'sharedSecret',
-    answers: { 200: z.union([taken, declined]) },
+    answers: { 200: z.union([taken, reported, declined]) },
     ownRefusals: {
         body: z.strictObject({ ok: z.literal(false).optional(), error: z.string() }),
         statuses: {

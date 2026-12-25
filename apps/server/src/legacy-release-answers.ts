@@ -29,7 +29,11 @@ export const OFF: Answer = { status: 404, body: { error: 'not found' }, outcome:
 export const INVALID_JSON = failed('invalid_json', 'invalid json', 400)
 export const UNAUTHORIZED = failed('unauthorized', 'unauthorized', 401)
 export const UNKNOWN_KIND = failed('unknown_kind', 'unknown kind')
-export const DEPLOY_RESULT_NOT_TAKEN = failed('deploy_result_not_taken', 'deploy results are not taken yet')
+/** Only of a process that serves no run callbacks: nothing could be done with a run. */
+export const DEPLOY_RESULT_NOT_TAKEN = failed(
+    'deploy_result_not_taken',
+    'deploy results are not taken by this Grant process. Send them to the address of the Grant web app.'
+)
 export const INTERNAL = failed('internal', INTERNAL_ERROR)
 
 // The old contract has none of these four. Each makes `curl -f` fail, which is right.
@@ -59,3 +63,10 @@ export const notARelease = (tag: string, repository: string, patterns: string[])
 
 /** Why this announcement was not taken, in words meant for whoever runs the pipeline. */
 export const refused = (message: string) => failed('refused', message)
+
+/** A `deploy-result` that was recorded, now or before. `outcome` says where, for the log. */
+export const recorded = (outcome: 'run_ended' | 'run_noted' | 'external_result' | 'repeated'): Answer => ({
+    status: 200,
+    body: { ok: true },
+    outcome
+})

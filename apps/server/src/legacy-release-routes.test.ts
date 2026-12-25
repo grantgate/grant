@@ -4,7 +4,7 @@
 
 import type { OrgSecretRow } from '@grantgate/db'
 import { describe, expect, it, vi } from 'vitest'
-import { type Answer, posted } from './legacy-release-answers.ts'
+import { type Answer, posted, recorded } from './legacy-release-answers.ts'
 import {
     LEGACY_SECRET_NAME,
     type LegacyReleaseOptions,
@@ -39,6 +39,9 @@ function setup(overrides: Partial<LegacyReleaseOptions> = {}) {
         readOrgSecret: vi.fn(async (): Promise<OrgSecretRow | undefined> => row())
     }
     const releaseReady = vi.fn(async (_orgId: string, _fields: Record<string, unknown>) => posted('card'))
+    const deployResult = vi.fn(async (_orgId: string, _fields: Record<string, unknown>) =>
+        recorded('run_ended')
+    )
     const app = legacyReleaseRoutes({
         organization: 'acme',
         store,
@@ -47,6 +50,7 @@ function setup(overrides: Partial<LegacyReleaseOptions> = {}) {
         clientIp: () => address,
         log: { info: at('info'), warn: at('warn'), error: at('error') },
         releaseReady,
+        deployResult,
         ...overrides
     })
     const answers: string[] = []
@@ -70,6 +74,7 @@ function setup(overrides: Partial<LegacyReleaseOptions> = {}) {
         send,
         store,
         releaseReady,
+        deployResult,
         lines,
         answers,
         later: (ms: number) => {
@@ -115,7 +120,11 @@ const exact = {
     invalid: [400, '{"ok":false,"error":"invalid json"}'],
     unauthorized: [401, '{"ok":false,"error":"unauthorized"}'],
     unknownKind: [200, '{"ok":false,"error":"unknown kind"}'],
-    deployResult: [200, '{"ok":false,"error":"deploy results are not taken yet"}'],
+    deployResult: [200, '{"ok":true}'],
+    deployNotHere: [
+        200,
+        '{"ok":false,"error":"deploy results are not taken by this Grant process. Send them to the address of the Grant web app."}'
+    ],
     internal: [200, '{"ok":false,"error":"internal error; see the server log"}'],
     card: [200, '{"ok":true,"posted":"card"}'],
     tooSlow: [408, '{"ok":false,"error":"the body did not arrive in time"}'],
@@ -212,8 +221,18 @@ describe('POST /internal/release, once the secret has matched', () => {
         expect(route.releaseReady).toHaveBeenCalledExactlyOnceWith(ORG, fields)
     })
 
+    it('hands a deploy-result over in the same way, to its own handler', async () => {
+        const route = setup()
+        const sent = { ...release, kind: 'deploy-result' }
+
+        await expect(answered(route.send(sent))).resolves.toEqual(exact.deployResult)
+
+        const { secret: _secret, ...fields } = sent
+        expect(route.deployResult).toHaveBeenCalledExactlyOnceWith(ORG, fields)
+        expect(route.releaseReady).not.toHaveBeenCalled()
+    })
+
     it.each([
-        ['a deploy result', 'deploy-result', exact.deployResult],
         ['another kind', 'deploy', exact.unknownKind],
         ['no kind', undefined, exact.unknownKind],
         ['a kind that is no string', ['release-ready'], exact.unknownKind]
@@ -222,6 +241,15 @@ describe('POST /internal/release, once the secret has matched', () => {
 
         await expect(answered(route.send({ ...release, kind }))).resolves.toEqual(expected)
         expect(route.releaseReady).not.toHaveBeenCalled()
+        expect(route.deployResult).not.toHaveBeenCalled()
+    })
+
+    it('takes no deploy result where the process serves no run callbacks', async () => {
+        const route = setup({ deployResult: undefined })
+
+        await expect(answered(route.send({ ...release, kind: 'deploy-result' }))).resolves.toEqual(
+            exact.deployNotHere
+        )
     })
 
     it('records each use with the repository, tag and kind, cut short, and nothing else of the body', async () => {

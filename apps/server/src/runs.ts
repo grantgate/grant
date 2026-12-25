@@ -49,10 +49,12 @@ export const CALLBACK_BODY_LIMIT = 6 * (MAX_NOTE_LENGTH + MAX_LINKS * (MAX_LINK_
 // No database stores NUL or unpaired surrogates in JSON. Name the field here, not as a failed write later.
 const UNSTORED_TEXT = 'Use text without NUL or unpaired surrogate characters.'
 const storable = <T extends z.ZodType<string>>(text: T) => text.refine(isStorableText, UNSTORED_TEXT)
+/** The address a link of a run may have. */
+export const linkUrl = storable(z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL))
 const link = z.strictObject({
     // max before trim: the limit is on what was sent, which is what the body limit is sized for.
     label: storable(z.string().max(MAX_LINK_LABEL)).trim().min(1),
-    url: storable(z.url({ protocol: /^https?$/ }).max(MAX_LINK_URL))
+    url: linkUrl
 })
 const details = {
     note: storable(z.string().max(MAX_NOTE_LENGTH)).optional(),

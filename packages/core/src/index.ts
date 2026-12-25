@@ -142,7 +142,8 @@ export {
     MAX_AUTHOR_LOGIN,
     MAX_AUTHOR_NAME,
     MAX_AUTHORS,
-    type ReleaseAuthor
+    type ReleaseAuthor,
+    read as keptName
 } from './release-authors.ts'
 export {
     type CardProject,
@@ -169,6 +170,7 @@ export { branchOf } from './release-status.ts'
 export {
     type FieldIssue,
     type FieldValue,
+    hasUnsafeChars,
     MAX_TAG_LENGTH,
     matchReleaseType,
     type ResolvedFields,
