@@ -6,7 +6,8 @@ import {
     type ReleaseRecord,
     RUN_INPUT_NAMES,
     RUN_NAMES,
-    type RunName
+    type RunName,
+    resolveFields
 } from '@grantgate/core'
 import { SecretRef, SecretString } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
@@ -24,6 +25,8 @@ interface Change {
     fields?: Record<string, string | number | boolean>
     inputs?: Record<string, unknown>
     facts?: Partial<DispatchFacts>
+    /** Over the whole document. */
+    document?: (document: Record<string, any>) => void
 }
 
 const github = {
@@ -90,9 +93,11 @@ function factsOf({
     action,
     fields = { image: 'web:1.2.0' },
     inputs = {},
-    facts
+    facts,
+    document: change
 }: Change = {}): DispatchFacts {
     const document = documentOf(action)
+    change?.(document)
     const { config, issues } = parseConfig(document)
     if (!config) throw new Error(JSON.stringify(issues))
     const [settings] = config.actions
@@ -591,5 +596,303 @@ describe('the names publishing judges a template by', () => {
             })
         ).toEqual([])
         expect(RUN_INPUT_NAMES.secret).toBeNull()
+    })
+})
+
+// What publish says of a template's names, against what runs of the action can render.
+describe('publishing and rendering agree on the names a template reads', () => {
+    /**
+     * Releases of `web`, which has every field, and of `api`, which has fewer and holds `meta` as text. A
+     * default fills `channel` and `label` on both, and `branch` only where the announce had a ref.
+     */
+    const twoTypes = (document: Record<string, any>) => {
+        const [web] = document.releaseTypes
+        const field = (key: string, more: Record<string, unknown> = {}) => ({
+            key,
+            label: key,
+            type: 'text',
+            ...more
+        })
+        const filled = [
+            field('channel', { default: 'stable' }),
+            field('label', { default: 'v-{{ release.tag }}' })
+        ]
+
+        web.fields = [
+            field('image', { required: true }),
+            field('note'),
+            field('meta', { type: 'json', required: true }),
+            field('extra', { type: 'json', default: '{}' }),
+            field('branch', { default: '{{ release.ref }}' }),
+            ...filled
+        ]
+        document.releaseTypes.push({
+            ...web,
+            id: 'api',
+            matching: { tagPattern: { value: 'api-v*' } },
+            fields: [web.fields[0], field('meta', { required: true }), web.fields[3], ...filled]
+        })
+    }
+    const options = { static: [{ value: 'a', label: 'A' }] }
+    const inputs = [
+        ...declared,
+        { key: 'zones', label: 'Zones', type: 'multiselect', options, required: true },
+        {
+            key: 'shown',
+            label: 'Shown',
+            type: 'multiselect',
+            options,
+            required: true,
+            visibleWhen: "release.tag != ''"
+        },
+        { key: 'token', label: 'Token', type: 'secret' }
+    ]
+    const submitted = {
+        note: 'x',
+        count: 2,
+        ratio: 0.5,
+        dry: true,
+        at: '2030-01-07T10:00:00Z',
+        regions: ['a'],
+        zones: ['a']
+    }
+    /** As stored: every input but a secret, null where none was submitted. */
+    const stored = (values: Record<string, unknown>) =>
+        Object.fromEntries(
+            inputs.flatMap(({ key, type }) => (type === 'secret' ? [] : [[key, values[key] ?? null]]))
+        )
+
+    interface Allowed {
+        environments: string[]
+        statuses: string[]
+    }
+
+    const actionOf = (source: string, { environments, statuses }: Allowed) => ({
+        executor: http({}),
+        mapping: { value: source },
+        inputs,
+        availability: { releaseTypes: ['web', 'api'], environments, releaseStatuses: statuses }
+    })
+
+    /** The fields an announce of `sent` would store for a release of this type. */
+    function announced({ config }: DispatchFacts['snapshot'], release: ReleaseRecord, sent: object) {
+        const type = config.releaseTypes.find(({ id }) => id === release.releaseTypeId)
+        if (!type) throw new Error('no such release type')
+
+        const { fields } = resolveFields(
+            type.fields,
+            { fields: sent },
+            {
+                tag: release.tag,
+                type: type.id,
+                version: release.version,
+                ...(release.commitSha && { commit: { sha: release.commitSha } }),
+                ...(release.ref && { ref: release.ref })
+            }
+        )
+
+        return fields
+    }
+
+    /**
+     * Runs the action can have: one with every name present, one of each type with all that may be left out
+     * left out, and one of a release still building where the action takes it.
+     */
+    function runsOf(source: string, allowed: Allowed): Change[] {
+        const run: Change = { action: actionOf(source, allowed), document: twoTypes }
+        // Release, environment and user values cannot be submitted yet: as they are to be.
+        const full = stored({
+            ...submitted,
+            shown: ['a'],
+            target: { id: 'r', tag: 'v1', version: {}, commit: {}, fields: {} },
+            where: { id: 'staging', name: 'Staging' },
+            who: { id: 'u', email: 'a@acme.test', name: 'A' }
+        })
+        const required = stored({ zones: ['a'] })
+        const filled = factsOf({ ...run, inputs: full })
+        const emptied = factsOf({ ...run, inputs: required })
+        const none = allowed.environments.length === 0
+        const without = (facts: DispatchFacts) =>
+            none ? { ...facts.snapshot, environment: null } : facts.snapshot
+        const release = { ...filled.release, url: 'https://acme.test/releases/1' }
+        const everything = {
+            image: 'web:1.2.0',
+            note: 'n',
+            meta: { sha: 'x' },
+            extra: { sha: 'x' },
+            channel: 'beta',
+            branch: 'main'
+        }
+        const bare = { ...filled.release, commitSha: null, ref: null, url: null }
+        const nobody = { ...filled.actor, name: null, email: null, orgRole: null, roles: [] }
+        const sparse = (releaseTypeId: string, sent: object, status = 'ready' as const) => {
+            const each = { ...bare, releaseTypeId, status }
+
+            return {
+                ...run,
+                inputs: required,
+                facts: {
+                    release: { ...each, fields: announced(emptied.snapshot, each, sent) },
+                    snapshot: without(emptied),
+                    actor: nobody,
+                    approvers: []
+                }
+            }
+        }
+
+        return [
+            {
+                ...run,
+                inputs: full,
+                facts: {
+                    release: { ...release, fields: announced(filled.snapshot, release, everything) },
+                    snapshot: without(filled)
+                }
+            },
+            sparse('web', { image: 'web:1.2.0', meta: { sha: 'x' } }),
+            sparse('api', { image: 'web:1.2.0', meta: 'plain' }),
+            ...(allowed.statuses.includes('building') ? [sparse('web', {}, 'building' as 'ready')] : [])
+        ]
+    }
+
+    function verdictOf(source: string, allowed: Allowed) {
+        const document = documentOf(actionOf(source, allowed))
+        twoTypes(document)
+        const { errors, warnings } = checkConfig(document, {
+            connections: new Map([
+                [CONNECTION, { kind: 'http', capabilities: ['executor'], executorKinds: ['http.request'] }]
+            ]),
+            guardrails: DEFAULT_GUARDRAILS
+        })
+        const about = (issues: typeof errors) =>
+            issues.some(({ pointer }) => pointer.join('.') === 'actions.0.mapping.value')
+
+        return about(errors) ? 'error' : about(warnings) ? 'warning' : 'accepted'
+    }
+
+    const renderedBy = (source: string, allowed: Allowed) =>
+        runsOf(source, allowed).map((change) => buildDispatchRequest(factsOf(change)))
+
+    /** Every name under `path`, with a misspelt one beside those that have names of their own. */
+    function namesUnder(name: RunName, path: string): string[] {
+        if (typeof name === 'object' && 'keys' in name) {
+            return [
+                path,
+                `${path}.nope`,
+                ...Object.entries(name.keys).flatMap(([key, each]) => namesUnder(each, `${path}.${key}`))
+            ]
+        }
+        if (typeof name === 'object') return [path, `${path}.nope`, ...namesUnder(name.list, `${path}[0]`)]
+        if (name === 'fields') {
+            const fields = [
+                'image',
+                'note',
+                'meta',
+                'meta.sha',
+                'extra',
+                'extra.sha',
+                'channel',
+                'label',
+                'branch',
+                'nope'
+            ]
+
+            return [path, ...fields.map((field) => `${path}.${field}`)]
+        }
+        if (name === 'vars') return [path, `${path}.REGION`, `${path}.NOPE`]
+        if (name !== 'inputs') return name === 'value' ? [path, `${path}.nope`] : [path]
+
+        return [
+            path,
+            `${path}.nope`,
+            ...inputs.flatMap(({ key, type }) => {
+                const holds = RUN_INPUT_NAMES[type as keyof typeof RUN_INPUT_NAMES]
+
+                return holds === null || holds === 'open'
+                    ? [`${path}.${key}`]
+                    : namesUnder(holds, `${path}.${key}`)
+            })
+        ]
+    }
+
+    const names = Object.entries(RUN_NAMES).flatMap(([namespace, name]) => namesUnder(name, namespace))
+
+    /** A list may be shorter than the index read, which nothing says beforehand. */
+    const beyond = (source: string) => /(roles|approvedBy|regions|zones|shown)\[/.test(source)
+
+    it.each([
+        ['with an environment', { environments: ['staging'], statuses: ['ready'] }],
+        ['with none', { environments: [], statuses: ['ready'] }],
+        [
+            'that also runs on a building release',
+            { environments: ['staging'], statuses: ['ready', 'building'] }
+        ]
+    ])('for every name, listed or not, for an action %s', { timeout: 120_000 }, (_, allowed) => {
+        const disagreements = names
+            .flatMap((name) => [`{{ ${name} }}`, `{{ ${name} | default('x') }}`])
+            .flatMap((source) => {
+                const verdict = verdictOf(source, allowed)
+                const built = renderedBy(source, allowed)
+                const ran = built.map((outcome) => outcome.ok)
+                const said = `${verdict} ${source} rendered ${ran}`
+
+                // Null before the run is sent: it renders, with nothing in it.
+                if (
+                    verdict === 'error' &&
+                    /run\.(startedAt|finishedAt|durationSeconds|externalUrl)/.test(source)
+                ) {
+                    const values = built.map((outcome) => {
+                        const sent = outcome.ok ? outcome.request(TOKEN).mapping : undefined
+
+                        return sent?.kind === 'json' ? (sent.value as { value: unknown }).value : 'none'
+                    })
+
+                    return values.every((value) => value === null) ? [] : [said]
+                }
+                if (verdict === 'error') return ran.some(Boolean) ? [said] : []
+                if (verdict === 'accepted') {
+                    return (beyond(source) ? ran[0] : ran.every(Boolean)) ? [] : [said]
+                }
+                // With a `default` a warning says the name is never there; without one, that some run fails.
+                if (source.includes('default(')) return ran.every(Boolean) ? [] : [said]
+
+                return ran[0] && !ran.every(Boolean) ? [] : [said]
+            })
+
+        expect(disagreements).toEqual([])
+    })
+
+    it.each([
+        ['Deploy {{ release.tag }}', 'accepted'],
+        ['{{ release.nope }}', 'error'],
+        ["{{ run.externalUrl | default('') }}", 'error'],
+        ["{{ run.externalUrl | default('') | trim }}", 'error'],
+        ['{{ actor.groups | join }}', 'error'],
+        ['{{ actor.groups }}', 'accepted'],
+        ['{{ environment }}', 'accepted'],
+        ['{{ environment }}', 'error', [] as string[]]
+    ])('for a checklist item %j', (text, verdict, environments = ['staging']) => {
+        const checklist = { instructions: '', items: [{ id: 'a', text }] }
+        const executor = { connection: CONNECTION, kind: 'manual.checklist', config: checklist }
+        const availability = { releaseTypes: ['web'], environments }
+        const action = { executor, result: { mode: 'manual' }, availability }
+        const run = factsOf({ action })
+        const facts = environments.length ? run : { ...run, snapshot: { ...run.snapshot, environment: null } }
+        const { errors } = checkConfig(documentOf(action), {
+            connections: new Map([
+                [
+                    CONNECTION,
+                    { kind: 'manual', capabilities: ['executor'], executorKinds: ['manual.checklist'] }
+                ]
+            ]),
+            guardrails: DEFAULT_GUARDRAILS
+        })
+
+        const settings = errors.filter(({ pointer }) => pointer.includes('config'))
+
+        expect(settings.length > 0 ? 'error' : 'accepted').toBe(verdict)
+        expect(renderChecklist(facts, checklist as Parameters<typeof renderChecklist>[1]).ok).toBe(
+            verdict === 'accepted'
+        )
     })
 })
