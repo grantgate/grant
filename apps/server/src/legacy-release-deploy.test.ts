@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type Auth, createRunTokens } from '@grantgate/auth'
+import { startLocalRun } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { byHand, publishConfig } from './legacy-release.fixtures.ts'
@@ -250,6 +251,29 @@ async function sentRun({
     return id
 }
 
+/** The run ended by its own workflow, with its run token. */
+async function finishedByToken(id: string) {
+    const { token, hash } = await createRunTokens().issue()
+    database().prepare('UPDATE run SET callback_token_hash = ? WHERE id = ?').run(hash, id)
+    const response = await server.request(`/api/v1/runs/${id}/finish`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'succeeded' })
+    })
+    expect(response.status).toBe(200)
+}
+
+/** A checklist run as Grant starts it: nothing is sent for it, so it has no run token. */
+async function checklist() {
+    const id = await queuedRun('check', 'staging', new Date())
+    const runs = { runs: store, clock: { now: () => store.databaseTime() } }
+    await expect(startLocalRun(runs, { runId: id, executorState: {}, timeoutMs: 3600_000 })).resolves.toEqual(
+        { kind: 'running' }
+    )
+
+    return id
+}
+
 /** A run of the release, admitted with the published revision. */
 async function queuedRun(of: string, environment: string, createdAt: Date) {
     const id = ids.next()
@@ -277,6 +301,14 @@ async function queuedRun(of: string, environment: string, createdAt: Date) {
 }
 
 const statusOf = async (id: string) => (await store.getRun(id))?.status
+/** As if everything recorded so far had been recorded this long ago. */
+const age = (minutes: number) => {
+    const then = new Date(Date.now() - minutes * 60_000).toISOString()
+
+    for (const table of ['run_event', 'release_event']) {
+        database().prepare(`UPDATE ${table} SET created_at = ?`).run(then)
+    }
+}
 const eventsOf = (id: string) => store.listRunEvents(id)
 /** What was reported for the release with no run to record it on. */
 const external = async () =>
@@ -414,6 +446,112 @@ describe('a report with no run URL', () => {
         expect(said(FALLBACK)).toMatchObject([{ run: id }])
     })
 
+    // It may be the late report of the run that ended.
+    it('ends none while a run that just ended has had no report', async () => {
+        const open = await sentRun()
+        await sentRun({ status: 'succeeded', url: `${URL_OF}0` })
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(open)).toBe('running')
+        expect(await external()).toHaveLength(1)
+        expect(said(/more than one run/)).toHaveLength(1)
+        // What was kept for the release is not told whose it was, so the next one is no surer.
+        await send({ ...report, result_note: 'the next one' })
+        expect(await statusOf(open)).toBe('running')
+        expect(await external()).toHaveLength(2)
+    })
+
+    it('notes it on the run that just ended, and gives the next report to the next run', async () => {
+        const cancelled = await sentRun({ status: 'cancelled', url: `${URL_OF}0` })
+
+        await expect(send({ status: 'cancelled' })).resolves.toEqual(ok)
+
+        expect(await eventsOf(cancelled)).toMatchObject([
+            { type: 'callback_event', actor: 'system:legacy_shim', payload: { status: 'cancelled' } }
+        ])
+        expect(await external()).toEqual([])
+        expect(said(FALLBACK)).toMatchObject([{ run: cancelled }])
+        const next = await sentRun()
+        await send(report)
+        expect(await statusOf(next)).toBe('succeeded')
+    })
+
+    it('does not wait for the report of a run that its own run token ended', async () => {
+        const reported = await sentRun({ url: `${URL_OF}0` })
+        await finishedByToken(reported)
+        const open = await sentRun()
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(open)).toBe('succeeded')
+    })
+
+    it('does not wait for the report of a run whose dispatch the provider refused', async () => {
+        await sentRun({ status: 'dispatch_failed', url: null })
+        const open = await sentRun()
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(open)).toBe('succeeded')
+    })
+
+    it('ends the open run where the run that just ended has had its report', async () => {
+        const ended = await sentRun({ status: 'succeeded', url: `${URL_OF}0` })
+        await send({ ...success, run_url: `${URL_OF}0` })
+        const open = await sentRun()
+
+        await expect(send({ ...report, result_note: 'the next one' })).resolves.toEqual(ok)
+
+        expect([await statusOf(ended), await statusOf(open)]).toEqual(['succeeded', 'succeeded'])
+    })
+
+    it('holds it for a checklist being worked through, and says which run it might have been', async () => {
+        const id = await checklist()
+        const before = await eventsOf(id)
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('running')
+        expect(await eventsOf(id)).toEqual(before)
+        expect(await external()).toHaveLength(1)
+        expect(said(/might have been/)).toMatchObject([{ run: id }])
+    })
+
+    it('ends none of an open run and a checklist being worked through', async () => {
+        const open = await sentRun()
+        const listed = await checklist()
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect([await statusOf(open), await statusOf(listed)]).toEqual(['running', 'running'])
+        expect(await external()).toHaveLength(1)
+        expect(said(/more than one run/)).toMatchObject([{ runs: [listed, open] }])
+    })
+
+    it('reads an action and an environment without the spaces around them', async () => {
+        const id = await sentRun()
+        await sentRun({ action: 'post', url: '' })
+
+        await expect(send({ ...report, action: ' ship ', environment: ' Staging\n' })).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('succeeded')
+    })
+
+    it.each([{ action: ['ship'] }, { environment: 1 }, { action: { id: 'ship' } }])(
+        'refuses %j, and takes it for no run',
+        async (given) => {
+            const id = await sentRun()
+
+            await expect(send({ ...report, ...given })).resolves.toEqual(
+                no('action and environment must be text: send the id or the name, or leave it out')
+            )
+
+            expect(await statusOf(id)).toBe('running')
+            expect(await external()).toEqual([])
+        }
+    )
+
     it('goes to no run of another action or environment than it names', async () => {
         const shipped = await sentRun()
         const posted = await sentRun({ action: 'post', url: '' })
@@ -453,6 +591,54 @@ describe('a run whose admitted revision cannot be read', () => {
     })
 })
 
+describe('a run a person finishes, not known to have started', () => {
+    it('keeps the note when the report is sent again after the note could not be written', async () => {
+        const id = await sentRun({ action: 'sign', status: 'queued', url: null })
+        const report = { status: 'success' }
+        let fail = true
+        server = app({
+            appendCallbackEvent: async (input) => {
+                if (fail) throw new Error('the disk is full')
+                return store.appendCallbackEvent(input)
+            }
+        })
+
+        await expect(send(report)).resolves.toEqual([503, '{"ok":false,"error":"busy, try again"}'])
+        expect(await statusOf(id)).toBe('running')
+        fail = false
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect((await eventsOf(id)).map(({ type }) => type)).toEqual(['status_changed', 'callback_event'])
+    })
+})
+
+describe('what a report makes Grant read', () => {
+    it('reads each revision once, and the admission of no run that cannot be meant', async () => {
+        await sentRun({ status: 'succeeded', url: `${URL_OF}0`, ended: LONG_AGO })
+        await sentRun({ status: 'succeeded', url: `${URL_OF}1`, ended: LONG_AGO })
+        const open = await sentRun()
+        await sentRun({ environment: 'production', url: `${URL_OF}2` })
+        const calls: string[] = []
+        const counted =
+            <Args extends unknown[], Result>(name: string, call: (...args: Args) => Result) =>
+            (...args: Args) => {
+                calls.push(name)
+                return call(...args)
+            }
+        server = app({
+            getRevision: counted('revision', store.getRevision),
+            getRunAdmission: counted('admission', store.getRunAdmission),
+            listReportableRuns: counted('runs', store.listReportableRuns)
+        })
+
+        await send({ status: 'success', run_url: `${URL_OF}9` })
+
+        // Two open runs, of one revision; one release has the tag.
+        expect(calls.sort()).toEqual(['admission', 'admission', 'revision', 'runs'])
+        expect(await statusOf(open)).toBe('running')
+    })
+})
+
 describe('a report whose run URL is no run’s', () => {
     const report = { status: 'success', run_url: 'https://ci.acme.test/jobs/9' }
 
@@ -487,6 +673,268 @@ describe('a report whose run URL is no run’s', () => {
 
         expect(await statusOf(id)).toBe('running')
         expect(said(/more than one run/)).toHaveLength(1)
+    })
+})
+
+describe('a report with no run to go to', () => {
+    it('is kept once on the release, its text cleaned', async () => {
+        const report = {
+            status: 'failure',
+            requested_by: 'Sam\u202e <sam@acme.test>',
+            run_url: 'http://ci.acme.test/1',
+            result_title: ` Deploy\u0000 of \ud800v1 `,
+            result_note: `token ghp_${'a'.repeat(36)}\nsecond line`
+        }
+
+        await expect(send(report)).resolves.toEqual(ok)
+        await expect(send(report)).resolves.toEqual(ok)
+
+        const events = await external()
+        expect(events).toMatchObject([{ actor: 'system:legacy_shim' }])
+        expect(events[0]?.payload).toEqual({
+            report: expect.stringMatching(/^[0-9a-f]{32}$/),
+            status: 'failed',
+            requestedBy: 'Sam',
+            runUrl: 'http://ci.acme.test/1',
+            title: 'Deploy of v1',
+            note: 'token [REDACTED:github-token]\nsecond line'
+        })
+        expect(JSON.stringify(lines)).not.toContain('ghp_')
+    })
+
+    it.each([
+        ['too long for a link, which is not cut', `https://ci.acme.test/${'x'.repeat(2000)}`],
+        ['with a password in it', 'https://sam:hunter2@ci.acme.test/1'],
+        ['that is no web address', 'ftp://ci.acme.test/1']
+    ])('leaves out a run URL %s', async (_, url) => {
+        await send({ status: 'success', run_url: url })
+
+        expect((await external())[0]?.payload).not.toHaveProperty('runUrl')
+        expect(JSON.stringify(await external())).not.toContain('hunter2')
+    })
+
+    it('keeps an http run URL, as finish does', async () => {
+        const url = 'http://ci.acme.test/jobs/9'
+        const id = await sentRun({ url })
+
+        await send({ status: 'success', run_url: url })
+
+        expect((await store.getRunDetail(id))?.result?.links).toEqual([{ label: 'Deploy run', url }])
+    })
+
+    it('keeps no more of a title and a note than a note takes', async () => {
+        const id = await sentRun()
+
+        await send({ ...success, result_title: 'T'.repeat(300), result_note: 'n'.repeat(5000) })
+
+        expect((await store.getRunDetail(id))?.result?.note).toHaveLength(4000)
+    })
+
+    it('reads a run URL as long as a body without stopping to work on it', async () => {
+        const id = await sentRun()
+
+        await send({ status: 'success', run_url: `https://ci.acme.test/${'/'.repeat(500_000)}x` })
+
+        // The URL of no run: a workflow's run, whose URL Grant knows, is another one.
+        expect(await statusOf(id)).toBe('running')
+        expect(await external()).toHaveLength(1)
+    })
+
+    it('adds nothing when a report it already took is sent again', async () => {
+        const id = await sentRun()
+        const report = { status: 'success' }
+
+        await send(report)
+        const before = await eventsOf(id)
+        age(14)
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await eventsOf(id)).toMatchObject(before.map(({ type }) => ({ type })))
+        expect(await external()).toEqual([])
+        expect(said(/repeats one/)).toEqual([])
+    })
+})
+
+describe('a report that came before Grant knew the URL of its run', () => {
+    it('ends the run when it is sent again once Grant does', async () => {
+        const id = await sentRun({ status: 'queued', url: null })
+        await send(success)
+        expect(await external()).toHaveLength(1)
+        await store.transition({
+            id,
+            from: ['queued'],
+            to: 'running',
+            now,
+            patch: { externalRef: { id: '7', url: URL_OF }, dispatchUncertain: false }
+        })
+
+        await expect(send(success)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('succeeded')
+    })
+})
+
+// Such as the page of a job: it names none of the runs that have it.
+describe('a run URL that several runs share', () => {
+    const JOB = 'https://ci.acme.test/job/deploy'
+    const report = { status: 'success', run_url: JOB }
+
+    /** An earlier deploy of the release from the same job, long ended, and the one that is open now. */
+    async function twoRuns(open: Sent = {}) {
+        await sentRun({ status: 'succeeded', url: JOB, ended: LONG_AGO })
+
+        return sentRun({ url: JOB, ...open })
+    }
+
+    it('ends the one open run, and says that it took it so', async () => {
+        const id = await twoRuns()
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('succeeded')
+        expect(said(FALLBACK)).toMatchObject([{ run: id }])
+    })
+
+    it('ends none while the earlier deploy, just ended, has had no report', async () => {
+        await sentRun({ status: 'succeeded', url: JOB })
+        const id = await sentRun({ url: JOB })
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('running')
+        expect(said(/more than one run/)).toHaveLength(1)
+    })
+
+    it('says that none of them can take it, where all have ended', async () => {
+        const first = await sentRun({ status: 'succeeded', url: JOB, ended: LONG_AGO })
+        const second = await sentRun({ status: 'succeeded', url: JOB, ended: LONG_AGO })
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await external()).toHaveLength(1)
+        expect(said(/none of them can take/)).toMatchObject([{ runs: [second, first] }])
+        expect(said(/more than one run/)).toEqual([])
+    })
+
+    it('only notes it on a run of a protected environment', async () => {
+        const id = await twoRuns({ environment: 'production' })
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('running')
+        expect(await eventsOf(id)).toContainEqual(expect.objectContaining({ type: 'callback_event' }))
+    })
+
+    it('only notes it on a run whose admitted revision cannot be read', async () => {
+        const id = await twoRuns()
+        database().prepare('UPDATE run SET config_revision_id = ? WHERE id = ?').run(ids.next(), id)
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('running')
+        expect(await eventsOf(id)).toContainEqual(expect.objectContaining({ type: 'callback_event' }))
+    })
+
+    it('ends a run on a protected environment whose URL no other run has', async () => {
+        await sentRun({ status: 'succeeded', url: `${JOB}/1` })
+        const id = await sentRun({ environment: 'production', url: `${JOB}/2` })
+
+        await expect(send({ status: 'success', run_url: `${JOB}/2` })).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('succeeded')
+        expect(said(FALLBACK)).toEqual([])
+    })
+
+    it('takes the same words for another deploy’s after 15 minutes, as with no URL', async () => {
+        await twoRuns()
+        await send(report)
+        const later = await sentRun({ url: JOB, createdAt: new Date(Date.now() + 1000) })
+
+        await send(report)
+
+        expect(await statusOf(later)).toBe('running')
+        expect(said(/repeats one/)).toMatchObject([{ runs: [later] }])
+        age(16)
+        await send(report)
+        expect(await statusOf(later)).toBe('succeeded')
+    })
+})
+
+// A fixed address that no run has: a run that never learns one is taken without it.
+describe('a run URL that no run has, sent again', () => {
+    const report = { status: 'success', run_url: 'https://ci.acme.test/job/deploy' }
+
+    it('is a repeat for 15 minutes, and then another deploy’s report', async () => {
+        await sentRun({ action: 'post', url: '' })
+        await send(report)
+        const later = await sentRun({ action: 'post', url: '', createdAt: new Date(Date.now() + 1000) })
+
+        await send(report)
+
+        expect(await statusOf(later)).toBe('running')
+        expect(said(/repeats one/)).toMatchObject([{ runs: [later] }])
+        age(16)
+        await send(report)
+        expect(await statusOf(later)).toBe('succeeded')
+    })
+})
+
+describe('the same words again', () => {
+    const report = { status: 'success' }
+
+    it('without a run URL, leaves a run opened since for 15 minutes, and says that it does', async () => {
+        await sentRun()
+        await send(report)
+        const later = await sentRun({ url: `${URL_OF}0`, createdAt: new Date(Date.now() + 1000) })
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(later)).toBe('running')
+        expect(said(/repeats one/)).toMatchObject([{ runs: [later] }])
+    })
+
+    it('without a run URL, is another deploy’s report after 15 minutes', async () => {
+        await sentRun()
+        await send(report)
+        const later = await sentRun({ url: `${URL_OF}0` })
+        age(16)
+
+        await expect(send(report)).resolves.toEqual(ok)
+
+        expect(await statusOf(later)).toBe('succeeded')
+    })
+
+    it('without a run URL and with no run, is kept again after 15 minutes', async () => {
+        await send(report)
+        await send(report)
+        expect(await external()).toHaveLength(1)
+        age(16)
+
+        await send(report)
+
+        expect(await external()).toHaveLength(2)
+    })
+
+    it('with a run URL, adds nothing however long after', async () => {
+        const id = await sentRun()
+        await send(success)
+        const before = await eventsOf(id)
+        age(60 * 24)
+
+        await send(success)
+
+        expect(await eventsOf(id)).toHaveLength(before.length)
+        expect(await external()).toEqual([])
+    })
+
+    // Both pass the look at what is there before either has written.
+    it('arriving twice at once notes a run once', async () => {
+        const id = await sentRun({ action: 'watch' })
+
+        const answers = await Promise.all([send(success), send(success)])
+
+        expect(answers).toEqual([ok, ok])
+        expect(await eventsOf(id)).toHaveLength(1)
     })
 })
 
