@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// A person's tick on SQLite and D1. They serialize writers, so one statement checks and writes.
+// A person's tick and finish on SQLite and D1. They serialize writers, so one statement checks and writes.
 
 import type { OrgScope } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
 import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import {
+    type EvaluatedFinish,
     type EvaluatedTick,
     type PreparedRunWork,
     prepareChecklistTick,
+    prepareRunFinish,
     type TickOutcome
 } from './run-work.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
@@ -18,13 +20,17 @@ import type { SqliteDriver } from './sqlite-store.ts'
 const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
 
 /** The run while it runs, its project still as judged, and the person still who they were. */
-const workable = ({ orgId, runId, projectId, publishedRevisionId, session, access }: PreparedRunWork) =>
-    sql`id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
+const workable = (work: PreparedRunWork) => {
+    const { orgId, runId, projectId, publishedRevisionId, session, access, needsOpenProject } = work
+
+    return sql`id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
         AND status = 'running' AND dispatch_uncertain = 0
         AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId}
-            AND archived_at IS NULL AND published_revision_id = ${publishedRevisionId})
+            AND published_revision_id = ${publishedRevisionId}
+            ${needsOpenProject ? sql`AND archived_at IS NULL` : sql``})
         AND ${sqliteApprovalSessionCurrent(session)}
         AND ${currentProjectAccess({ orgId, projectId }, access, instant)}`
+}
 
 export async function commitSqliteChecklistTick(
     driver: SqliteDriver,
@@ -67,5 +73,36 @@ export async function commitSqliteChecklistTick(
         )) as TickOutcome
     } catch (error) {
         throw writeFailure(error, 'checklist tick')
+    }
+}
+
+export async function commitSqliteRunFinish(
+    driver: SqliteDriver,
+    scope: OrgScope,
+    input: EvaluatedFinish
+): Promise<boolean> {
+    const finish = prepareRunFinish(scope, input)
+    if (!finish) return false
+    const { runId, runVersion, to, result, payload, actor } = finish
+    const token = crypto.randomUUID()
+    const won = sql`id = ${runId} AND op_token = ${token}`
+    const at = expiryTime(instant)
+    try {
+        const [finished] = await driver.atomic([
+            (db) =>
+                db.run(sql`
+                    UPDATE run SET status = ${to}, result = ${result}, next_reconcile_at = NULL,
+                        finished_at = ${at}, updated_at = ${at}, version = version + 1, op_token = ${token}
+                    WHERE ${workable(finish)} AND version = ${runVersion}`),
+            ...inserted(
+                sql`INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+                    SELECT org_id, id, 'status_changed', 'running', ${to}, ${payload}, ${actor}, updated_at
+                    FROM run WHERE ${won}`,
+                won
+            )
+        ])
+        return finished === 1
+    } catch (error) {
+        throw writeFailure(error, 'result')
     }
 }

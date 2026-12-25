@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// A person's tick on PostgreSQL, locked as their cancellation is.
+// A person's tick and finish on PostgreSQL, locked as their cancellation is.
 
 import type { OrgScope } from '@grantgate/core'
 import { type SQL, sql } from 'drizzle-orm'
@@ -10,9 +10,11 @@ import { lockPgApprovalSession, pgApprovalSessionCurrent } from './run-approval-
 import { isPgWriteBusy, sqlState } from './run-callback-result.ts'
 import { RunDecisionBusyError, runDecisionFailure } from './run-decision.ts'
 import {
+    type EvaluatedFinish,
     type EvaluatedTick,
     type PreparedRunWork,
     prepareChecklistTick,
+    prepareRunFinish,
     type RunWorkStore,
     type TickOutcome
 } from './run-work.ts'
@@ -39,7 +41,7 @@ async function guarded<T>(
     nothing: T,
     write: (guard: Guard) => Promise<T>
 ): Promise<T> {
-    const { orgId, runId, projectId, publishedRevisionId, session, access } = work
+    const { orgId, runId, projectId, publishedRevisionId, session, access, needsOpenProject } = work
     const texts = [access.orgRole, access.verifiedEmail]
     if (texts.some((value) => value !== null && !acceptsPgText(value))) return nothing
     try {
@@ -48,7 +50,8 @@ async function guarded<T>(
                 await lockRunWrites(tx, projectId)
                 const project = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
-                        AND archived_at IS NULL AND published_revision_id = ${publishedRevisionId}::uuid
+                        AND published_revision_id = ${publishedRevisionId}::uuid
+                        ${needsOpenProject ? sql`AND archived_at IS NULL` : sql``}
                     FOR SHARE NOWAIT`)
                 if (!project.rows.length) return nothing
                 const locked = await lockPgApprovalSession(tx, session)
@@ -120,8 +123,32 @@ async function commitPgChecklistTick(db: PgDb, scope: OrgScope, input: Evaluated
     })
 }
 
+async function commitPgRunFinish(db: PgDb, scope: OrgScope, input: EvaluatedFinish): Promise<boolean> {
+    const finish = prepareRunFinish(scope, input)
+    if (!finish) return false
+    const { runId, runVersion, to, result, payload, actor } = finish
+    const sent = 'result'
+
+    return guarded(db, finish, sent, false, async ({ tx, held, sampled, instant }) => {
+        const at = recordedAt(instant)
+        const updated = await tx.execute<{ id: string }>(sql`
+            UPDATE run SET status = ${to}, result = ${result}::jsonb, next_reconcile_at = NULL,
+                finished_at = ${at}, updated_at = ${at}, version = version + 1
+            FROM ${sampled} WHERE ${held} AND run.version = ${runVersion}
+            RETURNING run.id`)
+        if (!updated.rows.length) return false
+        const event = await tx.execute<never>(sql`
+            INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+            SELECT org_id, id, 'status_changed', 'running', ${to}, ${payload}::jsonb, ${actor}, updated_at
+            FROM run WHERE id = ${runId}::uuid`)
+        if (event.rowCount !== 1) throw runDecisionFailure(sent)
+        return true
+    })
+}
+
 export function createPgRunWorkStore(db: PgDb): RunWorkStore {
     return {
-        commitChecklistTick: (scope, input) => commitPgChecklistTick(db, scope, input)
+        commitChecklistTick: (scope, input) => commitPgChecklistTick(db, scope, input),
+        commitRunFinish: (scope, input) => commitPgRunFinish(db, scope, input)
     }
 }

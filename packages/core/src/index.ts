@@ -41,7 +41,8 @@ export {
     type ChecklistRules,
     type ChecklistTick,
     checklistTicks,
-    mayWorkOnChecklist
+    mayWorkOnChecklist,
+    missingForSuccess
 } from './checklist.ts'
 export {
     type ConfigCheck,

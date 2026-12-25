@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { type ChecklistPerson, type ChecklistRules, checklistTicks, mayWorkOnChecklist } from './checklist.ts'
+import {
+    type ChecklistPerson,
+    type ChecklistRules,
+    checklistTicks,
+    mayWorkOnChecklist,
+    missingForSuccess
+} from './checklist.ts'
 
 const items = [
     { id: 'login', required: true },
@@ -22,6 +28,23 @@ describe('checklistTicks', () => {
         ['a mark says nobody', { items: { login: { at: tick.at }, note: true, constructor: null } }]
     ])('reads none when %s', (_case, kept) => {
         expect(checklistTicks({ items }, kept).size).toBe(0)
+    })
+})
+
+describe('missingForSuccess', () => {
+    const missing = (ticked: string[], requireAllRequired = true) =>
+        missingForSuccess({ items, requireAllRequired }, new Map(ticked.map((id) => [id, tick]))).map(
+            ({ id }) => id
+        )
+
+    it('is the required items not ticked, in order', () => {
+        expect(missing([])).toEqual(['login', 'constructor'])
+        expect(missing(['constructor', 'note'])).toEqual(['login'])
+        expect(missing(['login', 'constructor'])).toEqual([])
+    })
+
+    it('is nothing when success does not need them', () => {
+        expect(missing([], false)).toEqual([])
     })
 })
 

@@ -32,6 +32,14 @@ export function checklistTicks(
     )
 }
 
+/** The items a success still needs, in the order of the checklist. */
+export function missingForSuccess<Item extends ChecklistRules['items'][number]>(
+    { items, requireAllRequired }: { items: readonly Item[]; requireAllRequired: boolean },
+    ticks: ReadonlyMap<string, ChecklistTick>
+): Item[] {
+    return requireAllRequired ? items.filter(({ id, required }) => required && !ticks.has(id)) : []
+}
+
 export interface ChecklistPerson {
     /** Asked for this run. */
     isRequester: boolean

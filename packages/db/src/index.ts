@@ -56,6 +56,7 @@ export type {
 } from './run-decision.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type {
+    EvaluatedFinish,
     EvaluatedRunWork,
     EvaluatedTick,
     RunWorkStore,

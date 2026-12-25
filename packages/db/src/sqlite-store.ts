@@ -40,7 +40,7 @@ import {
     sameRunTarget,
     withinTimeWindow
 } from './sqlite-run-guards.ts'
-import { commitSqliteChecklistTick } from './sqlite-run-work.ts'
+import { commitSqliteChecklistTick, commitSqliteRunFinish } from './sqlite-run-work.ts'
 import {
     type CreateRunResult,
     databaseDate,
@@ -529,6 +529,7 @@ export function createSqliteStore(
         completeRunApproval: (scope, input) => completeSqliteRunApproval(driver, scope, input),
         commitRunCancellation: (scope, input) => commitSqliteRunCancellation(driver, scope, input),
         commitChecklistTick: (scope, input) => commitSqliteChecklistTick(driver, scope, input),
+        commitRunFinish: (scope, input) => commitSqliteRunFinish(driver, scope, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
             const [expired] = await driver.atomic(expireApprovals(now, sql`1 = 1`, 'approval_expired', limit))
