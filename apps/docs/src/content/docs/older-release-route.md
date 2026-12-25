@@ -65,8 +65,12 @@ A good build is refused for any of these.
 A field of the release type may also read `tag`, `commit`, `url` and `status`, as from the API. A release
 that waits for a required field is answered `"ok": false`, and its card comes when an announcement sends it.
 
-`changes`, `authors` and `run_url` are accepted and not kept yet: the card does not show them. Announcing the
-same tag again with nothing new does not post another card.
+`changes`, `authors` and `run_url` are accepted and not kept yet: the card does not show them.
+
+As with the older bot, every announcement that is taken posts a new card, one with nothing new included, in
+each channel the release is routed to. A card shows the release as it is when it is posted, so two
+announcements close together with different results can show the later one twice. What happens to the release
+later goes to the newest card. A tag that a newer release has replaced gets none.
 
 `deploy-result` is not taken yet.
 

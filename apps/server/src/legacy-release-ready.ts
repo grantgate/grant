@@ -8,9 +8,12 @@ import {
     type AnnouncePorts,
     announceRelease,
     type FieldIssue,
-    matchReleaseType
+    matchReleaseType,
+    newCardJobKey,
+    RELEASE_CARD_JOB,
+    releaseCardEvent
 } from '@grantgate/core'
-import type { ConfigStore, LegacyShimStore } from '@grantgate/db'
+import type { ConfigStore, LegacyShimStore, RunStore } from '@grantgate/db'
 import {
     type Answer,
     BUSY,
@@ -35,7 +38,9 @@ const TEXTS = { artifact: 2000, commit_sha: 100, release_url: 2000, run_url: 200
 const LISTS = ['changes', 'authors']
 
 export interface LegacyReleaseReadyOptions {
-    store: Pick<LegacyShimStore, 'getLegacyShimSetting'> & Pick<ConfigStore, 'findProject' | 'getPublished'>
+    store: Pick<LegacyShimStore, 'getLegacyShimSetting'> &
+        Pick<ConfigStore, 'findProject' | 'getPublished'> &
+        Pick<RunStore, 'enqueue'>
     releases: AnnouncePorts
     log: { info(fields: object, message: string): void; warn(fields: object, message: string): void }
 }
@@ -195,7 +200,8 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
                 status,
                 // What a field may read by the names the API's announcement has (03 §7.5).
                 payload: { tag, ...(commit && { commit }), ...(url && { url }), status, ...placed },
-                actor: LEGACY_ACTOR
+                actor: LEGACY_ACTOR,
+                newCard: true
             })
         let result = await announce()
 
@@ -239,6 +245,21 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
         // by a newer one, only that its build is pending: the pipeline must hear why.
         if (result.release.status === 'building' || result.release.buildPending) {
             return refused(result.warnings.map(({ message }) => message).join('; '))
+        }
+
+        // Every announcement gets a new card, as from the older bot. One that changed nothing wrote nothing,
+        // so no card job came with it.
+        if (result.outcome === 'unchanged' && releaseCardEvent(result.release.status)) {
+            const id = releases.ids.next()
+
+            await store.enqueue({
+                id,
+                orgId,
+                type: RELEASE_CARD_JOB,
+                payload: { releaseId: result.release.id, newCard: true },
+                runAt: releases.clock.now(),
+                dedupeKey: newCardJobKey(result.release.id, id)
+            })
         }
 
         // A field left out is already named: that its value was then ignored is not news.

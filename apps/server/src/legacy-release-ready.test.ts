@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Auth } from '@grantgate/auth'
+import { newCardJobKey } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { byHand, publishConfig } from './legacy-release.fixtures.ts'
@@ -135,10 +136,54 @@ const no = (error: string) => [200, JSON.stringify({ ok: false, error })]
 
 const found = (tag = 'v1.2.3', type = 'web') => store.findRelease({ orgId: ORG }, project, type, tag)
 
-const queued = async () =>
-    (await store.claimJobs('test', 20, new Date(now.getTime() + 1000), ['notify.card'])).length
+/** The card jobs queued, in order: what the card job reads of each. */
+const cardJobs = async () =>
+    (await store.listJobs())
+        .filter((job) => job.type === 'notify.card')
+        .map((job) => job.payload as { releaseId: string; newCard?: boolean })
+const queued = async () => (await cardJobs()).length
 
 describe('release-ready', () => {
+    it('asks for a new card on every announcement, ones that change nothing too', async () => {
+        await expect(send(web)).resolves.toEqual(card)
+        await expect(send(web)).resolves.toEqual(card)
+        await expect(send({ ...web, release_url: 'https://ci.acme.test/1' })).resolves.toEqual(card)
+
+        const jobs = await cardJobs()
+
+        expect(jobs).toEqual(Array(3).fill({ releaseId: jobs[0]?.releaseId, newCard: true }))
+        // Each under a key by which the release's other card jobs find it on its way, the one that changed
+        // nothing too.
+        const keys = (await store.listJobs())
+            .filter((job) => job.type === 'notify.card')
+            .map((job) => [job.id, job.dedupeKey])
+        expect(keys).toEqual(
+            keys.map(([id]) => [id, newCardJobKey(jobs[0]?.releaseId as string, id as string)])
+        )
+    })
+
+    it('asks for no card for a tag that a newer release has replaced', async () => {
+        await send({ ...web, release_tag: 'v1.0.0' })
+        now = new Date(START.getTime() + 1000)
+        await send({ ...web, release_tag: 'v1.1.0' })
+        await expect(found('v1.0.0')).resolves.toMatchObject({ status: 'superseded' })
+        const before = await queued()
+
+        await expect(send({ ...web, release_tag: 'v1.0.0' })).resolves.toEqual([
+            200,
+            '{"ok":true,"posted":"none"}'
+        ])
+
+        await expect(queued()).resolves.toBe(before)
+    })
+
+    it('asks for a new card for a failure too', async () => {
+        await send({ ...web, status: 'failure' })
+        await expect(send({ ...web, status: 'failure' })).resolves.toEqual(failure)
+
+        expect((await cardJobs()).map(({ newCard }) => newCard)).toEqual([true, true])
+    })
+
     it('announces a release from the old fields, and queues its card', async () => {
         await expect(
             send({
