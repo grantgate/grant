@@ -8,10 +8,12 @@ import type { ConfigStore } from '@grantgate/db'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import * as api from './tokens.docs.ts'
 
 export interface TokenRouteOptions {
     auth: OrgAuth
@@ -63,6 +65,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             detail: `There is no project ${ref} in this organization.`
         })
 
+    app.get('/', describe(api.list))
     app.get('/', async (c) => {
         const allowed = await orgAccess(c, options.auth)
 
@@ -117,6 +120,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
         })
     })
 
+    app.post('/', describe(api.create, createBody))
     app.post(
         '/',
         bodyLimit({
@@ -196,6 +200,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
         }
     )
 
+    app.delete('/:id', describe(api.revoke))
     app.delete('/:id', async (c) => {
         const allowed = await orgAccess(c, options.auth)
 

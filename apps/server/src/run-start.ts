@@ -39,6 +39,7 @@ import { runJobKey } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRequired } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
@@ -60,6 +61,7 @@ import {
     runView,
     timeWindowOf
 } from './run-shared.ts'
+import * as api from './run-start.docs.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunStartOptions {
@@ -203,6 +205,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             }
         }
 
+    app.post('/', describe(api.startRun, bodySchema))
     app.post(
         '/',
         async (c, next) => {

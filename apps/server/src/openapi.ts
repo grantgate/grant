@@ -35,6 +35,7 @@ const PATH_PARAMETERS: Record<string, string> = {
     userId: 'The id of a person.',
     releaseId: 'The id of a release.',
     runId: 'The id of a run.',
+    number: 'The number of a run in its project.',
     id: 'The id of what the path names.'
 }
 

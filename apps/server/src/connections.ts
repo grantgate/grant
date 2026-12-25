@@ -16,9 +16,11 @@ import {
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
+import * as api from './connections.docs.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
@@ -269,8 +271,10 @@ export function connectionRoutes(
         ...vault.seal({ orgId, secretId: id, version }, value)
     })
 
+    app.get('/kinds', describe(api.kinds))
     app.get('/kinds', member, (c) => c.json({ items: [...registry.values()].map(kindView) }))
 
+    app.get('/', describe(api.list))
     app.get('/', member, async (c) => {
         const { orgId } = c.get('access')
 
@@ -279,6 +283,7 @@ export function connectionRoutes(
         })
     })
 
+    app.get('/:id', describe(api.one))
     app.get('/:id', member, async (c) => {
         const { orgId } = c.get('access')
         const row = await store.getConnection({ orgId }, idOf(c))
@@ -286,6 +291,7 @@ export function connectionRoutes(
         return row ? c.json(connectionView(row, registry)) : notFound(c)
     })
 
+    app.post('/', describe(api.create, createBody))
     app.post('/', manager, limit, async (c) => {
         const { orgId, session } = c.get('access')
         const body = await readBody(c, createBody)
@@ -372,6 +378,7 @@ export function connectionRoutes(
         return c.json(connectionView(row, registry), 201)
     })
 
+    app.patch('/:id', describe(api.update, updateBody))
     app.patch('/:id', manager, limit, async (c) => {
         const { orgId, session } = c.get('access')
         const body = await readBody(c, updateBody)
@@ -583,6 +590,7 @@ export function connectionRoutes(
     const tester = options.tester ?? createConnectionTester({ store, test: options.test })
     const testLimit = rateLimit({ ...TEST_RATE, clock })
 
+    app.post('/:id/test', describe(api.test))
     app.post('/:id/test', manager, async (c) => {
         const { orgId } = c.get('access')
         const row = await store.getConnection({ orgId }, idOf(c))
@@ -654,6 +662,7 @@ export function connectionRoutes(
         })
     })
 
+    app.delete('/:id', describe(api.remove))
     app.delete('/:id', manager, async (c) => {
         const { orgId, session } = c.get('access')
         // As stored: an id typed in capitals is the same connection, and the event names it as created.

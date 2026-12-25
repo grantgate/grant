@@ -9,6 +9,7 @@ import type { RunCompletion, RunDecisionStore } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody, readOptional } from './body.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
@@ -27,6 +28,7 @@ import {
     runNotFound,
     sessionChanged
 } from './run-decision.ts'
+import * as api from './run-decision-routes.docs.ts'
 import { clockSkewAnswer, mayCancel, recheckAccess, runView } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -387,6 +389,9 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                     detail: 'Send no more than 64 KB.'
                 })
         })
+    app.post('/:runId/approve', describe(api.approve, optionalComment))
+    app.post('/:runId/reject', describe(api.reject, rejectionBody))
+    app.post('/:runId/cancel', describe(api.cancel, cancellationBody))
     for (const kind of KINDS) {
         app.post(`/:runId/${kind.verb}`, admit, limit(kind.noun), (c) => decide(c, kind))
     }
