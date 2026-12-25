@@ -4,6 +4,9 @@
 
 import { type ConnectorContext, ConnectorError } from '@grantgate/connector-sdk'
 
+/** GitHub itself: any other address is a GitHub Enterprise Server. */
+export const PUBLIC_API = 'https://api.github.com'
+
 export interface GitHubConfig {
     apiUrl: string
     webUrl: string
@@ -44,7 +47,7 @@ export function parseConnectionConfig(config: unknown): GitHubConfig {
     }
 
     return {
-        apiUrl: ((apiUrl as string | undefined) ?? 'https://api.github.com').replace(/\/+$/, ''),
+        apiUrl: ((apiUrl as string | undefined) ?? PUBLIC_API).replace(/\/+$/, ''),
         webUrl: ((webUrl as string | undefined) ?? 'https://github.com').replace(/\/+$/, ''),
         clientId
     }
@@ -220,16 +223,14 @@ export class GitHubClient {
         return ['github', this.#ctx.connection.id, ...parts].join(':')
     }
 
-    request(
+    /** A request as `request` hands it over: what is sent, and what a preview shows. */
+    requestOf(
         path: string,
-        { method = 'GET', body, operation, token, redirect, maxResponseBytes }: RequestOptions
-    ): Promise<Response> {
-        return this.#ctx.http(`${this.config.apiUrl}${path}`, {
+        { method = 'GET', body, token }: Pick<RequestOptions, 'method' | 'body' | 'token'>
+    ) {
+        return {
+            url: `${this.config.apiUrl}${path}`,
             method,
-            operation,
-            ...(redirect !== undefined && { redirect }),
-            ...(maxResponseBytes !== undefined && { maxResponseBytes }),
-            signal: this.#ctx.signal,
             headers: {
                 accept: 'application/vnd.github+json',
                 authorization: `Bearer ${token}`,
@@ -237,6 +238,21 @@ export class GitHubClient {
                 ...(body !== undefined && { 'content-type': 'application/json' })
             },
             ...(body !== undefined && { body: JSON.stringify(body) })
+        }
+    }
+
+    request(
+        path: string,
+        { operation, redirect, maxResponseBytes, ...options }: RequestOptions
+    ): Promise<Response> {
+        const { url, ...sent } = this.requestOf(path, options)
+
+        return this.#ctx.http(url, {
+            ...sent,
+            operation,
+            ...(redirect !== undefined && { redirect }),
+            ...(maxResponseBytes !== undefined && { maxResponseBytes }),
+            signal: this.#ctx.signal
         })
     }
 

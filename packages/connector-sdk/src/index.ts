@@ -13,6 +13,8 @@ export {
     parseCidr
 } from './egress/ip.ts'
 export {
+    type CheckedUrl,
+    checkUrl,
     describeAllowlist,
     type EgressPolicy,
     NO_PRIVATE_ACCESS,

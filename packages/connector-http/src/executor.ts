@@ -9,10 +9,12 @@ import {
     ConnectorError,
     type ConnectorErrorCode,
     classNameOf,
+    type DispatchPreview,
     type DispatchRequest,
     type DispatchResult,
     type Executor,
-    type Logger
+    type Logger,
+    MASK
 } from '@grantgate/connector-sdk'
 import { keptOf } from './answer.ts'
 import {
@@ -109,8 +111,20 @@ function bodyOf(
     return form.toString()
 }
 
-/** The request as it will leave, its secrets read last (07 §12). */
-async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
+/** Where a secret goes in a request that is only shown: its place is kept, and it is never read. */
+const UNREAD = 'unread'
+
+/** Text as it is sent, and as it may be shown: the same but for what came from a secret. */
+interface Sent {
+    wire: string
+    shown: string
+}
+
+/**
+ * The request as it will leave, its secrets read last (07 §12). With `preview` none is read: `headers` then
+ * holds stand-ins and is never sent, and `shown` is what may be said of the request.
+ */
+async function prepare(ctx: ConnectorContext, request: DispatchRequest, preview = false) {
     const base = baseUrlOf(ctx.connection.config)
 
     if (!base) {
@@ -140,12 +154,24 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
 
     /** Everything that must never be kept or said, however the target echoes it. */
     const sensitive: string[] = []
-    const text = async (parts: Part[]) => {
-        let out = ''
+    /** The secrets the request refers to, by name. */
+    const secrets = new Set<string>()
+    const text = async (parts: Part[]): Promise<Sent> => {
+        let wire = ''
+        let shown = ''
 
         for (const part of parts) {
             if (typeof part === 'string') {
-                out += part
+                wire += part
+                shown += part
+                continue
+            }
+
+            secrets.add(part.secret)
+            shown += MASK
+
+            if (preview) {
+                wire += UNREAD
                 continue
             }
 
@@ -160,22 +186,29 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
 
             // Without surrounding spaces, which a header's value loses on the way: an echo has none.
             sensitive.push(value.trim())
-            out += value
+            wire += value
         }
 
-        return out
+        return { wire, shown }
     }
     const headers = new Headers()
+    /** The same headers as they may be shown: a `Headers` cannot hold the mask. */
+    const shown: Record<string, string> = {}
+    const put = (name: string, value: string, asShown = value) => {
+        headers.set(name, value)
+        // Without the surrounding spaces a header's value loses on the way.
+        shown[name.toLowerCase()] = asShown.replace(/^[\t ]+|[\t ]+$/g, '')
+    }
     /** `told` says which header it is: a written name may be a value pasted where the name belongs. */
-    const set = (name: string, value: string, told = `The header ${name}`) => {
-        if (!headerText(value)) {
+    const set = (name: string, { wire, shown: asShown }: Sent, told = `The header ${name}`) => {
+        if (!headerText(wire)) {
             throw notSent(
                 `${told} cannot be sent: it is over 8 KB, or holds a line break, a control character or one outside Latin-1.`,
                 'Check the settings and secrets it is made of.'
             )
         }
 
-        headers.set(name, value)
+        put(name, wire, asShown)
     }
 
     for (const [at, [name, parts]] of config.headers.entries()) {
@@ -184,12 +217,17 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
 
     const { auth } = config
 
+    // A credential is shown as the mask alone, whatever the settings write around the secret.
     if (auth.type === 'bearer') {
-        set('authorization', `Bearer ${await text(auth.secret)}`)
+        const { wire } = await text(auth.secret)
+
+        set('authorization', { wire: `Bearer ${wire}`, shown: `Bearer ${MASK}` })
     } else if (auth.type === 'header') {
-        set(auth.name, await text(auth.secret), 'The header auth.name names')
+        const { wire } = await text(auth.secret)
+
+        set(auth.name, { wire, shown: MASK }, 'The header auth.name names')
     } else if (auth.type === 'basic') {
-        const user = await text(auth.username)
+        const { wire: user } = await text(auth.username)
 
         if (/[:\p{Cc}]/u.test(user)) {
             throw notSent(
@@ -198,17 +236,17 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
             )
         }
 
-        const header = basicHeader(user, await text(auth.secret))
+        const header = basicHeader(user, (await text(auth.secret)).wire)
 
         // The pair as it travels, less the padding an echo may drop.
         sensitive.push(header.slice('Basic '.length).replace(/=+$/, ''))
-        set('authorization', header)
+        set('authorization', { wire: header, shown: `Basic ${MASK}` })
     }
 
     // The transport decompresses nothing, and `runRef` and links are read from the answer.
-    headers.set('accept-encoding', 'identity')
-    headers.set('idempotency-key', request.idempotencyKey)
-    headers.set('x-grant-run-id', request.run.id)
+    put('accept-encoding', 'identity')
+    put('idempotency-key', request.idempotencyKey)
+    put('x-grant-run-id', request.run.id)
 
     if (config.includeGrantContext) {
         if (!request.grantContext) {
@@ -221,13 +259,13 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
         const context = base64UrlEncode(JSON.stringify(request.grantContext))
 
         sensitive.push(context, request.grantContext.token)
-        headers.set('x-grant-context', context)
+        put('x-grant-context', context)
     }
 
     const body = bodyOf(request.mapping, config)
 
     if (body !== undefined) {
-        headers.set(
+        put(
             'content-type',
             config.contentType === 'form'
                 ? 'application/x-www-form-urlencoded;charset=UTF-8'
@@ -235,7 +273,7 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
         )
     }
 
-    return { base, url, config, headers, body, sensitive }
+    return { base, url, config, headers, body, sensitive, shown, secrets: [...secrets] }
 }
 
 /** Whatever goes wrong before the request is handed over, the target never saw it. */
@@ -391,6 +429,26 @@ export function httpExecutor(ctx: ConnectorContext): Executor {
             if (!config.success(response.status)) throw refusal(response.status, url.host)
 
             return accepted(request.run.id, prepared, response)
+        },
+
+        async preview(request: DispatchRequest): Promise<DispatchPreview> {
+            // Whatever token the context came with, what is shown carries the mask.
+            const grantContext = request.grantContext && { ...request.grantContext, token: MASK }
+            const masked = { ...request, ...(grantContext && { grantContext }) }
+            const { url, config, body, shown, secrets } = await beforeSending(ctx.log, () =>
+                prepare(ctx, masked, true)
+            )
+
+            return {
+                request: {
+                    method: config.method,
+                    url: url.href,
+                    headers: shown,
+                    ...(body !== undefined && { body })
+                },
+                secrets,
+                notes: []
+            }
         },
 
         validate: validateHttpRequest

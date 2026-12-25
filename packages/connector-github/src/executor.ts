@@ -7,12 +7,14 @@ import {
     type ConnectorContext,
     ConnectorError,
     classNameOf,
+    type DispatchPreview,
     type DispatchRequest,
     type DispatchResult,
     type Executor,
     type ExecutorValidationInput,
     type ExternalRef,
     type Logger,
+    MASK,
     MAX_PROVIDER_MESSAGE,
     type StatusReport,
     textAround,
@@ -24,6 +26,7 @@ import {
     INCOMPLETE,
     jsonOf,
     type Permissions,
+    PUBLIC_API,
     splitRepo,
     unusableAnswer
 } from './client.ts'
@@ -280,6 +283,29 @@ function buildInputs(request: DispatchRequest, config: WorkflowDispatchConfig): 
 
     return inputs
 }
+
+/** What a preview shows for a ref the action does not name. */
+const DEFAULT_REF = '(the default branch, looked up when sent)'
+
+/** Where a workflow is started, and what with: the same when sent and when only shown. */
+function dispatchCall(
+    { repo, workflow }: WorkflowDispatchConfig,
+    ref: string,
+    inputs: Record<string, string>,
+    runDetails: boolean
+) {
+    return {
+        path: `/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+        body: { ref, inputs, ...(runDetails && { return_run_details: true }) }
+    }
+}
+
+/**
+ * Whether the run can only be found by the `grant:<runId>` marker in run-name, which comes from
+ * grant_context: a server that predates run details leaves no other way.
+ */
+const needsMarker = (config: WorkflowDispatchConfig, { resultMode }: DispatchRequest) =>
+    !config.includeGrantContext && resultMode !== 'fire_and_forget'
 
 /** GitHub quotes the refused value first, which can hold anything, so the input's name is read from the end. */
 const NOT_ALLOWED = /^Provided value '[\s\S]*' for input '([^']*)' not in the list of allowed values$/
@@ -539,16 +565,14 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 )
             const send = async (runDetails: boolean) => {
                 try {
-                    const response = await github().request(
-                        `/repos/${config.repo}/actions/workflows/${encodeURIComponent(config.workflow)}/dispatches`,
-                        {
-                            method: 'POST',
-                            operation: 'dispatch',
-                            redirect: 'error',
-                            token,
-                            body: { ref, inputs, ...(runDetails && { return_run_details: true }) }
-                        }
-                    )
+                    const { path, body } = dispatchCall(config, ref, inputs, runDetails)
+                    const response = await github().request(path, {
+                        method: 'POST',
+                        operation: 'dispatch',
+                        redirect: 'error',
+                        token,
+                        body
+                    })
                     if (response.status >= 300 && response.status < 400) throw redirected(response.status)
                     return response
                 } catch (error) {
@@ -560,9 +584,8 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                     throw error
                 }
             }
-            // Without run details the run is found only by the grant:<runId> marker in run-name, which comes
-            // from grant_context. Refuse before anything starts rather than start a run Grant cannot follow.
-            const needsMarker = !config.includeGrantContext && request.resultMode !== 'fire_and_forget'
+            // Refuse before anything starts rather than start a run Grant cannot follow.
+            const marker = needsMarker(config, request)
             let runDetails: boolean
             try {
                 runDetails = await github().acceptsRunDetails()
@@ -578,7 +601,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 )
             }
 
-            if (!runDetails && needsMarker) {
+            if (!runDetails && marker) {
                 throw cannotCorrelate()
             }
 
@@ -589,7 +612,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 // dispatch again without it, and find the run by correlation (D-11.18).
                 await github().rememberNoRunDetails()
 
-                if (needsMarker) {
+                if (marker) {
                     throw cannotCorrelate()
                 }
 
@@ -641,6 +664,44 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             const sent = { ...config, ref }
 
             throw await dispatchError(response, sent, inputs, ctx.clock.now(), config.ref === undefined)
+        },
+
+        async preview(request: DispatchRequest): Promise<DispatchPreview> {
+            return beforeDispatch(ctx.log, async () => {
+                const config = requireConfig(request.config)
+                // Whatever token the context came with, what is shown carries the mask.
+                const grantContext = request.grantContext && { ...request.grantContext, token: MASK }
+                const inputs = buildInputs({ ...request, ...(grantContext && { grantContext }) }, config)
+                const runDetails = await github().acceptsRunDetails()
+
+                if (!runDetails && needsMarker(config, request)) {
+                    throw cannotCorrelate()
+                }
+
+                const { path, body } = dispatchCall(config, config.ref ?? DEFAULT_REF, inputs, runDetails)
+                const sent = github().requestOf(path, { method: 'POST', token: MASK, body })
+                const notes = ['GitHub’s token is asked for when the run is sent.']
+
+                if (config.ref === undefined) {
+                    notes.push(
+                        'The action names no ref: the default branch is looked up when the run is sent.'
+                    )
+                }
+
+                // A preview keeps nothing and is given an empty memory, so it cannot know which server it is.
+                if (github().config.apiUrl !== PUBLIC_API) {
+                    notes.push(
+                        `An older GitHub Enterprise Server refuses return_run_details, which Grant finds out when it sends: it then ${
+                            needsMarker(config, request)
+                                ? 'does not start the run, as it could not find it without grant_context'
+                                : 'sends the request without it'
+                        }.`
+                    )
+                }
+
+                // As the URL travels, which is how a `Request` writes it.
+                return { request: { ...sent, url: new URL(sent.url).href }, secrets: [], notes }
+            })
         },
 
         async status(ref: ExternalRef, state): Promise<StatusReport> {

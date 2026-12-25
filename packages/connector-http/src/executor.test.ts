@@ -4,9 +4,12 @@
 
 import {
     base64UrlDecode,
+    base64UrlEncode,
     ConnectorError,
     createSafeFetch,
+    type DispatchPreview,
     type DispatchRequest,
+    MASK,
     NO_PRIVATE_ACCESS,
     type Transport,
     type TransportResponse
@@ -17,7 +20,7 @@ import {
     type FakeServer,
     type TestContext
 } from '@grantgate/connector-sdk/testing'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { httpExecutor } from './executor.ts'
 
 const RUN_ID = '0193d1f2-7a00-7000-8000-00000000c0de'
@@ -563,5 +566,106 @@ describe('what is kept of the answer', () => {
         })
 
         expect(result.externalRef).toEqual({ id: RUN_ID })
+    })
+})
+
+describe('a preview (US-024)', () => {
+    const preview = (config?: object, more?: Partial<DispatchRequest>) =>
+        httpExecutor(ctx).preview?.(request(config, more)) as Promise<DispatchPreview>
+    const contextWith = (token: string) => base64UrlEncode(JSON.stringify({ ...grantContext, token }))
+
+    /** What was received, with the mask wherever a secret or a credential went. */
+    const masked = (headers: Record<string, string>) =>
+        Object.fromEntries(
+            Object.entries(headers).map(([name, value]) => [
+                name,
+                value
+                    .replaceAll(BASIC, MASK)
+                    .replaceAll(btoa(`ci:${SECRET}`), MASK)
+                    .replaceAll(SECRET, MASK)
+                    .replaceAll(contextWith(TOKEN), contextWith(MASK))
+            ])
+        )
+
+    it.each<[string, object, Partial<DispatchRequest>]>([
+        ['no auth', {}, {}],
+        [
+            'a bearer token and headers of both sorts',
+            {
+                auth: { type: 'bearer', secret: secret() },
+                headers: { 'X-Plain': ' as written ', 'X-Mixed': mixed('token=', secret(), ';v=1') }
+            },
+            {}
+        ],
+        ['basic auth', { auth: { type: 'basic', username: 'ci', secret: secret() } }, {}],
+        ['a header of its own', { auth: { type: 'header', name: 'X-Api-Key', secret: secret() } }, {}],
+        [
+            'a form without the context',
+            { contentType: 'form', includeGrantContext: false, path: '/deploys?to=a%20b&x=1' },
+            { mapping: { kind: 'json', value: { tag: 'v 1&x', on: [true, 2] } } }
+        ],
+        ['GET', { method: 'GET' }, { mapping: { kind: 'none' } }]
+    ])('shows what is then sent, with %s', async (_, config, more) => {
+        const shown = await preview(config, more)
+
+        await dispatch(config, more)
+        const received = sent()[0]
+
+        expect(shown.request.method).toBe(received?.method)
+        expect(shown.request.url).toBe(received?.url)
+        expect(shown.request.headers).toEqual(masked(received?.headers ?? {}))
+        expect(shown.request.body ?? '').toBe(received?.body)
+    })
+
+    it('reads no secret, sends nothing and holds none of what a send would', async () => {
+        const read = vi.fn(async (): Promise<never> => {
+            throw new Error('a preview read a secret')
+        })
+
+        ctx.secrets = { get: read, getOptional: read }
+        const shown = await preview({
+            auth: { type: 'basic', username: secret('API_USER'), secret: secret() },
+            headers: { 'X-Mixed': mixed('token=', secret('PADDED')), 'X-Absent': secret('ABSENT') }
+        })
+
+        expect(read).not.toHaveBeenCalled()
+        expect(sent()).toEqual([])
+        expect(ctx.logs).toEqual([])
+        expect(shown.request.headers).toMatchObject({
+            authorization: `Basic ${MASK}`,
+            'x-mixed': `token=${MASK}`,
+            'x-absent': MASK,
+            'x-grant-context': contextWith(MASK)
+        })
+        expect(shown.secrets.toSorted()).toEqual(['ABSENT', 'API_TOKEN', 'API_USER', 'PADDED'])
+        expect(shown.notes).toEqual([])
+
+        for (const never of [SECRET, BASIC, TOKEN, contextWith(TOKEN), 'unread']) {
+            expect(JSON.stringify(shown)).not.toContain(never)
+        }
+    })
+
+    it('shows a credential as the mask alone, whatever is written around its secret', async () => {
+        const bearer = await preview({ auth: { type: 'bearer', secret: mixed('v1.', secret()) } })
+        const named = await preview({
+            auth: { type: 'header', name: 'X-Key', secret: mixed('k=', secret()) }
+        })
+
+        expect(bearer.request.headers.authorization).toBe(`Bearer ${MASK}`)
+        expect(named.request.headers['x-key']).toBe(MASK)
+    })
+
+    it.each([
+        ['a GET with a body', { method: 'GET' }, /A GET request sends no body/],
+        ['a literal secret', { auth: { type: 'bearer', secret: 'typed' } }, /refer to a secret/],
+        ['a user name with a colon', { auth: { type: 'basic', username: 'a:b', secret: secret() } }, /colon/]
+    ])('fails as a send would for %s', async (_, config, message) => {
+        const shown = await failure(preview(config))
+        const real = await failure(dispatch(config))
+
+        expect(shown.message).toMatch(message)
+        expect(shown.message).toBe(real.message)
+        expect(shown.options.sentToProvider).toBe('no')
+        expect(sent()).toEqual([])
     })
 })
