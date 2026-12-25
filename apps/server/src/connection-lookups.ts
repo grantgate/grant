@@ -63,7 +63,8 @@ const MAX_WAIT_MS = 60 * 60_000
 
 /**
  * Lists as last read, for one version of a connection: an edit, such as another key or another address, leaves
- * nothing of the version before. A failure is not kept, but for the provider saying to wait.
+ * nothing of the version before. A failure is not kept, but for the provider saying to wait: for the whole
+ * connection, or where it says whose limit is spent, for what belongs to that account.
  */
 function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'clock' | 'log'>) {
     const kept = new Map<string, { result: LookupResult; until: number }>()
@@ -89,12 +90,17 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
     ): Promise<LookupResult | 'limited' | 'unsupported'> => {
         const version = `${connection.id}@${connection.rowVersion}`
         const key = JSON.stringify([version, resource, params])
+        // What one account's limit holds back: that owner's repositories, or a list that is of no one.
+        const owner = params.repo?.split('/', 1)[0]?.toLowerCase()
+        const account = JSON.stringify([version, ...(owner ? ['owner', owner] : ['list', resource])])
         const now = clock.now().getTime()
         const known = kept.get(key)
 
         if (known && known.until > now) return known.result
 
-        const wait = waiting.get(version)
+        const [wait] = [waiting.get(version), waiting.get(account)]
+            .flatMap((each) => each ?? [])
+            .sort((a, b) => b.until - a.until)
 
         if (wait && wait.until > now) throw wait.error.amended({ retryAfterMs: wait.until - now })
 
@@ -116,18 +122,30 @@ function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'c
             .catch((error: unknown) => {
                 if (!(error instanceof ConnectorError)) throw error
 
+                const { rateLimitScope, retryAfterMs, providerStatus, sentToProvider } = error.options
+
                 if (error.code === 'rate_limited') {
-                    const ms = Math.min(error.options.retryAfterMs ?? 60_000, MAX_WAIT_MS)
-                    keep(waiting, version, { error, until: clock.now().getTime() + ms })
+                    const limited = rateLimitScope === 'account' ? account : version
+                    const until = clock.now().getTime() + Math.min(retryAfterMs ?? 60_000, MAX_WAIT_MS)
+
+                    // Reads under way are answered out of turn: a wait is never cut short.
+                    if (until > (waiting.get(limited)?.until ?? 0)) keep(waiting, limited, { error, until })
                 }
 
-                // Neither what was asked about nor what was answered: they name repositories.
-                log?.warn('A connection’s list could not be read', {
-                    connectionId: connection.id,
-                    resource,
-                    code: error.code,
-                    providerStatus: error.options.providerStatus
-                })
+                // Nothing was sent, so the read cost the provider nothing.
+                if (sentToProvider === 'no') reads.giveBack(connection.id)
+
+                // Such as a repository not typed as owner/name: nothing for who runs the server to look at.
+                if (error.code !== 'invalid_request' || sentToProvider !== 'no') {
+                    // Neither what was asked about nor what was answered: they name repositories.
+                    log?.warn('A connection’s list could not be read', {
+                        connectionId: connection.id,
+                        resource,
+                        code: error.code,
+                        providerStatus
+                    })
+                }
+
                 throw error
             })
             .finally(() => reading.delete(key))

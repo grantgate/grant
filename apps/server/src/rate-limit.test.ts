@@ -66,6 +66,22 @@ describe('rateLimit', () => {
     })
 })
 
+describe('giveBack', () => {
+    it('gives back one call that was allowed, however many were refused after it', () => {
+        const time = clock()
+        const limit = rateLimit({ max: 2, windowMs: 1000, clock: time })
+        limit.take('a')
+        limit.take('a')
+        limit.take('a')
+
+        limit.giveBack('a')
+        limit.giveBack('b')
+
+        expect([limit.take('a'), limit.take('a')]).toEqual([true, false])
+        expect([limit.take('b'), limit.take('b'), limit.take('b')]).toEqual([true, true, false])
+    })
+})
+
 describe('spent', () => {
     it('says a client has no call left without counting one', () => {
         let now = new Date('2026-12-10T10:00:00Z')

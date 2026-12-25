@@ -17,6 +17,12 @@ export interface RateLimit {
     spent(client: string): boolean
 }
 
+/** A limit that also takes back a call which came to nothing. */
+export interface ReturningRateLimit extends RateLimit {
+    /** Gives `client` back one call it took. */
+    giveBack(client: string): void
+}
+
 /** Default room for distinct clients in one window. */
 export const RATE_LIMIT_MAX_KEYS = 50_000
 
@@ -56,7 +62,7 @@ export function rateLimit({
     windowMs: number
     clock: Clock
     maxKeys?: number
-}): RateLimit {
+}): ReturningRateLimit {
     const windows = new Map<string, { count: number; resetAt: number }>()
     let nextSweepAt = 0
 
@@ -67,6 +73,13 @@ export function rateLimit({
             const current = windows.get(clientKey(client))
 
             return current !== undefined && current.resetAt > clock.now().getTime() && current.count >= max
+        },
+        giveBack(client) {
+            const current = windows.get(clientKey(client))
+
+            // Calls over the limit are counted too. They were refused, so they are not what is given back.
+            if (current && current.resetAt > clock.now().getTime())
+                current.count = Math.min(current.count, max) - 1
         },
         take(client) {
             const now = clock.now().getTime()
@@ -107,5 +120,5 @@ export function rateLimit({
         get size() {
             return windows.size
         }
-    } as RateLimit & { readonly size: number }
+    } as ReturningRateLimit & { readonly size: number }
 }
