@@ -103,7 +103,7 @@ export async function readRunCard(
             admitted: admitted ?? config
         },
         published: { id: published.id, number: published.number },
-        newsAt: newsAt(run, admission?.queuedAt ?? null)
+        newsAt: runNewsAt(run, admission?.queuedAt ?? null)
     }
 }
 
@@ -116,7 +116,7 @@ export class UnreadableConfig extends Error {
 }
 
 /** A run that has ended tells of its end, one that runs of its start, one that waits of its last change. */
-function newsAt(run: ViewedRun, queuedAt: Date | null) {
+export function runNewsAt(run: ViewedRun, queuedAt: Date | null) {
     if (run.status === 'awaiting_approval') return run.updatedAt
     if (run.status === 'queued') return queuedAt ?? run.updatedAt
     if (run.status === 'running') return run.startedAt ?? run.updatedAt

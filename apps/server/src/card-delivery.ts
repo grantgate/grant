@@ -463,7 +463,8 @@ export function cardDelivery(options: CardDeliveryOptions) {
                         { channel: channel.id, card: leased.cardKey, event, ...logFields(error) },
                         `a ${noun} could not be updated, and none is posted for this`
                     )
-                    return undefined
+                    // Written down without its reference, so that no later change tries that message again.
+                    return record(null)
                 }
 
                 // The same edit again is safe, for what may pass: not a refusal, nor what its connector says

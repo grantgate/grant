@@ -18,6 +18,10 @@ const card = (
     blocks
 })
 
+/** The approval card's line on how to answer it: a run card job leaves it out once the run no longer waits. */
+export const howToApprove = (locale: Locale) =>
+    `${strings(locale).defaults.howToApprove}: POST /api/v1/runs/{{ run.id }}/approve · …/reject`
+
 export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
     const { events, defaults: t } = strings(locale)
 
@@ -73,6 +77,10 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
                 ]
             },
             { type: 'list', title: t.decisions, source: 'approvals', maxItems: 5 },
+            {
+                type: 'context',
+                text: howToApprove(locale)
+            },
             { type: 'actions', items: 'auto' },
             { type: 'links', items: ['open_in_grant'] }
         ]),

@@ -131,7 +131,14 @@ export const appFor = (
     })
 
 export async function publish(
-    patch: { action?: object; environment?: object; project?: object; rules?: object[] } = {}
+    patch: {
+        action?: object
+        environment?: object
+        project?: object
+        rules?: object[]
+        channels?: object[]
+        cards?: object[]
+    } = {}
 ) {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
@@ -146,7 +153,9 @@ export async function publish(
             }
         ],
         actions: [{ ...action, guards: oneApproval, ...patch.action }],
-        rules: patch.rules ?? []
+        rules: patch.rules ?? [],
+        channels: patch.channels ?? [],
+        cards: patch.cards ?? []
     })
     if (!config) throw new Error(JSON.stringify(issues))
     const id = ids.next()
