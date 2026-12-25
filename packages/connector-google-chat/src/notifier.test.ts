@@ -528,6 +528,7 @@ describe('post and update', () => {
 
         expect(checks.map((check) => [check.id, check.status])).toEqual([
             ['settings', 'ok'],
+            ['audience', 'ok'],
             ['service_account', 'fail']
         ])
         expect(read).toHaveBeenCalledTimes(1)
@@ -550,6 +551,7 @@ describe('post and update', () => {
 
         expect(checks.map((check) => [check.id, check.status])).toEqual([
             ['settings', 'ok'],
+            ['audience', 'ok'],
             ['service_account', 'fail']
         ])
         expect(JSON.stringify(checks) + JSON.stringify(ctx.logs)).not.toContain('bound-secret')

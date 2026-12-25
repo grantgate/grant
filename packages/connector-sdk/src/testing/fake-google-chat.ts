@@ -20,6 +20,8 @@ export interface FakeGoogleChatOptions {
     projectNumber?: string
     /** Spaces the app is a member of. */
     spaces?: readonly string[]
+    /** `spaces/AAAA` → the name people gave it. */
+    displayNames?: Record<string, string>
     /** `users/123` → the direct-message space the app shares with that user. */
     directMessages?: Record<string, string>
     /** The test's clock (`createTestClock`), shared with the context, so tokens and checks agree. */
@@ -35,7 +37,7 @@ export interface FakeChatMessage {
     updates: number
 }
 
-export type FakeChatRoute = 'token' | 'create' | 'patch' | 'space' | 'dm' | 'jwks'
+export type FakeChatRoute = 'token' | 'create' | 'patch' | 'space' | 'spaces' | 'dm' | 'jwks'
 
 export type FakeChatFailure =
     | { status: number; body?: unknown; headers?: Record<string, string> }
@@ -158,6 +160,10 @@ async function sign(
 
     return `${input}.${base64UrlEncode(new Uint8Array(signature))}`
 }
+
+/** What `spaces.list` takes as its filter: space types, joined by OR. */
+const SPACE_FILTER =
+    /^spaceType = "(SPACE|GROUP_CHAT|DIRECT_MESSAGE)"( OR spaceType = "(SPACE|GROUP_CHAT|DIRECT_MESSAGE)")*$/
 
 /** Widgets in a cardsV2 card, as Chat counts them against its limit of 100. */
 const widgetCount = (card: { sections?: Array<{ widgets?: unknown[] }> }) =>
@@ -447,6 +453,46 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
         }
     }
 
+    /** `spaces.list`: the spaces the app is in, a page at a time; direct messages only where asked for. */
+    function listSpaces(request: Request, url: URL): Response {
+        if (!authorized(request)) {
+            return googleError(401, 'Request had invalid authentication credentials.')
+        }
+
+        const failed = failure('spaces')
+
+        if (failed) {
+            return failed
+        }
+
+        const filter = url.searchParams.get('filter')
+
+        if (filter !== null && !SPACE_FILTER.test(filter)) {
+            return googleError(400, `Invalid filter: ${filter}`)
+        }
+
+        const direct = filter === null || filter.includes('"DIRECT_MESSAGE"')
+        const all = [
+            ...[...spaces].map((name) => ({
+                name,
+                spaceType: 'SPACE',
+                ...(options.displayNames?.[name] !== undefined && { displayName: options.displayNames[name] })
+            })),
+            ...(direct
+                ? Object.values(directMessages).map((name) => ({ name, spaceType: 'DIRECT_MESSAGE' }))
+                : [])
+        ]
+        const size = Math.min(Number(url.searchParams.get('pageSize') ?? 100), 1000)
+        const from = Number(url.searchParams.get('pageToken') ?? 0)
+        const page = all.slice(from, from + size)
+
+        // Google leaves an empty list out altogether.
+        return json({
+            ...(page.length > 0 && { spaces: page }),
+            ...(from + size < all.length && { nextPageToken: String(from + size) })
+        })
+    }
+
     const chat: FakeServer = {
         url: `${CHAT_API}/`,
         async fetch(request) {
@@ -486,6 +532,10 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
                 return dm
                     ? json({ name: dm, spaceType: 'DIRECT_MESSAGE' })
                     : googleError(404, 'Direct message not found.')
+            }
+
+            if (request.method === 'GET' && path === 'spaces') {
+                return listSpaces(request, url)
             }
 
             if (request.method === 'GET' && space) {

@@ -9,8 +9,10 @@ import {
     type HealthCheck,
     SDK_VERSION
 } from '@grantgate/connector-sdk'
-import { clientEmailOf, parseConfig } from './config.ts'
+import { ChatClient } from './client.ts'
+import { clientEmailOf, type GoogleChatConfig, parseConfig } from './config.ts'
 import { parseChatEvent } from './events.ts'
+import { audienceCheck, inTurn, MAX_TARGETS, spacesCheck, targetsOf, withChannels } from './health.ts'
 import { googleChatNotifier } from './notifier.ts'
 import { verifyChatRequest } from './verify.ts'
 
@@ -91,13 +93,15 @@ export const googleChat: ConnectorModule = {
             buttonEncoding: 'payload'
         }
     },
-    // 11 §5.2: the settings buttons and replies need, then what health checks without a channel (the service
-    // account, when there is a key). A connection that only posts to incoming webhooks needs neither, so a
-    // missing setting is a warning; its webhook URLs are checked where a channel names them.
-    async test(ctx) {
+    // 11 §5.2 and §20.10: the settings buttons and replies need and the audience Chat must send, the service
+    // account, the spaces the app is in, and each space and webhook the projects' channels send to. A
+    // connection that only posts to incoming webhooks needs neither settings nor a key, so a missing setting is
+    // a warning.
+    async test(ctx, uses) {
+        let parsed: GoogleChatConfig | undefined
         const settings: HealthCheck = (() => {
             try {
-                parseConfig(ctx.connection.config, ctx.hookUrl)
+                parsed = parseConfig(ctx.connection.config, ctx.hookUrl)
 
                 return {
                     id: 'settings',
@@ -112,23 +116,58 @@ export const googleChat: ConnectorModule = {
                 }
             }
         })()
-        const found = (await googleChat.create(ctx).notifier?.health?.([])) ?? []
+        const targets = targetsOf(uses)
+        const checked = inTurn(targets, ctx.clock.now())
+        // `registration` is what `settings` says already.
+        const found = ((await googleChat.create(ctx).notifier?.health?.(checked)) ?? []).filter(
+            ({ id }) => id !== 'registration'
+        )
+        const account = found.filter(({ id }) => id === 'service_account')
         // Set up for the app (its settings complete), it posts cards to spaces with the service account. The
         // health check reads the key, and says nothing of the service account only when there is none: a
         // second read here could disagree with it, and a failed one would be lost.
-        const keyless =
-            settings.status === 'ok' && !found.some((check) => check.id === 'service_account')
+        const keyless: HealthCheck[] =
+            settings.status === 'ok' && account.length === 0
                 ? [
                       {
                           id: 'service_account',
-                          status: 'warn' as const,
+                          status: 'warn',
                           message:
                               'Cards cannot be posted to spaces as the app without SERVICE_ACCOUNT_KEY: paste the JSON key of the service account the Chat app uses. Incoming webhooks still work.'
                       }
                   ]
                 : []
+        const spaces = account.some(({ status }) => status === 'ok')
+            ? [await spacesCheck(ctx, new ChatClient(ctx, clientEmailOf(ctx.connection.config)))]
+            : []
+        // Reaching a limit says nothing wrong of the connection.
+        const limits = [
+            ...(targets.length > checked.length
+                ? [
+                      `${checked.length} of the ${targets.length} spaces and webhooks that channels send to were checked: a test checks at most ${MAX_TARGETS}, and later ones take the rest.`
+                  ]
+                : []),
+            ...(uses?.more
+                ? [
+                      `Channels after the first ${uses.channels.length} were not read, so where they send is not checked.`
+                  ]
+                : [])
+        ]
+        const unchecked: HealthCheck[] =
+            limits.length > 0 ? [{ id: 'channels', status: 'ok', message: limits.join(' ') }] : []
 
-        return [settings, ...keyless, ...found]
+        return [
+            settings,
+            ...(parsed ? [audienceCheck(parsed, ctx.hookUrl)] : []),
+            ...keyless,
+            ...account,
+            ...spaces,
+            ...withChannels(
+                found.filter(({ id }) => id !== 'service_account'),
+                checked
+            ),
+            ...unchecked
+        ]
     },
     create(ctx) {
         // Read on use: a bad setting fails the call that needs it, with its fix, not the whole connection.

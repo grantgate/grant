@@ -438,6 +438,14 @@ export interface ChannelTarget {
     address: string
 }
 
+/** What in Grant uses a connection, for its test to check against the provider. */
+export interface ConnectionUses {
+    /** The channels of published project configurations that send through it, `usedBy` as project/channel. */
+    channels: ReadonlyArray<ChannelTarget & { usedBy: string }>
+    /** There are channels beyond these, which were not read. */
+    more?: boolean
+}
+
 export interface NotifierRenderOptions {
     mode: ChannelMode
     /** Webhook mode: the signed link that opens Grant's confirm page for a button (08 §10.2). */
@@ -517,5 +525,5 @@ export interface ConnectorModule {
      * (11 §5.2): its settings, that its credentials sign in, and what it can reach. Each check says what is
      * wrong and how to fix it; a `fail` makes the connection `error`, a `warn` `degraded`.
      */
-    test?(ctx: ConnectorContext): Promise<HealthCheck[]>
+    test?(ctx: ConnectorContext, uses?: ConnectionUses): Promise<HealthCheck[]>
 }

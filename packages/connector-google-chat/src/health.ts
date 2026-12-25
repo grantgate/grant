@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// What testing a Google Chat connection adds to the notifier's health (.plan/11 §20.10): the audience Chat's
+// requests must carry, the spaces the app is in, and which channels send to each space and webhook checked.
+
+import {
+    type ChannelTarget,
+    type ConnectionUses,
+    type ConnectorContext,
+    checkFailure,
+    type HealthCheck
+} from '@grantgate/connector-sdk'
+import { CHAT_API, type ChatClient, jsonObject, SPACE } from './client.ts'
+import type { GoogleChatConfig } from './config.ts'
+
+/** Distinct spaces and webhooks one test checks. */
+export const MAX_TARGETS = 50
+/** Pages of 100 spaces one test reads. */
+const MAX_PAGES = 5
+/** As often as a connection is tested (11 D-11.16). */
+const TURN_MS = 15 * 60_000
+/** Names given in one check; the rest are counted. */
+const SPACES_NAMED = 20
+const CHANNELS_NAMED = 10
+
+const listed = (names: readonly string[], max: number) =>
+    names.length > max ? `${names.slice(0, max).join(', ')} and ${names.length - max} more` : names.join(', ')
+
+export interface Target extends ChannelTarget {
+    /** The channels that send here, as project/channel. */
+    usedBy: string[]
+}
+
+/** The id the notifier's health gives the check of a target. */
+const checkOf = ({ mode, address }: ChannelTarget) => `${mode === 'webhook' ? 'webhook' : 'space'}:${address}`
+
+/** One target for each space or webhook, however many channels send to it. */
+export function targetsOf(uses: ConnectionUses | undefined): Target[] {
+    const targets = new Map<string, Target>()
+
+    for (const { mode, address, usedBy } of uses?.channels ?? []) {
+        const id = checkOf({ mode, address })
+        const known = targets.get(id)
+
+        if (known) known.usedBy.push(usedBy)
+        else targets.set(id, { mode, address, usedBy: [usedBy] })
+    }
+
+    return [...targets.values()]
+}
+
+/** At most `MAX_TARGETS` of them. Over that, a quarter of an hour's test starts where the one before ends. */
+export function inTurn(targets: readonly Target[], now: Date): Target[] {
+    if (targets.length <= MAX_TARGETS) return [...targets]
+
+    const start = (Math.floor(now.getTime() / TURN_MS) * MAX_TARGETS) % targets.length
+
+    return [...targets.slice(start), ...targets.slice(0, start)].slice(0, MAX_TARGETS)
+}
+
+/** Each check of a target, saying which channels send there. */
+export function withChannels(checks: readonly HealthCheck[], targets: readonly Target[]): HealthCheck[] {
+    const used = new Map(targets.map((target) => [checkOf(target), target.usedBy]))
+
+    return checks.map((check) => {
+        const channels = used.get(check.id)
+
+        return channels
+            ? { ...check, message: `${check.message} Used by ${listed(channels, CHANNELS_NAMED)}.` }
+            : check
+    })
+}
+
+/**
+ * Whether the audience Grant takes is the one Google sends: an add-on's requests carry its HTTP endpoint URL,
+ * a Chat app's its Cloud project number (which the settings already require).
+ */
+export function audienceCheck({ registration, audiences }: GoogleChatConfig, hookUrl: string): HealthCheck {
+    const id = 'audience'
+
+    if (registration === 'chat_app') {
+        return {
+            id,
+            status: 'ok',
+            message: `Requests are taken for project number ${audiences.join(', ')}: set Authentication Audience to Project Number in the Chat API configuration.`
+        }
+    }
+
+    return audiences.includes(hookUrl)
+        ? {
+              id,
+              status: 'ok',
+              message: `Requests are taken for the audience ${hookUrl}: give exactly this as the HTTP endpoint URL in the Chat API configuration.`
+          }
+        : {
+              id,
+              status: 'warn',
+              message: `Buttons and replies may be refused: Google sends an add-on’s requests with its HTTP endpoint URL as the audience, and Audiences does not have this connection’s, ${hookUrl}. Clear Audiences, or add that URL exactly.`
+          }
+}
+
+/** A space as people know it. Its name is whoever made it's: kept to one short line. */
+function spaceName(space: unknown): string | undefined {
+    const { name, displayName } = (space ?? {}) as { name?: unknown; displayName?: unknown }
+
+    if (typeof name !== 'string' || !SPACE.test(name)) return undefined
+
+    const shown =
+        typeof displayName === 'string'
+            ? Array.from(displayName.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim())
+                  .slice(0, 60)
+                  .join('')
+            : ''
+
+    return shown ? `${shown} (${name})` : name
+}
+
+/** The spaces and group chats the app is in, so that a channel can be given one of them. */
+export async function spacesCheck(ctx: ConnectorContext, client: ChatClient): Promise<HealthCheck> {
+    const id = 'spaces'
+    const names: string[] = []
+    let pageToken: string | undefined
+
+    try {
+        for (let page = 0; page < MAX_PAGES; page++) {
+            // Out of time before asking: nothing is wrong with what was not asked for.
+            if (ctx.signal.aborted) {
+                if (names.length > 0) break
+
+                return {
+                    id,
+                    status: 'ok',
+                    message: 'The spaces the app is in were not listed: this test ran out of time.'
+                }
+            }
+            const query = new URLSearchParams({
+                pageSize: '100',
+                filter: 'spaceType = "SPACE" OR spaceType = "GROUP_CHAT"',
+                ...(pageToken && { pageToken })
+            })
+            const response = await client.call('GET', `${CHAT_API}/spaces?${query}`, {
+                operation: 'google_chat.spaces',
+                what: 'the spaces the app is in'
+            })
+            const body = await jsonObject(response)
+
+            if (!body) {
+                return {
+                    id,
+                    status: 'warn',
+                    message:
+                        'Google Chat answered without a list of spaces: check for a proxy between Grant and chat.googleapis.com that changes responses.'
+                }
+            }
+            const spaces = Array.isArray(body.spaces) ? body.spaces : []
+            names.push(...spaces.map(spaceName).filter((name) => name !== undefined))
+            pageToken = typeof body.nextPageToken === 'string' ? body.nextPageToken : undefined
+            if (!pageToken) break
+        }
+    } catch (error) {
+        return {
+            id,
+            status: 'warn',
+            message: `Grant could not list the spaces the app is in. ${checkFailure(error, id, ctx.log)}`
+        }
+    }
+
+    if (names.length === 0 && !pageToken) {
+        return {
+            id,
+            status: 'ok',
+            message:
+                'The app is in no space yet. In Google Chat, open each space that gets cards, choose Apps & integrations and add it.'
+        }
+    }
+    const count = `${pageToken ? 'more than ' : ''}${names.length} ${names.length === 1 ? 'space' : 'spaces'}`
+
+    return { id, status: 'ok', message: `The app is in ${count}: ${listed(names, SPACES_NAMED)}.` }
+}

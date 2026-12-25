@@ -56,6 +56,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   restoring a draft need none.
 - Connect a GitHub App, Google Chat or an [HTTP endpoint](/connectors/http/) and test the connection.
   Background jobs check enabled, testable connections about every 15 minutes.
+- Testing a Google Chat connection says what audience the Chat API configuration must give, which spaces the app
+  is in, and, of the channels of published projects that are not archived, whether the app is in each space they
+  send to and whether each webhook secret they name holds a webhook URL. A test checks at most 50 spaces and
+  webhooks, and later ones take the rest; it reads at most 500 channels. A space that a slow Google Chat left no
+  time for is reported as not checked.
 - Create CI tokens, announce releases from CI, and browse releases in the dashboard. Background jobs send
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels

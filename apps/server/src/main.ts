@@ -152,7 +152,8 @@ const runs = composeRuns({
 // connection version at once (replicas apart each test on their own).
 const tester = createConnectionTester({
     store,
-    test: (connection, signal) => testConnection(runtime, MODULES.get(connection.kind), connection, signal)
+    test: (connection, signal) =>
+        testConnection(runtime, MODULES.get(connection.kind), connection, signal, store)
 })
 /** Sign-in, first-run setup and the API: what a process that serves people needs, and a worker does not. */
 async function webApp() {
