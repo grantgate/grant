@@ -4,6 +4,7 @@
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateWorkflowDispatch, workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
+import { snippet } from './snippet.ts'
 import { testGitHub } from './test.ts'
 
 export { parseConnectionConfig } from './client.ts'
@@ -89,6 +90,7 @@ export const github: ConnectorModule = {
         inbound: githubInbound(ctx)
     }),
     validators: { 'github.workflow_dispatch': validateWorkflowDispatch },
+    snippets: { 'github.workflow_dispatch': snippet },
     test: testGitHub
 }
 

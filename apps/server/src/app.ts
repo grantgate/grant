@@ -14,12 +14,13 @@ import type {
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
 import type { z } from 'zod'
+import { snippetRoutes } from './action-snippet.ts'
 import { describe } from './api-docs.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, type ErrorLog } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
-import { type ConnectorRegistry, orgConnections } from './connectors.ts'
+import { type ConnectorRegistry, EXECUTOR_CHECKS, EXECUTOR_SNIPPETS, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
 import { type LegacyDeployResultOptions, legacyDeployResult } from './legacy-release-deploy.ts'
@@ -322,7 +323,12 @@ export function createApp(options: AppOptions): Hono {
                 })
             )
 
-            app.route('/api/v1/projects', tagTestRoutes({ auth: identity.auth, store, roles: store, clock }))
+            const configTools = { auth: identity.auth, store, roles: store, clock }
+            app.route('/api/v1/projects', tagTestRoutes(configTools))
+            app.route(
+                '/api/v1/projects',
+                snippetRoutes({ ...configTools, snippets: EXECUTOR_SNIPPETS, checks: EXECUTOR_CHECKS })
+            )
 
             if (identity.projects.releases) {
                 app.route(

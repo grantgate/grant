@@ -13,7 +13,9 @@ import {
     type ConnectorManifest,
     type ConnectorModule,
     classNameOf,
-    type ExecutorValidator
+    type ExecutorValidator,
+    type Snippet,
+    type SnippetInput
 } from '@grantgate/connector-sdk'
 import type { ExecutorChecks } from '@grantgate/core'
 import type { ConnectionStore } from '@grantgate/db'
@@ -63,6 +65,13 @@ export const executorChecks = (modules: Iterable<Pick<ConnectorModule, 'validato
             )
         )
     )
+
+/** The kinds whose connector writes a snippet for an action. */
+export const EXECUTOR_SNIPPETS: ExecutorSnippets = new Map(
+    [...MODULES.values()].flatMap((module) => Object.entries(module.snippets ?? {}))
+)
+
+export type ExecutorSnippets = ReadonlyMap<string, (input: SnippetInput) => Snippet>
 
 /**
  * What the connectors check of an action's settings (CFG-502). A kind none of them checks is checked by the

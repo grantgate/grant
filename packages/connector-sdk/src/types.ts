@@ -510,6 +510,8 @@ export interface ConnectorModule {
     create(ctx: ConnectorContext): ConnectorInstance
     /** By executor kind, the same check as `Executor.validate`, for where no connection is at hand. */
     validators?: Partial<Record<ExecutorKind, ExecutorValidator>>
+    /** By executor kind, the same as `Executor.snippet`, for where no connection is at hand. Pure. */
+    snippets?: Partial<Record<ExecutorKind, (input: SnippetInput) => Snippet>>
     /**
      * Checks a connection against its provider, for the connection page's Test and the health job
      * (11 §5.2): its settings, that its credentials sign in, and what it can reach. Each check says what is

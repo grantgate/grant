@@ -183,9 +183,10 @@ describe('snippet', () => {
         expect(content).toContain(
             'run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"'
         )
-        expect(content).toContain('      REQUESTED_BY: ${{ inputs.requested-by }}\n    steps:')
+        expect(content).toContain('      GRANT_INPUT_REQUESTED_BY: ${{ inputs.requested-by }}\n    steps:')
         // The context holds the run token, and a step's env is printed in its log: the step reads the event.
         expect(content).not.toContain('GRANT_CONTEXT')
+        expect(content).not.toContain('GRANT_INPUT_GRANT_CONTEXT')
         expect(content).toContain('      - name: Report the result to Grant\n        if: always()\n')
         expect(content).toContain('        shell: bash # the step needs jq and curl too\n')
         // A Grant that is restarting is tried again, and none that hangs holds the job.
@@ -198,6 +199,44 @@ describe('snippet', () => {
         expect(content).not.toMatch(/-H ["']Authorization/)
         expect(content).not.toContain('npx')
         expect(content).toMatch(/actions\/checkout@[0-9a-f]{40} # v/)
+    })
+
+    it.each<[string, unknown]>([
+        ['a template', '{{ release.fields.workflow }}.yml'],
+        ['a workflow’s number', '161335'],
+        ['a path', '../deploy.yml'],
+        ['no YAML file', 'deploy.sh'],
+        ['not set', undefined]
+    ])('names an example file, and says so, where the workflow is %s', (_what, workflow) => {
+        const asked = { ...base, config: { ...base.config, workflow }, resultMode: 'callback' as const }
+
+        const { title, notes } = snippet(asked)
+
+        expect(title).toBe('.github/workflows/deploy.yml')
+        expect(notes[0]).toContain('only an example')
+        expect(notes[0]).toContain('the action’s workflow setting names')
+    })
+
+    it('takes a .yaml file name too, with nothing to say of it', () => {
+        const config = { ...base.config, workflow: 'ship_it.v2.yaml' }
+
+        const { title, notes } = snippet({ ...base, config, resultMode: 'callback' })
+
+        expect(title).toBe('.github/workflows/ship_it.v2.yaml')
+        expect(notes.join(' ')).not.toContain('only an example')
+    })
+
+    it('sets no variable that the shell or the runner reads, whatever an input is called', () => {
+        const mappingKeys = ['path', 'home', 'shell', 'bash_env', 'ref']
+        const { content } = snippet({ ...base, mappingKeys, resultMode: 'callback' })
+        const job = content.split('    env:\n')[1]?.split('    steps:')[0] ?? ''
+
+        expect(
+            job
+                .trim()
+                .split('\n')
+                .map((line) => line.trim())
+        ).toEqual(mappingKeys.map((key) => `GRANT_INPUT_${key.toUpperCase()}: \${{ inputs.${key} }}`))
     })
 
     it('never interpolates inputs inside run: commands', () => {

@@ -1065,6 +1065,92 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('GET …/actions/{actionId}/snippet', () => {
+        const snippet = (who: Who, action = 'ship', query = '') =>
+            call(who, 'GET', `/web/actions/${action}/snippet${query}`)
+        /** A draft whose action starts a workflow. No connection is chosen yet, nor the repository. */
+        async function drafted(who: Who, executor: object = {}, mapping: object = {}) {
+            await create(who)
+            const document = documentOf('web', (document) => {
+                document.actions[0].executor = { kind: 'github.workflow_dispatch', ...executor }
+                document.actions[0].result = { mode: 'callback' }
+                document.actions[0].mapping = { release_tag: '{{ release.tag }}', ...mapping }
+            })
+            expect((await write(who, document)).status).toBe(201)
+        }
+
+        it('writes the workflow of an action from the names in its settings, and no value', async () => {
+            const owner = person('owner')
+            await drafted(
+                owner,
+                { config: { repo: 'acme/app', workflow: 'ship.yml' } },
+                { api_key: '{{ secrets.STORE_KEY }}', note: 'a value of the mapping' }
+            )
+
+            const response = await snippet(owner)
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('no-store')
+            const answer = (await response.json()) as { content: string; notes: string[] }
+            expect(answer).toMatchObject({
+                config: 'draft',
+                language: 'yaml',
+                title: '.github/workflows/ship.yml',
+                notes: expect.arrayContaining([expect.stringContaining('only once the CLI is published')])
+            })
+            expect(answer.content).toContain('workflow_dispatch')
+            expect(answer.content).toContain('GRANT_INPUT_API_KEY: ${{ inputs.api_key }}')
+            expect(JSON.stringify(answer)).not.toMatch(/STORE_KEY|a value of the mapping|acme\/app/)
+        })
+
+        it('writes none while a name of the mapping would not be the YAML it looks like', async () => {
+            const owner = person('owner')
+            await drafted(owner, {}, { 'x: 1\n  run': 'y' })
+
+            const refused = await snippet(owner)
+
+            expect(refused.status).toBe(422)
+            const answer = (await refused.json()) as { code: string; errors: Array<{ code: string }> }
+            expect(answer.code).toBe('config.invalid')
+            expect(answer.errors.map(({ code }) => code)).toEqual(['executor.github.invalid_input_name'])
+            expect(JSON.stringify(answer)).not.toContain('workflow_dispatch:')
+        })
+
+        it('says which actions have one, and which configuration it read', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await published(owner, documentOf(), null)
+            const cases: Array<[Response, number, string]> = [
+                [await snippet(owner), 404, 'config.no_draft'],
+                [await snippet(owner, 'ship', '?config=published'), 422, 'snippet.unavailable'],
+                [await snippet(owner, 'nothing', '?config=published'), 404, 'not_found'],
+                [await snippet(owner, 'ship', '?config=latest'), 422, 'validation.failed']
+            ]
+
+            for (const [response, status, code] of cases) {
+                expect([response.status, await codeOf(response)]).toEqual([status, code])
+            }
+            const missing = await snippet(owner, 'nothing', '?config=published')
+            expect(await missing.json()).toMatchObject({
+                detail: 'The published configuration of project web has no action nothing.'
+            })
+        })
+
+        it('is for those who may configure the project, and a plain 404 to another organization', async () => {
+            const owner = person('owner')
+            await drafted(owner)
+
+            const forbidden = await snippet(person('member'))
+            expect([forbidden.status, await codeOf(forbidden)]).toEqual([403, 'auth.forbidden'])
+            const stranger = person('owner')
+            const other = ids.next()
+            people.set(stranger.id, { id: stranger.id, active: other, roles: { [other]: 'owner' } })
+            const hidden = await snippet(stranger)
+            expect([hidden.status, await codeOf(hidden)]).toEqual([404, 'not_found'])
+            expect((await snippet({ headers: {} })).status).toBe(401)
+        })
+    })
+
     describe('POST …/release-types/test', () => {
         const path = '/web/release-types/test'
         const test = (who: Who, body: unknown) => call(who, 'POST', path, body)

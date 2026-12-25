@@ -35,6 +35,9 @@ const REPORT = `      - name: Report the result to Grant
           # 409: the run takes no result any more: it was cancelled, say, or an earlier try got through.
           [ "$code" = 200 ] || [ "$code" = 409 ]`
 
+/** A workflow's file name as written: not a template, a workflow's number or a path. */
+const FILE_NAME = /^[A-Za-z0-9._-]+\.ya?ml$/
+
 /** Double-quoted YAML scalar: JSON string syntax is valid YAML. */
 const quote = (value: string) => JSON.stringify(value)
 
@@ -48,6 +51,8 @@ export function snippet(input: SnippetInput): Snippet {
     const config = (input.config ?? {}) as { includeGrantContext?: boolean; workflow?: string }
     const withContext = config.includeGrantContext !== false
     const callback = input.resultMode === 'callback' && withContext
+    const named = typeof config.workflow === 'string' && FILE_NAME.test(config.workflow)
+    const file = named ? config.workflow : 'deploy.yml'
     const keys = input.mappingKeys.filter((key) => key !== GRANT_CONTEXT_INPUT)
     const inputs = [
         ...keys.map((key) => [key, describe(key)] as const),
@@ -86,10 +91,20 @@ export function snippet(input: SnippetInput): Snippet {
         ...(callback ? [REPORT] : [])
     ]
     const notes = [
+        ...(named
+            ? []
+            : [
+                  `The file name ${file} is only an example: save this as the workflow file that the action’s workflow setting names.`
+              ]),
         'Inputs are passed to steps through env. Do not write ${{ inputs.* }} inside run: commands.',
         ...(withContext ? ['Keep run-name: Grant uses the grant:<run id> marker to find the run.'] : []),
         ...(input.resultMode === 'provider_status'
             ? ['Grant asks GitHub for the run’s status, so no report step is needed.']
+            : []),
+        ...(callback
+            ? [
+                  'The report step uses curl and jq. `npx @grantgate/cli run finish` can take its place only once the CLI is published.'
+              ]
             : []),
         ...(input.resultMode === 'callback' && !withContext
             ? ['The callback result mode needs grant_context. Turn includeGrantContext on.']
@@ -98,7 +113,7 @@ export function snippet(input: SnippetInput): Snippet {
 
     return {
         language: 'yaml',
-        title: `.github/workflows/${config.workflow ?? 'deploy.yml'}`,
+        title: `.github/workflows/${file}`,
         content: `${lines.join('\n')}\n`,
         notes
     }

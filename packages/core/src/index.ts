@@ -80,6 +80,7 @@ export {
     spentDispatchAttempts,
     TOKEN_GRACE_MS
 } from './dispatch.ts'
+export { executorIssues } from './executor-check.ts'
 export { executorFieldPolicy } from './executor-fields.ts'
 export { type FixedDateFreezeOutcome, fixedDateFreezeAt } from './fixed-date-freeze.ts'
 export { uuidv7, uuidv7Generator } from './ids.ts'

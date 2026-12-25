@@ -101,6 +101,7 @@ const PATH_PARAMETERS: Record<string, string> = {
     revisionId: 'The id of a configuration revision.',
     userId: 'The id of a person.',
     releaseId: 'The id of a release.',
+    actionId: 'The id of an action in the project configuration.',
     runId: 'The id of a run.',
     token: 'What the link in a chat card ends with.',
     number: 'The number of a run in its project.',

@@ -31,6 +31,10 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   source; without `source` it asks as an announcement over the API or CLI does. It stores nothing.
   Matching that takes more than 5 seconds in one request is stopped: shorten the slow pattern, or send fewer tags.
   A server process runs one test at a time, and takes 30 a minute from a person.
+- Get the workflow to add to a repository with `GET /api/v1/projects/{project}/actions/{actionId}/snippet`, from
+  the draft or with `?config=published`. It holds the names of the action's inputs and no value or secret.
+  Only actions that start a GitHub Actions workflow have one. Its report step uses `curl`; `npx @grantgate/cli`
+  can take its place only once the CLI is published.
 - Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
   and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not

@@ -6,8 +6,12 @@ export const MAX_INPUTS = 25
 /** Grant's own limit, below GitHub's, for every input key and value together. */
 export const MAX_INPUT_BYTES = 60 * 1024
 
-/** The env var a snippet reads an input through. */
-export const envName = (key: string) => key.toUpperCase().replace(/[^A-Z0-9]/g, '_')
+/**
+ * The env var a snippet reads an input through. Prefixed, so that no input name is a variable the shell or the
+ * runner reads: a job's `PATH` would take every step's away. Not `INPUT_`: that is how the runner hands an
+ * action its inputs, and a job's `INPUT_REF` would be read by a step that leaves `ref` out, checkout for one.
+ */
+export const envName = (key: string) => `GRANT_INPUT_${key.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
 
 /** GitHub's rule for workflow_dispatch input names. */
 export const INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_-]*$/
