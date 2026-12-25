@@ -2,7 +2,7 @@
 // Requests from Google Chat (.plan/11 §20.3–§20.4): the token is checked before the body is read
 // (BH-18, PV-29), and the actor's email comes only from what Google verified (PV-14).
 
-import { ConnectorError, type VerifyResult } from '@grantgate/connector-sdk'
+import { ConnectorError, type SafeFetch, type VerifyResult } from '@grantgate/connector-sdk'
 import {
     CHAT_SYSTEM_SIGNER,
     createTestClock,
@@ -334,6 +334,56 @@ describe('verify when the key fetch is cut short or odd', () => {
 
         expect(failed(started)).toBe('unavailable')
         expect(failed(joined)).toBe('ok')
+    })
+
+    // A hook request has 10 s; a fetch cut off by that says nothing of Google, so it must end sooner.
+    it('gives up on keys that never come soon enough to remember it', async () => {
+        const s = await setup()
+        let asked = () => {}
+        const fetching = new Promise<void>((resolve) => {
+            asked = resolve
+        })
+        /** Ends as SafeFetch ends a request: by its own time, or by the caller's. */
+        const hanging = vi.fn<SafeFetch>(
+            (_, init) =>
+                new Promise<Response>((_resolve, reject) => {
+                    const end = () =>
+                        reject(
+                            new ConnectorError('timeout', 'No answer.', {
+                                retryable: true,
+                                sentToProvider: 'unknown'
+                            })
+                        )
+
+                    setTimeout(end, init?.timeoutMs ?? 15_000)
+                    init?.signal?.addEventListener('abort', end)
+                    asked()
+                })
+        )
+        const token = await s.addonToken()
+        const request = (signal: AbortSignal) => {
+            const inbound = googleChat.create({ ...s.ctx, http: hanging, signal }).inbound
+
+            return (inbound as NonNullable<typeof inbound>).verify(s.chat.request({}, token))
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout'] })
+
+        try {
+            const hook = new AbortController()
+
+            setTimeout(() => hook.abort(), 10_000)
+            const first = request(hook.signal)
+
+            // The fetch sets its own timer, which must exist before the clock moves.
+            await fetching
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(failed(await first)).toBe('unavailable')
+            // No time passes: Google is not asked again.
+            expect(failed(await request(new AbortController().signal))).toBe('unavailable')
+            expect(hanging).toHaveBeenCalledTimes(1)
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('remembers a real outage, and logs it with its code', async () => {

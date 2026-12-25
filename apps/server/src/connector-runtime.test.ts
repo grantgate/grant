@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
     connectorContext,
     connectorLogger,
+    limitedLog,
     memoryKv,
     redact,
     TEST_TIMEOUT_MS,
@@ -331,6 +332,71 @@ describe('the connector runtime', () => {
         expect(await at(1).kv.get('github:token')).toBe('made with the old key')
         expect(await at(2).kv.get('github:token')).toBeUndefined()
         expect(at(2).connection).toEqual(connection)
+    })
+
+    // A connector keeps what it is doing by this object: without it, each request would fetch for itself.
+    it('gives every request of one version of a connection the same cache object', () => {
+        const kv = memoryKv(clock)
+        const at = (rowVersion: number, id = connection.id) =>
+            connectorContext(
+                { ...options, kv },
+                { ...connection, id, rowVersion },
+                new AbortController().signal
+            ).kv
+
+        expect(at(1)).toBe(at(1))
+        expect(at(2)).not.toBe(at(1))
+        expect(at(2)).toBe(at(2))
+        expect(at(2, '0193d1f2-0000-7000-8000-0000000000ff')).not.toBe(at(2))
+        expect(
+            connectorContext({ ...options, kv: memoryKv(clock) }, connection, new AbortController().signal).kv
+        ).not.toBe(connectorContext({ ...options, kv }, connection, new AbortController().signal).kv)
+    })
+
+    it('lets go of what a connection not asked for in an hour was doing', () => {
+        const kv = memoryKv(clock)
+        const at = (id: string) =>
+            connectorContext({ ...options, kv }, { ...connection, id }, new AbortController().signal).kv
+        const other = '0193d1f2-0000-7000-8000-0000000000ff'
+        const idle = at(connection.id)
+        const used = at(other)
+
+        now = new Date(now.getTime() + 30 * 60_000)
+        expect(at(other)).toBe(used)
+        now = new Date(now.getTime() + 30 * 60_000)
+        // Asking is what sweeps.
+        expect(at(other)).toBe(used)
+        expect(at(connection.id)).not.toBe(idle)
+    })
+
+    // A connection changed leaves what its old version cached, which nothing asks for again.
+    it('drops expired entries when another is kept, asked for or not', async () => {
+        const kv = memoryKv(clock)
+        const start = now
+
+        await kv.set('old@1:jwks', 'keys', 60)
+        await kv.set('long', 'kept', 7200)
+        now = new Date(start.getTime() + 120_000)
+        await kv.set('new@2:jwks', 'keys', 60)
+        // With the clock back, only what was really dropped is gone.
+        now = start
+
+        expect(await kv.get('old@1:jwks')).toBeUndefined()
+        expect(await kv.get('long')).toBe('kept')
+    })
+
+    it('writes a line only while it may', () => {
+        const written: string[] = []
+        const write = (message: string) => written.push(message)
+        let left = 2
+        const limited = limitedLog({ debug: write, info: write, warn: write, error: write }, () => left-- > 0)
+
+        limited.warn('one')
+        limited.error('two')
+        limited.info('three')
+        limited.debug('four')
+
+        expect(written).toEqual(['one', 'two'])
     })
 
     it('writes nothing deeper than it reads', () => {

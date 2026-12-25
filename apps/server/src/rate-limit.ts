@@ -13,6 +13,8 @@ export interface RateLimit {
     readonly windowMs: number
     /** True while `client` (an IP address) is within its limit; counts the call. */
     take(client: string): boolean
+    /** True when `client` has no call left in its window. Counts nothing. */
+    spent(client: string): boolean
 }
 
 /** Default room for distinct clients in one window. */
@@ -61,6 +63,11 @@ export function rateLimit({
     return {
         max,
         windowMs,
+        spent(client) {
+            const current = windows.get(clientKey(client))
+
+            return current !== undefined && current.resetAt > clock.now().getTime() && current.count >= max
+        },
         take(client) {
             const now = clock.now().getTime()
             const key = clientKey(client)

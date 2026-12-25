@@ -20,6 +20,11 @@ export const GOOGLE_OIDC_CERTS = 'https://www.googleapis.com/oauth2/v3/certs'
 const OIDC_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com'])
 const SKEW_SECONDS = 60
 const JWKS_TTL_SECONDS = 3600
+/**
+ * Well under the 10 s a request from Chat is given, so that keys which never come are remembered as an
+ * outage: a fetch cut off by the request's own time says nothing of Google and is not remembered.
+ */
+const JWKS_TIMEOUT_MS = 4_000
 /** A token with an unknown `kid` refetches the keys, but not more often than this (key rotation). */
 const REFETCH_AFTER_MS = 5 * 60_000
 
@@ -93,7 +98,11 @@ function fetchKeys(ctx: ConnectorContext, url: string): Promise<CachedKeys> {
         }
 
         try {
-            const response = await ctx.http(url, { operation: 'google_chat.jwks', signal: ctx.signal })
+            const response = await ctx.http(url, {
+                operation: 'google_chat.jwks',
+                signal: ctx.signal,
+                timeoutMs: JWKS_TIMEOUT_MS
+            })
             const body = response.ok
                 ? ((await response.json().catch(() => undefined)) as { keys?: unknown } | undefined)
                 : undefined

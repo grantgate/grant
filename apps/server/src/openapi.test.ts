@@ -18,7 +18,7 @@ type Everything = Required<Identity> & {
 /** Stands for a port no request here reaches. */
 const unused = {} as never
 const nothing = () => {}
-const unlimited = { max: 1, windowMs: 1, take: () => true }
+const unlimited = { max: 1, windowMs: 1, take: () => true, spent: () => false }
 const stores = { store: unused, clock: unused, ids: unused, log: unused }
 
 const identity: Everything = {
