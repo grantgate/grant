@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The reconciler's scan (09 §9): puts a `run.reconcile` job on the queue for each run due a look or past its
 // time limit, and gives a `run.dispatch` job back to a queued run that lost its own. It only enqueues, one
-// open job of each kind per run, so servers that both run it do no harm. No server registers it yet.
+// open job of each kind per run, so servers that both run it do no harm.
 
 import type { IdGenerator } from '@grantgate/core'
 import {

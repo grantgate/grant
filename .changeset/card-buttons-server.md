@@ -3,6 +3,6 @@
 '@grantgate/server': patch
 ---
 
-The server is ready to give the ready card of a release its buttons, in channels that a chat app posts to,
-and does so only where runs are turned on. They are not yet, so no card has a button, and a button pressed
-on a card is answered privately with “Runs are not turned on here” and no link.
+The ready card of a release has a button for each action that can be run for it, in the channels a Google Chat
+app posts to; a webhook channel's card has none, as a press cannot come back from it. Pressing one answers
+privately with a link to confirm in Grant.

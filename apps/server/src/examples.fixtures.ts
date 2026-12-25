@@ -51,7 +51,7 @@ export const envelopeOf = (name: Example) =>
 
 /**
  * One server with an organization, its owner, and a GitHub and a Google Chat connection. `runActions` is
- * what its cards and its hooks are given once runs are turned on.
+ * what main.ts gives its cards and its hooks.
  */
 export async function startServer({ runActions = false } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'grant-examples-'))

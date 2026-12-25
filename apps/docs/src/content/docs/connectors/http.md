@@ -7,8 +7,7 @@ description: Send one HTTP request from a release button.
 An HTTP connection is for anything that starts a deploy with a request: a webhook, a CI server's API, a
 script behind a proxy.
 
-You can create and test one today. Running an action is not wired in yet: queued runs do not send the
-request.
+Each run of an action that uses it sends one request, as described below.
 
 ## Create a connection
 

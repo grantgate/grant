@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The `run.dispatch` job (09 §8.3–§8.4): judge a queued run again, build its request and give it to its
 // executor through dispatchRun. A checklist has nothing to send: it starts running for people to work through
-// (11 §19). No server registers the job yet, so those jobs stay queued (D-09.32).
+// (11 §19).
 //
 // At most one send, whatever dies when: only dispatchRun calls the executor, after a claim that marks the
 // run as possibly sent, and the claim is let go only when nothing left. So nothing here has to know how far

@@ -8,6 +8,33 @@ import { envName, GRANT_CONTEXT_INPUT } from './limits.ts'
 /** actions/checkout, pinned by commit. */
 const CHECKOUT = 'actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2'
 
+/**
+ * The step of a `callback` workflow that says how it ended, as the GitHub connection's docs have it. The
+ * context is read from the event file, not from env, which GitHub prints in the step's log; and the token
+ * reaches curl on stdin, never as an argument.
+ */
+const REPORT = `      - name: Report the result to Grant
+        if: always()
+        shell: bash # the step needs jq and curl too
+        env:
+          JOB_STATUS: \${{ job.status }}
+        run: |
+          context=$(jq -er '.inputs.grant_context' "$GITHUB_EVENT_PATH")
+          url=$(jq -er '.callbackUrl' <<<"$context")
+          token=$(jq -er '.token' <<<"$context")
+          echo "::add-mask::$token"
+          case "$JOB_STATUS" in
+              success) status=succeeded ;;
+              failure) status=failed ;;
+              *) status=cancelled ;;
+          esac
+          code=$(curl -sS --retry 5 --retry-connrefused --max-time 30 -o grant.json -w '%{http_code}' \\
+              -X POST "$url/finish" -H @- -H 'Content-Type: application/json' \\
+              -d "{\\"status\\":\\"$status\\"}" <<<"Authorization: Bearer $token")
+          cat grant.json
+          # 409: the run takes no result any more: it was cancelled, say, or an earlier try got through.
+          [ "$code" = 200 ] || [ "$code" = 409 ]`
+
 /** Double-quoted YAML scalar: JSON string syntax is valid YAML. */
 const quote = (value: string) => JSON.stringify(value)
 
@@ -56,15 +83,7 @@ export function snippet(input: SnippetInput): Snippet {
         `      - uses: ${CHECKOUT}`,
         '      - name: Deploy',
         '        run: ./scripts/deploy.sh # replace with your deploy command; read inputs from env',
-        ...(callback
-            ? [
-                  '      - name: Report result to Grant',
-                  '        if: always()',
-                  // No env: the CLI reads the run context from the event file. GitHub prints a step's env in
-                  // its log, and the context holds the run token.
-                  '        run: npx --yes @grantgate/cli@0 run finish --status "${{ job.status }}"'
-              ]
-            : [])
+        ...(callback ? [REPORT] : [])
     ]
     const notes = [
         'Inputs are passed to steps through env. Do not write ${{ inputs.* }} inside run: commands.',

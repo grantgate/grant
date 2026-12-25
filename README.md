@@ -4,9 +4,10 @@ A self-hosted dashboard for managing releases and deploys on top of your existin
 
 > **Status: pre-alpha.** Grant is not ready for production use. Follow the roadmap in GitHub Discussions.
 
-Today, Grant tracks releases, posts Google Chat status cards, and checks whether action requests can be
-accepted. The goal is to let teams design actions in the dashboard, approve runs from chat, and trigger CI
-only after the configured checks pass. Those execution and approval features are still in development.
+Today, Grant tracks releases and posts Google Chat cards, and runs an action on your CI once the configured
+checks pass. The ready card of a release has a button for each action that can be run for it, in the channels
+a Google Chat app posts to. The goal is to also let teams design actions in the dashboard and approve runs
+from chat. Those features are still in development.
 
 ## What works today
 
@@ -25,6 +26,9 @@ Grant is not feature-complete. On `main` you can:
   Background jobs send cards to the Google Chat channels each project routes the event to, using the release's
   status at processing time. Only ready and failed statuses send cards, so intermediate states can be skipped.
   Only app channels support in-place edits; incoming webhooks reply in a thread or post a new message.
+- Run an action of a release on GitHub Actions, as an HTTP request or as a manual checklist: from its button
+  on the release's card in Google Chat, confirmed in Grant, or with `POST /api/v1/runs`. A webhook channel's
+  card has no buttons, as a press cannot come back from it.
 - Check the structure and internal references of a project JSON file locally with
   `grant project validate ./project.json`. It does not check card blocks, expressions, templates, database
   storage, connections, the settings each action's connector needs, or organization policy. For those checks,
@@ -82,11 +86,13 @@ for example `inputs.amount / 2.0`.
 
 An accepted request is queued or awaits approval. New requests that require approval are refused if there are
 not enough eligible approvers at the time of the check. An authorized replay returns the current run status
-without rechecking quorum. Approval requests expire; queued runs do not dispatch yet
-and hold their configured lock, blocking other requests for the same lock, until someone cancels them.
-Run event and result callbacks, run action buttons in the dashboard and chat, break-glass,
-a project role management page, and the Action Builder are not available yet. Configuration approval is
-separate and already works.
+without rechecking quorum. Approval requests expire. A queued run is sent about 5 seconds after it is asked
+for, or at once in a protected environment; one that waited for approval is due as soon as it has the last
+one. Before sending a run Grant judges it again, and one it refuses then ends `dispatch_failed`; so does one
+that has been due for more than 60 minutes, with `dispatch_expired`, without being sent. A run holds its
+configured lock, blocking other requests for the same lock, until it ends. Run action buttons in the
+dashboard, run cards and approving from chat, break-glass, a project role management page, and the Action
+Builder are not available yet. Configuration approval is separate and already works.
 
 An eligible approver can approve a waiting run with `POST /api/v1/runs/{runId}/approve`, with an optional
 `{"comment": "…"}`, or reject it with `POST /api/v1/runs/{runId}/reject`, with a required one (1 to 2000
@@ -109,8 +115,7 @@ So does a run that Grant may have sent but cannot tell whether it started. To ca
 your CI or provider, then add `"confirmMayStillBeRunning": true` to the body. Grant accepts that 60 seconds or
 more after it began sending the run, and until then answers 409 with the time to try again. The cancellation
 releases the run's lock, though the run may still be working: stop it in your provider if it must not go ahead.
-Once run callbacks are available, a report its workflow sends afterwards will be noted on the run, which stays
-cancelled.
+A report its workflow sends afterwards is noted on the run, which stays cancelled.
 
 ## Development
 
@@ -133,6 +138,10 @@ One process serves the API and the dashboard and runs background jobs, such as c
 Postgres you can run several replicas and split them with `GRANT_ROLE=web` and `GRANT_ROLE=worker`.
 When upgrading a shared Postgres database, start one replica of the new version and wait for it to
 finish starting before starting more new replicas. Startup migrations are not serialized across replicas.
+
+The first upgrade to a version that sends runs needs more. A new `all` replica sends runs at once, and an old
+one answers a workflow’s report with 401, so that report is lost. Stop the old `all` replicas before the first
+new one starts, or split into `web` and `worker` first and upgrade `web` first.
 
 ## Repository layout
 

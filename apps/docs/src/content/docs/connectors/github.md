@@ -7,12 +7,6 @@ description: Start a GitHub Actions workflow from a release button.
 A GitHub connection starts a `workflow_dispatch` workflow and records how its run ends. Grant signs in as a
 GitHub App that you own.
 
-:::caution[Runs are not sent yet]
-You can create and test a connection today. Grant does not send a run yet: one that is asked for stays
-`queued` and starts nothing on GitHub. What this page says about running is how it works once sending is
-turned on.
-:::
-
 ## The GitHub App
 
 - Give it the repository permission **Actions: Read and write**. GitHub adds **Metadata: Read-only** itself.
@@ -115,11 +109,13 @@ to about five and a half minutes late**, and later when GitHub asks Grant to slo
 ## Report from the workflow
 
 For the `callback` result mode, add this as the last step. It calls Grant's API with the address and token in
-`grant_context`, read from the event file so that neither is printed with the step's environment.
+`grant_context`, read from the event file so that neither is printed with the step's environment. It needs
+`bash`, `jq` and `curl`, which GitHub's Ubuntu runners have.
 
 ```yaml
 - name: Report the result to Grant
   if: always()
+  shell: bash # the step needs jq and curl too
   env:
       JOB_STATUS: ${{ job.status }}
   run: |
@@ -132,11 +128,11 @@ For the `callback` result mode, add this as the last step. It calls Grant's API 
           failure) status=failed ;;
           *) status=cancelled ;;
       esac
-      code=$(curl -sS --retry 5 -o grant.json -w '%{http_code}' -X POST "$url/finish" \
-          -H @- -H 'Content-Type: application/json' -d "{\"status\":\"$status\"}" \
-          <<<"Authorization: Bearer $token")
+      code=$(curl -sS --retry 5 --retry-connrefused --max-time 30 -o grant.json -w '%{http_code}' \
+          -X POST "$url/finish" -H @- -H 'Content-Type: application/json' \
+          -d "{\"status\":\"$status\"}" <<<"Authorization: Bearer $token")
       cat grant.json
-      # 409: the run takes no result any more, such as one that was cancelled.
+      # 409: the run takes no result any more: it was cancelled, say, or an earlier try got through.
       [ "$code" = 200 ] || [ "$code" = 409 ]
 ```
 

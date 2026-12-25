@@ -750,7 +750,7 @@ export async function reconcileUncertainDispatch(
                             .join(' '),
                         hint: diagnostic
                             ? 'Check the configured API URL and look for the run at the provider before retrying.'
-                            : 'Check the provider for a run, and that the workflow sets run-name as the action snippet shows. Run the action again only if nothing started.'
+                            : 'Check the provider for a run, and that the workflow’s run-name holds grant:<run id>. Run the action again only if nothing started.'
                     }
                 }
             },

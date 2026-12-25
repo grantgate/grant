@@ -28,6 +28,11 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
+- Run an action on [GitHub Actions](/connectors/github/), as an [HTTP request](/connectors/http/) or as a
+  manual checklist. The ready card of a release has a button for each action that can be run for it, in the
+  channels a Google Chat app posts to; pressing one answers privately with a link to confirm in Grant. A
+  webhook channel's card has no buttons, as a press cannot come back from it, and neither has the card of a
+  connection without a signer, as Grant could not check a press.
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
 - Point an editor at the JSON Schema of the project configuration, `GET /api/v1/schema/project-config.json`, by
   mapping your files to it in the editor's settings (`json.schemas` in VS Code): a `$schema` key in the document
@@ -65,23 +70,26 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   calendar answer stops holding before the run is saved, Grant checks the request again, and after three
   attempts returns `503 run.outside_window` without creating a run.
 
-## What isn't wired in yet
+## A run after it is asked for
 
-Accepted requests are queued or await approval. Approval requests expire; queued runs do not dispatch to CI and
-hold their configured lock until someone cancels them. A run that has not been sent to a
-provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the person who asked for it, a project
-admin or an organization owner or admin. The same request cancels a run that Grant may have sent but cannot
-tell whether it started, once you have checked your CI or provider: add `"confirmMayStillBeRunning": true` to
-the body, 60 seconds or more after Grant began sending it. The run may still be working. Run event and result
-callbacks, run action buttons in the dashboard and chat, break-glass, and a project role management page are
-not available. Once run callbacks are available, a report that a cancelled run's workflow sends will be noted
-on the run, which stays cancelled. A `finish` report on a running run of result mode `manual` will be noted on
-it too, without ending it, because a person finishes such a run; a report on one that Grant could not tell had
-started moves it to `running`. Once such a run is `timed_out`, neither a person nor a report can finish it,
-though a report that arrives in the next 15 minutes is still noted. Project configuration approval is already
-available; it is separate from approving a run.
+Accepted requests are queued or await approval. Approval requests expire. A queued run is sent about 5 seconds
+after it is asked for, or at once in a protected environment; one that waited for approval is due as soon as
+it has the last one. Before sending a run Grant judges it again, and one it refuses then ends
+`dispatch_failed`; so does one that has been due for more than 60 minutes, with `dispatch_expired`, without
+being sent. A run holds its configured lock until it ends.
 
-The routes for the work a person does on a running run are in place, ahead of the job that will start one.
+A run that has not been sent to a provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the
+person who asked for it, a project admin or an organization owner or admin. The same request cancels a run
+that Grant may have sent but cannot tell whether it started, once you have checked your CI or provider: add
+`"confirmMayStillBeRunning": true` to the body, 60 seconds or more after Grant began sending it. The run may
+still be working. A report that a cancelled run's workflow sends is noted on the run, which stays cancelled. A
+`finish` report on a running run of result mode `manual` is noted on it too, without ending it, because a
+person finishes such a run; a report on one that Grant could not tell had started moves it to `running`. Once
+such a run is `timed_out`, neither a person nor a report can finish it, though a report that arrives in the
+next 15 minutes is still noted. Project configuration approval is already available; it is separate from
+approving a run.
+
+A person does their part of a running run over HTTP.
 `POST /api/v1/runs/{runId}/checklist` with `{"itemId": "…", "checked": true}` ticks an item of a
 `manual.checklist` run, or unticks it with `false`, and records who did it and when.
 `POST /api/v1/runs/{runId}/finish` with `{"status": "succeeded"}` or `"failed"`, and an optional `"note"` of 1
@@ -127,5 +135,10 @@ failure like any other: guard it, as in `event.release.url != null && event.rele
 Publishing warns of the plain case of this: a value that may be null given straight to a function, arithmetic or
 `<` and its like, in a condition that neither compares it, or what it is under, nor asks for it with `in` or
 `has()`. It looks for no other case, so no warning is not proof that a condition cannot fail.
+
+## What isn't wired in yet
+
+Run cards and approving from chat, so nobody is told of a run that waits for approval; run action buttons and
+run pages in the dashboard; stopping a run at its provider; break-glass; and a project role management page.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

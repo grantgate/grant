@@ -219,3 +219,47 @@ describe('starting', () => {
         ])
     })
 })
+
+describe('running runs', () => {
+    const mocked = ['./jobs.ts', './approval-expiry.ts', './release-cards.ts']
+
+    afterEach(() => {
+        for (const module of mocked) vi.doUnmock(module)
+    })
+
+    it.each<[string, string[], boolean]>([
+        ['all', ['run.dispatch', 'run.reconcile'], true],
+        ['web', [], true],
+        ['worker', ['run.dispatch', 'run.reconcile'], false]
+    ])('wires them into a %s process', async (role, handled, serves) => {
+        const runner = vi.fn((_: { handlers: object }) => ({ start() {}, stop: async () => {} }))
+        const scheduled = vi.fn((_: unknown, __: { tasks: Array<{ name: string }> }) => ({
+            maintenance: { stop: async () => {} },
+            approvals: { stop: async () => {} }
+        }))
+        const cards = vi.fn((_: { runActions?: boolean }) => async () => {})
+
+        vi.doMock('./jobs.ts', async (original) => ({
+            ...(await original<object>()),
+            createJobRunner: runner
+        }))
+        vi.doMock('./approval-expiry.ts', () => ({ startMaintenance: scheduled }))
+        vi.doMock('./release-cards.ts', () => ({ releaseCardHandler: cards }))
+        process.env.GRANT_ROLE = role
+
+        await start()
+
+        const app = state.app as AppOptions | undefined
+        const runs = Object.keys(runner.mock.calls[0]?.[0].handlers ?? {}).filter((type) =>
+            type.startsWith('run.')
+        )
+        const scans = scheduled.mock.calls[0]?.[1].tasks.filter((task) => task.name === 'run.reconcile')
+
+        expect(runs).toEqual(handled)
+        expect(scans ?? []).toHaveLength(handled.length ? 1 : 0)
+        // Cards offer to run where this process posts them; the API takes callbacks, and a press gets a link.
+        expect(cards.mock.calls.map(([options]) => options.runActions)).toEqual(role === 'web' ? [] : [true])
+        expect(app?.runs !== undefined).toBe(serves)
+        expect(app?.identity?.hooks?.runActions).toBe(serves ? true : undefined)
+    })
+})
