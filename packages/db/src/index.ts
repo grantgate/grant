@@ -47,6 +47,7 @@ export {
     sqliteCode,
     sqlState
 } from './run-callback-result.ts'
+export type { DueRunCard, RunCardScanStore } from './run-card-store.ts'
 export {
     type EvaluatedApproval,
     type EvaluatedCancellation,

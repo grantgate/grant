@@ -16,6 +16,7 @@ import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgLegacyShimStore } from './pg-legacy-shim-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
+import { createPgRunCardStore } from './pg-run-card-store.ts'
 import { createPgRunDecisionStore } from './pg-run-decision.ts'
 import { createPgRunReadStore } from './pg-run-reads.ts'
 import { createPgRunWorkStore } from './pg-run-work.ts'
@@ -32,6 +33,7 @@ import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteLegacyShimStore } from './sqlite-legacy-shim-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
+import { createSqliteRunCardStore } from './sqlite-run-card-store.ts'
 import { createSqliteRunReadStore } from './sqlite-run-reads.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import {
@@ -98,6 +100,7 @@ export function openSqlite(path: string): GuardedCallbackResultStore & Store & S
             ...createSqliteApiTokenStore(driver),
             ...createSqliteConnectionStore(driver),
             ...createSqliteCardMessageStore(driver),
+            ...createSqliteRunCardStore(driver),
             ...createSqliteProjectRoleStore(driver),
             ...createSqliteLegacyShimStore(driver),
             authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
@@ -138,6 +141,7 @@ export async function openPg(
             ...createPgApiTokenStore(db),
             ...createPgConnectionStore(db),
             ...createPgCardMessageStore(db),
+            ...createPgRunCardStore(db),
             ...createPgProjectRoleStore(db),
             ...createPgLegacyShimStore(db),
             authDatabase: { db, provider: 'pg', schema: pgAuthSchema }

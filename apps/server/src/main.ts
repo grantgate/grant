@@ -6,7 +6,7 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
-import { RELEASE_CARD_JOB, startSetup, uuidv7Generator } from '@grantgate/core'
+import { RELEASE_CARD_JOB, RUN_CARD_JOB, startSetup, uuidv7Generator } from '@grantgate/core'
 import {
     type GuardedCallbackResultStore,
     openPg,
@@ -21,6 +21,7 @@ import { pino } from 'pino'
 import { createApp, probeApp } from './app.ts'
 import { startMaintenance } from './approval-expiry.ts'
 import { betterAuthLog } from './auth-log.ts'
+import { channelPace } from './card-delivery.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, ConfigError, loadConfig } from './config.ts'
 import { CONNECTION_HEALTH_JOB, healthCheckHandler, healthChecks } from './connection-health.ts'
@@ -39,7 +40,9 @@ import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { createLinkTokens } from './link-token.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
-import { releaseCardHandler } from './release-cards.ts'
+import { type ReleaseCardOptions, releaseCardHandler } from './release-cards.ts'
+import { runCardScan } from './run-card-scan.ts'
+import { runCardHandler } from './run-cards.ts'
 import { composeRuns } from './run-composition.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
@@ -327,6 +330,16 @@ const background = config.GRANT_ROLE === 'web' ? undefined : startBackground()
 
 function startBackground() {
     const jobLog = log.child({ component: 'jobs' })
+    // The connection's notifier, with its secrets and SafeFetch (11 §5), for one job only.
+    const notifierFor: ReleaseCardOptions['notifierFor'] = (connection, signal) => {
+        const module = MODULES.get(connection.kind)
+        const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
+        const manifest = module?.manifest.notifier
+
+        return notifier && manifest ? { notifier, manifest } : undefined
+    }
+    // A channel that asks to slow down is left alone by the cards of releases and of runs alike.
+    const pace = channelPace()
     const runner = createJobRunner({
         store,
         handlers: {
@@ -334,14 +347,18 @@ function startBackground() {
             [CONNECTION_HEALTH_JOB]: healthCheckHandler({ store, tester }),
             [RELEASE_CARD_JOB]: releaseCardHandler({
                 store,
-                // The connection's notifier, with its secrets and SafeFetch (11 §5), for this job only.
-                notifierFor: (connection, signal) => {
-                    const module = MODULES.get(connection.kind)
-                    const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
-                    const manifest = module?.manifest.notifier
-
-                    return notifier && manifest ? { notifier, manifest } : undefined
-                },
+                notifierFor,
+                pace,
+                baseUrl: config.GRANT_BASE_URL,
+                runActions: true,
+                clock,
+                ids,
+                log: jobLog
+            }),
+            [RUN_CARD_JOB]: runCardHandler({
+                store,
+                notifierFor,
+                pace,
                 baseUrl: config.GRANT_BASE_URL,
                 runActions: true,
                 clock,
@@ -364,6 +381,7 @@ function startBackground() {
                 kinds: [...MODULES].filter(([, module]) => module.test).map(([kind]) => kind)
             }),
             jobRetention(store),
+            runCardScan({ store, ids }),
             ...runs.tasks
         ],
         clock,

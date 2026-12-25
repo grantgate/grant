@@ -28,6 +28,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
+- See [runs in chat](/run-cards/): a run that waits for approval has a card of its own, and a run that is sent
+  shows its start and end on its release's card.
 - Run an action on [GitHub Actions](/connectors/github/), as an [HTTP request](/connectors/http/) or as a
   manual checklist. The ready card of a release has a button for each action that can be run for it, in the
   channels a Google Chat app posts to; pressing one answers privately with a link to confirm in Grant. A
@@ -167,7 +169,7 @@ condition cannot fail.
 
 ## What isn't wired in yet
 
-Run cards and approving from chat, so nobody is told of a run that waits for approval; run action buttons and
-run pages in the dashboard; stopping a run at its provider; break-glass; and a project role management page.
+Approving from chat: the card of a run that waits names the REST routes. Run action buttons and run pages in
+the dashboard; stopping a run at its provider; break-glass; and a project role management page.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

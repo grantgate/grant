@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Clock } from '@grantgate/core'
 import { logFields } from './error-text.ts'
 
-// Poll more frequently than the shortest production task interval (15 seconds). If a poll
+// Poll more frequently than the shortest production task interval (5 seconds). If a poll
 // arrives just before a task is due, it can pick it up on the next poll, not a full interval later.
 export const SCHEDULER_POLL_MS = 1000
 

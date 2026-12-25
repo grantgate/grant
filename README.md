@@ -4,10 +4,10 @@ A self-hosted dashboard for managing releases and deploys on top of your existin
 
 > **Status: pre-alpha.** Grant is not ready for production use. Follow the roadmap in GitHub Discussions.
 
-Today, Grant tracks releases and posts Google Chat cards, and runs an action on your CI once the configured
-checks pass. The ready card of a release has a button for each action that can be run for it, in the channels
-a Google Chat app posts to. The goal is to also let teams design actions in the dashboard and approve runs
-from chat. Those features are still in development.
+Today, Grant tracks releases and posts Google Chat cards of releases and of runs, and runs an action on your CI
+once the configured checks pass. The ready card of a release has a button for each action that can be run for
+it, in the channels a Google Chat app posts to. The goal is to also let teams design actions in the dashboard
+and approve runs from chat. Those features are still in development.
 
 ## What works today
 
@@ -26,6 +26,8 @@ Grant is not feature-complete. On `main` you can:
   Background jobs send cards to the Google Chat channels each project routes the event to, using the release's
   status at processing time. Only ready and failed statuses send cards, so intermediate states can be skipped.
   Only app channels support in-place edits; incoming webhooks reply in a thread or post a new message.
+- See runs in chat: a run that waits for approval has a card of its own, and a run that is sent shows its start
+  and end on its release's card.
 - Run an action of a release on GitHub Actions, as an HTTP request or as a manual checklist: from its button
   on the release's card in Google Chat, confirmed in Grant, or with `POST /api/v1/runs`. A webhook channel's
   card has no buttons, as a press cannot come back from it.
@@ -91,8 +93,8 @@ for, or at once in a protected environment; one that waited for approval is due 
 one. Before sending a run Grant judges it again, and one it refuses then ends `dispatch_failed`; so does one
 that has been due for more than 60 minutes, with `dispatch_expired`, without being sent. A run holds its
 configured lock, blocking other requests for the same lock, until it ends. Run action buttons in the
-dashboard, run cards and approving from chat, break-glass, a project role management page, and the Action
-Builder are not available yet. Configuration approval is separate and already works.
+dashboard, approving from chat, break-glass, a project role management page, and the Action Builder are not
+available yet. Configuration approval is separate and already works.
 
 An eligible approver can approve a waiting run with `POST /api/v1/runs/{runId}/approve`, with an optional
 `{"comment": "…"}`, or reject it with `POST /api/v1/runs/{runId}/reject`, with a required one (1 to 2000
