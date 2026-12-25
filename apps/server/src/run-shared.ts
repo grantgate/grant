@@ -2,17 +2,9 @@
 // What starting a run, deciding on one and sending one must judge and answer alike.
 
 import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
-import type { Action, Environment, ProjectConfig, ProjectRole } from '@grantgate/config-model'
-import {
-    type ActionRuleEffects,
-    actionRuleVersion,
-    type CalendarState,
-    projectNamespace,
-    type ReleaseRecord,
-    releaseNamespace,
-    UNRECORDED_RELEASE_FACTS
-} from '@grantgate/core'
-import type { GuardedCallbackResultStore, ProjectRow, RunRow } from '@grantgate/db'
+import type { Action, Environment, ProjectRole } from '@grantgate/config-model'
+import type { CalendarState } from '@grantgate/core'
+import type { GuardedCallbackResultStore, RunRow } from '@grantgate/db'
 import type { Context } from 'hono'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { type Problem, problem } from './problem.ts'
@@ -144,57 +136,3 @@ export function inRunList(
         (email !== null && allow.users.some((user) => user.toLowerCase() === email.toLowerCase()))
     )
 }
-
-/** What `visibleWhen` and the project rules read for a release in an environment at `now` (07 §8). */
-export function runRuleContext({
-    release,
-    config,
-    project,
-    environment,
-    calendar,
-    now
-}: {
-    release: ReleaseRecord
-    config: ProjectConfig
-    project: ProjectRow
-    environment: Environment | null
-    calendar: CalendarState
-    now: Date
-}) {
-    const { commit, version, ...releaseFields } = releaseNamespace(release, config)
-    // Do not interpret unavailable history as an empty history, including in CEL presence checks.
-    return {
-        unavailableReleaseFacts: UNRECORDED_RELEASE_FACTS,
-        release: {
-            ...Object.fromEntries(
-                Object.entries(releaseFields).filter(([key]) => !UNRECORDED_RELEASE_FACTS.has(key))
-            ),
-            type: release.releaseTypeId,
-            status: release.status,
-            revision: BigInt(release.revision),
-            version: actionRuleVersion(version),
-            commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
-        },
-        project: projectNamespace({ ...project, slug: config.project.slug }, config),
-        environment: environment && {
-            id: environment.id,
-            name: environment.name,
-            order: BigInt(environment.order ?? config.environments.indexOf(environment)),
-            protected: environment.protected,
-            frozen: calendar.frozen,
-            freezeReason: calendar.freezeReason,
-            locked: false,
-            lockReason: null,
-            // True where there are no business hours (07 §4.3).
-            withinBusinessHours: calendar.withinBusinessHours ?? true
-        },
-        now
-    }
-}
-
-/**
- * Whether one approval is asked for beside the guards: by a rule, or outside business hours, where only
- * `require_approval` lets a run get this far.
- */
-export const asksApproval = (effects: ActionRuleEffects, calendar: CalendarState) =>
-    effects.requiresApproval || calendar.withinBusinessHours === false

@@ -9,6 +9,8 @@
 import { type Action, EXECUTOR_CAPABILITIES, parseConfig } from '@grantgate/config-model'
 import {
     actionAvailability,
+    asksApproval,
+    blockedByRules,
     type CalendarState,
     calendarAt,
     type DispatchInput,
@@ -18,7 +20,8 @@ import {
     RETRY_CLOCK_SKEW_MS,
     type ReleaseRecord,
     ruleEffectsFor,
-    runApprovalRequirement
+    runApprovalRequirement,
+    runRuleContext
 } from '@grantgate/core'
 import {
     type ConfigStore,
@@ -36,7 +39,7 @@ import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connector
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type RunDispatchSnapshot, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import { asksApproval, calendarHold, mayRunAction, runRuleContext, timeWindowOf } from './run-shared.ts'
+import { calendarHold, mayRunAction, timeWindowOf } from './run-shared.ts'
 
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ConnectionStore, 'getConnection'> &
@@ -317,7 +320,7 @@ async function judge(
                 : `The action \`${action.id}\` is no longer offered for this release, because its visibility condition is now false, so this run was not sent. Check the release, then start a new run if the action is offered again.`
         )
     const effects = ruleEffectsFor(evaluateActionRules(policy.rules, context), action.id)
-    if (effects.visibility === 'hidden' || effects.visibility === 'disabled') {
+    if (blockedByRules(effects)) {
         const blocking = effects.reasons.filter(({ outcomes }) =>
             [...outcomes.hide, ...outcomes.disable].includes(action.id)
         )

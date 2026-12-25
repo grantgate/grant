@@ -33,6 +33,6 @@ export {
     renderCard,
     VALUE_LIMITS
 } from './render.ts'
-export { graphemeLength, plainText, richText, truncate } from './text.ts'
+export { elide, graphemeLength, plainText, richText, truncate } from './text.ts'
 export * from './types.ts'
 export { type CardReferences, OPS_BY_EVENT, validateCardTemplate } from './validate.ts'

@@ -3,7 +3,7 @@
 // show of a release is what a team moving here from a chat release bot goes by.
 
 import { parseConfig } from '@grantgate/config-model'
-import { type CalendarState, evaluateActionRules } from '@grantgate/core'
+import { type CalendarState, evaluateActionRules, runRuleContext } from '@grantgate/core'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
     EXAMPLES,
@@ -14,7 +14,6 @@ import {
     shown,
     startServer
 } from './examples.fixtures.ts'
-import { runRuleContext } from './run-shared.ts'
 
 const COMMIT = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 /** No freeze and no business hours, as the examples have none. */

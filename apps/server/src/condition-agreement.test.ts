@@ -22,12 +22,12 @@ import {
     releaseEventNamespace,
     resolveFields,
     routeEvent,
+    runRuleContext,
     validateRunInputs
 } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
 import { evaluateCondition, judgeNames } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
-import { runRuleContext } from './run-shared.ts'
 
 const CONNECTION = '0193f2c4-0000-7000-8000-0000000000aa'
 const CHAT = '0193f2c4-0000-7000-8000-0000000000cc'

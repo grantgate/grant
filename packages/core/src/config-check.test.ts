@@ -201,6 +201,31 @@ describe('checkConfig', () => {
         expect(codes(checked.errors)).toEqual(['CARD-101 cards[release.ready@*:*].blocks'])
     })
 
+    it('warns, and does not refuse, a card button that names none of its action’s environments', () => {
+        const checked = checkConfig(
+            documentOf((document) => {
+                document.actions[0].availability.environments = ['staging', 'production']
+                document.cards = [
+                    {
+                        event: 'release.ready',
+                        blocks: [{ type: 'actions', items: [{ op: 'run', actionId: 'deploy' }] }]
+                    }
+                ]
+            }),
+            context
+        )
+
+        expect(checked.errors).toEqual([])
+        expect(checked.warnings).toContainEqual(
+            expect.objectContaining({
+                code: 'CARD-110',
+                severity: 'warning',
+                path: 'cards[release.ready@*:*].blocks[0].items[0]',
+                message: expect.stringContaining('one of `staging`, `production`')
+            })
+        )
+    })
+
     it('refuses connections the organization does not have, and placeholders left unbound', () => {
         const checked = checkConfig(
             documentOf((document) => {

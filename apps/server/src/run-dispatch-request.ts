@@ -19,12 +19,12 @@ import {
     executorFieldPolicy,
     inputsActivation,
     isStorableText,
-    type ReleaseRecord
+    type ReleaseRecord,
+    runRuleContext
 } from '@grantgate/core'
 import type { NewRun, ProjectRow } from '@grantgate/db'
 import { type RenderOptions, render } from '@grantgate/expression'
 import type { RunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import { runRuleContext } from './run-shared.ts'
 
 /** A person as templates name one. The email is a verified one, or null. */
 export interface DispatchPerson {

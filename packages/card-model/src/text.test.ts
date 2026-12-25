@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
 import {
+    elide,
     graphemeLength,
     plainText,
     richText,
@@ -138,5 +139,17 @@ describe('values and truncation', () => {
             text: [{ text: 'Deploy', bold: true }, { text: ' e…' }],
             cut: true
         })
+    })
+})
+
+describe('a text with its middle left out', () => {
+    it.each([
+        ['Production', 10, 'Production'],
+        ['Production, Europe', 10, 'Produ…rope'],
+        ['Production, Europe', 2, 'P…'],
+        // Counted as a reader counts, and no character is split.
+        ['👩‍🚀👩‍🚀👩‍🚀👩‍🚀', 3, '👩‍🚀…👩‍🚀']
+    ])('keeps both ends of %s in %i characters', (text, limit, kept) => {
+        expect(elide(text, limit)).toBe(kept)
     })
 })

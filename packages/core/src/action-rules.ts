@@ -229,3 +229,18 @@ export function ruleEffectsFor(rules: ActionRules, actionId: string): ActionRule
         reasons
     }
 }
+
+/** Whether a rule keeps the action from being run: what `disable` and `hide` do. */
+export const blockedByRules = ({ visibility }: ActionRuleEffects) =>
+    visibility === 'disabled' || visibility === 'hidden'
+
+/** What the rules say of an action that can be run in this context, or undefined when it cannot be. */
+export function offeredEffects(
+    action: Action,
+    context: ActionRuleContext,
+    rules: ActionRules
+): ActionRuleEffects | undefined {
+    if (!actionAvailability(action, context).visible) return undefined
+    const effects = ruleEffectsFor(rules, action.id)
+    return blockedByRules(effects) ? undefined : effects
+}
