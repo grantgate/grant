@@ -177,6 +177,19 @@ describe('GitHub settings with templates', () => {
         expect(issues[0]?.message).toContain(`A secret cannot be used in ${key}.`)
     })
 
+    it('asks for no ref when none is written: the run reads the repository’s default branch', () => {
+        const without = { repo: 'acme/other', workflow: 'deploy.yml' }
+
+        expect(codes({ config: without, mappingKeys: [] })).toEqual([])
+        // Only the repository is what to put right: no branch is missing beside it.
+        expect(codes({ config: { ...without, repo: 'acme/web/' }, mappingKeys: [] })).toEqual([
+            'error:executor.github.invalid_repo'
+        ])
+        expect(codes({ config: { ...without, ref: null }, mappingKeys: [] })).toEqual([
+            'error:executor.github.ref_required'
+        ])
+    })
+
     it('warns of a ref written as a tag, whatever follows', () => {
         expect(settings({ ref: 'refs/tags/{{ release.tag }}' })).toEqual([
             'warning:executor.github.ref_is_tag'

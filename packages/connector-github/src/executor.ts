@@ -62,11 +62,14 @@ const ANY_MARKER = /(^|[^0-9a-z-])grant:[0-9a-z]/i
 
 const WRITE: Permissions = { actions: 'write' }
 const READ: Permissions = { actions: 'read' }
+/** What reading a repository takes, which every App with a repository permission has. */
+const DESCRIBE: Permissions = { metadata: 'read' }
 
 export interface WorkflowDispatchConfig {
     repo: string
     workflow: string
-    ref: string
+    /** Absent: the run is started on the repository's default branch (03 §4). */
+    ref?: string
     includeGrantContext: boolean
 }
 
@@ -132,8 +135,10 @@ function readConfig(
         error('workflow_required', said('workflow', usual), 'config.workflow')
     }
 
-    if (!ref || isBlank(ref)) {
-        error('ref_required', said('ref', 'Set the branch the workflow runs on.'), 'config.ref')
+    if (raw.ref !== undefined && (!ref || isBlank(ref))) {
+        const usual = 'Set the branch the workflow runs on, or leave ref out to use the default branch.'
+
+        error('ref_required', said('ref', usual), 'config.ref')
     }
 
     if (raw.includeGrantContext !== undefined && typeof raw.includeGrantContext !== 'boolean') {
@@ -281,9 +286,11 @@ const MISSING = /^Required input '([A-Za-z0-9_-]{1,100})' not provided$/
  */
 async function dispatchError(
     response: Response,
-    config: WorkflowDispatchConfig,
+    config: Required<WorkflowDispatchConfig>,
     inputs: Readonly<Record<string, string>>,
-    now: Date
+    now: Date,
+    /** The action names no ref: `config.ref` is the default branch, read from the repository. */
+    defaulted: boolean
 ): Promise<ConnectorError> {
     const operation = `Starting ${config.workflow} in ${config.repo}`
     const error = await githubError(response, operation, { now })
@@ -346,6 +353,13 @@ async function dispatchError(
             }
 
             if (/^No ref found for:/i.test(said)) {
+                if (defaulted) {
+                    return refine(
+                        `GitHub names ${config.ref} as the default branch of ${config.repo}, but found no such branch.`,
+                        `Check in GitHub that ${config.repo} has a commit on its default branch, then run again.`
+                    )
+                }
+
                 return refine(
                     `GitHub found no branch or tag ${config.ref} in ${config.repo}.`,
                     `Set the action’s ref to a branch or tag that exists in ${config.repo}.`
@@ -484,11 +498,31 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
         return error.code === 'auth_failed' ? tokenRefused(error, tokenHint) : error
     }
 
+    async function defaultBranch(repo: string): Promise<string> {
+        const operation = `Reading the default branch of ${repo}`
+        const response = await withToken(repo, DESCRIBE, (token) =>
+            github().request(`/repos/${repo}`, { operation: 'repository', token })
+        )
+
+        if (!response.ok) {
+            throw await refusal(response, operation, READ_TOKEN_REFUSED)
+        }
+
+        const { default_branch } = await jsonOf<{ default_branch: string }>(
+            response,
+            operation,
+            (repository) => typeof repository.default_branch === 'string' && repository.default_branch !== ''
+        )
+
+        return default_branch
+    }
+
     return {
         async dispatch(request: DispatchRequest): Promise<DispatchResult> {
             const config = requireConfig(request.config)
             const inputs = buildInputs(request, config)
             const token = await beforeDispatch(ctx.log, () => github().installationToken(config.repo, WRITE))
+            const ref = config.ref ?? (await beforeDispatch(ctx.log, () => defaultBranch(config.repo)))
             const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status)
             const redirected = (status: number) =>
                 new ConnectorError(
@@ -507,7 +541,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                             operation: 'dispatch',
                             redirect: 'error',
                             token,
-                            body: { ref: config.ref, inputs, ...(runDetails && { return_run_details: true }) }
+                            body: { ref, inputs, ...(runDetails && { return_run_details: true }) }
                         }
                     )
                     if (response.status >= 300 && response.status < 400) throw redirected(response.status)
@@ -599,7 +633,9 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 await github().forgetToken(config.repo, WRITE)
             }
 
-            throw await dispatchError(response, config, inputs, ctx.clock.now())
+            const sent = { ...config, ref }
+
+            throw await dispatchError(response, sent, inputs, ctx.clock.now(), config.ref === undefined)
         },
 
         async status(ref: ExternalRef, state): Promise<StatusReport> {
