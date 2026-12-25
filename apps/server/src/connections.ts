@@ -4,13 +4,14 @@
 // create, change and delete them. Secrets are write-only: a value is sealed as it arrives, and nothing
 // here ever returns, logs or renders one, only its name, version and fingerprint.
 
-import type { ConnectorManifest } from '@grantgate/connector-sdk'
+import type { ConnectorManifest, Logger } from '@grantgate/connector-sdk'
 import type { Clock, IdGenerator } from '@grantgate/core'
 import {
     type ConfigStore,
     type ConnectionRow,
     type ConnectionStore,
     isConnectionNameClash,
+    type ProjectRoleStore,
     type SealedSecretRow
 } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
@@ -19,6 +20,7 @@ import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { checkConfig, checkSecrets, checkSentSecrets } from './connection-form.ts'
+import { lookupRoutes, type ReadLookup } from './connection-lookups.ts'
 import { type ConnectionTester, createConnectionTester, type RunTest } from './connection-test.ts'
 import * as api from './connections.docs.ts'
 import { CONNECTORS, type ConnectorRegistry } from './connectors.ts'
@@ -51,7 +53,8 @@ export interface ConnectionRouteOptions {
         | 'readConnectionSecret'
         | 'recordConnectionStatus'
     > &
-        Pick<ConfigStore, 'connectionUsages'>
+        Pick<ConfigStore, 'connectionUsages' | 'findProject'> &
+        Pick<ProjectRoleStore, 'projectRolesOf'>
     vault: Pick<SecretVault, 'seal' | 'holds'>
     clock: Clock
     ids: IdGenerator
@@ -60,6 +63,10 @@ export interface ConnectionRouteOptions {
     test?: RunTest
     /** Shared with the health job, so in one process the two never test a version at once; else made from `test`. */
     tester?: ConnectionTester
+    /** Reads one of a connection's lists with its connector (11 D-11.11). */
+    lookup?: ReadLookup
+    /** Told of a list that could not be read, never of what it was of. */
+    log?: Pick<Logger, 'warn'>
     onEvent?: (event: ConnectionEvent) => void
 }
 
@@ -702,6 +709,14 @@ export function connectionRoutes(
             actor: `user:${session.user.id}`
         })
         return c.body(null, 204)
+    })
+
+    lookupRoutes(app, member, {
+        store,
+        clock,
+        registry,
+        ...(options.lookup && { read: options.lookup }),
+        ...(options.log && { log: options.log })
     })
 
     return app
