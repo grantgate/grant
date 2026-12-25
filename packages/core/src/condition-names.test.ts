@@ -3,7 +3,9 @@
 
 import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
+import { factShapes } from './condition-names.ts'
 import { checkConfig, DEFAULT_GUARDRAILS } from './config-check.ts'
+import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 
 const HTTP = '0193f2c4-0000-7000-8000-0000000000aa'
 const connections = new Map([
@@ -59,6 +61,12 @@ interface Change {
     start?: string
     environments?: string[]
     statuses?: string[]
+    /** More fields of the release types `web` and `api`. */
+    webFields?: Declared[]
+    apiFields?: Declared[]
+    /** Of the route, which another follows. */
+    stop?: boolean
+    fallback?: boolean
 }
 
 function documentOf({
@@ -70,11 +78,15 @@ function documentOf({
     route,
     start,
     environments = ['staging'],
-    statuses = ['ready']
+    statuses = ['ready'],
+    webFields = [],
+    apiFields = [],
+    stop,
+    fallback
 }: Change) {
     return {
         schemaVersion: SCHEMA_VERSION,
-        project: { slug: 'web', name: 'Web' },
+        project: { slug: 'web', name: 'Web', ...(fallback && { defaultChannel: 'team' }) },
         variables: [{ key: 'REGION', value: 'eu' }],
         environments: [{ id: 'staging', name: 'Staging' }],
         releaseTypes: [
@@ -84,9 +96,10 @@ function documentOf({
                 ['meta', false, 'json'],
                 ['only_web', true],
                 ['filled', false, 'text', '{{ release.tag }}'],
-                ['blank', false, 'text', '']
+                ['blank', false, 'text', ''],
+                ...webFields
             ]),
-            releaseType('api', [['image', true]])
+            releaseType('api', [['image', true], ...apiFields])
         ],
         actions: [
             action(
@@ -110,7 +123,12 @@ function documentOf({
         // biome-ignore lint/suspicious/noThenProperty: a rule's outcome is named `then` (03 §9)
         rules: rule ? [{ id: 'gate', name: 'Gate', when: rule, then: does, appliesTo, reason: 'No.' }] : [],
         channels: [{ id: 'team', kind: 'google_chat', target: 'spaces/AAAA' }],
-        routing: route ? [{ id: 'all', when: route, channels: ['team'] }] : []
+        routing: route
+            ? [
+                  { id: 'all', when: route, channels: ['team'], stop },
+                  ...(stop === undefined ? [] : [{ id: 'rest', when: 'true', channels: ['team'] }])
+              ]
+            : []
     }
 }
 
@@ -162,7 +180,26 @@ describe('a name nothing has', () => {
 
     it('is only a warning where another branch can succeed', () => {
         expect(findings({ shown: 'release.tag == "a" || release.nope == "x"' })).toEqual(['warning EXP-112'])
-        expect(messages({ shown: 'release.tag == "a" || release.nope == "x"' })[0]).toContain('can fail')
+        expect(messages({ shown: 'release.tag == "a" || release.nope == "x"' })[0]).toContain('may fail')
+    })
+
+    // Each side asks for what the other reads, under a `?:` that reads it: neither can vouch.
+    it('says something of two guards that lean on each other', () => {
+        const side = (x: string, y: string) => `(${x} == "p" ? has(${y}) : has(${y}))`
+        const [a, b] = ['release.fields.note', 'release.fields.meta']
+
+        expect(findings({ shown: `${side(a, b)} && ${side(b, a)}` })).toEqual([
+            'warning CFG-210',
+            'warning CFG-210'
+        ])
+    })
+
+    // Looking into the changes, once they are recorded, shows a name that no release could have then.
+    it('stops a name that a guard for it was said of too', () => {
+        const rule =
+            'has(release.nope) || (size(release.changes) > 0 ? release.nope == 1 : release.nope == 2)'
+
+        expect(findings({ rule })).toContain('error EXP-112')
     })
 
     it('is offered the name that was probably meant', () => {
@@ -262,7 +299,7 @@ describe('the names each condition has', () => {
         expect(others).toEqual([])
         expect(finding).toMatchObject({ severity: 'warning' })
         expect(finding?.message).toContain(what)
-        expect(finding?.message).toContain('can fail')
+        expect(finding?.message).toContain('may fail')
         expect(finding?.message).toContain(`Guard it with \`has(${name})\`.`)
 
         // The guard it names does quiet it.
@@ -322,7 +359,243 @@ describe('the names each condition has', () => {
     })
 })
 
+describe('`in` on what is no map and no list', () => {
+    it.each<[Change, string, string]>([
+        [{ shown: '"hotfix" in release.tag' }, 'EXP-112', 'release.tag.contains("hotfix")'],
+        [
+            { rule: '!("hotfix" in release.commit.branch)' },
+            'EXP-112',
+            'release.commit.branch != null && release.commit.branch.contains("hotfix")'
+        ],
+        [{ shown: '"x" in release.fields.image' }, 'CFG-210', 'release.fields.image.contains("x")'],
+        [{ rule: '"x" in project.vars.REGION' }, 'EXP-112', 'project.vars.REGION.contains("x")'],
+        [
+            { asked: '"x" in inputs.ticket' },
+            'CFG-209',
+            'inputs.ticket != null && inputs.ticket.contains("x")'
+        ],
+        [{ route: '"release" in event.type' }, 'EXP-112', 'event.type.contains("release")'],
+        [{ asked: '"x" in actor.email' }, 'EXP-112', 'actor.email != null && actor.email.contains("x")'],
+        [{ asked: '"x" in actor.roles[0]' }, 'EXP-112', 'actor.roles[0].contains("x")'],
+        [
+            { shown: '"x" in project.timezone' },
+            'EXP-112',
+            'project.timezone != null && project.timezone.contains("x")'
+        ]
+    ])('is an error, and says what a text is looked in with: %o', (change, code, instead) => {
+        const [finding, ...others] = found(change)
+
+        expect(others).toEqual([])
+        expect(finding).toMatchObject({ severity: 'error', code })
+        expect(finding?.message).toContain('`in` looks in a map or a list')
+        expect(finding?.message).toContain('always fails')
+        expect(finding?.message).toContain(`\`${instead}\``)
+        expect(found(Object.fromEntries(Object.keys(change).map((key) => [key, instead])))).toEqual([])
+    })
+
+    it('says so of a key that is worked out', () => {
+        const change = { rule: 'release.tag in release.commit.sha' }
+
+        expect(findings(change)).toEqual(['error EXP-112'])
+        expect(messages(change)[0]).toContain(
+            '`.contains()` on `release.commit.sha`, after `release.commit.sha != null`'
+        )
+    })
+
+    it.each<[Change]>([
+        [{ rule: '"1" in release.version.major' }],
+        [{ rule: '1 in environment.order' }],
+        [{ shown: '"x" in release.createdAt' }],
+        [{ asked: '"x" in inputs.api_key' }],
+        [{ shown: '"x" in release.fields.count', webFields: [['count', true, 'number']] }]
+    ])('offers no `.contains` of what is no text: %o', (change) => {
+        const [finding] = found(change)
+
+        expect(finding).toMatchObject({ severity: 'error' })
+        expect(finding?.message).toContain('Compare it with `==` instead.')
+    })
+
+    it('has nothing to offer of a fact a release event holds as null', () => {
+        const [finding, ...others] = found({ route: '"x" in event.release.buildUrl' })
+
+        expect(others).toEqual([])
+        expect(finding).toMatchObject({ severity: 'error' })
+        expect(finding?.message).toContain('Remove it.')
+    })
+
+    it('is a warning where another branch may succeed', () => {
+        const change = { shown: 'release.tag == "a" || "x" in release.tag' }
+
+        expect(findings(change)).toEqual(['warning EXP-112'])
+        expect(messages(change)[0]).toContain('may fail')
+    })
+
+    it('is a warning of a field that is JSON on some release types and text on others', () => {
+        const change = {
+            rule: '"a" in release.fields.meta',
+            does: { warn: ['deploy', 'notify'] },
+            apiFields: [['meta', true] as Declared]
+        }
+
+        expect(findings(change)).toEqual(['warning CFG-210', 'warning CFG-210'])
+        expect(messages(change)[1]).toContain('does not always hold JSON on release types `api`')
+    })
+
+    it('leaves what JSON holds to the project', () => {
+        expect(found({ shown: 'has(release.fields.meta) && "a" in release.fields.meta' })).toEqual([])
+    })
+})
+
+/** The condition after doing what its first finding says, until nothing is found. */
+function mended(change: Change) {
+    const key = (['shown', 'asked', 'rule', 'route'] as const).find((each) => change[each]) as 'shown'
+    let source = change[key] as string
+
+    for (let round = 0; round < 4; round++) {
+        const [finding] = found({ ...change, [key]: source })
+
+        if (!finding) return source
+
+        const [, how, said] = /(Guard it with|Use|Check|use) `([^`]+)`/.exec(finding.message) ?? []
+
+        if (!said) throw new Error(finding.message)
+        // A guard goes before the condition, and what is used instead replaces it.
+        if (how === 'Guard it with') source = `${said} && ${source}`
+        else if (how === 'Check') source = `${said} && ${source}`
+        else source = said
+    }
+
+    return `still found: ${source}`
+}
+
+describe('the guard a message says', () => {
+    const meta = { apiFields: [['meta', true] as Declared], does: { warn: ['deploy', 'notify'] } }
+    const some = { does: { warn: ['deploy', 'notify'] } }
+
+    it.each<[Change, string]>([
+        [
+            { rule: 'release.fields.meta.a == "x"', ...meta },
+            'has(release.fields.meta.a) && has(release.fields.meta) && release.fields.meta.a == "x"'
+        ],
+        [
+            { shown: 'release.fields["in"] == "x"', webFields: [['in', false]] },
+            '"in" in release.fields && release.fields["in"] == "x"'
+        ],
+        [
+            { rule: 'release.tag in environment', ...some },
+            'environment != null && release.tag in environment'
+        ],
+        [{ rule: '"name" in environment', ...some }, 'has(environment.name)'],
+        [{ asked: 'release.tag in inputs.where' }, 'inputs.where != null && release.tag in inputs.where'],
+        [{ route: '"x" in event.environment' }, 'has(event.environment.x)'],
+        [{ asked: '1 in inputs.where' }, 'inputs.where != null && 1 in inputs.where']
+    ])('compiles and settles the finding: %o', (change, expected) => {
+        expect(mended(change)).toBe(expected)
+    })
+
+    it.each(['release.fields.meta["a-b"] == 1', 'release.fields.meta[0] == 1'])(
+        'says there is none where `has()` cannot ask: %s',
+        (rule) => {
+            // The field itself is guarded first; what is under it then has nothing to guard it with.
+            const [message] = messages({ rule: `has(release.fields.meta) && ${rule}`, ...meta })
+
+            expect(message).toContain('Make the field JSON on every release type that has it.')
+            expect(message).not.toContain('has(')
+        }
+    )
+})
+
+describe('a comparison with null', () => {
+    const some = { does: { warn: ['deploy', 'notify'] } }
+
+    it.each<[Change]>([
+        [{ rule: 'environment != null && environment.name == "x"', ...some }],
+        [{ rule: 'environment == null || environment.name == "x"', ...some }],
+        [{ rule: 'environment != null && "name" in environment', ...some }],
+        [{ asked: 'inputs.where != null && inputs.where.name == "x"' }],
+        [{ asked: 'inputs.where == null ? false : "name" in inputs.where' }],
+        [{ route: 'event.environment != null && "id" in event.environment' }]
+    ])('vouches for the names under what may only hold null: %o', (change) => {
+        expect(found(change)).toEqual([])
+    })
+
+    // Reading a key that is not there fails, so it vouches for no field.
+    it('does not vouch for a release field', () => {
+        const change = { shown: 'release.fields.note != null && release.fields.note == "x"' }
+
+        expect(findings(change)).toEqual(['warning CFG-210', 'warning CFG-210'].slice(1))
+    })
+
+    it('is not narrowed by a type or a status, and so only says may', () => {
+        const change = {
+            rule: 'release.type == "web" && release.fields.only_web == "y"',
+            ...some
+        }
+
+        expect(messages(change)[0]).toContain('may fail')
+    })
+})
+
+describe('a route that fails', () => {
+    const route = 'event.release.fields.note == "x"'
+    const said = (change: Change) => messages({ route, ...change })[0]
+
+    it('sends nowhere', () => {
+        expect(said({})).toContain('may fail, and then the route sends nowhere.')
+    })
+
+    it('keeps the default channel from being used, and a `stop` route those after it', () => {
+        expect(said({ fallback: true })).toContain(
+            'the route sends nowhere, and the default channel is not used for that event.'
+        )
+        expect(said({ stop: true })).toContain(
+            'the route sends nowhere, and the routes after it are not used for that event.'
+        )
+        expect(said({ fallback: true, stop: true })).toContain(
+            'the route sends nowhere, and the default channel and the routes after it are not used'
+        )
+        expect(said({ fallback: true, route: 'event.release.nope == 1' })).toContain(
+            'the route never sends anything, and the default channel is not used for any event.'
+        )
+    })
+
+    // routeEvent passes such a route over, as one about another kind of event.
+    it('holds back nothing where it reads into a part a release event lacks', () => {
+        const passed = 'event.environment.id == "x" || event.release.fields.note == "x"'
+
+        expect(said({ route: passed, fallback: true, stop: true })).toContain('the route sends nowhere.')
+    })
+})
+
+// `has()` answers false under a null; `in` fails on it.
+describe('`in` on what may hold null', () => {
+    it.each<[Change, string]>([
+        [{ rule: '"id" in environment', does: { warn: ['deploy', 'notify'] } }, 'environment.id'],
+        [{ asked: '"name" in inputs.where' }, 'inputs.where.name'],
+        [{ route: '"id" in event.environment' }, 'event.environment.id']
+    ])('is a warning that says to use `has()`: %o', (change, name) => {
+        const [finding, ...others] = found(change)
+
+        expect(others).toEqual([])
+        expect(finding).toMatchObject({ severity: 'warning' })
+        expect(finding?.message).toContain('may fail')
+        expect(finding?.message).toContain(`Use \`has(${name})\`, which answers false there.`)
+    })
+
+    it('is an error where it is always null', () => {
+        expect(findings({ shown: '"id" in environment', environments: [] })).toEqual(['error EXP-112'])
+    })
+
+    it('says nothing of a map that is always there', () => {
+        expect(found({ shown: '"image" in release.fields && "id" in environment' })).toEqual([])
+    })
+})
+
 describe('a fact Grant does not record yet', () => {
+    it('has a shape for a release event under each, and no other', () => {
+        expect(Object.keys(factShapes([])).sort()).toEqual([...UNRECORDED_RELEASE_FACTS].sort())
+    })
+
     it('is a warning in a rule, and says what the rule will do', () => {
         const change = {
             rule: 'release.deployments.staging.status != "succeeded"',
@@ -353,10 +626,10 @@ describe('a fact Grant does not record yet', () => {
         expect(messages({ rule, does: { warn: ['deploy'] } })[0]).toContain('`deploy` is warned about')
     })
 
-    it('says can fail where another branch may settle the rule', () => {
+    it('says may fail where another branch may settle the rule', () => {
         const [message] = messages({ rule: 'release.tag == "a" && size(release.changes) > 0' })
 
-        expect(message).toContain('can fail')
+        expect(message).toContain('may fail')
         expect(message).not.toContain('always fails')
     })
 

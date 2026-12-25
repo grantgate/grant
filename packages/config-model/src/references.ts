@@ -466,10 +466,9 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             const envs = rule.appliesTo.environments
             const typeOverlap =
                 types.length === 0 || types.some((type) => action.availability.releaseTypes.includes(type))
+            // A run of an action with no environment has none, so a rule limited to some never applies.
             const envOverlap =
-                envs.length === 0 ||
-                action.availability.environments.length === 0 ||
-                envs.some((env) => action.availability.environments.includes(env))
+                envs.length === 0 || envs.some((env) => action.availability.environments.includes(env))
             if (!typeOverlap || !envOverlap) {
                 add('CFG-712', at('then'), `Rule \`${rule.id}\` targets \`${id}\` outside its availability`, {
                     rule: rule.id,

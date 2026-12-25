@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { celDefinitions, compileCel, evaluateCel, parseCel } from './cel.ts'
+import { type CompiledProgram, celDefinitions, compileCel, evaluateCel, parseCel } from './cel.ts'
 import { judgeNames, type NameJudgement, type Presence, walkNames } from './names.ts'
 
 /**
@@ -22,8 +22,31 @@ const PRESENCE: Record<string, Presence> = {
     'release.fields.n.name': 'sometimes',
     'environment.name': 'sometimes'
 }
-const presenceOf = (path: readonly (string | number)[], length: number): Presence =>
-    PRESENCE[path.slice(0, length).join('.')] ?? 'never'
+/** What `in` cannot look in: it holds null now and then, or it is a text. */
+const NO_MAP: Record<string, Presence> = {
+    environment: 'sometimes',
+    'release.fields.n': 'sometimes',
+    'release.tag': 'never',
+    'release.flag': 'never',
+    'release.commit.sha': 'never',
+    'release.fields.a': 'never',
+    'release.fields.b': 'never'
+}
+/** What lacks the names under it only where it holds null, which a comparison with null rules out. */
+const NULLABLE = ['environment', 'release.fields.n']
+const presenceOf = (
+    path: readonly (string | number)[],
+    length: number,
+    by?: 'map' | 'name',
+    notNull?: boolean
+): Presence => {
+    const name = path.slice(0, length).join('.')
+    const holder = path.slice(0, by === 'map' ? length : length - 1).join('.')
+
+    if (notNull && NULLABLE.includes(holder) && (by === 'map' || PRESENCE[name])) return 'always'
+
+    return by === 'map' ? (NO_MAP[name] ?? 'always') : (PRESENCE[name] ?? 'never')
+}
 
 /** `never release.nope`, or `asked never release.fields.nope`, up to the first name that may not be there. */
 const told = ({ reads }: NameJudgement) => [
@@ -97,7 +120,15 @@ describe('judgeNames', () => {
         // `has()` of what is under a name fails without that name, so two of them do not vouch for it.
         ['has(release.fields.c.sub) && has(release.fields.c.sub)', ['sometimes release.fields.c']],
         ['has(release.fields.c.sub) && release.fields.c.sub == 1', ['sometimes release.fields.c']],
-        ['release.fields.n != null && release.fields.n.name == "x"', ['sometimes release.fields.n.name']],
+        // A comparison with null says nothing of a key that may be absent, nor on the wrong side.
+        ['release.fields != null && release.fields.a == "x"', ['sometimes release.fields.a']],
+        ['environment != null || environment.name == "x"', ['sometimes environment.name']],
+        ['[1].map(x, release.flag, release.fields.a).size() > 0', ['sometimes release.fields.a']],
+        // Two sides that each ask for what the other reads vouch for neither.
+        [
+            '(release.fields.a == "a" ? has(release.fields.b) : has(release.fields.b)) && (release.fields.b == "a" ? has(release.fields.a) : has(release.fields.a))',
+            ['sometimes release.fields.a', 'sometimes release.fields.b']
+        ],
         ['has(release.fields.c.sub) && release.fields.c == 1', ['sometimes release.fields.c']]
     ])('says %s can fail, though not that it must', (source, reads) => {
         expect(judged(source).fails).toBe(false)
@@ -115,6 +146,15 @@ describe('judgeNames', () => {
         'has(release.fields.a) && has(release.fields.b) && release.fields.a == release.fields.b',
         '!(release.flag || !has(release.fields.b)) && release.fields.b == 1',
         'has(environment.name) && environment.name == "x"',
+        // `!= null` rules out the null that was all that could keep a name under it away.
+        'environment != null && environment.name == "x"',
+        'null != environment && environment.name == "x"',
+        'environment == null || environment.name == "x"',
+        'environment == null ? false : environment.name == "x"',
+        '!(environment == null) && "name" in environment',
+        'release.fields.n != null && release.fields.n.name == "x"',
+        // The transform of `map` runs only where its filter is true.
+        '[1].map(x, has(release.fields.a), release.fields.a).size() > 0',
         // `has()` of what is under a null answers false; under an absent key it fails, as below.
         'has(release.fields.n.name) && release.fields.n.name == "x"',
         'has(release.fields.c) && has(release.fields.c.sub) && release.fields.c.sub == 1',
@@ -139,18 +179,37 @@ describe('judgeNames', () => {
 
     // `"dev" in actor.roles` asks a list for a member, which is no name a read could reach.
     it('tells the caller when a name is asked for with `in`', () => {
-        const members: string[] = []
+        const asked: string[] = []
         const judgement = walkNames(
             parseCel('"dev" in release.fields && has(release.nope)'),
-            (path, length, member) => {
-                if (member) members.push(path.slice(0, length).join('.'))
+            (path, length, by) => {
+                if (by) asked.push(`${by} ${path.slice(0, length).join('.')}`)
 
-                return member ? 'sometimes' : presenceOf(path, length)
+                return by === 'name' ? 'sometimes' : by === 'map' ? 'always' : presenceOf(path, length)
             }
         )
 
-        expect(members).toEqual(['release.fields.dev'])
+        expect(asked).toEqual(['map release.fields', 'name release.fields.dev'])
         expect(told(judgement)).toEqual(['asked never release.nope'])
+    })
+
+    // `in` fails where what it looks in holds null, which `has()` answers with false.
+    it.each<[string, Presence, boolean, string[]]>([
+        ['"name" in environment', 'sometimes', false, ['sometimes environment']],
+        ['"name" in environment', 'never', true, ['never environment']],
+        [
+            '"nope" in environment',
+            'sometimes',
+            false,
+            ['sometimes environment', 'asked never environment.nope']
+        ],
+        ['has(environment.name)', 'never', false, []]
+    ])('says %s fails where its map is %s there', (source, map, fails, reads) => {
+        const judgement = walkNames(parseCel(source), (path, length, by) =>
+            by === 'map' ? map : presenceOf(path, length)
+        )
+
+        expect([judgement.fails, told(judgement)]).toEqual([fails, reads])
     })
 
     // Where a caller refuses every look at a fact, `has()` of it fails like a read.
@@ -160,12 +219,23 @@ describe('judgeNames', () => {
         'release.hidden == 1',
         'has(release.hidden) && release.hidden == 1'
     ])('lets no look at a refused name succeed: %s', (source) => {
-        const judgement = walkNames(parseCel(source), (path, length) =>
-            path[length - 1] === 'hidden' ? 'refused' : presenceOf(path, length)
+        const judgement = walkNames(parseCel(source), (path, length, by) =>
+            path[length - 1] === 'hidden' ? 'refused' : presenceOf(path, length, by)
         )
 
         expect(judgement.fails).toBe(true)
         expect(told(judgement)).toEqual(['never release.hidden'])
+    })
+
+    // `in` needs a map or a list, whether or not the key is written out.
+    it.each([
+        ['"x" in release.tag', true, ['never release.tag']],
+        ['!("x" in release.tag)', true, ['never release.tag']],
+        ['release.tag in release.commit.sha', true, ['never release.commit.sha']],
+        ['release.flag || "x" in release.tag', false, ['never release.tag']],
+        ['release.tag in environment', false, ['sometimes environment']]
+    ])('says of %s whether it can ever be answered', (source, fails, reads) => {
+        expect([judged(source).fails, told(judged(source))]).toEqual([fails, reads])
     })
 
     it('keeps what a guard rules out from mattering to the rest', () => {
@@ -364,6 +434,10 @@ function expression(pick: (below: number) => number, depth: number): string {
         () => `has(${['environment.name', 'release.commit.sha', 'release.nope.deeper'][pick(3)]})`,
         () => `has(${['release.fields.c', 'release.fields.c.sub', 'release.fields.n.name'][pick(3)]})`,
         () => 'release.fields.n == null',
+        () => `${['environment', 'release.fields.n', 'release.fields'][pick(3)]} != null`,
+        () => `${['release.tag', 'release.fields.a', 'release.fields.c'][pick(3)]} in release.fields`,
+        () => `"name" in ${['release.tag', 'release.fields.a', 'release.fields.c'][pick(3)]}`,
+        () => `"name" in ${['environment', 'release.fields.n'][pick(2)]}`,
         () => `"sha" in release.commit`,
         () => `${value()} == ${value()}`,
         () => `"${['a', 'b', 'nope'][pick(3)]}" in release.fields`,
@@ -385,6 +459,12 @@ function expression(pick: (below: number) => number, depth: number): string {
         () => `((${inner()}) ? ${value()} : ${value()}) == "a"`,
         () => `bool(dyn(${inner()}))`,
         () => `[].all(x, ${inner()})`,
+        () => `[1].map(x, ${inner()}, ${value()}).size() > 0`,
+        () => {
+            const asked = `has(${named()})`
+
+            return `(${inner()}) ? ${asked} : ${asked}`
+        },
         () => `[${value()}, ${inner()}].size() > 0`,
         () => `(${inner()}) == (${inner()})`
     ]
@@ -417,6 +497,59 @@ const ACTIVATIONS = [undefined, 'a', 'zz']
         )
     )
 
+/** The code of an evaluation's error, with `in` on what is no map told apart from other wrong types. */
+const failure = (program: CompiledProgram, activation: Record<string, unknown>) => {
+    const { error } = evaluateCel(program, activation)
+
+    return error && /^no such overload: \S+ in /.test(error.message) ? 'no map' : error?.code
+}
+/** Whether some activation fails for want of a name, or for want of a map to look in. */
+const unnamed = (codes: (string | undefined)[]) => codes.includes('EXP-200') || codes.includes('no map')
+
+// Every pair of sides that each ask for the name the other reads: where one side's facts could vouch for
+// the other's failing read, and the other's for its.
+describe('judgeNames against evaluateCel, on two sides that could vouch for each other', () => {
+    const sides = (x: string, y: string) => [
+        `(${x} == "a" ? has(${y}) : has(${y}))`,
+        `(${x} == "a" ? has(${y}) : !has(${y}))`,
+        `(${x} == "a" ? !has(${y}) : has(${y}))`,
+        `(${x} == "a" ? has(${y}) : false)`,
+        `(${x} == "a" || has(${y}))`,
+        `(${x} == "a" && has(${y}))`,
+        `(has(${y}) && ${x} == "a")`,
+        `(has(${y}) ? ${x} == "a" : has(${y}))`,
+        `(release.flag ? has(${y}) && ${x} == "a" : has(${y}) && ${x} != "a")`
+    ]
+    const [a, b] = ['release.fields.a', 'release.fields.b'] as const
+    const cases = sides(a, b)
+        .flatMap((one) =>
+            sides(b, a).flatMap((other) =>
+                ['&&', '||'].flatMap((and) => [
+                    `${one} ${and} ${other}`,
+                    `!${one} ${and} ${other}`,
+                    `!(${one} ${and} ${other})`
+                ])
+            )
+        )
+        .map((source) => {
+            const { program } = compileCel(source, 'rule.when')
+            if (!program) throw new Error(source)
+            const codes = ACTIVATIONS.map((activation) => failure(program, activation))
+
+            return { source, codes, judgement: judged(source) }
+        })
+
+    it('says something wherever one of them fails, and never that one must that does not', () => {
+        const silent = cases.filter(
+            ({ codes, judgement }) => unnamed(codes) && !judgement.reads.some(({ asked }) => !asked)
+        )
+        const wrong = cases.filter(({ judgement, codes }) => judgement.fails && codes.includes(undefined))
+
+        expect(silent.map(({ source }) => source).slice(0, 5)).toEqual([])
+        expect(wrong.map(({ source }) => source).slice(0, 5)).toEqual([])
+    })
+})
+
 describe('judgeNames against evaluateCel, on generated expressions', () => {
     const pick = random(20261225)
     const cases = Array.from({ length: 4000 }, () => expression(pick, 3)).flatMap((source) => {
@@ -424,7 +557,7 @@ describe('judgeNames against evaluateCel, on generated expressions', () => {
 
         if (!program) return []
 
-        const codes = ACTIVATIONS.map((activation) => evaluateCel(program, activation).error?.code)
+        const codes = ACTIVATIONS.map((activation) => failure(program, activation))
 
         return [{ source, codes, judgement: judged(source) }]
     })
@@ -445,8 +578,7 @@ describe('judgeNames against evaluateCel, on generated expressions', () => {
 
     it('names a read wherever some activation fails for want of a name', () => {
         const missed = cases.filter(
-            ({ judgement, codes }) =>
-                codes.includes('EXP-200') && !judgement.reads.some(({ asked }) => !asked)
+            ({ judgement, codes }) => unnamed(codes) && !judgement.reads.some(({ asked }) => !asked)
         )
 
         expect(missed.map(({ source }) => source).slice(0, 5)).toEqual([])

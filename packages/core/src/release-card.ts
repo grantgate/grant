@@ -226,13 +226,18 @@ function asExpressionError(error: unknown): ExpressionError | undefined {
 }
 
 /** The parts an event may lack (07 §4.8): a route reading into one is about another kind of event. */
-const EVENT_PARTS = ['environment', 'action', 'run', 'actor'] as const
+export const EVENT_PARTS: readonly string[] = ['environment', 'action', 'run', 'actor']
+
+/** Whether a route condition reads into one of these parts of an event. */
+export const readsInto = (when: string, parts: readonly string[]) =>
+    parts.some((part) => new RegExp(`\\bevent\\.${part}\\s*\\.`).test(when))
 
 const readsAbsentPart = (when: string, activation: Record<string, unknown>) => {
     const event = activation.event as Record<string, unknown> | undefined
 
-    return EVENT_PARTS.some(
-        (part) => event?.[part] === null && new RegExp(`\\bevent\\.${part}\\s*\\.`).test(when)
+    return readsInto(
+        when,
+        EVENT_PARTS.filter((part) => event?.[part] === null)
     )
 }
 

@@ -198,7 +198,7 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     }
 
     for (const [r, route] of config.routing.entries()) {
-        const place: ConditionPlace = { context: 'routing.when' }
+        const place: ConditionPlace = { context: 'routing.when', route }
 
         yield { pointer: ['routing', r, 'when'], source: route.when, context: 'routing.when', place }
     }

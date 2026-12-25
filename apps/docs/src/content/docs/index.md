@@ -100,9 +100,11 @@ approved: one that no run could be started with is refused, naming the setting. 
 warn, so that the new draft can put it right.
 
 The names a condition reads (`visibleWhen`, and the `when` of a rule or route) are checked at the same times.
-One that can never succeed, such as a misspelt release field, is refused. One that can fail for some
-releases is a warning that says which name to guard with `has()`, as is `has()` of a name nothing has. A rule
-that reads a fact Grant does not record yet is a warning that says what the rule will then do to its actions.
-Importing and exporting only warn. `default.expr` is not checked.
+One that can never succeed, such as a misspelt release field or `"x" in release.tag`, which is a text, is
+refused. One that may fail for some releases is a warning that says how to guard the name, as is `has()` of a
+name nothing has. `environment != null` and the like vouch for the names under what may be absent; a
+condition is not narrowed by a release's type or status. A rule that reads a fact Grant does not record yet
+is a warning that says what the rule will then do to its actions, and a route's says what else gets nothing
+when it fails. Importing and exporting only warn. `default.expr` is not checked.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.
