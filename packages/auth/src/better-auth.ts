@@ -51,8 +51,8 @@ export interface AuthConfig {
     /** Organization size limits (D-12.21). */
     limits?: { membersPerOrganization?: number; pendingInvitations?: number }
     /**
-     * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in, with a provider
-     * or a passkey, stays at 3 per 10 seconds. `false` turns it off, for tests only.
+     * Requests per client per window on /api/auth/* (default 100 per 60 seconds). Sign-in with a provider
+     * stays at 3 per 10 seconds, with a passkey at 20. `false` turns it off, for tests only.
      */
     rateLimit?: false | { windowSeconds: number; max: number }
     ids?: IdGenerator
@@ -125,10 +125,15 @@ function refuseNonUuidIds(input: unknown, depth = 0): void {
     }
 }
 
-/** Passkey sign-in gets the same 3 per 10 seconds Better Auth applies to `/sign-in/*`. */
+/**
+ * Passkey sign-in is counted per address, which a whole office can share, so it allows more than the 3 per 10
+ * seconds Better Auth applies to `/sign-in/*`. A passkey answer is a signature over a one-time challenge:
+ * there is nothing to guess, and the limit only bounds load. Better Auth starts a count again after 10
+ * seconds with no request allowed.
+ */
 const PASSKEY_SIGN_IN_LIMITS = {
-    '/passkey/generate-authenticate-options': { window: 10, max: 3 },
-    '/passkey/verify-authentication': { window: 10, max: 3 }
+    '/passkey/generate-authenticate-options': { window: 10, max: 20 },
+    '/passkey/verify-authentication': { window: 10, max: 20 }
 }
 
 const NO_PROVIDER_TOKENS = { accessToken: null, refreshToken: null, idToken: null }
