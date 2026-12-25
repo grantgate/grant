@@ -51,8 +51,6 @@ export const announce: RouteDoc = {
             'config.unreadable',
             'project.archived',
             'project.not_published',
-            // Only a release made by hand is answered with it: the route for that shares this path.
-            'release.exists',
             'release.reannounce_rejected',
             'release.withdrawn'
         ],
@@ -60,6 +58,44 @@ export const announce: RouteDoc = {
             'release.ambiguous_type',
             'release.branch_not_allowed',
             'release.invalid_attempt',
+            'release.invalid_commit',
+            'release.invalid_fields',
+            'release.invalid_pattern',
+            'release.invalid_ref',
+            'release.invalid_tag',
+            'release.invalid_url',
+            'release.missing_fields',
+            'release.no_matching_type',
+            'release.source_not_accepted',
+            'release.unknown_type',
+            'release.version_unreadable'
+        ],
+        429: ['rate_limited'],
+        503: ['release.contended']
+    }
+}
+
+/** The same path for a signed-in person, so the two are described as one operation. */
+export const createByHand: RouteDoc = {
+    id: 'createRelease',
+    summary:
+        'Signed in, create a release by hand: it is created once, and sending it again only fills in what one still building lacks.',
+    caller: 'member',
+    answers: { 200: announced, 201: announced },
+    errors: {
+        400: ['auth.ambiguous'],
+        403: ['auth.forbidden'],
+        404: ['not_found'],
+        409: [
+            'config.unreadable',
+            'project.archived',
+            'project.not_published',
+            'release.exists',
+            'release.withdrawn'
+        ],
+        422: [
+            'release.ambiguous_type',
+            'release.branch_not_allowed',
             'release.invalid_commit',
             'release.invalid_fields',
             'release.invalid_pattern',
