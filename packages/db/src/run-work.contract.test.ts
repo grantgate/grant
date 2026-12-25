@@ -16,6 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
 import type { PgDb } from './pg-store.ts'
+import { RunIdUnusableError } from './run-decision.ts'
 import type { EvaluatedFinish, EvaluatedRunWork, EvaluatedTick, RunWorkStore } from './run-work.ts'
 import type { GuardedCallbackResultStore, Store } from './store.ts'
 
@@ -453,6 +454,20 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
         expect(await finish({ runVersion: judged })).toBe(false)
 
         expect(await read()).toMatchObject({ status: 'running' })
+    })
+
+    it('says an account id is one it cannot use, not that what was read is stale', async () => {
+        const before = await read()
+        const session = { ...work.session, userId: 'imported-account' }
+
+        await expect(tick('login', true, { session })).rejects.toThrow(RunIdUnusableError)
+        await expect(finish({ session })).rejects.toThrow(RunIdUnusableError)
+        // A session id that is no UUID keeps its answer.
+        const misnamed = { ...work.session, sessionId: 'not-a-session' }
+        expect(await tick('login', true, { session: misnamed })).toBe('stale')
+        expect(await finish({ session: misnamed })).toBe(false)
+
+        expect(await read()).toEqual(before)
     })
 
     it('refuses what could never be stored', async () => {

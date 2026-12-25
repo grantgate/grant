@@ -12,6 +12,17 @@ import { type Problem, problem } from './problem.ts'
 /** Who to ask when a run holds its lock and has not been sent to a provider (12 §12.3). */
 export const mayCancel = 'its requester, a project admin or an organization owner or admin can cancel it'
 
+/**
+ * No write takes an account id that is not stored as Grant writes ids, however often it is sent: the person is
+ * told so, not that the run is busy. `meanwhile` says what else can end the run.
+ */
+export const unusableId = (meanwhile: string): Problem => ({
+    status: 409,
+    code: 'run.unusable_id',
+    title: 'Your account id cannot be used',
+    detail: `Nothing was recorded, and sending it again will not help: the id of your account is not stored the way Grant writes ids, as imported data may not be, so Grant cannot use it. Ask a Grant administrator to correct your account. ${meanwhile}`
+})
+
 export function runView(run: Pick<RunRow, 'id' | 'number' | 'status' | 'version'>) {
     return { id: run.id, number: run.number, status: run.status, version: run.version }
 }

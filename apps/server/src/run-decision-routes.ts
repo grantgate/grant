@@ -5,7 +5,7 @@
 // claim, and what its workflow reports later is noted on it without reviving it.
 
 import { type Clock, type IdGenerator, type RunApprovalDecision, storedText } from '@grantgate/core'
-import type { RunCompletion, RunDecisionStore } from '@grantgate/db'
+import { type RunCompletion, type RunDecisionStore, RunIdUnusableError } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -29,7 +29,7 @@ import {
     sessionChanged
 } from './run-decision.ts'
 import * as api from './run-decision-routes.docs.ts'
-import { clockSkewAnswer, mayCancel, recheckAccess, runView } from './run-shared.ts'
+import { clockSkewAnswer, mayCancel, recheckAccess, runView, unusableId } from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunDecisionRouteOptions {
@@ -290,6 +290,17 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                 const answered = await judged()
                 if (answered) return answered
             } catch (error) {
+                if (error instanceof RunIdUnusableError) {
+                    log?.error(
+                        { runId },
+                        `cannot record a run ${noun}: an account id is not as Grant writes ids`
+                    )
+                    const meanwhile =
+                        noun === 'cancellation'
+                            ? 'Meanwhile someone else can cancel it: a project admin, an organization owner or admin, or whoever asked for the run if that was not you.'
+                            : 'Meanwhile another approver can decide on the run, and its lock is also freed when the approval deadline passes.'
+                    return problem(c, unusableId(meanwhile))
+                }
                 // run.busy rolled back completely. Anything else may have been written.
                 if ((error as { code?: unknown }).code !== 'run.busy')
                     return confirm(c, sending, runId, error, readBack)

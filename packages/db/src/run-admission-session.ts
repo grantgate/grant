@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { approvalSessionParameters, type SessionParameters } from './run-approval-session.ts'
+import { refuseUnusableId } from './run-decision.ts'
 import type { NewJob, NewRun } from './store.ts'
 
 /** Capture write identity and access evidence synchronously before the guarded write can wait. */
@@ -27,16 +28,20 @@ export function captureSessionAdmission(input: NewRun): NewRun {
     }
 }
 
-/** Undefined is legacy admission without evidence; null is a supplied but inadmissible session. */
+/**
+ * Undefined is legacy admission without evidence; null is a supplied but inadmissible session. Throws
+ * RunIdUnusableError for an account that no new session would help.
+ */
 export function admissionSessionParameters(input: NewRun): SessionParameters | null | undefined {
     const admission = input.admission
     const observed = admission?.session
     if (observed === undefined) return undefined
     if (!observed || input.source !== 'web') return null
+    // Of the id as observed: one that is no UUID makes no parameters, and would read as a changed session.
+    refuseUnusableId(observed.userId)
     const session = approvalSessionParameters(input, observed)
     if (
         !session ||
-        session.userId !== session.userId.toLowerCase() ||
         admission?.projectAccess.userId !== session.userId ||
         input.actorId !== `user:${session.userId}`
     )

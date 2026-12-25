@@ -5,7 +5,7 @@
 
 import { RUN_TOKEN_PREFIX } from '@grantgate/auth'
 import { type Clock, storedText } from '@grantgate/core'
-import type { RunWorkStore } from '@grantgate/db'
+import { RunIdUnusableError, type RunWorkStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -17,7 +17,7 @@ import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { runNotFound } from './run-decision.ts'
 import { commitCode } from './run-decision-routes.ts'
-import { clockSkewAnswer, recheckAccess, runView } from './run-shared.ts'
+import { clockSkewAnswer, recheckAccess, runView, unusableId } from './run-shared.ts'
 import {
     evaluateRunWork,
     progressOf,
@@ -140,6 +140,15 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
             try {
                 if (await commit(access.orgId, judged)) return recorded(c, judged)
             } catch (error) {
+                if (error instanceof RunIdUnusableError) {
+                    log?.error(
+                        { runId },
+                        'cannot record work on a run: an account id is not as Grant writes ids'
+                    )
+                    const meanwhile =
+                        'Meanwhile someone else who may work on the run can send this, and the run also ends at its time limit.'
+                    return problem(c, unusableId(meanwhile))
+                }
                 // run.busy rolled back completely. Anything else may have been written; sending it again is
                 // safe, as a tick that is stored changes nothing and a finished run is answered as it is.
                 if ((error as { code?: unknown }).code !== 'run.busy') {

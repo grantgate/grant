@@ -29,7 +29,13 @@ export const checklist: RouteDoc = {
     caller: 'member',
     answers: { 200: work },
     errors: merged(acting, {
-        409: ['project.archived', 'run.invalid_config', 'run.invalid_transition', 'run.not_checklist'],
+        409: [
+            'project.archived',
+            'run.invalid_config',
+            'run.invalid_transition',
+            'run.not_checklist',
+            'run.unusable_id'
+        ],
         503: ['run.work_recorded']
     })
 }
@@ -41,7 +47,13 @@ export const finish: RouteDoc = {
     answers: { 200: work },
     errors: merged(acting, {
         400: ['auth.ambiguous'],
-        409: ['run.checklist_incomplete', 'run.invalid_config', 'run.invalid_transition', 'run.not_manual'],
+        409: [
+            'run.checklist_incomplete',
+            'run.invalid_config',
+            'run.invalid_transition',
+            'run.not_manual',
+            'run.unusable_id'
+        ],
         503: ['run.work_recorded']
     })
 }

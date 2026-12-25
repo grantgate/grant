@@ -13,7 +13,8 @@ const deciding = merged(settling, {
         'approval.expired',
         'run.invalid_config',
         'run.invalid_transition',
-        'run.stale_revision'
+        'run.stale_revision',
+        'run.unusable_id'
     ]
 })
 
@@ -43,5 +44,5 @@ export const cancel: RouteDoc = {
     caller: 'member',
     answers: { 200: runAnswer },
     bodyOptional: true,
-    errors: merged(settling, { 409: ['run.invalid_transition'] })
+    errors: merged(settling, { 409: ['run.invalid_transition', 'run.unusable_id'] })
 }
