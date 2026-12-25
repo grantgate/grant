@@ -31,9 +31,14 @@ export function githubInbound(ctx: ConnectorContext): InboundHandler {
             }
 
             const given = fromHex(header.slice('sha256='.length))
-            const expected = await ctx.crypto.hmacSha256(secret, request.rawBody)
 
-            if (!given || !ctx.crypto.timingSafeEqual(given, expected)) {
+            if (!given) {
+                return { ok: false, reason: 'bad_signature' }
+            }
+
+            const expected = await ctx.crypto.hmacSha256(secret, await request.body())
+
+            if (!ctx.crypto.timingSafeEqual(given, expected)) {
                 return { ok: false, reason: 'bad_signature' }
             }
 
@@ -57,10 +62,11 @@ export function githubInbound(ctx: ConnectorContext): InboundHandler {
                 return []
             }
 
+            const raw = await request.body()
             let parsed: unknown
 
             try {
-                parsed = JSON.parse(new TextDecoder().decode(request.rawBody))
+                parsed = JSON.parse(new TextDecoder().decode(raw))
             } catch {
                 throw new ConnectorError(
                     'invalid_request',

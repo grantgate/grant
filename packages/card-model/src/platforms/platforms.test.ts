@@ -194,6 +194,11 @@ describe('buttons', () => {
             { key: 'environmentId', value: 'deploy · staging' },
             { key: 'rev', value: '7' }
         ])
+        // A release card's button says which revision of the release it showed.
+        expect(chatParameters({ op: 'run', releaseId: 'r', releaseRevision: 3, rev: 7 })).toContainEqual({
+            key: 'releaseRevision',
+            value: '3'
+        })
         expect(chat.cardsV2[0]?.cardId).toBe(`grant-${cardHash(card.cardKey)}`)
     })
 

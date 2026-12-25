@@ -306,7 +306,13 @@ export interface InboundRequest {
     method: string
     url: URL
     headers: Headers
-    rawBody: Uint8Array
+    /**
+     * The raw bytes, taken from the sender when first asked for and the same ones after that. A handler
+     * that can check the request by its headers does so before it asks; one that signs the body asks, and
+     * checks the bytes before it parses them. Rejects when the body cannot be read, such as one over the
+     * size limit: a handler lets that through.
+     */
+    body(): Promise<Uint8Array>
     receivedAt: Date
 }
 
@@ -391,7 +397,7 @@ export interface InteractionContext {
 }
 
 export interface InboundHandler {
-    /** Must not parse the body: it runs before anything trusts it. */
+    /** Must not parse the body: it runs before anything trusts it. Asks for it only when the check needs it. */
     verify(request: InboundRequest): Promise<VerifyResult>
     parse(request: InboundRequest, verified: Extract<VerifyResult, { ok: true }>): Promise<NormalizedEvent[]>
 }

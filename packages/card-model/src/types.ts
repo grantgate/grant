@@ -97,6 +97,11 @@ export type RichText = Inline[]
 export interface ButtonPayload {
     op: ButtonOp
     releaseId?: string
+    /**
+     * The release's revision the card showed. A button on a release without it comes from an older Grant,
+     * and counts as out of date: what it showed cannot be told from the release as it is now.
+     */
+    releaseRevision?: number
     actionId?: string
     environmentId?: string
     runId?: string

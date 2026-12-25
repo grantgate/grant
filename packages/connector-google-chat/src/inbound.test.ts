@@ -9,7 +9,7 @@ import {
     createTestContext,
     fakeGoogleChat
 } from '@grantgate/connector-sdk/testing'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { googleChat } from './index.ts'
 
 const HOOK = 'https://grant.example.com/hooks/0193d1f2-0000-7000-8000-000000000001'
@@ -101,10 +101,12 @@ describe('verify', () => {
         ]
     ]
 
-    it.each(refusals)('refuses %s', async (_, token, reason) => {
-        const value = await token()
+    it.each(refusals)('refuses %s, without reading the body', async (_, token, reason) => {
+        const body = vi.fn(async () => new Uint8Array())
+        const request = { ...s.chat.request({}, await token()), body }
 
-        expect(failed(await s.inbound.verify(s.chat.request({}, value)))).toBe(reason)
+        expect(failed(await s.inbound.verify(request))).toBe(reason)
+        expect(body).not.toHaveBeenCalled()
     })
 
     it('logs what to fix, never the token', async () => {
@@ -128,10 +130,23 @@ describe('verify', () => {
     it('checks the token before the body, which may be anything', async () => {
         const request = {
             ...s.chat.request({}, await s.addonToken()),
-            rawBody: new TextEncoder().encode('{not json')
+            body: async () => new TextEncoder().encode('{not json')
         }
 
         expect(failed(await s.inbound.verify(request))).toBe('ok')
+    })
+
+    // The route reads the body under a size limit: what it refuses must reach the route, not become a 401.
+    it('lets through the error of a body that cannot be read', async () => {
+        const tooLarge = new Error('too large')
+        const request = {
+            ...s.chat.request({}, await s.addonToken()),
+            body: async () => {
+                throw tooLarge
+            }
+        }
+
+        await expect(s.inbound.verify(request)).rejects.toBe(tooLarge)
     })
 
     it('gives a retried delivery the same id, even with new tokens in the body', async () => {
@@ -490,6 +505,16 @@ describe('parse', () => {
         })
     })
 
+    it('keeps the release revision a button was made for', async () => {
+        const s = await setup()
+        const [event] = await parse(
+            s,
+            s.chat.addonEvent('button', { parameters: { ...BUTTON, releaseRevision: '3' } })
+        )
+
+        expect(event).toMatchObject({ button: { releaseId: 'r1', releaseRevision: 3, rev: 7 } })
+    })
+
     it('takes no email from an add-on event’s body, nor from a user token that fails', async () => {
         const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
         const tokens = {
@@ -683,6 +708,8 @@ describe('parse', () => {
         ['an unknown op', { ...BUTTON, op: 'deploy' }],
         ['no version', { op: 'run', rev: '1' }],
         ['a revision that is not a number', { ...BUTTON, rev: '1e3' }],
+        ['a release revision that is not a number', { ...BUTTON, releaseRevision: '-1' }],
+        ['an empty release revision', { ...BUTTON, releaseRevision: '' }],
         ['an empty id', { ...BUTTON, releaseId: '' }]
     ])('refuses a button with %s, saying what to do', async (_, parameters) => {
         const s = await setup()

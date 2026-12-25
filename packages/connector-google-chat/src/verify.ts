@@ -268,7 +268,7 @@ export async function verifyChatRequest(
 
     return {
         ok: true,
-        deliveryId: await deliveryIdOf(request.rawBody),
+        deliveryId: await deliveryIdOf(await request.body()),
         credentialId: `sha256:${toHex(await sha256(token))}`
     }
 }
