@@ -60,6 +60,7 @@ export {
     RETRY_CLOCK_SKEW_MS,
     type ReconcileOutcome,
     reconcileUncertainDispatch,
+    STATUS_BACKOFF_MS,
     spentDispatchAttempts,
     TOKEN_GRACE_MS
 } from './dispatch.ts'

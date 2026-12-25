@@ -463,7 +463,10 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
 
             const workflow = decodeURIComponent(runsMatch[2] as string)
             const created = searchParams.get('created')
-            const since = created?.startsWith('>=') ? Date.parse(created.slice(2)) : Number.NEGATIVE_INFINITY
+            // GitHub's date filter: `>=from`, or `from..to` with both ends in.
+            const [from, to] = created?.startsWith('>=') ? [created.slice(2)] : (created?.split('..') ?? [])
+            const since = from ? Date.parse(from) : Number.NEGATIVE_INFINITY
+            const until = to ? Date.parse(to) : Number.POSITIVE_INFINITY
             const event = searchParams.get('event')
             const branch = searchParams.get('branch')
             const perPage = Math.min(100, Number(searchParams.get('per_page') ?? 30))
@@ -475,7 +478,8 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
                         run.workflow === workflow &&
                         (!event || run.event === event) &&
                         (!branch || run.ref === branch) &&
-                        run.createdAt.getTime() >= since
+                        run.createdAt.getTime() >= since &&
+                        run.createdAt.getTime() <= until
                 )
                 .reverse()
             const found = matching.slice((page - 1) * perPage, page * perPage)

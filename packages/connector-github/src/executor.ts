@@ -50,6 +50,15 @@ const refusesRunDetailsKey = async (response: Response) => {
 /** Up to 500 runs of the same workflow in the correlation window. */
 const CORRELATION_PAGES = 5
 const CORRELATION_PAGE_SIZE = 100
+/**
+ * How long after a dispatch its run is looked for among the runs GitHub created. GitHub creates the run as it
+ * takes the dispatch, not when a runner is free, so this is generous: it covers a slow request, a slow day at
+ * GitHub and clocks that disagree. What was created later is another's: a run started by hand, which carries
+ * no marker, must not leave every later search unable to answer.
+ */
+const CORRELATION_SPAN_MS = 10 * 60_000
+/** The marker of any run Grant started, as run-name writes it from grant_context. */
+const ANY_MARKER = /(^|[^0-9a-z-])grant:[0-9a-z]/i
 
 const WRITE: Permissions = { actions: 'write' }
 const READ: Permissions = { actions: 'read' }
@@ -60,6 +69,10 @@ export interface WorkflowDispatchConfig {
     ref: string
     includeGrantContext: boolean
 }
+
+/** A search that cannot answer. Searching again would not change that. */
+const inconclusive = (message: string, hint: string) =>
+    new ConnectorError('unknown', message, { retryable: false, sentToProvider: 'yes', hint })
 
 const notSent = (message: string, hint?: string) =>
     new ConnectorError('invalid_request', message, {
@@ -643,8 +656,18 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
 
         async correlate(request: DispatchRequest, since: Date): Promise<ExternalRef | undefined> {
             const config = requireConfig(request.config)
+
+            // Without grant_context no run carries a marker: no search could find this one, or show that there
+            // is none.
+            if (!config.includeGrantContext) {
+                throw inconclusive(
+                    'This action sends no grant_context, so its runs carry no grant:<run id> marker, and finding none cannot show that none was started.',
+                    'Check the repository’s Actions for the run before running the action again. Turn includeGrantContext on and add run-name as the snippet shows, so that Grant can find later ones.'
+                )
+            }
             // A minute of slack for clock drift between Grant and GitHub.
-            const created = githubTime(new Date(since.getTime() - 60_000))
+            const from = githubTime(new Date(since.getTime() - 60_000))
+            const created = `${from}..${githubTime(new Date(since.getTime() + CORRELATION_SPAN_MS))}`
             const id = request.run.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
             const marker = new RegExp(`(^|[^0-9a-z-])grant:${id}(?![0-9a-z-])`, 'i')
 
@@ -652,12 +675,16 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                 const operation = `Looking for the run of ${config.workflow}`
                 // Entries that could not be read: one of them may have been the run.
                 let unread = false
+                // Pages beyond the last one read: the run may be on one of them.
+                let capped = true
+                // A run that carries no run's marker: in a workflow without run-name, it may be this one.
+                let unmarked = false
 
                 // A busy workflow can start more runs in the window than one page holds.
                 for (let page = 1; page <= CORRELATION_PAGES; page++) {
                     const query = new URLSearchParams({
                         event: 'workflow_dispatch',
-                        created: `>=${created}`,
+                        created,
                         per_page: String(CORRELATION_PAGE_SIZE),
                         page: String(page)
                     })
@@ -683,6 +710,7 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                     const run = usable.find((entry) => marker.test(entry?.display_title ?? ''))
 
                     unread ||= usable.length < workflow_runs.length
+                    unmarked ||= usable.some((entry) => !ANY_MARKER.test(entry?.display_title ?? ''))
 
                     if (run) {
                         return {
@@ -693,10 +721,24 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
                     }
 
                     if (workflow_runs.length < CORRELATION_PAGE_SIZE) {
+                        capped = false
                         break
                     }
                 }
 
+                // Finding nothing says that nothing started only where the run would have been found.
+                if (unmarked) {
+                    throw inconclusive(
+                        `A run of ${config.workflow} created around this dispatch carries no grant:<run id> marker at all, and it may be this one: Grant cannot tell whether one was started.`,
+                        'Check the repository’s Actions for the run before running the action again. Add run-name to the workflow as the snippet shows, so that Grant can find later ones.'
+                    )
+                }
+                if (capped) {
+                    throw inconclusive(
+                        `Grant read ${CORRELATION_PAGES * CORRELATION_PAGE_SIZE} runs of ${config.workflow} without finding this one, and there may be more: it cannot tell whether one was started.`,
+                        'Check the repository’s Actions for the run before running the action again.'
+                    )
+                }
                 if (unread) {
                     throw unusableAnswer(operation, INCOMPLETE, 200)
                 }

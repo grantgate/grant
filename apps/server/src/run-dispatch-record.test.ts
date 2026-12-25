@@ -73,6 +73,15 @@ describe('the write that records an accepted run', () => {
         expect(logged).toEqual([])
     })
 
+    it('that names no run is tried until it takes as well', async () => {
+        const { runs, tried } = failing(2)
+        const patch = { dispatchUncertain: true, executorState: { dispatchAccepted: true } }
+
+        expect(await runs.transition({ ...change('queued'), patch })).toBe(true)
+
+        expect(tried).toHaveLength(3)
+    })
+
     it('is given up after three tries, with the reference in the log and nothing of the failure', async () => {
         const { runs, tried, logged } = failing(3)
 

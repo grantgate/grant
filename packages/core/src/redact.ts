@@ -106,3 +106,15 @@ export function redactSecrets(text: string): string {
     }
     return out + text.slice(hidden)
 }
+
+/**
+ * A provider's text as it may be kept: recognisable credentials hidden first, so that a cut leaves no part of
+ * one, then nothing a database refuses (NUL, unpaired surrogates), and at most `max` characters.
+ */
+export function storedText(text: string, max: number): string {
+    const safe = redactSecrets(text)
+        .replaceAll('\u0000', '\uFFFD')
+        .replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
+
+    return Array.from(safe).slice(0, max).join('')
+}

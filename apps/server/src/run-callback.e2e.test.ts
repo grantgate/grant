@@ -474,8 +474,11 @@ describe('workflow_dispatch with a callback, end to end', () => {
         await setup({ returnRunDetails: false })
         const runId = await queuedRun()
 
+        // GitHub starts the run, but its answer is lost, and its list of runs does not show the run in time.
+        fake.failNext('dispatch', { status: 502, afterAccept: true })
         await dispatchRun(ports(), { runId, target: targetFor(runId, 'plain.yml'), attempt: 1 })
         ctx.clock.advance(CORRELATION_WINDOW_MS)
+        fake.failNext('runs', { status: 200, body: { workflow_runs: [] } })
         expect(
             await reconcileUncertainDispatch(ports(), { runId, target: targetFor(runId, 'plain.yml') })
         ).toEqual({
@@ -492,6 +495,25 @@ describe('workflow_dispatch with a callback, end to end', () => {
         expect((await store.listRunEvents(runId)).at(-1)).toMatchObject({
             type: 'late_update',
             fromStatus: 'dispatch_failed'
+        })
+    })
+
+    it('holds a run GitHub accepted without naming, until the workflow reports its result', async () => {
+        await setup({ returnRunDetails: false })
+        const runId = await queuedRun()
+
+        await dispatchRun(ports(), { runId, target: targetFor(runId, 'plain.yml'), attempt: 1 })
+        ctx.clock.advance(CORRELATION_WINDOW_MS)
+        fake.failNext('runs', { status: 200, body: { workflow_runs: [] } })
+        expect(
+            await reconcileUncertainDispatch(ports(), { runId, target: targetFor(runId, 'plain.yml') })
+        ).toMatchObject({ kind: 'pending' })
+        expect(await store.getRunDetail(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+
+        expect(await workflowReports(0, ['finish', '--status', 'success'])).toMatchObject({ code: 0 })
+        expect(await store.getRunDetail(runId)).toMatchObject({
+            status: 'succeeded',
+            dispatchUncertain: false
         })
     })
 
