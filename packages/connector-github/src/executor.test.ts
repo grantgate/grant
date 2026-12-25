@@ -406,7 +406,7 @@ describe('dispatch', () => {
         [
             'inputs read through the same env var',
             request({}, { 'a-b': '1', a_b: '2' }),
-            /both be read as A_B/
+            /both be read as GRANT_INPUT_A_B/
         ],
         [
             'an input that looks like grant_context',

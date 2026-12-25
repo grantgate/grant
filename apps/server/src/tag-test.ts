@@ -3,7 +3,7 @@
 // and why the others do not, by the draft or the published configuration. It asks what announcing asks
 // (matchTag), so it cannot say otherwise. Nothing is written.
 
-import { parseConfig, RELEASE_SOURCE_KINDS, type ReleaseType } from '@grantgate/config-model'
+import { RELEASE_SOURCE_KINDS, type ReleaseType } from '@grantgate/config-model'
 import {
     type AnnounceError,
     type Clock,
@@ -11,24 +11,15 @@ import {
     type ReleaseVersion,
     versionCaptures
 } from '@grantgate/core'
-import type { ConfigStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
+import { type ConfigToolPorts, configurableProject, TRIED_CONFIGS, triedConfig } from './config-tools.ts'
 import { problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
-import { releaseTypeReader } from './releases.ts'
 import * as api from './tag-test.docs.ts'
-
-export interface TagTestRouteOptions {
-    auth: OrgAuth
-    store: Pick<ConfigStore, 'findProject' | 'getOpenRevision' | 'getPublished'>
-    roles: ProjectRoles
-    clock: Clock
-}
 
 /** As many tags as a source's recent ones (04 §8.2). */
 const MAX_TAGS = 50
@@ -60,7 +51,7 @@ function pacer(clock: Clock) {
 const testBody = z.strictObject({
     // Longer than a release may be, so that the answer can say a tag is too long.
     tags: z.array(z.string().max(1024)).min(1).max(MAX_TAGS),
-    config: z.enum(['draft', 'published']).default('draft'),
+    config: z.enum(TRIED_CONFIGS).default('draft'),
     source: z
         .strictObject({
             kind: z.enum(RELEASE_SOURCE_KINDS),
@@ -124,42 +115,10 @@ async function resultOf(
     }
 }
 
-export function tagTestRoutes({ auth, store, roles, clock }: TagTestRouteOptions): Hono {
+export function tagTestRoutes(ports: ConfigToolPorts): Hono {
     const app = new Hono()
-    const publishedTypes = releaseTypeReader()
-
-    /** The project, for a caller who may configure it, or the answer to send instead. */
-    async function configurable(c: Context) {
-        const allowed = await orgAccess(c, auth)
-        if (!allowed.ok) return allowed
-        const ref = c.req.param('project') ?? ''
-        const project = await store.findProject(allowed.access.orgId, ref)
-
-        if (!project) {
-            return {
-                ok: false as const,
-                response: problem(c, {
-                    status: 404,
-                    code: 'not_found',
-                    title: 'Project not found',
-                    detail: `There is no project ${ref} in this organization.`
-                })
-            }
-        }
-        const access = await inProject(allowed.access, roles, project.id, clock.now())
-
-        return access.permissions.has('project.configure')
-            ? { ok: true as const, project, userId: allowed.access.session.user.id }
-            : {
-                  ok: false as const,
-                  response: forbidden(
-                      c,
-                      'project.configure',
-                      `Your roles in this organization and in project ${project.slug} cannot test its configuration. Ask a project admin for the builder role.`
-                  )
-              }
-    }
-
+    const { store, clock } = ports
+    const configurable = (c: Context) => configurableProject(c, ports, 'test its configuration')
     const rate = rateLimit({ max: PER_MINUTE, windowMs: 60_000, clock })
     // Patterns run on this process's one thread: a second test beside one would take as much of it again.
     let testing = false
@@ -210,62 +169,11 @@ export function tagTestRoutes({ auth, store, roles, clock }: TagTestRouteOptions
             // Asked again: a slow body leaves time to lose the role.
             const now = await configurable(c)
             if (!now.ok) return now.response
-            const { project } = now
             const { config, tags } = body.value
-            let revisionId: string
-            let releaseTypes: readonly ReleaseType[]
-
-            if (config === 'draft') {
-                const draft = await store.getOpenRevision(project.id)
-
-                if (!draft) {
-                    return problem(c, {
-                        status: 404,
-                        code: 'config.no_draft',
-                        title: 'No draft',
-                        detail: `Project ${project.slug} has no open draft. Send "config": "published" to test what is published.`
-                    })
-                }
-                const parsed = parseConfig(draft.document)
-
-                if (!parsed.config) {
-                    return problem(c, {
-                        status: 422,
-                        code: 'config.invalid',
-                        title: 'The configuration has errors',
-                        detail: 'The draft cannot be read as a configuration, so no tag can be tested against it. Fix these errors first.',
-                        errors: parsed.issues
-                    })
-                }
-                revisionId = draft.id
-                releaseTypes = parsed.config.releaseTypes
-            } else {
-                const published = project.publishedRevisionId
-                    ? await store.getPublished(project.id)
-                    : undefined
-
-                if (!published) {
-                    return problem(c, {
-                        status: 404,
-                        code: 'project.not_published',
-                        title: 'Project not published',
-                        detail: `Project ${project.slug} has no published configuration yet. Test its draft instead.`
-                    })
-                }
-                const types = publishedTypes(published)
-
-                if (!types.ok) {
-                    return problem(c, {
-                        status: 409,
-                        code: 'config.unreadable',
-                        title: 'Published configuration unreadable',
-                        detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${types.message}`,
-                        hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
-                    })
-                }
-                revisionId = published.id
-                releaseTypes = types.types
-            }
+            const read = await triedConfig(c, store, now.project, config)
+            if (!read.ok) return read.response
+            const { revisionId } = read
+            const { releaseTypes } = read.config
 
             if (testing) {
                 return later(c, 'Another tag test is running. Send this one again in a few seconds.', 5)

@@ -71,6 +71,10 @@ run a dispatch started, is refused unless the result mode is `fire_and_forget`. 
 nothing of a dispatch whose answer was lost, such as after a 5xx from GitHub, until the run passes its time
 limit (`result.timeout`).
 
+The workflow Grant writes for an action gives each input to its steps as `GRANT_INPUT_<NAME>`: the name in
+capitals, with `-` as `_`. The prefix keeps an input such as `path` or `home` from replacing the variable the
+shell and the runner read.
+
 ```yaml
 on:
     workflow_dispatch:
@@ -87,7 +91,7 @@ jobs:
             - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
             - name: Deploy
               env:
-                  RELEASE_TAG: ${{ inputs.release_tag }}
+                  GRANT_INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
               run: ./scripts/deploy.sh
 ```
 
