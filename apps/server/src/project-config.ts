@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's configuration over HTTP (.plan/09 §13.3, 03 §19): the published document, the one shared
 // draft (D-03.1) written with `If-Match`, checks, and publishing, which goes through approval when the
-// change touches a protected environment (12 §17). An older revision is taken back by restoring it as the
+// change can affect a protected environment (12 §17). An older revision is taken back by restoring it as the
 // draft, which is then published like any other. Project roles arrive in Phase 2: until then the
 // organization role decides (owners and admins configure and publish).
 
@@ -1237,7 +1237,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     status: 'pending_approval',
                     revisionId: draft.id,
                     detail: prepared.requiresApproval
-                        ? 'It touches a protected environment, so someone else who can publish must approve it.'
+                        ? 'It can affect a protected environment, so someone else who can publish must approve it.'
                         : 'Someone who can publish must approve it.'
                 },
                 202

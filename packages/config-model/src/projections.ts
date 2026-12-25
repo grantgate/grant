@@ -140,6 +140,14 @@ export function projectConfig(config: ProjectConfig): Projections {
 export const resultModeOf = (action: ProjectConfig['actions'][number]) =>
     action.result.mode ?? EXECUTOR_CAPABILITIES[action.executor.kind].modes[0]
 
+/** Every string inside a value, as written: in JSON text a new line before a word would run into it. */
+const strings = (value: unknown): string[] => {
+    if (typeof value === 'string') return [value]
+    if (value === null || typeof value !== 'object') return []
+
+    return Object.values(value).flatMap(strings)
+}
+
 export interface ChangeSummary {
     added: number
     removed: number
@@ -182,6 +190,8 @@ export function summarizeChanges(
     // CEL and on events, and which secret an action reads on its templates, so while any environment is
     // protected every change to them counts, as does a change to where cards go by default.
     const DELIVERY = new Set(['routing', 'channels', 'cards'])
+    /** The parts of a release type that decide which tags it takes. */
+    const TAKES = new Set(['detection', 'matching', 'version'])
     /** Release types a sensitive action ships: what makes a tag one of them decides what reaches production. */
     const sensitiveTypes = new Set(
         [...(before?.actions ?? []), ...after.actions]
@@ -193,7 +203,20 @@ export function summarizeChanges(
         (collection === 'actions' && sensitiveActions.has(id)) ||
         (collection === 'rules' && sensitiveRules.has(id)) ||
         (collection === 'releaseTypes' && sensitiveTypes.has(id))
-    /** Where a new order matters: which rule wins, what is offered first, beside a protected item. */
+    /** The text that may read the project's name and act on it (07 §4.2): routes say where cards go. */
+    const readers = [before, after]
+        .flatMap((config) => [
+            ...(config?.actions ?? []).filter((action) => sensitiveActions.has(action.id)),
+            ...(config?.rules ?? []).filter((rule) => sensitiveRules.has(rule.id)),
+            ...(protectedEnvs.size > 0 ? (config?.routing ?? []) : [])
+        ])
+        .flatMap(strings)
+    /** Any `project` that is not plainly another of its fields counts: `["name"]`, or the whole of it. */
+    const readsName = readers.some((text) => /\bproject\b(?!\s*\.\s*(?:id|slug|timezone|vars)\b)/.test(text))
+    /**
+     * Where a new order matters: among rules that name a sensitive action, what is offered first, beside a
+     * protected item. A rule naming none can still take the one recommendation, which is only a suggestion.
+     */
     const orderMatters = (collection: unknown) =>
         (collection === 'environments' && protectedEnvs.size > 0) ||
         (collection === 'actions' && sensitiveActions.size > 0) ||
@@ -214,8 +237,34 @@ export function summarizeChanges(
             }
         }
 
-        // What sensitive actions and rules read without naming it by id: secrets, and `project.vars`.
-        if ((collection === 'secrets' || collection === 'variables') && sensitiveActions.size > 0) {
+        // What sensitive actions and rules read without naming it by id: secrets, `project.vars`, and the
+        // sources, which give a workflow the repository and branch it does not name itself (03 §8.4) and
+        // releases the repository they are detected in.
+        if (
+            (collection === 'secrets' || collection === 'variables' || collection === 'sources') &&
+            sensitiveActions.size > 0
+        ) {
+            return true
+        }
+
+        if (collection === 'project' && item === 'name' && readsName) {
+            return true
+        }
+
+        // The slug is in a run's link, which a workflow is sent without any template asking for it.
+        if (collection === 'project' && item === 'slug' && sensitiveActions.size > 0) {
+            return true
+        }
+
+        // A tag two types take is refused. A type removed, or changed in what it takes, can leave such a tag
+        // to a type that reaches production; one added can take a production tag too, so that its later
+        // announcement, of a failure say, is refused.
+        const wholeType = change.op !== 'reorder' && change.pointer.length === 2
+        if (
+            collection === 'releaseTypes' &&
+            sensitiveTypes.size > 0 &&
+            (wholeType || TAKES.has(field as string))
+        ) {
             return true
         }
 
