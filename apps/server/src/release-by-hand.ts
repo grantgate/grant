@@ -172,5 +172,5 @@ export function releaseByHand(options: ReleaseByHandOptions): ReleaseByHand {
         return tooLarge ?? (response as Response)
     }
 
-    return { body: createBody, handler }
+    return { body: createBody.describe('Signed in, by hand.'), handler }
 }
