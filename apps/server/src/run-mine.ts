@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the person reading a waiting run could send about it (12 §14), and whose approvals still count: judged
-// by the function the approve and reject routes judge by, with nothing written, so a page offers no button
-// that they would refuse.
+// What the person reading a run could send about it (12 §14), and whose approvals still count: judged by the
+// functions the approve, reject, tick and finish routes judge by, with nothing written, so a page offers no
+// button that they would refuse.
 
 import { isRunApproverEligible } from '@grantgate/auth'
 import { redactSecrets } from '@grantgate/core'
@@ -10,6 +10,7 @@ import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { evaluateRunDecision } from './run-decision.ts'
 import type { admittedConfigs } from './run-view.ts'
+import { evaluateRunWork, type RunWorkReads, type RunWorkRequest } from './run-work.ts'
 
 export type DecisionPorts = Parameters<typeof evaluateRunDecision>[0]
 type ConfigOf = ReturnType<typeof admittedConfigs>
@@ -141,4 +142,28 @@ export async function openApproval(
     if (seen.runs.size > 1 || seen.versions.size > 1 || seen.published.size > 1) return 'moved' as const
 
     return { mine: { canApprove: !approve, canReject: !reject, blocked: approve ?? reject }, eligible }
+}
+
+async function takes(ports: RunWorkReads, access: OrgAccess, runId: string, request: RunWorkRequest) {
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        const judged = await evaluateRunWork(ports, access, runId, request)
+        if (judged.kind !== 'moved') return judged.kind === 'ready'
+    }
+    return false
+}
+
+/** On a run a person finishes, while it runs. `itemId` is any item of its checklist, when it has one. */
+export async function openWork(
+    ports: RunWorkReads,
+    access: OrgAccess,
+    runId: string,
+    itemId: string | undefined
+) {
+    return {
+        canTick:
+            itemId !== undefined &&
+            (await takes(ports, access, runId, { kind: 'tick', itemId, checked: true })),
+        canFinish: await takes(ports, access, runId, { kind: 'finish', to: 'failed' }),
+        canSucceed: await takes(ports, access, runId, { kind: 'finish', to: 'succeeded' })
+    }
 }

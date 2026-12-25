@@ -335,6 +335,14 @@ describe('GET /api/v1/runs/{runId}', () => {
                     decisions: [],
                     approvers: { roles: ['approver'], named: 0, unsupportedGroups: 0 },
                     mine: { canApprove: true, canReject: true, blocked: null }
+                },
+                // No words before the run starts.
+                checklist: {
+                    instructions: '',
+                    items: [],
+                    completedBy: 'runners',
+                    requireAllRequired: true,
+                    mine: null
                 }
             },
             events: [
@@ -887,5 +895,55 @@ describe('the approval of a run', () => {
         expect(logs).toEqual([
             { runId, errorName: 'TypeError', message: 'could not judge what a person may decide on a run' }
         ])
+    })
+})
+
+describe('GET /api/v1/runs/{runId}/events', () => {
+    const events = (runId: string, query = '', user = approver) => read(user, `/runs/${runId}/events${query}`)
+    const itemsOf = (body: Answer) =>
+        body.events?.map(({ payload }: { payload: { itemId?: string } }) => payload.itemId ?? 'admitted')
+
+    /** A waiting run with its admission and three events more. */
+    async function followed() {
+        const id = await waiting()
+        for (const itemId of ['one', 'two', 'three']) record(id, 'checklist_item', { itemId })
+        return id
+    }
+
+    it('gives the latest page to whoever follows a run, oldest first', async () => {
+        const id = await followed()
+
+        expect(await events(id)).toMatchObject({ http: 200, olderEvents: false })
+        expect(itemsOf(await events(id))).toEqual(['admitted', 'one', 'two', 'three'])
+        const latest = await events(id, '?limit=2')
+        expect([itemsOf(latest), latest.olderEvents, latest.newerEvents]).toEqual([
+            ['two', 'three'],
+            true,
+            undefined
+        ])
+    })
+
+    it('pages through a history after an event', async () => {
+        const id = await followed()
+
+        const first = await events(id, '?after=0&limit=3')
+        expect([itemsOf(first), first.newerEvents, first.olderEvents]).toEqual([
+            ['admitted', 'one', 'two'],
+            true,
+            undefined
+        ])
+        const rest = await events(id, `?after=${first.events.at(-1).id}&limit=3`)
+        expect([itemsOf(rest), rest.newerEvents]).toEqual([['three'], false])
+        expect(rest.events[0]).toMatchObject({ type: 'checklist_item', actor: 'system', by: null })
+    })
+
+    it('refuses what is no page, and answers for runs of the organization only', async () => {
+        const id = await followed()
+
+        for (const query of ['?after=-1', '?after=abc', '?after=01', '?limit=0', '?limit=201', '?limit=1.5'])
+            expect(await events(id, query), query).toMatchObject({ http: 422, code: 'validation.failed' })
+        expect(await events(ids.next())).toMatchObject({ http: 404, code: 'not_found' })
+        expect(await events(id, '', person('owner', { org: ids.next() }))).toMatchObject({ http: 404 })
+        expect(await read(undefined, `/runs/${id}/events`)).toMatchObject({ http: 401 })
     })
 })

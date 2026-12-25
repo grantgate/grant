@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the API shows of a run (.plan/09 §13.4). Every view is built field by field, never by spreading a row,
-// and people are given by id and name: no answer carries an address.
+// and people are given by id and name, without their address. A checklist's texts are as the project's builder
+// wrote them, so they may hold an address put in the template.
 
 import { runApproverPrincipals } from '@grantgate/auth'
 import {
@@ -10,9 +11,11 @@ import {
     type RunEventType,
     resultModeOf
 } from '@grantgate/config-model'
+import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { type ExternalRunRef, redactSecrets } from '@grantgate/core'
 import type { ConfigStore, ListedRun, RunDecisionRow, RunEventRow, ViewedRun } from '@grantgate/db'
 import { matchesRevisionHash } from './revision-hash.ts'
+import { progressOf } from './run-work.ts'
 
 export interface RunViewPorts {
     store: Pick<ConfigStore, 'getRevision'>
@@ -287,5 +290,48 @@ export function approvalView(
         })),
         approvers: open.approvers,
         mine: open.mine
+    }
+}
+
+/**
+ * The checklist of a run a person finishes, with the words it was started with; no items before that, and
+ * none for a run that has no checklist. Null for a run nobody finishes by hand, and when its settings cannot
+ * be read.
+ */
+export function checklistOf(run: ViewedRun, config: ProjectConfig | undefined) {
+    const action = config?.actions.find(({ id }) => id === run.actionId)
+    if (!action || resultModeOf(action) !== 'manual') return null
+
+    let checklist: Checklist | undefined
+    if (action.executor.kind === 'manual.checklist') {
+        const read = readChecklist(action.executor.config)
+        if (!read.ok) return null
+        checklist = read.checklist
+    }
+    const kept = run.executorState?.renderedText
+    const rendered = isRecord(kept) ? kept : undefined
+
+    return {
+        instructions: redactSecrets(typeof rendered?.instructions === 'string' ? rendered.instructions : ''),
+        items: checklist && rendered ? progressOf(checklist, run).items : [],
+        completedBy: checklist?.completedBy ?? ('runners' as const),
+        requireAllRequired: checklist?.requireAllRequired ?? false
+    }
+}
+
+export function checklistView(
+    { items, ...checklist }: NonNullable<ReturnType<typeof checklistOf>>,
+    names: Names,
+    mine: object | null
+) {
+    return {
+        ...checklist,
+        items: items.map(({ id, text, required, by, at }) => ({
+            id,
+            text: redactSecrets(text ?? ''),
+            required,
+            ticked: by && at ? { by: personView(accountOf(by) ?? by, names), at } : null
+        })),
+        mine
     }
 }
