@@ -46,13 +46,18 @@ const changeView = (change: KeptChange) => ({
     committedAt: change.committedAt?.toISOString() ?? null
 })
 
-export const eventView = (event: ReleaseEventRow) => ({
-    id: event.id,
-    type: event.type,
-    actor: event.actor,
-    payload: event.payload,
-    createdAt: event.createdAt.toISOString()
-})
+/** A deploy result's `report` hashes what was sent, what is not kept included, so it is not shown. */
+export const eventView = (event: ReleaseEventRow) => {
+    const { report, ...payload } = event.payload
+
+    return {
+        id: event.id,
+        type: event.type,
+        actor: event.actor,
+        payload,
+        createdAt: event.createdAt.toISOString()
+    }
+}
 
 const notFound = (c: Context, detail: string) =>
     problem(c, { status: 404, code: 'not_found', title: 'Not found', detail })

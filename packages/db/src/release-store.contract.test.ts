@@ -21,7 +21,7 @@ import { lockWaits } from './pg-lock.fixtures.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import type { PgDb } from './pg-store.ts'
 import { release as releaseTable } from './schema/pg.ts'
-import type { NewJob, Store } from './store.ts'
+import type { ExternalResult, NewJob, Store } from './store.ts'
 
 const org = ids.next()
 const configRevision = ids.next()
@@ -636,6 +636,45 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
 
         await create(told)
         expect((await store.getRelease(scope, told.id))?.changes).toEqual(dated)
+    })
+
+    scenario('keeps one external result of each report, for a release of the organization', async () => {
+        const kept = release('v1.0.0')
+        await create(kept)
+        const other = release('v2.0.0')
+        await create(other)
+        const actor = 'system:legacy_shim'
+        const result = {
+            report: 'r-1',
+            status: 'failed' as const,
+            requestedBy: 'sam',
+            runUrl: 'https://ci.acme.example/1',
+            title: 'Deploy',
+            note: 'บรรทัดแรก\n"สอง"'
+        }
+        const add = (of = kept.id, what: ExternalResult = result, by = scope, takenSince = new Date(0)) =>
+            store.addExternalResult(by, of, what, actor, clock.now(), takenSince)
+
+        expect((await Promise.all([add(), add()])).sort()).toEqual([false, true])
+        expect(await add()).toBe(false)
+        expect(await add(kept.id, { report: 'r-2', status: 'succeeded' })).toBe(true)
+        expect(await add(other.id)).toBe(true)
+        expect(await add(kept.id, { ...result, report: 'r-3' }, { orgId: ids.next() })).toBe(false)
+        expect(await add(ids.next())).toBe(false)
+        expect(await add('no-release')).toBe(false)
+        // Taken then or later is this report; taken before is another, which is written beside it.
+        expect(await add(other.id, result, scope, clock.now())).toBe(false)
+        expect(await add(other.id, result, scope, new Date(clock.now().getTime() + 1))).toBe(true)
+
+        const events = await store.listReleaseEvents(scope, kept.id)
+        expect(events.slice(1)).toMatchObject([
+            { type: 'external_result', actor, createdAt: clock.now() },
+            { type: 'external_result', actor }
+        ])
+        expect(events.slice(1).map(({ payload }) => payload)).toEqual([
+            result,
+            { report: 'r-2', status: 'succeeded' }
+        ])
     })
 
     describe.runIf(dialect === 'postgres')('in a session of another time zone', () => {

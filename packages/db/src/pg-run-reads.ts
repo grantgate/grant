@@ -4,7 +4,7 @@
 
 import type { RunStatus } from '@grantgate/config-model'
 import type { ExternalRunRef, RunResult } from '@grantgate/core'
-import { and, asc, desc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import type { PgDb } from './pg-store.ts'
 import {
@@ -148,6 +148,24 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .limit(query.limit)
 
             return rows.map(toListed)
+        },
+
+        async listReportableRuns({ orgId }, releaseId, limit) {
+            if (!isUuid(orgId) || !isUuid(releaseId)) return []
+            const rows = await db
+                .select({ id: run.id, createdAt: run.createdAt })
+                .from(run)
+                .where(
+                    and(
+                        eq(run.orgId, orgId),
+                        eq(run.releaseId, releaseId),
+                        or(isNotNull(run.callbackTokenHash), eq(run.status, 'running'))
+                    )
+                )
+                .orderBy(desc(run.createdAt), desc(run.id))
+                .limit(limit)
+
+            return rows
         },
 
         async viewRun({ orgId }, ref) {

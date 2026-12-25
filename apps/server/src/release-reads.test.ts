@@ -284,6 +284,18 @@ describe('reading releases over HTTP', () => {
         expect(fresh.olderEvents).toBe(false)
     })
 
+    // Of the words as they were sent, an e-mail address among them: a guess at one could be tried against it.
+    it('leaves out of a deploy result what tells its report from another', async () => {
+        const id = await announce('v1.0.0')
+        const result = { report: 'f'.repeat(32), status: 'failed', title: 'Rolled back' } as const
+        await store.addExternalResult({ orgId: org }, id, result, 'system:legacy_shim', now, new Date(0))
+
+        const body = await json(await get(`/releases/${id}`))
+
+        expect(body.events.at(-1)).toMatchObject({ type: 'external_result' })
+        expect(body.events.at(-1).payload).toEqual({ status: 'failed', title: 'Rolled back' })
+    })
+
     it('shows the changes and build link of a release, and no changes in a list', async () => {
         const change = {
             sha: 'a1b2c3d',

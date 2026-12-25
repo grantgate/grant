@@ -116,6 +116,42 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         releaseId = await release()
     })
 
+    it('lists the runs of a release that a report can be about, newest first', async () => {
+        const sent = async (over: Partial<NewRun> = {}) => {
+            const id = await run({ status: 'queued', ...over })
+            await execute(sql`UPDATE run SET callback_token_hash = 'h' WHERE id = ${id}`)
+            return id
+        }
+        const first = await sent()
+        const createdFirst = clock.now()
+        await run()
+        await sent({ releaseId: await release(projectId, 'v2.0.0') })
+        const last = await sent()
+        const createdLast = clock.now()
+        // Nothing is sent for a checklist: it is listed while it is worked through, and not before or after.
+        const unsent = async (status: 'queued' | 'running' | 'succeeded') => {
+            const id = await run({ status: 'queued' })
+            await execute(sql`UPDATE run SET status = ${status} WHERE id = ${id}`)
+            return id
+        }
+        const worked = await unsent('running')
+        const createdWorked = clock.now()
+        await unsent('queued')
+        await unsent('succeeded')
+        const list = (of = releaseId, limit = 10, org = orgId) =>
+            store.listReportableRuns({ orgId: org }, of, limit)
+        const ids = async (...query: Parameters<typeof list>) => (await list(...query)).map(({ id }) => id)
+
+        expect(await list()).toEqual([
+            { id: worked, createdAt: createdWorked },
+            { id: last, createdAt: createdLast },
+            { id: first, createdAt: createdFirst }
+        ])
+        expect(await ids(releaseId, 1)).toEqual([worked])
+        expect(await ids(releaseId, 10, await organization())).toEqual([])
+        expect(await ids('no-release')).toEqual([])
+    })
+
     it('lists a project’s runs newest first, with its names and approvals counted', async () => {
         const first = await run({ actorId: 'user:alex', environmentId: 'prod' })
         const second = await run()

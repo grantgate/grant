@@ -536,6 +536,17 @@ export const RELEASE_NEWS_EVENTS = [
     'restored'
 ] as const satisfies readonly ReleaseEventType[]
 
+/** A deploy result that was reported for a release with no run to record it on (.plan/15 §7.4). */
+export interface ExternalResult {
+    /** Tells one report from another: a release keeps one event for each. */
+    report: string
+    status: 'succeeded' | 'failed' | 'cancelled'
+    requestedBy?: string
+    runUrl?: string
+    title?: string
+    note?: string
+}
+
 /**
  * Releases and their events (.plan/10 §8). Each write is one atomic group: the release row, then its events,
  * superseded releases, expired runs and jobs, which are written only when the row write itself won.
@@ -553,6 +564,18 @@ export interface ReleaseStore extends ReleaseRepository {
     listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]>
     /** Oldest first; with `last`, only the latest that many, still oldest first. */
     listReleaseEvents(scope: OrgScope, releaseId: string, page?: { last: number }): Promise<ReleaseEventRow[]>
+    /**
+     * Writes an `external_result` event of a release of the organization, unless the release already has one
+     * of this report from `takenSince` on: true when it wrote. Of writers at once, one writes.
+     */
+    addExternalResult(
+        scope: OrgScope,
+        releaseId: string,
+        result: ExternalResult,
+        actor: string,
+        now: Date,
+        takenSince: Date
+    ): Promise<boolean>
 }
 
 /** Which of a project's releases to list, and the page: newest first, by creation then id. */
