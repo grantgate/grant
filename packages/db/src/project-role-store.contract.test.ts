@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // ProjectRoleStore contract (.plan/10 §5.2): the same scenarios on SQLite, D1 and Postgres.
 
+import { type SQL, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import type { PgDb } from './pg-store.ts'
 import type { ProjectRolesWrite } from './project-role-store.ts'
+import type { SqliteDb } from './sqlite-store.ts'
 import type { Store } from './store.ts'
 
 describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
@@ -63,6 +65,40 @@ describe.each(harnesses)('ProjectRoleStore on %s', (dialect, make) => {
             await revoking
             expect(await store.projectRolesOf({ orgId: org }, project, 'alice', clock.now())).toEqual([])
         })
+    })
+
+    const execute = async (statement: SQL) => {
+        const { db, provider } = store.authDatabase
+        await (provider === 'pg' ? (db as PgDb).execute(statement) : (db as SqliteDb).run(statement))
+    }
+
+    /** A person of `organization`, whose email the identity provider verified or not. */
+    const person = async (organization: string, email: string, verified: boolean) => {
+        const id = ids.next()
+        const at = clock.now().toISOString()
+
+        await execute(sql`INSERT INTO auth_organization (id, name, slug, created_at)
+            VALUES (${organization}, 'Acme', ${organization}, ${at}) ON CONFLICT DO NOTHING`)
+        await execute(sql`INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${id}, 'A', ${email}, ${sql.raw(verified ? 'TRUE' : 'FALSE')}, ${at}, ${at})`)
+        await execute(sql`INSERT INTO auth_member (id, organization_id, user_id, role, created_at)
+            VALUES (${ids.next()}, ${organization}, ${id}, 'member', ${at})`)
+
+        return id
+    }
+
+    scenario('finds a member by verified email, in their own organization only', async () => {
+        const [elsewhere, email] = [ids.next(), `${ids.next()}@acme.test`]
+        const member = await person(org, email, true)
+
+        await person(org, `unverified-${email}`, false)
+
+        expect(await store.memberByVerifiedEmail({ orgId: org }, email)).toBe(member)
+        expect(await store.memberByVerifiedEmail({ orgId: org }, email.toUpperCase())).toBe(member)
+        expect(await store.memberByVerifiedEmail({ orgId: org }, `unverified-${email}`)).toBeUndefined()
+        expect(await store.memberByVerifiedEmail({ orgId: org }, `no-${email}`)).toBeUndefined()
+        expect(await store.memberByVerifiedEmail({ orgId: elsewhere }, email)).toBeUndefined()
+        expect(await store.memberByVerifiedEmail({ orgId: 'not-an-id' }, email)).toBeUndefined()
     })
 
     scenario('replaces a user’s roles in a project, all at once', async () => {

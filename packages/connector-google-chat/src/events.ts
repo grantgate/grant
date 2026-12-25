@@ -127,7 +127,7 @@ async function addonActor(
         ctx.log.warn('Could not check the user ID token in a Google Chat event; the actor has no email', {
             error: (error as Error).message
         })
-        return base
+        return { ...base, identityUnavailable: true }
     }
 
     const claims = verified.ok ? verified.claims : {}
@@ -151,12 +151,17 @@ async function addonActor(
         return base
     }
 
+    const email = (claims.email as string).toLowerCase()
+    // Of any other domain Google only checked the address once: `email_verified` says no more.
+    const authoritative = email.endsWith('@gmail.com') || (typeof claims.hd === 'string' && claims.hd !== '')
+
     // Google signed this token for this add-on and this user: the press is theirs (D-11.27).
     return {
         ...base,
-        email: (claims.email as string).toLowerCase(),
+        email,
         emailVerified: true,
-        identityProven: true
+        identityProven: true,
+        ...(authoritative && { emailAuthoritative: true as const })
     }
 }
 
@@ -207,12 +212,21 @@ function context(actor: ChatActor, space: unknown, message: unknown): Interactio
     return { actor, requestSigned: false, ...(channel && { channel }), ...(name && { messageRef: { name } }) }
 }
 
-/** A direct message needs no mention: it is its own trigger. */
+/**
+ * The person's own conversation with the app, which needs no mention: it is its own trigger. A
+ * `DIRECT_MESSAGE` space can be one between two people, which this is not; the older `type` `DM` is only
+ * ever the app's, and counts where a space says nothing newer.
+ */
 const isDirect = (space: unknown) => {
-    const { spaceType, type } = object(space)
+    const { singleUserBotDm, spaceType, type } = object(space)
 
-    return spaceType === 'DIRECT_MESSAGE' || type === 'DM'
+    if (singleUserBotDm !== undefined) return singleUserBotDm === true
+
+    return spaceType === undefined && type === 'DM'
 }
+
+/** What a message event says of its space besides the trigger. */
+const directly = (space: unknown) => (isDirect(space) ? { direct: true as const } : {})
 
 const wrongShape = (registration: Registration) =>
     new ConnectorError(
@@ -296,18 +310,21 @@ export async function parseChatEvent(
                             : isDirect(payload.space)
                               ? 'direct'
                               : 'mention',
+                    ...directly(payload.space),
                     text: (text(message.argumentText) ?? text(message.text) ?? '').trim(),
                     context: context(actor, payload.space, payload.message)
                 }
             ]
         }
 
-        if ('addedToSpacePayload' in chat) {
+        // Added by a mention or a command, which Chat sends next: that one is answered.
+        if ('addedToSpacePayload' in chat && added.interactionAdd !== true) {
             return [
                 {
                     type: 'interaction.message',
                     deliveryId,
                     trigger: 'added',
+                    ...directly(added.space),
                     text: '',
                     context: context(actor, added.space, undefined)
                 }
@@ -353,6 +370,7 @@ export async function parseChatEvent(
                             : isDirect(body.space)
                               ? 'direct'
                               : 'mention',
+                    ...directly(body.space),
                     text: (text(message.argumentText) ?? text(message.text) ?? '').trim(),
                     context: context(actor, body.space, body.message)
                 }
@@ -363,6 +381,7 @@ export async function parseChatEvent(
                     type: 'interaction.message',
                     deliveryId,
                     trigger: 'added',
+                    ...directly(body.space),
                     text: '',
                     context: context(actor, body.space, undefined)
                 }

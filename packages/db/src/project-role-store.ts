@@ -69,6 +69,11 @@ export interface ProjectRoleStore {
         now: Date,
         userId?: string
     ): Promise<ApprovalCandidateRow[]>
+    /**
+     * The member of the organization whose verified email this is, for who writes from chat, where there is
+     * no session (12 §10). Compared as stored, in lowercase. Undefined for anyone else.
+     */
+    memberByVerifiedEmail(scope: OrgScope, email: string): Promise<string | undefined>
     /** The roles a user holds in a project now: bindings past their expiry grant nothing. */
     projectRolesOf(scope: OrgScope, projectId: string, userId: string, now: Date): Promise<ProjectRole[]>
     /** Every binding of a project in force now, by user then role. */

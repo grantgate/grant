@@ -356,6 +356,8 @@ export type NormalizedEvent =
            * and `command` (a slash command): someone asked it something (20.8).
            */
           trigger: 'added' | 'mention' | 'direct' | 'command'
+          /** The conversation is the person's own with the app: a command or an `added` can be in one too. */
+          direct?: true
           text: string
           context: InteractionContext
       }
@@ -375,6 +377,13 @@ export interface ChatActor {
      * action straight from the press: it sends a signed link to confirm in Grant (D-11.27).
      */
     identityProven: boolean
+    /**
+     * The platform is the authority for the address, as Google is for a gmail.com one and for one of a
+     * Workspace domain. Without it the address was verified once, and may be someone else's by now.
+     */
+    emailAuthoritative?: true
+    /** The proof of who this is could not be checked just now, as where the platform's keys did not load. */
+    identityUnavailable?: true
     /** Never used for authorization. */
     displayName?: string
 }

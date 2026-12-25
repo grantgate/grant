@@ -83,6 +83,8 @@ export interface FakeGoogleChat {
             parameters?: Record<string, string>
             text?: string
             userIdToken?: string
+            /** Of `added`: by a mention or a command, whose own event follows. */
+            interactionAdd?: boolean
         }
     ): Record<string, unknown>
     /** A plain Chat app event. */
@@ -581,7 +583,9 @@ export async function fakeGoogleChat(options: FakeGoogleChatOptions): Promise<Fa
                         space
                     }
                 },
-                added: { addedToSpacePayload: { space, interactionAdd: true } },
+                added: {
+                    addedToSpacePayload: { space, ...(event.interactionAdd && { interactionAdd: true }) }
+                },
                 command: {
                     appCommandPayload: {
                         message: { ...message, text: event.text ?? '/status' },

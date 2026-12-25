@@ -174,6 +174,24 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .limit(limit)
         },
 
+        async listProjectsByChannel(orgId: string, { connectionId, target }, limit: number) {
+            if (!isUuid(orgId) || !isUuid(connectionId) || target.includes('\u0000')) {
+                return []
+            }
+
+            const posting = db
+                .select({ id: projectChannel.projectId })
+                .from(projectChannel)
+                .where(and(eq(projectChannel.connectionId, connectionId), eq(projectChannel.target, target)))
+
+            return db
+                .select(projectColumns)
+                .from(project)
+                .where(and(eq(project.orgId, orgId), inArray(project.id, posting)))
+                .orderBy(sql`${project.slug} COLLATE "C"`)
+                .limit(limit)
+        },
+
         async findProject(orgId: string, ref: string) {
             // Postgres refuses U+0000 in text, and no slug holds one: not found, as on SQLite.
             if (!isUuid(orgId) || ref.includes('\u0000')) {
