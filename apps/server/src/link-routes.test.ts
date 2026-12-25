@@ -297,7 +297,7 @@ describe('opening a chat link', () => {
         const { token } = link()
         const response = await app(
             {
-                getRelease: async () => {
+                getReleaseSummary: async () => {
                     throw new Error('the database is away')
                 }
             },
@@ -385,7 +385,7 @@ describe('opening a chat link', () => {
         })
         const failed = await app(
             {
-                getRelease: async () => {
+                getReleaseSummary: async () => {
                     throw new Error('the database is away')
                 }
             },

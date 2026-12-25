@@ -56,7 +56,7 @@ import {
 /** What an evaluation reads. Writing the decision is left to the route. */
 export type RunDecisionReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ProjectRoleStore, 'listApprovalCandidates'> &
-    Pick<ReleaseStore, 'getRelease'> &
+    Pick<ReleaseStore, 'getReleaseSummary'> &
     Pick<RunStore, 'getRunAdmission' | 'getRunApprovalDecision' | 'listRunStandardApprovers'> &
     Pick<RunDecisionStore, 'getRunDecisionRevision'> &
     Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
@@ -318,7 +318,7 @@ export async function evaluateRunDecision(
     const environment = policy.config.environments.find((item) => item.id === admission.environmentId) ?? null
     if (!action || (admission.environmentId !== null && !environment))
         return refuseUnlessMoved(revisionChanged)
-    const release = await store.getRelease(scope, admission.releaseId)
+    const release = await store.getReleaseSummary(scope, admission.releaseId)
     if (release?.projectId !== project.id || release.revision !== admission.releaseRevision)
         return refuseUnlessMoved(revisionChanged)
 

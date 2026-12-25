@@ -596,7 +596,7 @@ describe.each(variants)('$what: the write and its outcome', (chosen) => {
         'getRunAdmission',
         'getRunDecisionRevision',
         'getRevision',
-        'getRelease',
+        'getReleaseSummary',
         'listRunStandardApprovers'
     ] as const)('answers 503 when %s fails, having written nothing', async (method) => {
         const runId = await waiting()

@@ -421,6 +421,7 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
         }
         app = build({
             getRelease: unasked,
+            getReleaseSummary: unasked,
             getRevision: unasked,
             getRunAdmission: unasked,
             getRunDecisionRevision: unasked

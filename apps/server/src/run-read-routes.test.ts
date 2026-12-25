@@ -758,7 +758,7 @@ describe('the approval of a run', () => {
         const reads = [
             vi.spyOn(store, 'listApprovalCandidates'),
             vi.spyOn(store, 'getRunDecisionRevision'),
-            vi.spyOn(store, 'getRelease'),
+            vi.spyOn(store, 'getReleaseSummary'),
             vi.spyOn(store, 'getRunAdmission')
         ]
 

@@ -377,6 +377,16 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
         return row && toRecord(row)
     }
 
+    const getReleaseSummary = async (scope: OrgScope, id: string) => {
+        const [row] = await db
+            .select()
+            .from(release)
+            .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
+            .limit(1)
+
+        return row && toSummary(row)
+    }
+
     const findRelease = async (scope: OrgScope, projectId: string, releaseTypeId: string, tag: string) => {
         const [row] = await db
             .select(withChanges)
@@ -437,6 +447,7 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
 
     return {
         getRelease,
+        getReleaseSummary,
         findRelease,
 
         async createRelease(input: NewRelease, write: ReleaseWrite): Promise<CreateReleaseResult> {

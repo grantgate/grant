@@ -592,6 +592,18 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         expect(listed.flatMap(Object.keys)).not.toContain('changes')
     })
 
+    scenario('reads a release without its change list where only its summary is asked for', async () => {
+        const told = release('v1.0.0', { changes: [change('one')], changesCount: 1 })
+
+        await create(told)
+
+        const { changes: _changes, ...summary } = (await store.getRelease(scope, told.id)) as ReleaseRecord
+
+        expect(await store.getReleaseSummary(scope, told.id)).toEqual(summary)
+        expect(await store.getReleaseSummary({ orgId: ids.next() }, told.id)).toBeUndefined()
+        expect(await store.getReleaseSummary(scope, 'nope')).toBeUndefined()
+    })
+
     scenario('replaces the list whole, and only by a write that is taken', async () => {
         const told = release('v1.0.0', { changes: [change('one'), change('two')], changesCount: 2 })
 
