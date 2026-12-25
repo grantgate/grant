@@ -28,7 +28,11 @@ function parsed<T>(result: z.ZodSafeParseResult<T>) {
               issues: result.error.issues.slice(0, 100).map((issue) => ({
                   pointer: issue.path.map((segment) => `/${String(segment)}`).join(''),
                   code: issue.code,
-                  message: issue.message
+                  // A record's key says only that it is invalid: what is wrong with it is inside.
+                  message:
+                      issue.code === 'invalid_key'
+                          ? (issue.issues[0]?.message ?? issue.message)
+                          : issue.message
               }))
           }
 }

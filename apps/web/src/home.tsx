@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { useState } from 'react'
 import { api, apiFor } from './api.ts'
-import { legacyReleaseKey, notTheirs } from './pages/older-release-route.tsx'
+import { legacyReleaseKey, notTheirs } from './pages/older-release-save.tsx'
 import { Button, ErrorNote, Page } from './ui.tsx'
 
 /**

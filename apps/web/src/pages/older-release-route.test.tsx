@@ -21,22 +21,57 @@ import { OlderReleaseRoute } from './older-release-route.tsx'
 
 const SECRET = 'correct-horse-battery-staple-correct-horse'
 
-type Answer = { status: number; body: unknown }
+/** The ETags Grant gives these settings: a hash in quotes. */
+const tag = (digit: string) => `"${digit.repeat(64)}"`
+
+const published = {
+    revisionId: 'r-1',
+    number: 1,
+    publishedBy: null,
+    publishedAt: null,
+    document: {
+        releaseTypes: [
+            {
+                id: 'web',
+                name: 'Web app',
+                detection: { sources: [{ kind: 'api' }] },
+                fields: [
+                    { key: 'image', label: 'Image', type: 'image_ref' },
+                    { key: 'notes', label: 'Notes', type: 'text' },
+                    { key: 'build', label: 'Build', type: 'number' }
+                ]
+            },
+            // A name every object answers to.
+            { id: 'constructor', name: 'Odd', detection: { sources: [{ kind: 'api' }] }, fields: [] },
+            // Takes nothing from the API: a pipeline cannot announce it.
+            { id: 'hand', name: 'By hand', detection: { sources: [{ kind: 'manual' }] } }
+        ]
+    }
+}
+
+type Answer = { status: number; body: unknown; etag?: string | null }
 
 const server = {
     user: { id: 'u-1', email: 'owner@acme.test' },
     permissions: ['org.manage'] as string[],
     settings: { status: 200, body: {} } as Answer,
+    config: { status: 200, body: published } as Answer,
+    put: null as Answer | null,
+    /** What every read of the settings answers instead, a save's own effect notwithstanding. */
+    unreadable: null as Answer | null,
     secret: null as Answer | null,
     /** Holds back the answer to a save until it resolves. */
     held: null as Promise<void> | null,
     requests: [] as Array<{ method: string; url: string; headers: Record<string, string>; body: unknown }>
 }
 
-const saved = (patch: Partial<LegacyReleaseSettings> = {}): Answer => ({
+const mapping = { 'acme/web': { project: 'web', artifactField: { web: 'image' } } }
+
+const saved = (patch: Partial<LegacyReleaseSettings> = {}, etag: string | null = tag('a')): Answer => ({
     status: 200,
+    etag,
     body: {
-        repositories: {},
+        repositories: mapping,
         readable: true,
         secret: { version: 2, fingerprint: 'ab12cd34', updatedAt: '2026-12-11T10:00:00.000Z' },
         ...patch
@@ -84,8 +119,42 @@ function respond(url: string, init: RequestInit = {}): Answer {
         )
     }
 
-    if (url === '/api/v1/legacy-release' && method === 'GET') {
-        return server.settings
+    if (url === '/api/v1/legacy-release') {
+        if (method === 'GET') return server.unreadable ?? server.settings
+
+        const { repositories } = JSON.parse(init.body as string) as Pick<
+            LegacyReleaseSettings,
+            'repositories'
+        >
+        const answer = server.put ?? { status: 200, body: { repositories }, etag: tag('b') }
+
+        // What the server takes, it answers from then on.
+        if (answer.status === 200) {
+            server.settings = saved(answer.body as Pick<LegacyReleaseSettings, 'repositories'>, answer.etag)
+        }
+
+        return answer
+    }
+
+    if (url.startsWith('/api/v1/projects?')) {
+        return {
+            status: 200,
+            body: {
+                items: [
+                    { id: 'p-1', slug: 'web', name: 'Web' },
+                    { id: 'p-2', slug: 'draft', name: 'Draft' }
+                ],
+                nextCursor: null
+            }
+        }
+    }
+
+    if (url === '/api/v1/projects/web/config') {
+        return server.config
+    }
+
+    if (url === '/api/v1/projects/draft/config') {
+        return problem(404, 'project.not_published', 'Not published.')
     }
 
     throw new Error(`unexpected ${method} ${url}`)
@@ -94,12 +163,16 @@ function respond(url: string, init: RequestInit = {}): Answer {
 let container: HTMLDivElement
 let root: Root
 let queries: QueryClient
+let router: ReturnType<typeof createRouter>
 
 beforeEach(() => {
     Object.assign(server, {
         user: { id: 'u-1', email: 'owner@acme.test' },
         permissions: ['org.manage'],
         settings: saved(),
+        config: { status: 200, body: published },
+        put: null,
+        unreadable: null,
         secret: null,
         held: null,
         requests: []
@@ -111,7 +184,10 @@ beforeEach(() => {
 
             if (init?.method === 'PUT') await server.held
 
-            return new Response(JSON.stringify(answer.body), { status: answer.status })
+            return new Response(JSON.stringify(answer.body), {
+                status: answer.status,
+                headers: answer.etag ? { etag: answer.etag } : {}
+            })
         })
     )
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -136,7 +212,7 @@ async function settle() {
 
 async function render(path = '/older-release-route') {
     const rootRoute = createRootRoute()
-    const router = createRouter({
+    router = createRouter({
         routeTree: rootRoute.addChildren([
             createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home }),
             createRoute({
@@ -339,6 +415,326 @@ describe('the shared secret of the older release route', () => {
         await readAgainAll('me')
 
         expect(visible()).toContain('Set (version 2')
+    })
+})
+
+/** The repository rows, each a group of its own. */
+const rows = () => [...container.querySelectorAll('fieldset fieldset')]
+const control = <T extends HTMLInputElement | HTMLSelectElement = HTMLSelectElement>(
+    row: number,
+    label: string
+) =>
+    [...(rows()[row - 1]?.querySelectorAll('label') ?? [])]
+        .find((each) => each.querySelector('span')?.textContent === label)
+        ?.querySelector('input, select') as T
+const named = (row: number) => control<HTMLInputElement>(row, 'Name')
+
+async function fill(element: HTMLInputElement | HTMLSelectElement, value: string) {
+    await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value')?.set
+        setter?.call(element, value)
+        element.dispatchEvent(new Event('input', { bubbles: true }))
+        element.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+}
+
+async function click(label: string) {
+    const found = [...container.querySelectorAll('button')].find((each) => each.textContent === label)
+
+    await act(async () => found?.click())
+    await settle()
+}
+
+/** As when the page reads again: on focus, or after a save. */
+async function readAgain(queryKey: string[] = ['older-release-route']) {
+    await act(async () => {
+        await queries.invalidateQueries({ queryKey })
+    })
+    await settle()
+}
+
+const save = () => click('Save repositories')
+const sent = () => puts().map(({ body }) => (body as { repositories: unknown }).repositories)
+const newer = 'Someone else saved the repositories since you began changing these.'
+
+describe('the repositories of the older release route', () => {
+    it('shows what is saved, with the fields that can take an artifact', async () => {
+        await render()
+
+        expect(named(1).value).toBe('acme/web')
+        expect(rows()[0]?.querySelector('legend')?.textContent).toBe('Repository 1')
+        expect(control(1, 'Project').value).toBe('web')
+        expect(control(1, 'Artifact of Web app').value).toBe('image')
+        expect([...control(1, 'Artifact of Web app').options].map((option) => option.value)).toEqual([
+            '',
+            'image',
+            'notes'
+        ])
+        // Nothing saved for it: no stray option from a name every object has.
+        expect(control(1, 'Artifact of Odd').options).toHaveLength(1)
+        expect(control(1, 'Artifact of By hand')).toBeUndefined()
+        // Under the key the other pages read a configuration with.
+        expect(queries.getQueryData(['config', 'o-1', 'web'])).toBeDefined()
+    })
+
+    it('saves them over the version read, names trimmed, and the next over the new one', async () => {
+        await render()
+
+        await click('Add a repository')
+        expect(document.activeElement).toBe(named(2))
+        await fill(named(2), ' acme/api ')
+        await fill(control(2, 'Project'), 'web')
+        await fill(control(2, 'Artifact of Web app'), 'notes')
+        server.settings = saved(
+            { repositories: { ...mapping, 'acme/api': { project: 'web', artifactField: { web: 'notes' } } } },
+            tag('b')
+        )
+        await save()
+
+        expect(puts()[0]?.headers).toMatchObject({ 'if-match': tag('a'), 'x-grant-viewer': 'u-1' })
+        expect(sent()[0]).toEqual({
+            'acme/web': { project: 'web', artifactField: { web: 'image' } },
+            'acme/api': { project: 'web', artifactField: { web: 'notes' } }
+        })
+        expect(text()).toContain('Saved.')
+        expect(named(2).value).toBe('acme/api')
+
+        await save()
+        expect(puts()[1]?.headers['if-match']).toBe(tag('b'))
+    })
+
+    it('keeps what was saved when the read after it fails', async () => {
+        await render()
+        await fill(named(1), 'acme/new')
+        server.unreadable = problem(400, 'x', 'The settings could not be read.')
+
+        await save()
+        await save()
+
+        expect(named(1).value).toBe('acme/new')
+        expect(puts()[1]?.headers['if-match']).toBe(tag('b'))
+        expect(alerts()).toContain('The settings could not be read.')
+    })
+
+    it('takes a row away and moves to what is left', async () => {
+        await render()
+        await click('Add a repository')
+
+        await click('Remove repository 2')
+        expect(document.activeElement).toBe(named(1))
+        await click('Remove repository 1')
+        expect(document.activeElement?.textContent).toBe('Add a repository')
+        await save()
+
+        expect(sent()).toEqual([{}])
+    })
+
+    it('keeps the fields chosen for each project of a row', async () => {
+        await render()
+
+        await fill(control(1, 'Project'), 'draft')
+        expect(text()).toContain('Draft has no published configuration yet')
+        await fill(control(1, 'Project'), 'web')
+        expect(control(1, 'Artifact of Web app').value).toBe('image')
+        await fill(control(1, 'Project'), 'draft')
+        await save()
+
+        expect(sent()).toEqual([{ 'acme/web': { project: 'draft', artifactField: {} } }])
+    })
+
+    it('shows a saved field that the project no longer has, so that it can be changed', async () => {
+        server.settings = saved({
+            repositories: { 'acme/web': { project: 'web', artifactField: { web: 'digest', gone: 'x' } } }
+        })
+        await render()
+
+        expect(control(1, 'Artifact of Web app').value).toBe('digest')
+        await fill(control(1, 'Artifact of gone'), '')
+        await save()
+
+        expect(sent()).toEqual([{ 'acme/web': { project: 'web', artifactField: { web: 'digest' } } }])
+    })
+
+    it('does not send a repository listed twice, spaces aside', async () => {
+        await render()
+
+        await click('Add a repository')
+        await fill(named(2), 'acme/web ')
+        await fill(control(2, 'Project'), 'web')
+        await save()
+
+        expect(puts()).toEqual([])
+        expect(alerts()).toContain('acme/web is listed twice. Remove one of them.')
+    })
+
+    it('says in the alert what was refused, by the longest name, and goes to the field', async () => {
+        server.settings = saved({
+            repositories: { acme: { project: 'web', artifactField: {} }, ...mapping }
+        })
+        server.put = problem(422, 'validation.failed', 'Fix what errors lists and save again.', {
+            errors: [{ pointer: '/repositories/acme/web/project', message: 'Too long.' }]
+        })
+        await render()
+
+        await save()
+        await click('acme/web: Too long.')
+
+        expect(container.querySelector('[role="alert"] li')?.textContent).toBe('acme/web: Too long.')
+        expect(document.activeElement).toBe(control(2, 'Project'))
+        expect(text()).not.toContain('Saved.')
+    })
+
+    it('takes nothing while it saves', async () => {
+        let release = () => {}
+        server.held = new Promise((resolve) => {
+            release = resolve
+        })
+        await render()
+
+        await save()
+        expect(shut(named(1))).toBe(true)
+
+        release()
+        await settle()
+        expect(shut(named(1))).toBe(false)
+    })
+
+    it('follows a newer read while nothing is written, one that could not be read at first too', async () => {
+        server.settings = saved({ readable: false, repositories: {} }, tag('c'))
+        await render()
+        expect(text()).toContain('cannot be read')
+
+        server.settings = saved()
+        await readAgain()
+
+        expect(named(1).value).toBe('acme/web')
+        expect(text()).not.toContain('cannot be read')
+        expect(text()).not.toContain(newer)
+    })
+
+    it('keeps what is written, says that a newer one arrived, and saves over what it read', async () => {
+        await render()
+        await fill(named(1), 'acme/mine')
+
+        server.settings = saved(
+            { repositories: { 'acme/theirs': { project: 'web', artifactField: {} } } },
+            tag('c')
+        )
+        await readAgain()
+        expect(named(1).value).toBe('acme/mine')
+        expect(text()).toContain(newer)
+
+        server.put = problem(412, 'legacy_shim.changed', 'The repositories were saved again after.')
+        await save()
+        expect(puts()[0]?.headers['if-match']).toBe(tag('a'))
+        expect(alerts()).toContain('The repositories were saved again after.')
+        expect(named(1).value).toBe('acme/mine')
+
+        await click('Show what they saved, and drop what you wrote')
+        expect(named(1).value).toBe('acme/theirs')
+        expect(text()).not.toContain(newer)
+        // What the refusal asked for is done: it goes, and the reader is at what arrived.
+        expect(alerts()).toEqual([])
+        expect(document.activeElement).toBe(named(1))
+    })
+
+    const theirs = () =>
+        saved({ repositories: { 'acme/theirs': { project: 'web', artifactField: {} } } }, tag('c'))
+    it('no longer says "Saved." once a newer read has replaced the rows', async () => {
+        await render()
+        await fill(named(1), 'acme/mine')
+        await save()
+        expect(text()).toContain('Saved.')
+
+        server.settings = theirs()
+        await readAgain()
+
+        expect(named(1).value).toBe('acme/theirs')
+        expect(text()).not.toContain('Saved.')
+    })
+
+    it('drops a refusal once what arrived has replaced rows nobody wrote on', async () => {
+        await render()
+        server.put = problem(412, 'legacy_shim.changed', 'The repositories were saved again after.')
+        server.settings = theirs()
+
+        await save()
+
+        expect(named(1).value).toBe('acme/theirs')
+        expect(alerts()).toEqual([])
+    })
+
+    it.each([
+        [412, 'saved since'],
+        [428, 'no version sent']
+    ])('reads again after a %d, so that it can say what arrived', async (status, why) => {
+        await render()
+        await fill(named(1), 'acme/mine')
+        server.put = problem(status, 'legacy_shim.changed', why)
+        server.settings = saved({ repositories: {} }, tag('c'))
+
+        await save()
+
+        expect(alerts()).toContain(why)
+        expect(text()).toContain(newer)
+        expect(named(1).value).toBe('acme/mine')
+    })
+
+    it.each([`W/${tag('a')}`, `"${'a'.repeat(64)}-gzip"`])(
+        'sends Grant its own ETag back though a proxy made it %s',
+        async (etag) => {
+            server.settings = saved({}, etag)
+            await render()
+
+            await save()
+
+            expect(puts()[0]?.headers['if-match']).toBe(tag('a'))
+        }
+    )
+
+    it.each([null, '"changed-by-a-proxy"'])('cannot save when the answer has the ETag %s', async (etag) => {
+        server.settings = saved({}, etag)
+        await render()
+
+        await save()
+
+        expect(puts()).toEqual([])
+        expect(alerts()[0]).toContain('no usable ETag')
+    })
+
+    it('keeps the fields in sight when a later read of the configuration fails', async () => {
+        await render()
+
+        server.config = problem(400, 'x', 'The configuration could not be read.')
+        await readAgain(['config'])
+
+        expect(alerts()).toContain('The configuration could not be read.')
+        expect(control(1, 'Artifact of Web app').value).toBe('image')
+    })
+
+    it('says what is kept when the configuration was never read', async () => {
+        server.config = problem(400, 'x', 'The configuration could not be read.')
+        await render()
+
+        expect(text()).toContain('Kept as saved: the artifact of web goes to image.')
+    })
+
+    it('asks before leaving with changes not saved', async () => {
+        const confirm = vi.fn(() => false)
+        vi.stubGlobal('confirm', confirm)
+        await render()
+        await fill(named(1), 'acme/mine')
+
+        await act(async () => void router.navigate({ to: '/' }))
+        await settle()
+        expect(named(1).value).toBe('acme/mine')
+        expect(confirm).toHaveBeenCalledOnce()
+
+        confirm.mockReturnValue(true)
+        await act(async () => void router.navigate({ to: '/' }))
+        await settle()
+        expect(rows()).toEqual([])
     })
 })
 

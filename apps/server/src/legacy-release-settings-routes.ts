@@ -69,7 +69,7 @@ const oneLine = (max: number) =>
     z
         .string()
         .min(1)
-        .max(max)
+        .max(max, `At most ${max} characters`)
         .refine((value) => value === value.trim(), 'Has a space or a line break at an end: remove it')
         .refine(
             (value) => !UNFIT.test(value),
