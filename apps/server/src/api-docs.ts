@@ -8,9 +8,18 @@ import { DEFAULT_LIMIT, MAX_LIMIT } from './paging.ts'
 
 /**
  * Who a route answers: `session` anyone signed in, `member` someone signed in and working in an organization,
- * `setup` the holder of the setup token, `setupSignedIn` that holder once signed in.
+ * `setup` the holder of the setup token, `setupSignedIn` that holder once signed in, `sharedSecret` whoever
+ * sends an organization's shared secret inside the body, for which OpenAPI has no security scheme.
  */
-export type Caller = 'anyone' | 'session' | 'member' | 'ciToken' | 'runToken' | 'setup' | 'setupSignedIn'
+export type Caller =
+    | 'anyone'
+    | 'session'
+    | 'member'
+    | 'ciToken'
+    | 'runToken'
+    | 'setup'
+    | 'setupSignedIn'
+    | 'sharedSecret'
 
 /** A query parameter or a request header. */
 export interface Parameter {
@@ -47,6 +56,18 @@ export interface RefusalHeader {
     sometimes?: boolean
 }
 
+/**
+ * How a route that keeps another tool's contract refuses: with a body of its own and no `code`, not with
+ * problem details. It may also refuse with 200, as `ok: false`.
+ */
+export interface OwnRefusals {
+    body: z.ZodType
+    /** The statuses of 400 and up, and when each is answered. */
+    statuses: Readonly<Record<number, string>>
+    /** Those of them that carry Retry-After. */
+    retryAfter?: readonly number[]
+}
+
 export interface RouteDoc {
     /** Its operationId, unique in the document: generated clients name their functions by it. */
     id: string
@@ -65,6 +86,8 @@ export interface RouteDoc {
     /** Refusals of its own: those its caller, body and paging bring are added by the document. */
     errors?: Errors
     refusalHeaders?: RefusalHeader[]
+    /** In place of `errors`, and of what the caller and the body bring: none of those reaches such a route. */
+    ownRefusals?: OwnRefusals
 }
 
 /** A JSON object whose fields are not described. */

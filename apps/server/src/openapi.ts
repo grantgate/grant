@@ -4,7 +4,15 @@
 
 import type { Hono } from 'hono'
 import { z } from 'zod'
-import { type Caller, type Described, describedBy, type Errors, merged, type Parameter } from './api-docs.ts'
+import {
+    type Caller,
+    type Described,
+    describedBy,
+    type Errors,
+    merged,
+    type OwnRefusals,
+    type Parameter
+} from './api-docs.ts'
 import { ORGANIZATION_HEADER } from './org-access.ts'
 
 const SECURITY: Record<Caller, Record<string, string[]>[]> = {
@@ -14,7 +22,8 @@ const SECURITY: Record<Caller, Record<string, string[]>[]> = {
     ciToken: [{ ciToken: [] }],
     runToken: [{ runToken: [] }],
     setup: [{ setupToken: [] }],
-    setupSignedIn: [{ setupToken: [], session: [] }]
+    setupSignedIn: [{ setupToken: [], session: [] }],
+    sharedSecret: []
 }
 
 const SETUP_REFUSALS: Errors = {
@@ -35,7 +44,8 @@ const REFUSALS: Record<Caller, Errors> = {
     ciToken: { 401: ['auth.unauthenticated'], 403: ['auth.forbidden'], 404: ['not_found'] },
     runToken: { 401: ['auth.unauthenticated'] },
     setup: SETUP_REFUSALS,
-    setupSignedIn: merged(SETUP_REFUSALS, { 401: ['auth.unauthenticated'] })
+    setupSignedIn: merged(SETUP_REFUSALS, { 401: ['auth.unauthenticated'] }),
+    sharedSecret: {}
 }
 
 const UNSAFE = new Set(['post', 'put', 'patch', 'delete'])
@@ -46,14 +56,20 @@ const UNSAFE = new Set(['post', 'put', 'patch', 'delete'])
  */
 export function errorsOf(method: string, all: Described[]): Errors {
     return merged(
-        ...all.flatMap(({ doc, body }): Errors[] => [
-            REFUSALS[doc.caller],
-            // A change sent with the session cookie from another site, whoever the route answers (app.ts).
-            UNSAFE.has(method.toLowerCase()) ? { 403: ['auth.forbidden'] } : {},
-            body ? { 413: ['request.too_large'], 422: ['validation.failed'] } : {},
-            doc.query?.some(({ name }) => name === 'cursor') ? { 422: ['validation.failed'] } : {},
-            doc.errors ?? {}
-        ])
+        ...all.flatMap(({ doc, body }): Errors[] =>
+            // Refusals of its own carry no code. Such a route is outside /api/v1 and reads no cookie.
+            doc.ownRefusals
+                ? []
+                : [
+                      REFUSALS[doc.caller],
+                      // A change sent with the session cookie from another site, whoever the route answers
+                      // (app.ts).
+                      UNSAFE.has(method.toLowerCase()) ? { 403: ['auth.forbidden'] } : {},
+                      body ? { 413: ['request.too_large'], 422: ['validation.failed'] } : {},
+                      doc.query?.some(({ name }) => name === 'cursor') ? { 422: ['validation.failed'] } : {},
+                      doc.errors ?? {}
+                  ]
+        )
     )
 }
 
@@ -148,6 +164,21 @@ const parameter = (place: 'path' | 'query' | 'header', { schema = TEXT, ...named
     schema
 })
 
+const ownRefusals = ({ body, statuses, retryAfter = [] }: OwnRefusals, shared: Record<string, unknown>) => {
+    const content = { 'application/json': { schema: open(jsonSchema(body, 'output', shared)) } }
+
+    return Object.fromEntries(
+        Object.entries(statuses).map(([status, description]) => [
+            status,
+            {
+                description,
+                ...headersNamed(retryAfter.includes(Number(status)) ? ['Retry-After'] : []),
+                content
+            }
+        ])
+    )
+}
+
 /** A method of a path. A path two apps answer, a run's finish, has a description from each. */
 function operation(method: string, path: string, all: Described[], shared: Record<string, unknown>) {
     const [{ doc }] = all as [Described]
@@ -198,21 +229,25 @@ function operation(method: string, path: string, all: Described[], shared: Recor
         }),
         responses: {
             ...Object.fromEntries(statuses.map((status) => [status, answer(status)])),
-            ...Object.fromEntries(
-                Object.entries(errorsOf(method, all)).map(([status, codes]) => [
-                    status,
-                    refusal(
-                        codes,
-                        unique(
-                            docs
-                                .flatMap((each) => each.refusalHeaders ?? [])
-                                .filter((header) => String(header.status) === status)
-                                .map((header) => header.name)
-                        )
-                    )
-                ])
-            ),
-            default: { $ref: '#/components/responses/Problem' }
+            ...(doc.ownRefusals
+                ? ownRefusals(doc.ownRefusals, shared)
+                : {
+                      ...Object.fromEntries(
+                          Object.entries(errorsOf(method, all)).map(([status, codes]) => [
+                              status,
+                              refusal(
+                                  codes,
+                                  unique(
+                                      docs
+                                          .flatMap((each) => each.refusalHeaders ?? [])
+                                          .filter((header) => String(header.status) === status)
+                                          .map((header) => header.name)
+                                  )
+                              )
+                          ])
+                      ),
+                      default: { $ref: '#/components/responses/Problem' }
+                  })
         }
     }
 }
