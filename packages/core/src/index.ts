@@ -186,6 +186,19 @@ export {
     type GuardedRunDetail,
     isStorableText
 } from './run-callback.ts'
+export {
+    type CardDecision,
+    type CardPerson,
+    cardKeyOf,
+    type RunCardFacts,
+    type RunCardPeople,
+    type RunCardPlacement,
+    type RunCardRun,
+    runCardKey,
+    runCardPlacements,
+    runEventNamespace,
+    runWasSent
+} from './run-card.ts'
 export { finishedRunCardTiming } from './run-card-timing.ts'
 export {
     inputSupported,

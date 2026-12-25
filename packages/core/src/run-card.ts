@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+// A run on chat cards (.plan/08 §6–§7): which cards show it as it stands and what its event holds (07 §4).
+// Pure: the job that posts it reads and writes through ports.
+//
+// A run that waits for approval has a card of its own, so that another run's news does not replace the one
+// card someone has to act on. What became of a run that was or may have been sent is on its release's card.
+// One that never was changes only its approval card: the release can still be deployed. A run that failed
+// before it was sent and asked nobody has no such card, so its release's card says that it failed.
+
+import type { CardEvent, ProjectConfig, RunStatus } from '@grantgate/config-model'
+import { calendarAt } from './calendar.ts'
+import { cardLink, cardText } from './card-values.ts'
+import type { ReleaseRecord, RunResult } from './ports.ts'
+import { type CardProject, cardReleaseNamespace, releaseCardKey } from './release-card.ts'
+import { parseVersion } from './release-version.ts'
+import { finishedRunCardTiming } from './run-card-timing.ts'
+
+/** The card of a run that asked for approval. */
+export const runCardKey = (runId: string) => `run:${runId}`
+
+export interface CardPerson {
+    /** Grant's user id; null when Grant no longer has the person. */
+    id: string | null
+    name: string | null
+    /** An address the person has proved is theirs, and no other. */
+    email: string | null
+}
+
+export interface CardDecision extends CardPerson {
+    decision: 'approved' | 'rejected'
+    at: Date
+    /** Whether it still counts: its approver may approve this run now. */
+    counts: boolean
+}
+
+export interface RunCardRun {
+    id: string
+    number: number
+    status: RunStatus
+    /** Where it was asked from, such as `web`. */
+    source: string
+    actionId: string
+    environmentId: string | null
+    /** The release revision the run was admitted on. */
+    releaseRevision: number
+    reason: string | null
+    approvalsRequired: number
+    /** Whether it ever had its approvals and was queued, which its status does not say once it has ended. */
+    queued: boolean
+    expiresAt: Date | null
+    /** Whether it was, or may have been, sent to what runs it: see `runWasSent`. */
+    sent: boolean
+    /** Where it runs at the provider (`externalRef.url`). */
+    externalUrl: string | null
+    result: RunResult | null
+    startedAt: Date | null
+    finishedAt: Date | null
+}
+
+export interface RunCardPeople {
+    requester: CardPerson | null
+    /** The standard approvals and rejections, oldest first. */
+    decisions: CardDecision[]
+    /** Who cancelled it, or finished it by hand; null when a person did not end it. */
+    endedBy: CardPerson | null
+}
+
+/**
+ * Whether a run that ended was, or may have been, sent. The dispatch claim stores the run token's hash before
+ * it calls the provider, and it is cleared when nothing was sent; a checklist and a workflow's report record a
+ * start. The rerun policy judges the same way.
+ */
+export const runWasSent = (run: { callbackTokenHash: string | null; startedAt: Date | null }) =>
+    run.callbackTokenHash !== null || run.startedAt !== null
+
+export interface RunCardPlacement {
+    /** `approval`: the run's own card (`runCardKey`); `release`: the card of its release. */
+    card: 'approval' | 'release'
+    event: Extract<CardEvent, 'run.awaiting_approval' | 'run.started' | 'run.finished'>
+    /** What the card's status says: an approval card stays at how the approval ended. */
+    status: RunStatus
+    /** False: a card that is there is updated, and none is posted for this. */
+    posts: boolean
+}
+
+export const cardKeyOf = (placement: RunCardPlacement, run: { id: string }, releaseId: string) =>
+    placement.card === 'approval' ? runCardKey(run.id) : releaseCardKey(releaseId)
+
+/** The cards a run's present state is shown on. */
+export function runCardPlacements(
+    run: Pick<RunCardRun, 'status' | 'sent' | 'approvalsRequired'>
+): RunCardPlacement[] {
+    const asked = run.approvalsRequired > 0
+    const approval = (status: RunStatus, posts = false): RunCardPlacement[] =>
+        asked ? [{ card: 'approval', event: 'run.awaiting_approval', status, posts }] : []
+    const release = (event: 'run.started' | 'run.finished'): RunCardPlacement[] => [
+        { card: 'release', event, status: run.status, posts: true }
+    ]
+
+    switch (run.status) {
+        case 'awaiting_approval':
+            return approval(run.status, true)
+        case 'queued':
+            return approval('queued')
+        case 'running':
+            return [...approval('queued'), ...release('run.started')]
+        case 'succeeded':
+        case 'failed':
+        case 'timed_out':
+            return [...approval('queued'), ...release('run.finished')]
+        case 'dispatch_failed':
+            if (run.sent) return [...approval('queued'), ...release('run.finished')]
+            return asked ? approval(run.status) : release('run.finished')
+        case 'cancelled':
+            return run.sent ? [...approval('queued'), ...release('run.finished')] : approval(run.status)
+        case 'rejected':
+        case 'expired':
+            return approval(run.status)
+        // Nothing writes these yet.
+        case 'created':
+        case 'blocked':
+            return []
+    }
+}
+
+export interface RunCardFacts {
+    run: RunCardRun
+    placement: RunCardPlacement
+    people: RunCardPeople
+    release: ReleaseRecord
+    project: CardProject
+    /** The published revision: channels, routes, card templates, release types and calendars. */
+    config: ProjectConfig
+    /** The revision the run was admitted on: its environment, action and result texts. */
+    admitted: ProjectConfig
+    /** GRANT_BASE_URL. */
+    baseUrl: string
+    now: Date
+}
+
+/** A person as a card names them: by name, or by a verified address where there is none. */
+export const cardName = (person: CardPerson | null | undefined) =>
+    person?.name?.trim() || person?.email || null
+
+/** A person in `run.requestedBy`, `run.approvedBy` and `actor` (07 §4.7): a map, whatever is not known. */
+const identity = (person: CardPerson | null) => ({ name: cardName(person), email: person?.email ?? null })
+
+/** The same as a card shows it: a display name is text like any other that was sent. */
+const carded = (person: CardPerson | null) => {
+    const { name, email } = identity(person)
+
+    return { name: name === null ? null : cardText(name), email }
+}
+
+/**
+ * Each person's approval once, by id where there is one. Of a run that has not had enough, only those that
+ * still count; afterwards all it was given, whatever became of its approvers.
+ */
+export function cardApprovals({ people, run }: Pick<RunCardFacts, 'people' | 'run'>) {
+    const seen = new Set<string>()
+
+    return people.decisions.filter((decision) => {
+        if (decision.decision !== 'approved' || !(run.queued || decision.counts)) return false
+        if (decision.id === null) return true
+        if (seen.has(decision.id)) return false
+        seen.add(decision.id)
+        return true
+    })
+}
+
+export const runReleasePage = ({ baseUrl, project, release }: RunCardFacts) =>
+    `${baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
+
+/**
+ * The release as the run had it. After a later build, what the row holds of that build is left out. The tag
+ * stays, so its version does.
+ */
+function releaseOf({ release, config, admitted, run }: RunCardFacts) {
+    if (release.revision === run.releaseRevision) return cardReleaseNamespace(release, config)
+
+    const scheme = admitted.releaseTypes.find((type) => type.id === release.releaseTypeId)?.version
+    const version = (scheme && parseVersion(release.tag, scheme)) ?? {
+        scheme: 'none' as const,
+        raw: release.tag,
+        prerelease: [],
+        build: []
+    }
+    const tagOnly = { ...release, version, commitSha: null, ref: null, url: null, fields: {} }
+
+    return {
+        ...cardReleaseNamespace(tagOnly, config),
+        revision: run.releaseRevision,
+        status: null,
+        source: null
+    }
+}
+
+/**
+ * The environment the run was admitted for, with the calendar dispatch judges: the published one, or the
+ * admitted one when the environment is gone.
+ */
+function environmentOf({ run, config, admitted, now }: RunCardFacts) {
+    const inRevision = (revision: ProjectConfig) => {
+        const index = revision.environments.findIndex(({ id }) => id === run.environmentId)
+        const environment = revision.environments[index]
+
+        return environment && { environment, index, timezone: revision.project.timezone }
+    }
+    const asAdmitted = inRevision(admitted)
+    const asPublished = inRevision(config)
+    const own = asAdmitted ?? asPublished
+    const timed = asPublished ?? asAdmitted
+
+    if (!own || !timed) return null
+
+    const { environment, index } = own
+    const judged = calendarAt(timed.environment, now, timed.timezone)
+    const state = judged.kind === 'known' ? judged.state : null
+
+    return {
+        id: environment.id,
+        name: environment.name,
+        order: BigInt(environment.order ?? index),
+        protected: environment.protected,
+        frozen: state?.frozen ?? null,
+        freezeReason: state?.freezeReason ?? null,
+        locked: false,
+        lockReason: null,
+        // True where there are no business hours (07 §4.3).
+        withinBusinessHours: state ? (state.withinBusinessHours ?? true) : null
+    }
+}
+
+export const actionIn = (config: ProjectConfig, id: string) =>
+    config.actions.find((action) => action.id === id)
+
+function actionOf({ run, config, admitted }: RunCardFacts) {
+    const action = actionIn(admitted, run.actionId) ?? actionIn(config, run.actionId)
+
+    return {
+        id: run.actionId,
+        label: action?.label ?? run.actionId,
+        style: action?.style ?? 'default',
+        executorKind: action?.executor.kind ?? null
+    }
+}
+
+/**
+ * The namespaces a run's event has (07 §4.3–§4.8). An approval card stays as the approval left it, so what
+ * happens to the run afterwards does not change it. Credentials in what was sent are hidden.
+ */
+export function runScope(facts: RunCardFacts) {
+    const { run, placement, people } = facts
+    const onRelease = placement.card === 'release'
+    const startedAt = onRelease ? run.startedAt : null
+    const finishedAt = onRelease && placement.event === 'run.finished' ? run.finishedAt : null
+    const { durationSeconds } = finishedRunCardTiming({ startedAt, finishedAt }, 'en').run
+    const requestedBy = carded(people.requester)
+
+    return {
+        release: releaseOf(facts),
+        environment: environmentOf(facts),
+        action: actionOf(facts),
+        run: {
+            id: run.id,
+            number: BigInt(run.number),
+            // There is no page for a run yet.
+            url: runReleasePage(facts),
+            status: placement.status,
+            attempt: null,
+            reason: run.reason === null ? null : cardText(run.reason),
+            requestedBy,
+            approvedBy: cardApprovals(facts)
+                .map(carded)
+                .filter((person) => person.name !== null),
+            startedAt,
+            finishedAt,
+            durationSeconds,
+            externalUrl: onRelease ? cardLink(run.externalUrl) : null
+        },
+        // Who asked, on every card of the run (08 §6.1). Who ended it is said with the status.
+        actor: {
+            id: people.requester?.id ?? null,
+            ...requestedBy,
+            orgRole: null,
+            roles: [],
+            groups: [],
+            source: run.source
+        }
+    }
+}
+
+/** The `event` namespace of a run event, which routes and card templates read (07 §4.8). */
+export function runEventNamespace(facts: RunCardFacts) {
+    const scope = runScope(facts)
+
+    return {
+        type: facts.placement.event,
+        status: facts.placement.status,
+        release: scope.release,
+        environment: scope.environment,
+        action: scope.action,
+        run: scope.run,
+        actor: scope.actor
+    }
+}
+
+/** The parts of `release` that belong to one build of it, and change with the next. */
+export const OF_ONE_BUILD = ['status', 'source', 'url', 'commit', 'fields']
