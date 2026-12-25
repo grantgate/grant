@@ -92,8 +92,19 @@ export interface RunDecisionRow {
  */
 export type RunEventPage = { last: number } | { after: number; limit: number }
 
+export interface ReportableRunRow {
+    id: string
+    createdAt: Date
+}
+
 export interface RunReadStore {
     listRuns(scope: OrgScope, query: RunListQuery): Promise<ListedRun[]>
+    /**
+     * A release's runs that a report from outside can be about: those that were, or may have been, sent, which
+     * keep a run token, and those running that nothing was sent for, as a checklist. Newest first, at most
+     * `limit`.
+     */
+    listReportableRuns(scope: OrgScope, releaseId: string, limit: number): Promise<ReportableRunRow[]>
     /** Undefined when the organization has no such run. */
     viewRun(scope: OrgScope, ref: RunRef): Promise<ViewedRun | undefined>
     /** Oldest first. */

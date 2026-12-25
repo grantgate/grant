@@ -611,6 +611,23 @@ export function createSqliteReleaseStore(driver: SqliteDriver): ReleaseStore {
             return row && new Date(row.createdAt)
         },
 
+        async addExternalResult({ orgId }, releaseId, result, actor, now, takenSince) {
+            if (!isUuid(releaseId)) return false
+            const payload = JSON.stringify(result)
+            const [added] = await driver.atomic([
+                (db) =>
+                    db.run(sql`
+                        INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                        SELECT org_id, id, 'external_result', ${payload}, ${actor}, ${iso(now)} FROM release
+                        WHERE id = ${sameId(releaseId)} AND org_id = ${orgId}
+                            AND NOT EXISTS (SELECT 1 FROM release_event AS told WHERE told.release_id = release.id
+                                AND told.type = 'external_result' AND told.created_at >= ${iso(takenSince)}
+                                AND json_extract(told.payload, '$.report') = ${result.report})`)
+            ])
+
+            return added === 1
+        },
+
         async listReleaseEvents(
             scope: OrgScope,
             releaseId: string,

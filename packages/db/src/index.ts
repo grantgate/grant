@@ -61,6 +61,7 @@ export {
 } from './run-decision.ts'
 export type {
     ListedRun,
+    ReportableRunRow,
     RunDecisionRow,
     RunEventPage,
     RunListQuery,
@@ -85,6 +86,7 @@ export {
     type DispatchStateQuery,
     type DueRun,
     type DueRunQuery,
+    type ExternalResult,
     type GuardedCallbackResultStore,
     type JobClaim,
     type JobFailure,

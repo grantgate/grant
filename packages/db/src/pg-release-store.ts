@@ -474,6 +474,29 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             return row?.createdAt
         },
 
+        async addExternalResult({ orgId }, releaseId, result, actor, now, takenSince) {
+            if (!isUuid(orgId) || !isUuid(releaseId)) return false
+
+            return db.transaction(async (tx) => {
+                // Held until the commit, so that the next writer's statement sees this one's event.
+                const locked = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM release WHERE id = ${releaseId}::uuid AND org_id = ${orgId}::uuid
+                    FOR NO KEY UPDATE`)
+                if (!locked.rows.length) return false
+                const written = await tx.execute<{ id: string }>(sql`
+                    INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at)
+                    SELECT org_id, id, 'external_result', ${JSON.stringify(result)}::jsonb, ${actor},
+                        ${now.toISOString()}::timestamptz
+                    FROM release WHERE id = ${releaseId}::uuid
+                        AND NOT EXISTS (SELECT 1 FROM release_event AS told WHERE told.release_id = release.id
+                            AND told.type = 'external_result' AND told.payload ->> 'report' = ${result.report}
+                            AND told.created_at >= ${takenSince.toISOString()}::timestamptz)
+                    RETURNING id`)
+
+                return written.rows.length > 0
+            }, readCommitted)
+        },
+
         async listReleaseEvents(
             scope: OrgScope,
             releaseId: string,
