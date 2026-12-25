@@ -456,7 +456,7 @@ export async function runCli(
             if (command === 'run finish') {
                 // The run takes no result any more (the provider's webhook may have won, or a person cancelled
                 // it): not this step's failure. The message says which.
-                io.err(`Grant did not change the run: ${error.message}`)
+                io.err(`Grant did not end the run: ${error.message}`)
                 return 0
             }
 

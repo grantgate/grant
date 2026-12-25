@@ -61,8 +61,11 @@ tell whether it started, once you have checked your CI or provider: add `"confir
 the body, 60 seconds or more after Grant began sending it. The run may still be working. Run event and result
 callbacks, run action buttons in the dashboard and chat, break-glass, and a project role management page are
 not available. Once run callbacks are available, a report that a cancelled run's workflow sends will be noted
-on the run, which stays cancelled. Project configuration approval is already available; it is separate from
-approving a run.
+on the run, which stays cancelled. A `finish` report on a running run of result mode `manual` will be noted on
+it too, without ending it, because a person finishes such a run; a report on one that Grant could not tell had
+started moves it to `running`. Once such a run is `timed_out`, neither a person nor a report can finish it,
+though a report that arrives in the next 15 minutes is still noted. Project configuration approval is already
+available; it is separate from approving a run.
 
 The routes for the work a person does on a running run are in place, ahead of the job that will start one.
 `POST /api/v1/runs/{runId}/checklist` with `{"itemId": "…", "checked": true}` ticks an item of a

@@ -20,6 +20,15 @@ let ports: Parameters<typeof finishRunByCallback>[0]
 
 const expiresAt = () => new Date(clock.now().getTime() + 3 * 3600_000)
 
+/** No run here has an admission, unless a test says how its result is learnt. */
+const callbackPorts = (): typeof ports => ({
+    results: runs,
+    resultMode: async () => undefined,
+    tokens: fakeTokens(),
+    clock: storeClock(clock),
+    onResultIssue
+})
+
 /** Core is typed without web globals; every runtime it runs on has this one. */
 declare const URL: new (url: string) => unknown
 
@@ -33,7 +42,7 @@ afterEach(() => expect(issues.splice(0)).toEqual([]))
 beforeEach(() => {
     clock = fixedClock()
     runs = memoryRuns(clock)
-    ports = { results: runs, tokens: fakeTokens(), clock: storeClock(clock), onResultIssue }
+    ports = callbackPorts()
     runs.add({
         id: 'r1',
         status: 'running',
@@ -801,7 +810,7 @@ describe('finishRunByCallback through the guarded writer', () => {
             callbackTokenHash: 'hash(tok-1)',
             callbackTokenExpiresAt: expires
         })
-        ports = { results: runs, tokens: fakeTokens(), clock: storeClock(clock), onResultIssue }
+        ports = callbackPorts()
 
         expect(await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded' })).toEqual(
             expect.objectContaining(unauthenticated)
@@ -1235,5 +1244,431 @@ describe('appendRunEventByCallback through the guarded writer', () => {
             throw new Error('connection lost')
         }
         expect(await send()).toMatchObject({ ok: false, status: 503, code: 'run.busy' })
+    })
+})
+
+describe('finish on a run of result mode manual', () => {
+    beforeEach(() => {
+        ports.resultMode = async () => 'manual'
+    })
+    const report = (status: FinishInput['status'] = 'succeeded') =>
+        finish({ runId: 'r1', token: 'tok-1', status, note: 'deployed' })
+    const stored = () => {
+        const run = runs.runs.get('r1')
+        if (!run) throw new Error('test run not found')
+        return run
+    }
+    const refusal = {
+        ok: false,
+        status: 409,
+        code: 'run.invalid_transition',
+        title: 'A person finishes this run'
+    }
+    const said = async (answer: ReturnType<typeof report>) => {
+        const result = await answer
+        return 'detail' in result ? result.detail : ''
+    }
+    const links = [{ label: 'Logs', url: 'https://ci/1' }]
+    const timeoutAt = () => new Date(clock.now().getTime() + 3600_000)
+    const uncertain = () =>
+        Object.assign(stored(), {
+            status: 'queued',
+            dispatchUncertain: true,
+            timeoutAt: timeoutAt(),
+            executorState: {
+                dispatchedAt: '2026-12-07T07:58:00.000Z',
+                lateLookups: 1,
+                correlationError: { code: 'error', message: 'down' },
+                dispatchAccepted: true
+            }
+        })
+
+    it.each(['succeeded', 'failed', 'cancelled'] as const)(
+        'keeps a %s report and ends nothing',
+        async (to) => {
+            const answer = await report(to)
+
+            expect(answer).toMatchObject(refusal)
+            expect('detail' in answer && answer.detail).toBe(
+                'Run #1 is running. A person finishes this run in Grant, so what you reported did not end it. It is noted on the run.'
+            )
+            expect(stored()).toMatchObject({ status: 'running', version: 1, result: null })
+            expect(runs.events).toMatchObject([
+                { type: 'callback_event', actor: 'run_token', payload: { status: to, note: 'deployed' } }
+            ])
+        }
+    )
+
+    it('leaves a report of every other result mode to end the run', async () => {
+        for (const mode of ['provider_status', 'callback', 'fire_and_forget', undefined] as const) {
+            Object.assign(stored(), { status: 'running', result: null })
+            ports.resultMode = async () => mode
+
+            expect(await report()).toMatchObject({ ok: true, run: { status: 'succeeded' } })
+        }
+    })
+
+    it('asks for the mode of the run its token is for, and records nothing when it cannot be read', async () => {
+        const asked: unknown[] = []
+        const error = new Error('unverified')
+        ports.resultMode = async (run) => {
+            asked.push(run)
+            throw error
+        }
+
+        expect(await report()).toMatchObject({ ok: false, status: 503, code: 'run.busy' })
+
+        expect(asked).toEqual([{ orgId: 'org', id: 'r1' }])
+        expect(stored()).toMatchObject({ status: 'running', version: 1 })
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: false }
+        ])
+    })
+
+    it.each([
+        ['succeeded', null],
+        ['failed', { error: { code: 'run_failed', message: 'broke' } }],
+        ['dispatch_failed', { error: { code: 'not_found', message: 'no workflow' } }]
+    ] as const)('answers a report on a %s run without needing the mode', async (status, result) => {
+        Object.assign(stored(), { status, result, finishedAt: clock.now() })
+        ports.resultMode = async () => {
+            throw new Error('unverified')
+        }
+
+        expect(await said(report())).toContain('Its result was already recorded, so this one was ignored.')
+        expect(runs.events).toEqual([])
+    })
+
+    it('notes a report on a run cancelled as unconfirmed without needing the mode', async () => {
+        Object.assign(stored(), {
+            status: 'cancelled',
+            result: { error: { code: CANCELLED_UNCONFIRMED, message: 'maybe working' } },
+            finishedAt: clock.now()
+        })
+        ports.resultMode = async () => {
+            throw new Error('unverified')
+        }
+
+        expect(await said(report())).toContain('What you reported is noted on it.')
+
+        expect(runs.events).toMatchObject([{ type: 'late_update', payload: { status: 'succeeded' } }])
+    })
+
+    it('moves a run not known to have started to running, and keeps its links', async () => {
+        uncertain()
+
+        const answer = await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded', links })
+
+        expect(answer).toMatchObject(refusal)
+        expect('detail' in answer && answer.detail).toContain(
+            'It does show that the run started, so the run is now running.'
+        )
+        expect(stored()).toMatchObject({
+            status: 'running',
+            dispatchUncertain: false,
+            startedAt: new Date('2026-12-07T07:58:00.000Z'),
+            nextReconcileAt: timeoutAt(),
+            result: null
+        })
+        expect(stored().executorState).toEqual({
+            dispatchedAt: '2026-12-07T07:58:00.000Z',
+            dispatchAccepted: true,
+            reportedLinks: links
+        })
+        expect(runs.events).toMatchObject([
+            { type: 'status_changed', fromStatus: 'queued', toStatus: 'running', actor: 'run_token' },
+            { type: 'callback_event', payload: { status: 'succeeded', links } }
+        ])
+    })
+
+    it.each([null, {}, { dispatchedAt: 'soon' }])(
+        'takes the last write as the start of a run that says %j',
+        async (executorState) => {
+            Object.assign(uncertain(), { executorState })
+            const written = stored().updatedAt
+            clock.advance(60_000)
+
+            await report()
+
+            expect(stored()).toMatchObject({ status: 'running', startedAt: written })
+        }
+    )
+
+    it('judges the run again when someone else moved it first', async () => {
+        uncertain()
+        runs.beforeStart = () => {
+            runs.beforeStart = undefined
+            Object.assign(stored(), { status: 'running', dispatchUncertain: false, version: 2 })
+        }
+
+        const answer = await report()
+
+        expect(answer).toMatchObject(refusal)
+        expect('detail' in answer && answer.detail).not.toContain('show that the run started')
+        expect(runs.events).toMatchObject([{ type: 'callback_event' }])
+    })
+
+    it('gives up, noting nothing, on a run that keeps changing', async () => {
+        uncertain()
+        let tries = 0
+        runs.beforeStart = () => {
+            tries += 1
+            stored().version += 1
+        }
+
+        expect(await report()).toMatchObject({ ok: false, status: 503, code: 'run.busy' })
+
+        expect(tries).toBe(3)
+        expect(stored()).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect(runs.events).toEqual([])
+    })
+
+    it.each([
+        ['run.busy', 'Run #1 was busy. Nothing was recorded; send it again.'],
+        ['lost', 'Grant could not confirm that it recorded that run #1 started. Send it again.']
+    ])('says what it knows when the start fails as %s', async (code, detail) => {
+        uncertain()
+        const error = Object.assign(new Error('write failed'), { code })
+        runs.commitCallbackStart = async () => {
+            throw error
+        }
+
+        expect(await report()).toMatchObject({ ok: false, status: 503, code: 'run.busy', detail })
+
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([{ kind: 'unconfirmed', operation: 'finish', runId: 'r1', error }])
+    })
+
+    it('answers 401, moving nothing, where the stored deadline cannot be used', async () => {
+        uncertain().guardedCallbackDeadline = null
+
+        expect(await report()).toMatchObject(unauthenticated)
+
+        expect(stored()).toMatchObject({ status: 'queued', version: 1 })
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
+    })
+
+    it('answers 401 where the store refuses the start of a run that did not change', async () => {
+        uncertain()
+        runs.commitCallbackStart = async () => false
+
+        expect(await report()).toMatchObject(unauthenticated)
+
+        expect(runs.events).toEqual([])
+        expect(issues.splice(0)).toEqual([{ kind: 'refused', operation: 'finish', runId: 'r1' }])
+    })
+
+    it('answers 401 when the token was replaced before the start', async () => {
+        uncertain()
+        runs.beforeStart = () => {
+            stored().callbackTokenHash = 'hash(tok-2)'
+        }
+
+        expect(await report()).toMatchObject(unauthenticated)
+
+        expect(stored()).toMatchObject({ status: 'queued', version: 1 })
+        expect(runs.events).toEqual([])
+    })
+
+    it('only notes a report on a queued run that was never sent', async () => {
+        stored().status = 'queued'
+
+        expect(await report()).toMatchObject(refusal)
+
+        expect(stored()).toMatchObject({ status: 'queued', version: 1 })
+        expect(runs.events).toMatchObject([{ type: 'callback_event' }])
+    })
+
+    const ended = 'It has ended, so what you reported was only noted on it.'
+
+    const timedOut = { error: { code: 'timeout', message: 'too slow' } }
+
+    it.each([
+        ['timed_out', timedOut, 'succeeded'],
+        ['timed_out', timedOut, 'failed'],
+        ['timed_out', timedOut, 'cancelled'],
+        ['dispatch_failed', { error: { code: 'correlation_timeout', message: 'not found' } }, 'succeeded']
+    ] as const)('only notes a report on a %s run, for a while: %j, %s', async (status, result, to) => {
+        Object.assign(stored(), { status, result, finishedAt: clock.now() })
+        const report = () => finish({ runId: 'r1', token: 'tok-1', status: to, note: 'deployed' })
+
+        const noted = await report()
+        expect(noted).toMatchObject({ status: 409, detail: `Run #1 is ${status}. ${ended}` })
+        expect(noted).not.toHaveProperty('title')
+        clock.advance(EVENTS_GRACE_MS + 1)
+        expect(await said(report())).toBe(
+            'Run #1 finished more than 15 minutes ago and takes no more events.'
+        )
+
+        expect(stored()).toMatchObject({ status, result, version: 1 })
+        expect(runs.events).toHaveLength(1)
+    })
+
+    it('says a run has ended that was finished after its token was checked', async () => {
+        const auth = await authenticateRunToken(ports, 'r1', 'tok-1')
+        if (!auth.ok) throw new Error('the token was refused')
+        Object.assign(stored(), { status: 'succeeded', version: 2, finishedAt: clock.now() })
+
+        expect(await finishRunByCallback(ports, auth.run, { status: 'failed' })).toMatchObject({
+            status: 409,
+            detail: `Run #1 is succeeded. ${ended}`
+        })
+        expect(runs.events).toMatchObject([{ type: 'callback_event', payload: { status: 'failed' } }])
+    })
+
+    it('does not call a run running that ended right after its report started it', async () => {
+        uncertain()
+        const start = runs.commitCallbackStart
+        runs.commitCallbackStart = async (input) => {
+            const started = await start(input)
+            Object.assign(stored(), { status: 'succeeded', version: 3, finishedAt: clock.now() })
+            return started
+        }
+
+        expect(await said(report())).toBe(`Run #1 is succeeded. ${ended}`)
+    })
+
+    it('leaves a `cancelled` report on a timed-out run of another kind ignored', async () => {
+        Object.assign(stored(), { status: 'timed_out', result: timedOut, finishedAt: clock.now() })
+        ports.resultMode = async () => 'callback'
+
+        expect(await said(report('cancelled'))).toBe(
+            'Run #1 is timed_out. Its result was already recorded, so this one was ignored.'
+        )
+        expect(runs.events).toEqual([])
+    })
+
+    it('keeps no empty list of links on a run its report starts', async () => {
+        uncertain()
+
+        await finish({ runId: 'r1', token: 'tok-1', status: 'succeeded', links: [] })
+
+        expect(stored().status).toBe('running')
+        expect(stored().executorState).not.toHaveProperty('reportedLinks')
+    })
+
+    describe('once it has recorded that the run started', () => {
+        const notNoted =
+            'Grant recorded that run #1 started, but did not note what you reported. Send it again.'
+        const startedRun = () => {
+            expect(stored().status).toBe('running')
+            expect(runs.events.map(({ type }) => type)).toEqual(['status_changed'])
+        }
+        const failing = (code: string) => {
+            const error = Object.assign(new Error('write failed'), { code })
+            runs.appendCallbackEvent = async () => {
+                throw error
+            }
+            return error
+        }
+
+        // The clock is read for the token, for finish, after the start and before the note.
+        it.each([3, 4])('says so when read %i of the database clock fails', async (read) => {
+            uncertain()
+            ports.clock = storeClock(clock, read)
+
+            expect(await report()).toEqual({ ok: false, status: 503, code: 'run.busy', detail: notNoted })
+
+            startedRun()
+            expect(issues.splice(0)).toMatchObject([{ kind: 'unread', operation: 'finish' }])
+        })
+
+        it('says so when the note was not written', async () => {
+            uncertain()
+            const error = failing('run.busy')
+
+            expect(await report()).toEqual({ ok: false, status: 503, code: 'run.busy', detail: notNoted })
+
+            startedRun()
+            expect(issues.splice(0)).toEqual([
+                { kind: 'unconfirmed', operation: 'finish', runId: 'r1', error }
+            ])
+        })
+
+        it('says what it cannot tell when the note may have been written', async () => {
+            uncertain()
+            failing('lost')
+
+            expect(await said(report())).toBe(
+                'Grant recorded that run #1 started, but could not confirm that it noted what you reported. Send it again; it may then be noted twice.'
+            )
+
+            startedRun()
+            expect(issues.splice(0)).toMatchObject([{ kind: 'unconfirmed' }])
+        })
+
+        it('says so of a run cancelled as unconfirmed right after', async () => {
+            uncertain()
+            const start = runs.commitCallbackStart
+            runs.commitCallbackStart = async (input) => {
+                const started = await start(input)
+                Object.assign(stored(), {
+                    status: 'cancelled',
+                    version: 3,
+                    result: { error: { code: CANCELLED_UNCONFIRMED, message: 'maybe working' } }
+                })
+                return started
+            }
+            failing('run.busy')
+
+            expect(await said(report())).toBe(notNoted)
+
+            expect(issues.splice(0)).toMatchObject([{ kind: 'unconfirmed' }])
+        })
+
+        it('still notes the report when the run cannot be read back', async () => {
+            uncertain()
+            const error = new Error('lost')
+            const start = runs.commitCallbackStart
+            const read = runs.getRunDetail
+            runs.commitCallbackStart = async (input) => {
+                const started = await start(input)
+                runs.getRunDetail = async () => {
+                    runs.getRunDetail = read
+                    throw error
+                }
+                return started
+            }
+
+            expect(await said(report())).toContain('so the run is now running. It is noted on the run.')
+
+            expect(runs.events.map(({ type }) => type)).toEqual(['status_changed', 'callback_event'])
+            expect(issues.splice(0)).toEqual([
+                { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: true }
+            ])
+        })
+    })
+
+    it('says nothing was recorded when the run cannot be read after a start that was refused', async () => {
+        uncertain()
+        const error = new Error('lost')
+        const read = runs.getRunDetail
+        runs.commitCallbackStart = async () => {
+            runs.getRunDetail = async () => {
+                runs.getRunDetail = read
+                throw error
+            }
+            return false
+        }
+
+        expect(await said(report())).toBe(
+            'Grant could not read run #1 again. Nothing was recorded; send it again.'
+        )
+
+        expect(stored()).toMatchObject({ status: 'queued', version: 1 })
+        expect(issues.splice(0)).toEqual([
+            { kind: 'unread', operation: 'finish', runId: 'r1', error, recorded: false }
+        ])
+    })
+
+    it('tells a wrong token nothing', async () => {
+        uncertain()
+
+        expect(await finish({ runId: 'r1', token: 'tok-9', status: 'succeeded' })).toMatchObject(
+            unauthenticated
+        )
+        expect(stored()).toMatchObject({ status: 'queued', version: 1 })
     })
 })

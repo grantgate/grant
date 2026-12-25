@@ -616,6 +616,42 @@ describe('dispatchRun', () => {
         })
     })
 
+    it('keeps the links of a report that started the run before the dispatch answered', async () => {
+        const reported = [{ label: 'Workflow', url: 'https://ci/1/report' }]
+        const links = [{ label: 'Build', url: 'https://ci/1' }]
+        const raced = target(async () => {
+            const claimed = run()
+            if (!claimed?.callbackTokenExpiresAt) throw new Error('the run was not claimed')
+            claimed.guardedCallbackDeadline = claimed.callbackTokenExpiresAt
+            expect(
+                await runs.commitCallbackStart({
+                    runId: 'r1',
+                    orgId: claimed.orgId,
+                    projectId: claimed.projectId,
+                    releaseId: claimed.releaseId,
+                    version: claimed.version,
+                    hash: claimed.callbackTokenHash ?? '',
+                    expiresAt: claimed.callbackTokenExpiresAt,
+                    startedAt: clock.now(),
+                    links: reported
+                })
+            ).toBe(true)
+            return { externalRef: { id: '1' }, state: { links } }
+        })
+
+        expect(await dispatchRun(ports, { runId: 'r1', target: raced, attempt: 1 })).toEqual({
+            kind: 'skipped',
+            status: 'running'
+        })
+        expect(run()).toMatchObject({
+            status: 'running',
+            externalRef: { id: '1' },
+            executorState: { links, reportedLinks: reported }
+        })
+        // It has not ended, so the provider's answer is not one that came after a result.
+        expect(runs.events.at(-1)?.payload).toEqual({ externalRef: '1' })
+    })
+
     it.each([307, 304])('reports an unexpected dispatch status %s when no run is found', async (status) => {
         const redirected = target(
             async () => {

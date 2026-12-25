@@ -29,6 +29,7 @@ import { type NewRun, openSqlite, type Store } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
+import { readResultMode } from './run-dispatch-snapshot.ts'
 
 const BASE_URL = 'https://grant.example.com'
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
@@ -52,6 +53,7 @@ let databaseClock: StoreClock
 const ports = () => ({
     runs: store,
     results: store,
+    resultMode: ({ orgId, id }: { orgId: string; id: string }) => readResultMode(store, { orgId }, id),
     tokens: createRunTokens(),
     clock: databaseClock,
     onResultIssue: (issue: CallbackResultIssue) => {
@@ -327,7 +329,7 @@ describe('workflow_dispatch with a callback, end to end', () => {
         const again = await workflowReports(0, ['finish', '--status', 'success'])
 
         expect(again.code).toBe(0)
-        expect(again.output).toContain('Grant did not change the run: Run #1 is failed.')
+        expect(again.output).toContain('Grant did not end the run: Run #1 is failed.')
         expect((await store.getRunDetail(runId))?.status).toBe('failed')
     })
 

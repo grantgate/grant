@@ -85,7 +85,7 @@ function answer(c: Context, result: CallbackResult) {
             return problem(c, {
                 status: 409,
                 code: result.code,
-                title: 'Run already closed',
+                title: result.title ?? 'Run already closed',
                 detail: result.detail
             })
     }

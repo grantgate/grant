@@ -28,6 +28,7 @@ import {
     startProviders,
     tokens
 } from './run-dispatch-job.fixtures.ts'
+import { readResultMode } from './run-dispatch-snapshot.ts'
 import type { RunWorkRouteOptions } from './run-work-routes.ts'
 
 beforeEach(async () => {
@@ -67,7 +68,8 @@ function app({ work = {}, callbacks = false }: Options = {}) {
         results: store,
         tokens,
         clock: { now: () => store.databaseTime() },
-        onResultIssue: () => {}
+        onResultIssue: () => {},
+        resultMode: ({ orgId, id }: { orgId: string; id: string }) => readResultMode(store, { orgId }, id)
     }
     return appFor(
         { runWork: { store: { ...store, ...work }, clock, log }, runDecisions: { store, clock, ids, log } },
@@ -664,6 +666,32 @@ describe('the two credentials of a finish', () => {
         )
 
         expect(answered).toMatchObject({ http: 200, run: { status: 'failed' } })
+    })
+})
+
+describe('the wording for a running manual run that was sent to a provider', () => {
+    it.each(['approve', 'reject', 'cancel'])('says who can end one that is asked to %s', async (verb) => {
+        const runId = await queuedFor('http', { result: { mode: 'manual', timeout: '45m' }, guards: {} })
+        await deliver()
+
+        const answered = await read(
+            post(app(), approver, `/${runId}/${verb}`, verb === 'reject' ? { comment: 'no' } : {})
+        )
+
+        expect(answered).toMatchObject({ http: 409, code: 'run.invalid_transition' })
+        expect(answered.detail).toContain('A person finishes this run')
+        expect(answered.detail).toContain(
+            'someone who may run its action, or a project admin, can finish it as failed'
+        )
+    })
+
+    it('says to stop another kind in the provider', async () => {
+        const runId = await queuedFor('http', { result: { mode: 'callback' }, guards: {} })
+        await deliver()
+
+        const answered = await read(post(app(), approver, `/${runId}/cancel`, {}))
+
+        expect(answered.detail).toContain('Stop it in your CI or provider.')
     })
 })
 

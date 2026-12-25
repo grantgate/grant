@@ -48,6 +48,7 @@ import {
     target,
     tokens
 } from './run-dispatch-job.fixtures.ts'
+import { readResultMode } from './run-dispatch-snapshot.ts'
 import { type RunReconcileJobOptions, runReconcileHandler } from './run-reconcile-job.ts'
 import { runReconcileScan } from './run-reconcile-scan.ts'
 
@@ -146,6 +147,7 @@ const startsAgain = async (http = 201) => expect(await answer(start())).toMatchO
 
 const callbackPorts = () => ({
     results: store,
+    resultMode: ({ orgId, id }: { orgId: string; id: string }) => readResultMode(store, { orgId }, id),
     tokens,
     clock: { now: () => store.databaseTime() },
     onResultIssue: () => undefined

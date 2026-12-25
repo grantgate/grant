@@ -4,6 +4,7 @@
 // uncertain and the reconciler looks for it by correlation instead of dispatching again. Every time here
 // is the database's (StoreClock): the store judges the run token's deadline by that clock.
 
+import { type RunStatus, TERMINAL_RUN_STATUSES } from '@grantgate/config-model'
 import { classOf } from './class-of.ts'
 import type {
     DispatchEvidence,
@@ -564,7 +565,17 @@ async function attachExternalRef(
             ...(executorState && { executorState: { ...run.executorState, ...executorState } })
         },
         events: [
-            { type: 'dispatch_result', actor, payload: { externalRef: externalRef.id, afterResult: true } }
+            {
+                type: 'dispatch_result',
+                actor,
+                // A report can also start a run before its dispatch answers: that is no result yet.
+                payload: {
+                    externalRef: externalRef.id,
+                    ...((TERMINAL_RUN_STATUSES as readonly RunStatus[]).includes(run.status) && {
+                        afterResult: true
+                    })
+                }
+            }
         ]
     })
 }

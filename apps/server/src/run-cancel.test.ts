@@ -111,7 +111,7 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
 
     it.each([
         ['queued', 1, 'may already have sent it'],
-        ['running', 0, 'Stop it in your CI or provider.'],
+        ['running', 0, 'A person finishes this run'],
         ['created', 0, 'Send the cancellation again in a moment.'],
         ['succeeded', 0, 'nothing to cancel.'],
         ['rejected', 0, 'nothing to cancel.'],
@@ -707,17 +707,17 @@ describe('cancelling a run Grant may already have sent', () => {
         }
     )
 
-    it('still refuses a running run', async () => {
+    it('still refuses a running run, saying who ends one a person finishes', async () => {
         const runId = await claimed()
         exec("UPDATE run SET status = 'running' WHERE id = ?", runId)
         expect(await cancel(requester, runId, confirmed)).toMatchObject({
             http: 409,
-            detail: expect.stringContaining('Stop it in your CI or provider.')
+            detail: expect.stringContaining('A person finishes this run')
         })
     })
 
     it.each([
-        ['running', 'Stop it in your CI or provider.'],
+        ['running', 'A person finishes this run'],
         ['succeeded', 'nothing to cancel.'],
         ['timed_out', 'may still be running']
     ])('loses to a report or a check that makes it %s first', async (status, next) => {

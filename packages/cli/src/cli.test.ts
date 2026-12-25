@@ -131,7 +131,7 @@ describe('grant run finish', () => {
                 ['run', 'finish', '--status', 'failure'],
                 answering(409, { code: 'run.invalid_transition', detail })
             )
-        ).toMatchObject({ code: 0, err: `Grant did not change the run: ${detail}` })
+        ).toMatchObject({ code: 0, err: `Grant did not end the run: ${detail}` })
     })
 
     it.each([
@@ -206,7 +206,7 @@ describe('grant run event', () => {
             code: 0,
             err: 'Warning: Grant did not add the event: Run #4 finished more than 15 minutes ago and takes no more events.'
         })
-        expect(result.err).not.toContain('did not change the run')
+        expect(result.err).not.toContain('did not end the run')
     })
 
     it('adds a note', async () => {

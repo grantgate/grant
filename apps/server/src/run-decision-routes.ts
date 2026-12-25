@@ -158,7 +158,8 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             const found = await findRunInOrg(store, orgId, runId)
             if (found) {
                 const { status } = found.run
-                const since = `Your ${other.noun} was recorded. The run is ${status}. ${nextStepOf(found.run)}`
+                const next = await nextStepOf(store, orgId, found.run)
+                const since = `Your ${other.noun} was recorded. The run is ${status}. ${next}`
                 return problem(c, {
                     ...stands,
                     detail: status === 'awaiting_approval' ? detail : since,
@@ -333,7 +334,8 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             const stored = await store.getRunApprovalDecision({ orgId }, found.run.id, userId)
             if (stored === decision) return recorded(c, noun, orgId, runId)
             if (stored) return duplicate(c, kind, orgId, runId)
-            if (found.run.status !== 'awaiting_approval') return problem(c, notWaiting(found.run))
+            if (found.run.status !== 'awaiting_approval')
+                return problem(c, await notWaiting(store, orgId, found.run))
         }
         const sending = { noun, changed: sessionChanged, moving: 'the run or its configuration' }
         return settle(c, sending, runId, judge, readBack)

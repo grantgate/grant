@@ -3,6 +3,7 @@
 // only credential: it is checked against the stored hash in constant time, and it works for this one run
 // only, until it expires.
 
+import type { ResultMode } from '@grantgate/config-model'
 import type { RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
 import { redactSecrets } from './redact.ts'
 
@@ -153,6 +154,11 @@ type CallbackOperation = 'authenticate' | 'finish' | 'events'
 export interface CallbackPorts {
     /** The store's guarded callback writers. */
     results: GuardedCallbackResults
+    /**
+     * The result mode of the run's action in the revision the run was admitted with, or undefined for a run
+     * that has no admission. Throws when it cannot be read: a result must not end a run a person is to finish.
+     */
+    resultMode(run: { orgId: string; id: string }): Promise<ResultMode | undefined>
     tokens: RunTokens
     /** The same database's clock: the store's guarded writers judge the deadline and the grace by it. */
     clock: StoreClock
@@ -166,7 +172,8 @@ export interface CallbackPorts {
 
 export type CallbackError =
     | { ok: false; status: 401; code: 'auth.unauthenticated'; detail: string }
-    | { ok: false; status: 409; code: 'run.invalid_transition'; detail: string }
+    /** `title` heads the answer where the usual one, that the run is closed, would be wrong. */
+    | { ok: false; status: 409; code: 'run.invalid_transition'; detail: string; title?: string }
     /**
      * The token could not be checked, or the result or event was not confirmed: `detail` says whether nothing
      * was recorded or the outcome is unknown. Send it again. A resent result can answer 409 if the first one
@@ -298,7 +305,7 @@ export async function authenticateRunToken(
     return { ok: true, run: run as AuthenticatedRun }
 }
 
-const conflict = (run: RunDetail, detail: string): CallbackError => ({
+const conflict = (run: RunDetail, detail: string): Extract<CallbackError, { status: 409 }> => ({
     ok: false,
     status: 409,
     code: 'run.invalid_transition',
@@ -365,17 +372,39 @@ export async function finishRunByCallback(
     let now = await databaseNow(ports, 'finish', id)
     if (!now) return unchecked
 
+    let admitted: { mode: ResultMode | undefined } | undefined
     for (let attempt = 0; attempt < FINISH_ATTEMPTS; attempt++) {
         if (!credentialValid(run, now)) return unauthenticated
         const from = finishable(run, input.status)
-
-        if (!from && cancelledUnconfirmed(run)) return noteFinish(ports, run, input.status, details)
-        if (!from) {
-            return conflict(
+        const ignored = () =>
+            conflict(
                 run,
                 attempt === 0 ? 'Its result was already recorded, so this one was ignored.' : RECORDED_FIRST
             )
+
+        // A timed-out run takes no `cancelled`, but one a person finishes still has that report noted.
+        if (!from && run.status !== 'timed_out') {
+            return cancelledUnconfirmed(run) ? noteFinish(ports, run, input.status, details) : ignored()
         }
+        // Read only where it matters: a run with a result of its own is answered without it.
+        if (!admitted) {
+            try {
+                admitted = { mode: await ports.resultMode({ orgId, id }) }
+            } catch (error) {
+                report(ports, { kind: 'unread', operation: 'finish', runId: id, error, recorded: false })
+                return {
+                    ok: false,
+                    status: 503,
+                    code: 'run.busy',
+                    detail: `Grant could not check how run #${run.number} is finished. Nothing was recorded; send it again.`
+                }
+            }
+        }
+        if (admitted.mode === 'manual') {
+            return reportToPerson(ports, run, input.status, details, credentialValid)
+        }
+        if (!from) return ignored()
+
         // A deadline the store cannot compare exactly guards nothing.
         if (!run.guardedCallbackDeadline) {
             report(ports, { kind: 'refused', operation: 'finish', runId: id })
@@ -477,6 +506,120 @@ export async function finishRunByCallback(
     }
 }
 
+/** Sent, as far as Grant knows: nothing has said yet whether it started. */
+const notKnownToHaveStarted = (run: RunDetail) => run.status === 'queued' && run.dispatchUncertain
+
+/** When it was sent, which is when it started. A run that says nothing usable started when last written. */
+function sentAt(run: RunDetail): Date {
+    const sent = new Date(String(run.executorState?.dispatchedAt))
+    return Number.isNaN(sent.getTime()) ? run.updatedAt : sent
+}
+
+/** The start is stored and the report is not: never an answer that says nothing was recorded. */
+const startedNotNoted = (run: RunDetail): CallbackError => ({
+    ok: false,
+    status: 503,
+    code: 'run.busy',
+    detail: `Grant recorded that run #${run.number} started, but did not note what you reported. Send it again.`
+})
+
+/**
+ * `finish` on a run of result mode `manual` ends nothing: a person says how such a run went. The report is kept
+ * on the run instead. It does show that a run not known to have started did, so that one is moved to running.
+ */
+async function reportToPerson(
+    ports: CallbackPorts,
+    judged: GuardedRunDetail,
+    status: CallbackStatus,
+    details: EventInput,
+    credentialValid: (run: GuardedRunDetail, now: Date) => boolean
+): Promise<CallbackResult> {
+    let run = judged
+    let started = false
+    const busy = (detail: string): CallbackError => ({ ok: false, status: 503, code: 'run.busy', detail })
+    const refused = (): CallbackError => {
+        report(ports, { kind: 'refused', operation: 'finish', runId: run.id })
+        return unauthenticated
+    }
+
+    for (let attempt = 0; notKnownToHaveStarted(run); attempt++) {
+        if (attempt === FINISH_ATTEMPTS) {
+            return busy(`Run #${run.number} kept changing. Nothing was noted on it; send it again.`)
+        }
+        // A deadline the store cannot compare exactly guards nothing.
+        if (!run.guardedCallbackDeadline) return refused()
+
+        try {
+            // False when the run is no longer as it was read: what it is now is judged again.
+            started = await ports.results.commitCallbackStart({
+                runId: run.id,
+                orgId: run.orgId,
+                projectId: run.projectId,
+                releaseId: run.releaseId,
+                version: run.version,
+                hash: run.callbackTokenHash ?? '',
+                expiresAt: run.guardedCallbackDeadline,
+                startedAt: sentAt(run),
+                ...(details.links && { links: details.links })
+            })
+        } catch (error) {
+            const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'
+
+            report(ports, { kind: 'unconfirmed', operation: 'finish', runId: run.id, error })
+            return busy(
+                rolledBack
+                    ? `Run #${run.number} was busy. Nothing was recorded; send it again.`
+                    : `Grant could not confirm that it recorded that run #${run.number} started. Send it again.`
+            )
+        }
+
+        let current: GuardedRunDetail | undefined
+        try {
+            current = await ports.results.getRunDetail(run.id)
+        } catch (error) {
+            report(ports, { kind: 'unread', operation: 'finish', runId: run.id, error, recorded: started })
+            if (!started) {
+                return busy(
+                    `Grant could not read run #${run.number} again. Nothing was recorded; send it again.`
+                )
+            }
+            // The start is stored, so the report is noted on what that write made of the run.
+            current = { ...run, status: 'running', dispatchUncertain: false }
+        }
+        if (!current) return unauthenticated
+        const now = await databaseNow(ports, 'finish', run.id)
+        if (!now) return started ? startedNotNoted(run) : unchecked
+        if (!credentialValid(current, now)) return unauthenticated
+        // Nothing moved and the token is live, so the store refused for the run's scope or timestamps.
+        if (!started && current.version === run.version && current.status === run.status) return refused()
+        run = current
+    }
+
+    if (cancelledUnconfirmed(run)) return noteFinish(ports, run, status, details, started)
+    const noted = await addReport(ports, run, details, status, started)
+    if (!noted.ok) return noted
+
+    // The answer says what the run is now: it may have ended since it was read.
+    try {
+        run = (await ports.results.getRunDetail(run.id)) ?? run
+    } catch (error) {
+        report(ports, { kind: 'unread', operation: 'finish', runId: run.id, error, recorded: true })
+    }
+    if (run.status !== 'queued' && run.status !== 'running') {
+        return conflict(run, 'It has ended, so what you reported was only noted on it.')
+    }
+
+    const said = [
+        'A person finishes this run in Grant, so what you reported did not end it.',
+        started &&
+            run.status === 'running' &&
+            'It does show that the run started, so the run is now running.',
+        'It is noted on the run.'
+    ]
+
+    return { ...conflict(run, said.filter(Boolean).join(' ')), title: 'A person finishes this run' }
+}
+
 /**
  * What `finish` reports for a run cancelled while it might still have been working. The run stays cancelled,
  * holding no lock, and the report is kept on it rather than dropped. The same report sent again, as after a 503
@@ -486,9 +629,10 @@ async function noteFinish(
     ports: CallbackPorts,
     run: GuardedRunDetail,
     status: CallbackStatus,
-    details: EventInput
+    details: EventInput,
+    started = false
 ): Promise<CallbackResult> {
-    const noted = await addReport(ports, run, details, status)
+    const noted = await addReport(ports, run, details, status, started)
     if (!noted.ok) return noted
 
     return conflict(
@@ -505,18 +649,24 @@ export async function appendRunEventByCallback(
     return addReport(ports, run, input)
 }
 
-/** One `callback_event`, or with `finished` the `late_update` of a `finish` that came after a cancellation. */
+/**
+ * One `callback_event`. With `finished` it keeps what `finish` reported on a run it does not end, as a
+ * `late_update` where that came after a cancellation. `started`: the same request just recorded that the run
+ * started, so an answer that it was not added says that too.
+ */
 async function addReport(
     ports: CallbackPorts,
     run: GuardedRunDetail,
     input: EventInput,
-    finished?: CallbackStatus
+    finished?: CallbackStatus,
+    started = false
 ): Promise<CallbackResult> {
     const operation = finished ? 'finish' : 'events'
-    const afterCancel = cancelledUnconfirmed(run) ? { ...(finished && { status: finished }) } : undefined
+    const cancelled = cancelledUnconfirmed(run)
+    const afterCancel = cancelled ? { ...(finished && { status: finished }) } : undefined
     // Recheck the observed deadline after reading the body.
     const now = await databaseNow(ports, operation, run.id)
-    if (!now) return unchecked
+    if (!now) return started ? startedNotNoted(run) : unchecked
     if (!tokenIsLive(run.callbackTokenExpiresAt, now)) return unauthenticated
 
     // The store judges the grace as it writes. A finish time nobody can read has none.
@@ -543,17 +693,22 @@ async function addReport(
             hash: run.callbackTokenHash ?? '',
             expiresAt,
             ...(afterCancel && { afterCancel }),
+            ...(!cancelled && finished && { reported: finished }),
             ...redactedDetails(input)
         })
     } catch (error) {
         const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'
 
-        const unconfirmed =
+        let unconfirmed =
             operation === 'finish'
                 ? `Grant could not confirm that it noted the reported result on run #${run.number}. Send it again; it may then be noted twice.`
                 : `Grant could not confirm that it added the event to run #${run.number}. Send it again; it may then appear twice.`
+        if (started) {
+            unconfirmed = `Grant recorded that run #${run.number} started, but could not confirm that it noted what you reported. Send it again; it may then be noted twice.`
+        }
 
         report(ports, { kind: 'unconfirmed', operation, runId, error })
+        if (rolledBack && started) return startedNotNoted(run)
         return {
             ok: false,
             status: 503,
