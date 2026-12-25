@@ -93,7 +93,12 @@ export const server = {
     userId: 'u-owner',
     permissions: [] as string[],
     projectPermissions: [] as string[],
-    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }],
+    projects: [{ id: 'p-1', slug: 'web', name: 'Web' }] as Array<{
+        id: string
+        slug: string
+        name: string
+        archived?: boolean
+    }>,
     published: null as null | { revisionId: string; number: number; publishedAt: string; document: unknown },
     revisions: [] as Array<{
         revisionId: string
@@ -158,6 +163,10 @@ export const server = {
     once: null as Problem | null,
     /** Whether the signed-in person belongs to any organization. */
     inOrganization: true,
+    /** What archiving or restoring answers instead, once. */
+    archiveProblem: null as Problem | null,
+    /** Holds the answer to archiving or restoring until released. */
+    holdArchive: null as Promise<void> | null,
     /** How `/me` answers: as usual, down, or with the session ended. */
     me: 'ok' as 'ok' | 'down' | 'ended',
     /** The organization the session works in, shared by every tab, or none. */
@@ -518,6 +527,24 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return json(server.createProblem.status, server.createProblem.body)
     }
 
+    if (url.match(/^\/api\/v1\/projects\/[^/]+$/) && method === 'PATCH') {
+        const ref = url.slice('/api/v1/projects/'.length)
+        const refused = server.archiveProblem
+
+        server.archiveProblem = null
+        if (refused) return json(refused.status, refused.body)
+        // By id or by slug, as the server finds it.
+        const project = server.projects.find((each) => each.id === ref || each.slug === ref)
+
+        if (!project) return json(404, { code: 'not_found', detail: `There is no project ${ref}.` })
+        const answer = () => {
+            project.archived = (body as { archived: boolean }).archived
+            return json(200, { ...project, publishedRevisionId: null })
+        }
+
+        return server.holdArchive ? server.holdArchive.then(answer) : answer()
+    }
+
     if (url === '/api/v1/projects' && method === 'POST') {
         const created = { id: `p-${server.projects.length + 1}`, ...(body as { slug: string; name: string }) }
 
@@ -541,7 +568,9 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         server.holdHistoryGet = null
         return held ? held.then(() => answer) : answer
     }
-    if (method === 'GET' && url === '/api/v1/projects/web/me') {
+    const mine = url.match(/^\/api\/v1\/projects\/([^/]+)\/me$/)?.[1]
+
+    if (method === 'GET' && mine && server.projects.some(({ id, slug }) => mine === id || mine === slug)) {
         const problem = problemToAnswer('accessProblem')
         if (problem) return json(problem.status, problem.body)
         return json(200, { permissions: [...server.permissions, ...server.projectPermissions] })
@@ -950,6 +979,8 @@ export function scriptedPages() {
             importProblem: null,
             importFindings: null,
             projectsStatus: 200,
+            archiveProblem: null,
+            holdArchive: null,
             gone: false,
             renamedTo: null,
             holdCheck: null,

@@ -166,6 +166,7 @@ export function Tokens() {
                     {projects.data.map((each) => (
                         <option key={each.id} value={each.id}>
                             {each.name}
+                            {each.archived && ' (archived)'}
                         </option>
                     ))}
                 </select>

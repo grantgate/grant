@@ -102,7 +102,13 @@ function ProjectList({
                             >
                                 {project.name}
                             </Link>{' '}
-                            <span className="text-sm">({project.slug})</span> ·{' '}
+                            <span className="text-sm">({project.slug})</span>{' '}
+                            {project.archived && (
+                                <>
+                                    <span className="rounded-md border px-1.5 text-xs">Archived</span>{' '}
+                                </>
+                            )}
+                            ·{' '}
                             <Link
                                 to="/projects/$project/releases"
                                 params={{ project: project.slug }}

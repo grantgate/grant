@@ -15,8 +15,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
   to rename one that has published nothing: it needs the permission to configure the project, and the slug
   stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.
-- Archive a project with `PATCH /api/v1/projects/{project}` and `{"archived": true}`, and restore it with
-  `false`. An archived project starts nothing new: it takes no announcements, no run can be started or approved
+- Archive a project from its Configuration page, and restore it from the note on any of its pages, or with
+  `PATCH /api/v1/projects/{project}` and `{"archived": true}` or `false`. An archived project starts nothing new: it takes no announcements, no run can be started or approved
   in it, a queued run is not sent, and its new cards have no buttons and recommend nothing. What was already
   sent still runs to its end and says so: its reports, checklist ticks, finishing, cancelling and rejecting all
   work. Nothing is deleted and the slug stays. The configuration can still be edited and published: publishing

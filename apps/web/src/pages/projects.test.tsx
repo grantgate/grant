@@ -35,6 +35,19 @@ describe('Projects', () => {
         expect(router.state.location.pathname).toBe('/projects/shop')
     })
 
+    it('marks the archived ones, and only those', async () => {
+        server.projects = [
+            { id: 'p-1', slug: 'web', name: 'Web', archived: false },
+            { id: 'p-2', slug: 'old', name: 'Old app', archived: true }
+        ]
+        await render('/projects')
+
+        expect([...container.querySelectorAll('li')].map((row) => row.textContent)).toEqual([
+            'Web (web) · releases',
+            'Old app (old) Archived · releases'
+        ])
+    })
+
     it('tells someone who cannot create projects so, with no form', async () => {
         server.permissions = []
         await render('/projects')

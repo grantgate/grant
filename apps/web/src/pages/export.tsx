@@ -226,7 +226,7 @@ function Exporter({ project, organization }: { project: string; organization: Pi
 
     return (
         <>
-            <ProjectNav project={project} current="export" />
+            <ProjectNav project={project} current="export" organization={organization} />
             {config.isPending && <p>Loading the configuration…</p>}
             <ErrorNote error={config.error} />
             {config.data === null && (

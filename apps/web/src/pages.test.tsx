@@ -352,6 +352,19 @@ describe('API tokens', () => {
         await settle()
     }
 
+    it('says which projects are archived where one is picked', async () => {
+        server.projects = [
+            { id: 'p-1', slug: 'web', name: 'Web' },
+            { id: 'p-2', slug: 'old', name: 'Old app', archived: true } as (typeof server.projects)[number]
+        ]
+        await render('/tokens')
+        await settle()
+
+        expect([...container.querySelectorAll('option')].map((option) => option.textContent)).toEqual(
+            expect.arrayContaining(['Web', 'Old app (archived)'])
+        )
+    })
+
     it('creates a token, shows it once, and lists it without it', async () => {
         await render('/tokens')
         await settle()
