@@ -170,6 +170,23 @@ export async function githubError(
     })
 }
 
+/** A value, and whether it was read from the cache, where it may have outlived what it stood for. */
+interface Kept<T> {
+    value: T
+    cached: boolean
+}
+
+/**
+ * What was refused had been kept from an earlier call and is dropped now, so the next call, which gets it anew,
+ * may well work. GitHub did nothing but refuse, and nothing has been sent: this is only the way to a token.
+ */
+const stale = (error: ConnectorError) =>
+    error.amended({
+        retryable: true,
+        sentToProvider: 'no',
+        hint: `Grant had kept this from earlier and has dropped it, so a new try may work. If not: ${error.options.hint}`
+    })
+
 export class GitHubClient {
     readonly config: GitHubConfig
     readonly #ctx: ConnectorContext
@@ -207,11 +224,15 @@ export class GitHubClient {
      * new one with the key stored now, as a test must: a cached one may come from a key since replaced.
      */
     async appJwt({ fresh = false }: { fresh?: boolean } = {}): Promise<string> {
+        return (await this.#appJwt(fresh)).value
+    }
+
+    async #appJwt(fresh = false): Promise<Kept<string>> {
         const key = this.#key('jwt')
         const cached = fresh ? undefined : await this.#ctx.kv.get<string>(key)
 
         if (cached) {
-            return cached
+            return { value: cached, cached: true }
         }
 
         const pem = this.#ctx.crypto.normalizePrivateKey(
@@ -225,47 +246,55 @@ export class GitHubClient {
         )
 
         await this.#ctx.kv.set(key, jwt, JWT_TTL_SECONDS)
-        return jwt
+        return { value: jwt, cached: false }
     }
 
-    async #appError(response: Response, operation: string, repo: string): Promise<ConnectorError> {
+    /** `kept` says which of what was sent came from the cache. */
+    async #appError(
+        response: Response,
+        operation: string,
+        repo: string,
+        kept: { jwt: boolean; installation?: boolean }
+    ): Promise<ConnectorError> {
         if (response.status === 401) {
             // The key or client id changed: forget the JWT so the next call signs a new one.
             await this.#ctx.kv.delete(this.#key('jwt'))
-            return githubError(response, operation, {
+            const refused = await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
                 message: 'GitHub refused the App credentials.',
                 hint: 'Check the App’s Client ID and paste a current private key from the App settings.'
             })
+
+            return kept.jwt ? stale(refused) : refused
         }
 
         if (response.status === 404) {
-            return githubError(response, operation, {
+            const missing = await githubError(response, operation, {
                 now: this.#ctx.clock.now(),
                 message: `The GitHub App is not installed on ${repo}.`,
                 hint: 'Add the repository to the App installation.'
             })
+
+            return kept.installation ? stale(missing) : missing
         }
 
         return githubError(response, operation, { now: this.#ctx.clock.now() })
     }
 
-    async installationId(repo: string): Promise<number> {
+    async #installation(repo: string, appJwt: () => Promise<Kept<string>>): Promise<Kept<number>> {
         const key = this.#key('installation', repo)
         const cached = await this.#ctx.kv.get<number>(key)
 
         if (cached !== undefined) {
-            return cached
+            return { value: cached, cached: true }
         }
 
         const operation = 'Finding the GitHub App installation'
-        const response = await this.request(`/repos/${repo}/installation`, {
-            operation,
-            token: await this.appJwt()
-        })
+        const jwt = await appJwt()
+        const response = await this.request(`/repos/${repo}/installation`, { operation, token: jwt.value })
 
         if (!response.ok) {
-            throw await this.#appError(response, operation, repo)
+            throw await this.#appError(response, operation, repo, { jwt: jwt.cached })
         }
 
         const { id } = await jsonOf<{ id: number }>(
@@ -275,7 +304,7 @@ export class GitHubClient {
         )
 
         await this.#ctx.kv.set(key, id, INSTALLATION_TTL_SECONDS)
-        return id
+        return { value: id, cached: false }
     }
 
     /** A token limited to one repository and the permissions the operation needs. */
@@ -288,12 +317,19 @@ export class GitHubClient {
             return cached
         }
 
-        const installation = await this.installationId(repo)
+        // One JWT for both calls: one signed just now is not one from the cache, though it could be read there.
+        let signing: Promise<Kept<string>> | undefined
+        const appJwt = () => {
+            signing ??= this.#appJwt()
+            return signing
+        }
+        const installation = await this.#installation(repo, appJwt)
         const operation = 'Requesting a GitHub installation token'
-        const response = await this.request(`/app/installations/${installation}/access_tokens`, {
+        const jwt = await appJwt()
+        const response = await this.request(`/app/installations/${installation.value}/access_tokens`, {
             method: 'POST',
             operation,
-            token: await this.appJwt(),
+            token: jwt.value,
             body: { repositories: [splitRepo(repo)?.name], permissions }
         })
 
@@ -311,7 +347,8 @@ export class GitHubClient {
         }
 
         if (!response.ok) {
-            throw await this.#appError(response, operation, repo)
+            const kept = { jwt: jwt.cached, installation: installation.cached }
+            throw await this.#appError(response, operation, repo, kept)
         }
 
         const { token, expires_at } = await jsonOf<{ token: string; expires_at?: unknown }>(
