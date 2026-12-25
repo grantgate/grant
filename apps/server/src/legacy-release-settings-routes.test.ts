@@ -327,6 +327,26 @@ describe('saving the mapping', () => {
         await expect(call(owner, 'GET')).resolves.toMatchObject({ body: { repositories: mapping } })
     })
 
+    it('says what is wrong with a repository name', async () => {
+        const answer = await save(person('owner'), { 'acme/web ': mapping['acme/web'] })
+
+        expect(answer.body.errors).toEqual([
+            expect.objectContaining({
+                pointer: '/repositories/acme/web ',
+                message: 'Has a space or a line break at an end: remove it'
+            })
+        ])
+    })
+
+    it('says how long a name may be in words for the page', async () => {
+        const name = 'a'.repeat(201)
+        const answer = await save(person('owner'), { [name]: mapping['acme/web'] })
+
+        expect(answer.body.errors).toEqual([
+            expect.objectContaining({ pointer: `/repositories/${name}`, message: 'At most 200 characters' })
+        ])
+    })
+
     it('takes a save only over the version that was read', async () => {
         const owner = person('owner')
         const first = await call(owner, 'GET')

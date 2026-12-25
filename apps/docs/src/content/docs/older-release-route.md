@@ -18,8 +18,7 @@ everyone. Without it every request carries the proxy's address: a private one ha
 leaves only the limit over all callers together, and a public one is a single part for everyone.
 
 Then an owner of that organization (admins cannot) saves what the route needs, under
-`/api/v1/legacy-release`. The shared secret can also be set in Grant: open **Older release route** from the
-home page.
+`/api/v1/legacy-release`. Both can also be set in Grant: open **Older release route** from the home page.
 
 - **The shared secret** pipelines send, with `PUT /api/v1/legacy-release/secret` and `{"value": "…"}`: at
   least 32 characters, and it may be the one your pipelines already hold. It needs a recent sign-in, and no

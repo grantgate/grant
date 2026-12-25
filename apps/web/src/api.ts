@@ -303,6 +303,15 @@ export interface LegacyReleaseSettings {
     /** False: what is saved cannot be read, and saving replaces it. */
     readable: boolean
     secret: { version: number; fingerprint: string; updatedAt: string } | null
+    /** What a save of the repositories sends back, or null when the answer had none that can be used. */
+    etag: string | null
+}
+
+/** Grant's ETag of those settings, as a compressing proxy may hand it on: `W/`, or a suffix (`-gzip`). */
+function settingsTag(etag: string | null) {
+    const own = etag?.match(/^(?:W\/)?"([0-9a-f]{64}|none)(?:-[a-z]+)?"$/)
+
+    return own ? `"${own[1]}"` : null
 }
 
 export interface Me {
@@ -583,7 +592,23 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             return { envelope: body, revision: Number.isInteger(revision) && revision > 0 ? revision : null }
         },
         /** For the owners of the one organization the older release route serves (404, 403 otherwise). */
-        legacyRelease: () => call<LegacyReleaseSettings>(`${API_BASE_PATH}/legacy-release`),
+        async legacyRelease(): Promise<LegacyReleaseSettings> {
+            const { body, etag } = await send<Omit<LegacyReleaseSettings, 'etag'>>(
+                `${API_BASE_PATH}/legacy-release`
+            )
+
+            return { ...body, etag: settingsTag(etag) }
+        },
+        /** Over the version read; answers the ETag of the new one. */
+        async saveLegacyRelease(repositories: LegacyReleaseSettings['repositories'], etag: string) {
+            const saved = await send<unknown>(`${API_BASE_PATH}/legacy-release`, {
+                method: 'PUT',
+                body: JSON.stringify({ repositories }),
+                headers: { 'if-match': etag }
+            })
+
+            return settingsTag(saved.etag)
+        },
         setLegacyReleaseSecret: (value: string) =>
             call<unknown>(`${API_BASE_PATH}/legacy-release/secret`, {
                 method: 'PUT',

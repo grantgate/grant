@@ -3,22 +3,13 @@
 // it serves. The server decides who may see them. The secret only goes in: the page holds it until it is
 // saved.
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, useEffect, useState } from 'react'
-import { type Api, ApiError, apiFor, type LegacyReleaseSettings } from '../api.ts'
-import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { type Api, apiFor, type LegacyReleaseSettings } from '../api.ts'
+import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { Button, ErrorNote } from '../ui.tsx'
-
-/** By who asks too: what one person was answered is not shown to the next to sign in. */
-export const legacyReleaseKey = (organization: string, viewer: string) => [
-    'older-release-route',
-    organization,
-    viewer
-]
-
-/** The server does not give this person the settings, whatever it answered before. */
-export const notTheirs = (error: unknown) =>
-    error instanceof ApiError && (error.status === 403 || error.status === 404)
+import { Repositories } from './older-release-repositories.tsx'
+import { legacyReleaseKey, notTheirs, Refused, Saved, useSave } from './older-release-save.tsx'
 
 export function OlderReleaseRoute() {
     return (
@@ -36,6 +27,11 @@ function Settings({ viewer, organization }: { viewer: string; organization: Pinn
         queryFn: () => client.legacyRelease(),
         enabled: !organization.stopped
     })
+    const projects = useQuery({
+        queryKey: ['projects', organization.id],
+        queryFn: () => client.projects(),
+        enabled: !organization.stopped && settings.data !== undefined
+    })
 
     if (!settings.data || notTheirs(settings.error)) {
         return settings.error ? <ErrorNote error={settings.error} /> : <p>Loading…</p>
@@ -48,65 +44,21 @@ function Settings({ viewer, organization }: { viewer: string; organization: Pinn
                 Pipelines that send the older release bot’s payload to <code>POST /internal/release</code> are
                 taken with what is saved here. The route will be removed in version 0.5.
             </p>
-            <p className="text-sm">
-                Which project each repository belongs to is saved with <code>PUT /api/v1/legacy-release</code>
-                .
-            </p>
             <ErrorNote error={settings.error} />
             <SecretForm organization={organization} client={client} secret={settings.data.secret} />
+            <ErrorNote error={projects.error} />
+            {projects.data && (
+                <Repositories
+                    organization={organization}
+                    client={client}
+                    viewer={viewer}
+                    projects={projects.data}
+                    settings={settings.data}
+                />
+            )}
         </div>
     )
 }
-
-/** One save at a time: whether it is running, went through, or what it failed on. */
-function useSave(organization: PinnedOrganization) {
-    const queryClient = useQueryClient()
-    const askAgain = useAskAgainWhenRefused()
-    const [state, setState] = useState<{ busy?: boolean; saved?: boolean; error?: unknown }>({})
-
-    const save = async (send: () => Promise<unknown>) => {
-        setState({ busy: true })
-
-        try {
-            await send()
-            setState({ saved: true })
-            // Whoever it was read for.
-            await queryClient.invalidateQueries({ queryKey: ['older-release-route', organization.id] })
-        } catch (error) {
-            askAgain(error)
-            setState({ error })
-        }
-    }
-
-    return { ...state, save, edited: () => setState({}) }
-}
-
-/** What a refused save says, with each thing to fix. */
-function Refused({ error }: { error: unknown }) {
-    const errors =
-        error instanceof ApiError && Array.isArray(error.body.errors)
-            ? (error.body.errors as Array<{ pointer?: string; message?: string }>)
-            : []
-
-    return (
-        <ErrorNote error={error}>
-            {errors.length > 0 && (
-                <ul className="mt-2 list-disc pl-6">
-                    {errors.map(({ pointer, message }) => (
-                        <li key={`${pointer} ${message}`}>{message}</li>
-                    ))}
-                </ul>
-            )}
-        </ErrorNote>
-    )
-}
-
-const Saved = ({ saved }: { saved?: boolean }) =>
-    saved ? (
-        <p role="status" className="text-sm">
-            Saved.
-        </p>
-    ) : null
 
 function SecretForm({
     organization,
