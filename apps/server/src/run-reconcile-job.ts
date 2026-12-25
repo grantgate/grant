@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: Apache-2.0
+// The `run.reconcile` job (09 §9): one look at one run, through reconcileRun. The run is bound to its executor
+// by the settings it was admitted with and the connection as it is now. Where nothing can be asked (a
+// connection gone or turned off, a connector this server lacks or cannot start), the run says why, and keeps
+// its time limit. No server registers it yet.
+
+import { resultModeOf } from '@grantgate/config-model'
+import {
+    ConnectorError,
+    type ConnectorModule,
+    type Executor,
+    type StatusReport
+} from '@grantgate/connector-sdk'
+import {
+    type Clock,
+    type OrgScope,
+    type ProviderStatus,
+    type ReconcileRunInput,
+    type ReconcileTarget,
+    type RunDetail,
+    reconcileRun
+} from '@grantgate/core'
+import type { ConfigStore, ConnectionStore, GuardedCallbackResultStore, RunStore } from '@grantgate/db'
+import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
+import { MODULES } from './connectors.ts'
+import { errorFields } from './error-text.ts'
+import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
+import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
+import { failureOf, foundRefOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
+import { lookedFor } from './run-lookup.ts'
+
+/** A provider that asks for more is asked again this soon, so that the run's time limit is still seen. */
+const MAX_LOOKUP_WAIT_MS = 60_000
+
+const UNKEPT_REFERENCE =
+    'What the provider calls this run is not kept: it may quote a credential, or cannot be stored.'
+
+export interface RunReconcileJobOptions {
+    store: Pick<RunStore, 'getRunAdmission' | 'transition' | 'appendRunEvent' | 'listRunEvents'> &
+        Pick<ConfigStore, 'getRevision'> &
+        Pick<ConnectionStore, 'getConnection'> &
+        Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
+    /** What connectors are given. */
+    runtime: ConnectorRuntimeOptions
+    /** The queue's clock. */
+    clock: Clock
+    modules?: ReadonlyMap<string, ConnectorModule>
+    log: { warn(fields: object, message: string): void }
+}
+
+/** Why a provider could not be asked, as the run keeps it. */
+const unable = (message: string, hint: string) =>
+    new ConnectorError('invalid_request', message, { retryable: false, sentToProvider: 'no', hint })
+
+/** Stopping is no verdict on a run; a job out of time is one on its provider. */
+const stopping = (signal: AbortSignal) =>
+    signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+
+/** What one job's calls have in common. */
+interface Calls {
+    signal: AbortSignal
+    seen: Watch
+    /** The longest wait a failed call asked for. */
+    waitMs: number
+    warn(error: unknown): void
+}
+
+/** A failed call as it may be kept, and the wait it asked for. */
+function failed(error: unknown, calls: Calls) {
+    if (!(error instanceof ConnectorError)) calls.warn(error)
+    else {
+        const wait = error.options.retryAfterMs
+        // What is not a number of milliseconds would make a date the queue cannot keep.
+        if (Number.isFinite(wait)) calls.waitMs = Math.max(calls.waitMs, wait as number)
+    }
+
+    return failureOf(error, calls.signal, calls.seen)
+}
+
+/** One provider call, cut off with the job's time even if the connector does not heed its signal. */
+async function call<T>(calls: Calls, ask: () => Promise<T>): Promise<T> {
+    const late = () =>
+        new ConnectorError('timeout', 'The provider did not answer in time.', {
+            retryable: true,
+            sentToProvider: 'yes'
+        })
+    try {
+        if (calls.signal.aborted) throw late()
+        const overrun = new Promise<never>((_, reject) =>
+            calls.signal.addEventListener('abort', () => reject(late()), { once: true })
+        )
+
+        return await Promise.race([ask(), overrun])
+    } catch (error) {
+        throw failed(error, calls)
+    }
+}
+
+/** A report without whatever of it quotes a credential. Its status is one of a few fixed words. */
+function heard({ status, providerStatus, note, links }: StatusReport, { quoted }: Watch): ProviderStatus {
+    return {
+        status,
+        providerStatus: quoted(providerStatus) ? 'withheld' : providerStatus,
+        ...(note !== undefined && !quoted(note) && { note }),
+        ...(links !== undefined && !quoted(links) && { links })
+    }
+}
+
+type Binding = Pick<ReconcileRunInput, 'target' | 'resultMode'>
+
+/** Nothing can be asked: the run has its time limit, and `why` is kept on it. */
+function blind(why: unknown): Binding {
+    const target: ReconcileTarget = {
+        correlate: () => Promise.reject(why),
+        status: () => Promise.reject(why)
+    }
+    return { resultMode: 'provider_status', target }
+}
+
+export function runReconcileHandler({
+    store,
+    runtime,
+    clock,
+    modules = MODULES,
+    log
+}: RunReconcileJobOptions): JobHandler {
+    /**
+     * How the run's provider is asked about it: what that needs of Grant's own is read here, and no provider
+     * is called.
+     */
+    async function bind(run: RunDetail, scope: OrgScope, calls: Calls): Promise<Binding> {
+        const snapshot = await readRunDispatchSnapshot(store, scope, run.id)
+        if (!snapshot)
+            return blind(
+                unable(
+                    'The settings this run was started with could not be read, so Grant cannot ask its provider.',
+                    'Check the run at the provider, and ask a Grant administrator to check the stored configuration revisions.'
+                )
+            )
+
+        const { kind, connection: connectionId } = snapshot.action.executor
+        const manifest = [...modules.values()]
+            .flatMap((module) => module.manifest.executors ?? [])
+            .find((executor) => executor.kind === kind)
+        const connection = connectionId ? await store.getConnection(scope, connectionId) : undefined
+        // A kind this Grant has no connector for is asked all the same: opening it says why nothing can be,
+        // and the run is looked at again as any other, so that a server that has the connector can settle it.
+        const searchable = manifest?.correlation !== 'none'
+        // Only an executor that can search for a run needs what its claim kept.
+        const events = searchable && run.dispatchUncertain ? await store.listRunEvents(run.id) : []
+
+        /** The executor on the connection as it is now; creating it sends nothing. */
+        function open(): Executor {
+            if (!connection)
+                throw unable(
+                    'The connection of this run no longer exists, so Grant cannot ask its provider.',
+                    'Check the run at the provider. Choose a connection for the action and publish, for later runs.'
+                )
+            if (connection.status === 'disabled')
+                throw unable(
+                    `The connection \`${connection.name}\` is turned off, so Grant cannot ask its provider.`,
+                    'Turn the connection on, or check the run at the provider.'
+                )
+
+            try {
+                const ctx = connectorContext(runtime, connection, calls.signal)
+                const executor = modules.get(connection.kind)?.create(watched(ctx, calls.seen, run.id))
+                    .executors?.[kind]
+                if (executor) return executor
+            } catch (error) {
+                calls.warn(error)
+            }
+            throw unable(
+                `This Grant cannot ask about a \`${kind}\` run on the connection \`${connection.name}\`.`,
+                'Check the run at the provider.'
+            )
+        }
+
+        const lacks = (what: string) =>
+            unable(`This Grant cannot ${what} of \`${kind}\`.`, 'Check the run at the provider.')
+        const target: ReconcileTarget = {
+            ...(searchable && {
+                async correlate(since) {
+                    const executor = open()
+                    if (!executor.correlate) throw lacks('look for a run')
+                    const request = lookedFor(events)
+                    if (!request)
+                        throw unable(
+                            'Grant did not keep what it needs to look for this run.',
+                            'Check the provider for a run before running the action again.'
+                        )
+                    const found = await call(calls, async () => executor.correlate?.(request, since))
+                    if (!found) return undefined
+
+                    const { ref, withheld } = foundRefOf(found, run.id, calls.seen)
+                    // A run whose id may not be kept is not taken for "nothing found" either.
+                    if (!ref) throw unable(UNKEPT_REFERENCE, 'Check the provider for the run.')
+                    if (withheld.length)
+                        log.warn(
+                            { runId: run.id, withheld },
+                            'part of what the provider answered is not kept: it may quote a credential, or cannot be stored'
+                        )
+
+                    return ref
+                }
+            }),
+            ...(manifest?.supportsStatus !== false && {
+                async status(ref, state) {
+                    const executor = open()
+                    if (!executor.status) throw lacks('read the status of a run')
+
+                    return heard(
+                        await call(calls, async () => executor.status?.(ref, state) as Promise<StatusReport>),
+                        calls.seen
+                    )
+                }
+            })
+        }
+
+        // Every kind has a first mode; without one the provider would not be asked.
+        return { resultMode: resultModeOf(snapshot.action) ?? 'manual', target }
+    }
+
+    return async (job, { signal }) => {
+        const runId = (job.payload as { runId?: unknown } | null)?.runId
+
+        if (typeof runId !== 'string' || !job.orgId)
+            throw new PermanentJobError(
+                'invalid_payload',
+                'A run.reconcile job names no run of an organization. The next scan queues it again.'
+            )
+
+        const scope = { orgId: job.orgId }
+        const run = await store.getRunDetail(runId)
+        if (run?.orgId !== scope.orgId) return
+        // Not the reconciler's: nothing is bound, nor asked.
+        if (run.status !== 'running' && !(run.status === 'queued' && run.dispatchUncertain)) return
+
+        const calls: Calls = {
+            signal,
+            seen: watch(),
+            waitMs: 0,
+            warn: (error) => log.warn({ runId, ...errorFields(error) }, 'a provider could not be asked')
+        }
+        let binding: Binding
+        try {
+            binding = await bind(run, scope, calls)
+        } catch (error) {
+            // Grant failing to read is no verdict on a run: try again later. Past its time limit a run ends
+            // whatever can be read.
+            if (!run.timeoutAt || run.timeoutAt > (await store.databaseTime())) throw error
+            calls.warn(error)
+            binding = blind(error)
+        }
+        const outcome = await reconcileRun(
+            { runs: store, clock: { now: () => store.databaseTime() } },
+            { runId, ...binding, abandoned: () => stopping(signal) }
+        )
+
+        if (outcome.kind === 'pending') {
+            // Kept open, so that the next look comes when it is due and not with the next scan.
+            const wait = Math.max(outcome.afterMs, Math.min(calls.waitMs, MAX_LOOKUP_WAIT_MS))
+            throw new DeferJob(
+                new Date(clock.now().getTime() + wait),
+                'what became of an uncertain dispatch is not known yet'
+            )
+        }
+        if (outcome.kind === 'timed_out' || outcome.kind === 'dispatch_failed')
+            log.warn({ runId, outcome: outcome.kind }, 'a run was ended by the reconciler')
+    }
+}
