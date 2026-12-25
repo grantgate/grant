@@ -1091,26 +1091,68 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         })
     })
 
-    it('limits passkey sign-in like every other sign-in', async () => {
+    it('lets twenty people behind one address confirm with a passkey, and stops a twenty-first', async () => {
         const limited = createAuth({
             database: store.authDatabase,
             baseURL: APP,
             secret: SECRET,
+            oidc: [
+                {
+                    id: 'corp',
+                    discoveryUrl: idp.discoveryUrl,
+                    clientId: idp.clientId,
+                    clientSecret: idp.clientSecret
+                }
+            ],
             log: () => {}
         })
-        const address = name === 'sqlite' ? '203.0.113.50' : '192.0.2.50'
-        const statuses = []
-        for (let attempt = 0; attempt < 4; attempt++) {
-            statuses.push(
-                (
-                    await limited.handler(
-                        new Request(`${APP}/api/auth/passkey/generate-authenticate-options`),
-                        address
-                    )
-                ).status
+        const office = name === 'sqlite' ? '203.0.113.50' : '192.0.2.50'
+        // Signed in and enrolled on the instance with no limit, then behind the one address.
+        let server = auth
+        let address = CLIENT
+        const people: Array<{ b: Browser; authenticator: SoftwareAuthenticator }> = []
+        for (let count = 0; count < 21; count++) {
+            const authenticator = createAuthenticator()
+            const b = new Browser(
+                { [APP]: (request) => server.handler(request, address), [idp.issuer]: idp.handle },
+                APP
             )
+            await signIn(b, person())
+            const options = (await (
+                await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+            ).json()) as RegisterOptions
+            const response = await authenticator.register(options, APP)
+            await b.fetch(`${APP}/api/auth/passkey/verify-registration`, json({ response }))
+            people.push({ b, authenticator })
         }
-        expect(statuses).toEqual([200, 200, 200, 429])
+        server = limited
+        address = office
+
+        /** The statuses of both requests of one confirmation. */
+        async function confirm({ b, authenticator }: (typeof people)[number]): Promise<number[]> {
+            const asked = await b.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)
+            if (!asked.ok) return [asked.status]
+            const options = (await asked.json()) as Parameters<SoftwareAuthenticator['authenticate']>[0]
+            const response = await authenticator.authenticate(options, APP)
+            const taken = await b.fetch(`${APP}/api/auth/passkey/verify-authentication`, json({ response }))
+
+            return [asked.status, taken.status]
+        }
+
+        const [last, ...twenty] = people as [(typeof people)[number], ...typeof people]
+        expect(await Promise.all(twenty.map(confirm))).toEqual(Array(20).fill([200, 200]))
+        expect(await confirm(last)).toEqual([429])
+
+        // Sign-in with a provider keeps the limit it had.
+        const provider = []
+        for (let attempt = 0; attempt < 4; attempt++) {
+            const request = new Request(`${APP}/api/auth/sign-in/social`, {
+                ...json({ provider: 'corp', callbackURL: '/' }),
+                headers: { 'content-type': 'application/json', origin: APP }
+            })
+            provider.push((await limited.handler(request, office)).status)
+        }
+        expect(provider).toEqual([200, 200, 200, 429])
     })
 
     it('writes only the fixed text to the console when it is given no logger', async () => {
