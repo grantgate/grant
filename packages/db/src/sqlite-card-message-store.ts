@@ -65,10 +65,10 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
             return row && toRow(row)
         },
 
-        async markCardSend(scope: OrgScope, id: string, holder: string, send: string, until: Date) {
+        async markCardSend(scope: OrgScope, id: string, holder: string, send: string | null, until: Date) {
             const updated = await db
                 .update(cardMessage)
-                .set({ leaseSend: send, leaseUntil: iso(until) })
+                .set({ leaseUntil: iso(until), ...(send !== null && { leaseSend: send }) })
                 .where(
                     and(
                         eq(cardMessage.orgId, sameId(scope.orgId)),

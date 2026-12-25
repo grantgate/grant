@@ -73,14 +73,14 @@ export function createPgCardMessageStore(db: PgDb): CardMessageStore {
             return row && toRow(row)
         },
 
-        async markCardSend(scope: OrgScope, id: string, holder: string, send: string, until: Date) {
+        async markCardSend(scope: OrgScope, id: string, holder: string, send: string | null, until: Date) {
             if (!isUuid(scope.orgId) || !isUuid(id)) {
                 return false
             }
 
             const updated = await db
                 .update(cardMessage)
-                .set({ leaseSend: send, leaseUntil: until })
+                .set({ leaseUntil: until, ...(send !== null && { leaseSend: send }) })
                 .where(
                     and(
                         eq(cardMessage.orgId, scope.orgId),

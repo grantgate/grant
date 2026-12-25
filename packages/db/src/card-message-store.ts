@@ -87,9 +87,16 @@ export interface CardMessageStore {
     leaseCardMessage(scope: OrgScope, lease: CardLease): Promise<CardMessageRow | undefined>
     /**
      * Says what the holder is about to send, as the caller spells it (opaque to the store), and leases the
-     * card to it until `until`. False when the lease is another's: the holder may then not send.
+     * card to it until `until`. False when the lease is another's: the holder may then not send. `send` is
+     * null for what is safe to send again, such as an edit: nothing is marked, and only the lease is kept.
      */
-    markCardSend(scope: OrgScope, id: string, holder: string, send: string, until: Date): Promise<boolean>
+    markCardSend(
+        scope: OrgScope,
+        id: string,
+        holder: string,
+        send: string | null,
+        until: Date
+    ): Promise<boolean>
     /** What was posted or updated, one `seq` up, and the lease released. False when the lease is not the holder's. */
     recordCardMessage(scope: OrgScope, record: CardRecord): Promise<boolean>
     /** Gives the lease up without recording anything (nothing was posted, or posting failed). */
