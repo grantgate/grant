@@ -1,6 +1,6 @@
 {
   "message": {
-    "fallbackText": "Release ready · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip…",
+    "fallbackText": "Release ready · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https:​//evil.​example|click> evil · <​!channel> @everyone <​script>alert(1)<​/scrip…",
     "cardsV2": [
       {
         "cardId": "grant-0fa5a7a2",

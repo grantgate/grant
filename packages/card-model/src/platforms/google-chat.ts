@@ -6,6 +6,7 @@
 import type { ChannelMode } from '@grantgate/config-model'
 import { fitToBudget } from '../fit.ts'
 import { STATUS_ICONS, strings } from '../i18n.ts'
+import { sanitizeValue } from '../text.ts'
 import type {
     ButtonPayload,
     CardDocument,
@@ -61,11 +62,18 @@ export function chatHtml(rich: RichText): string {
         .join('')
 }
 
+/** Where Chat makes a link of plain text: at a scheme's `://`, and at a dot before what could end a domain. */
+const LINKING = /:(?=\/\/)|[.\u3002\uFF0E\uFF61](?=\p{L})/gu
+
 /**
- * For the message's plain text: Chat reads `<users/…>` there as a mention and `*`, `_`, `~` as formatting,
- * so a zero-width space breaks every such sequence without changing what people read.
+ * For the message's plain text: Chat reads `<users/…>` there as a mention, `*`, `_`, `~` as formatting and an
+ * address as a link, so a zero-width space breaks every such sequence without changing what people read. What
+ * was hidden in the text goes first. A link Grant means to give is written apart from this text, as it is.
  */
-export const chatPlainText = (text: string) => text.replace(/([<*_~`])/g, '$1\u200B')
+export const chatPlainText = (text: string) =>
+    sanitizeValue(text)
+        .replace(/[<*_~`]/g, '$&\u200B')
+        .replace(LINKING, '$&\u200B')
 
 /** A stable short id for a card key (cardId and threadKey). FNV-1a over UTF-16 code units, 32 bits. */
 export function cardHash(key: string): string {

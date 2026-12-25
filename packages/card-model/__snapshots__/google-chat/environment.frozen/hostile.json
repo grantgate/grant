@@ -1,6 +1,6 @@
 {
   "message": {
-    "fallbackText": "Production is frozen · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https://evil.example|click> evil",
+    "fallbackText": "Production is frozen · <​!channel> @everyone <​script>alert(1)<​/script> *​*​bold*​*​ _​it_​ ~​x~​ `​c`​ <​https:​//evil.​example|click> evil",
     "cardsV2": [
       {
         "cardId": "grant-7859d16e",
