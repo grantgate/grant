@@ -163,6 +163,24 @@ const rejectBody = z.strictObject({
 export const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
     `"${revision.id}.${revision.draftVersion}"`
 
+/** What a write is told of a draft that was discarded or published, and whether another is open since. */
+const CLOSED = {
+    discarded: {
+        code: 'config.draft_discarded',
+        title: 'The draft was discarded',
+        none: 'The draft you read was discarded, so nothing was done. Load the configuration again and, if the change is still wanted, write it in a new draft.',
+        another:
+            'The draft you read was discarded, so nothing was done, and another one has been opened since. Load that one and check all of your change in it, not only your last edit.'
+    },
+    published: {
+        code: 'config.draft_published',
+        title: 'The draft was published',
+        none: 'The draft you read was published, so it is no longer a draft. Load the configuration again, and write what is still missing in a new draft.',
+        another:
+            'The draft you read was published, so nothing was done, and another one has been opened since. Load that one and add only what the published configuration still lacks.'
+    }
+}
+
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -336,20 +354,58 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             hint: 'Write one with PUT …/config/draft.'
         })
 
-    const conflict = (c: Context, current: RevisionRow | undefined) =>
-        problem(
+    /**
+     * A write on a revision that is not open as it was read; `current` is the one open now, if any. A
+     * revision of another id was discarded or published, and the two are told apart: only a published one
+     * left the change in the published configuration.
+     */
+    async function conflict(
+        c: Context,
+        orgId: string,
+        named: Pick<RevisionRow, 'id' | 'projectId'>,
+        current: RevisionRow | undefined
+    ) {
+        const status =
+            named.id === current?.id
+                ? undefined
+                : (
+                      await store.getRevision(named.id, {
+                          orgId,
+                          projectId: named.projectId,
+                          exactId: true
+                      })
+                  )?.status
+        const closed =
+            status === 'discarded'
+                ? CLOSED.discarded
+                : status === 'published' || status === 'superseded'
+                  ? CLOSED.published
+                  : undefined
+        const open = current
+            ? `The draft is now ${etagOf(current)}, not the one you read. Load it again and reapply your change.`
+            : 'The draft you read is not open in this project. Load the configuration again.'
+
+        return problem(
             c,
             {
                 status: 412,
-                code: 'config.draft_conflict',
-                title: 'The draft changed',
-                detail: current
-                    ? `The draft is now ${etagOf(current)}, not the one you read. Load it again and reapply your change.`
-                    : 'The draft you read is gone: it was published or discarded. Load the configuration again.',
+                code: closed?.code ?? 'config.draft_conflict',
+                title: closed?.title ?? 'The draft changed',
+                detail: closed ? closed[current ? 'another' : 'none'] : open,
                 ...(current && { draftVersion: current.draftVersion })
             },
             current ? { etag: etagOf(current) } : {}
         )
+    }
+
+    /** No draft is open: a write that names one is told what became of it, and one that names none, 404. */
+    function noOpenDraft(c: Context, orgId: string, project: ProjectRow) {
+        const tag = readIfMatch(c)
+
+        return tag
+            ? conflict(c, orgId, { id: tag.id, projectId: project.id }, undefined)
+            : noDraft(c, project)
+    }
 
     const rebaseRequired = (
         c: Context,
@@ -372,11 +428,13 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             hint: 'Reject the revision so its author can start again from the published configuration.'
         })
 
-    /** A write that lost a race: the revision moved on, or was submitted for approval meanwhile. */
-    async function lostRace(c: Context, projectId: string) {
-        const now = await store.getOpenRevision(projectId)
+    /** A write that lost a race: the revision moved on, was closed, or was submitted for approval meanwhile. */
+    async function lostRace(c: Context, orgId: string, revision: RevisionRow) {
+        const now = await store.getOpenRevision(revision.projectId)
 
-        return now?.status === 'pending_approval' ? pendingApproval(c) : conflict(c, now)
+        return now?.id === revision.id && now.status === 'pending_approval'
+            ? pendingApproval(c)
+            : conflict(c, orgId, revision, now)
     }
 
     const pendingApproval = (c: Context) =>
@@ -399,7 +457,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
      * The caller must name the revision and version they read: none sent is 428, one that is not ours is
      * 400, another revision or version is 412. Undefined when it matches.
      */
-    function precondition(c: Context, current: RevisionRow): Response | undefined {
+    async function precondition(
+        c: Context,
+        orgId: string,
+        current: RevisionRow
+    ): Promise<Response | undefined> {
         const tag = readIfMatch(c)
 
         if (tag === undefined) {
@@ -422,7 +484,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         return tag.id === current.id && tag.version === current.draftVersion
             ? undefined
-            : conflict(c, current)
+            : conflict(c, orgId, { id: tag.id, projectId: current.projectId }, current)
     }
 
     const warningsToAcknowledge = (
@@ -552,7 +614,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 const current = await store.getOpenRevision(project.id)
                 if (!approved && current?.id === revision.id && current.status === 'pending_approval')
                     return pendingApproval(c)
-                return conflict(c, current)
+                return conflict(c, actor.orgId, revision, current)
             }
         }
     }
@@ -913,7 +975,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const current = await store.getOpenRevision(project.id)
 
         if (current) {
-            const refused = precondition(c, current)
+            const refused = await precondition(c, access.orgId, current)
 
             if (refused) {
                 return refused
@@ -937,12 +999,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 now
             })
 
-            return saved ? c.json(draftView(saved), 200, { etag: etagOf(saved) }) : lostRace(c, project.id)
+            return saved
+                ? c.json(draftView(saved), 200, { etag: etagOf(saved) })
+                : lostRace(c, access.orgId, current)
         }
 
         if (tag !== undefined) {
             // The draft the caller edited is gone.
-            return conflict(c, undefined)
+            return conflict(c, access.orgId, { id: tag.id, projectId: project.id }, undefined)
         }
 
         const base = body.value.baseRevisionId
@@ -980,7 +1044,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         // Someone opened one in between: like any write over an open draft, it needs its ETag.
         if (opened.reason === 'open') {
-            return precondition(c, opened.existing) as Response
+            return (await precondition(c, access.orgId, opened.existing)) as Response
         }
 
         // Someone published in between: the caller reads the configuration again.
@@ -998,7 +1062,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const draft = await store.getOpenRevision(found.project.id)
 
         if (!draft) {
-            return noDraft(c, found.project)
+            return noOpenDraft(c, found.access.orgId, found.project)
         }
 
         if (draft.status === 'pending_approval') {
@@ -1011,14 +1075,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // Discarding drops everyone's edits: only the version the caller saw.
-        const refused = precondition(c, draft)
+        const refused = await precondition(c, found.access.orgId, draft)
 
         if (refused) {
             return refused
         }
 
         if (!(await store.discardDraft(draft.id, draft.draftVersion, options.clock.now()))) {
-            return lostRace(c, found.project.id)
+            return lostRace(c, found.access.orgId, draft)
         }
 
         options.onEvent?.({
@@ -1066,7 +1130,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
         const draft = body.value.document ? undefined : await store.getOpenRevision(refreshed.project.id)
         if (draft && c.req.header('if-match') !== undefined) {
-            const refused = precondition(c, draft)
+            const refused = await precondition(c, refreshed.access.orgId, draft)
             if (refused) return refused
         }
         const document = body.value.document ?? draft?.document
@@ -1231,7 +1295,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const draft = await store.getOpenRevision(project.id)
 
         if (!draft) {
-            return noDraft(c, project)
+            return noOpenDraft(c, access.orgId, project)
         }
 
         if (draft.status === 'pending_approval') {
@@ -1244,7 +1308,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         }
 
         // Publishing what the caller has not seen would publish someone else's edit in their name.
-        const refused = precondition(c, draft)
+        const refused = await precondition(c, access.orgId, draft)
 
         if (refused) {
             return refused
@@ -1279,7 +1343,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
 
             if (!submitted) {
-                return lostRace(c, project.id)
+                return lostRace(c, access.orgId, draft)
             }
 
             options.onEvent?.({
@@ -1343,7 +1407,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         const userId = access.session.user.id
 
         // What is approved is the version the approver reviewed, not whatever is pending now.
-        const refused = precondition(c, revision)
+        const refused = await precondition(c, access.orgId, revision)
 
         if (refused) {
             return refused
@@ -1437,7 +1501,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             )
         }
 
-        const refused = precondition(c, found.revision)
+        const refused = await precondition(c, found.access.orgId, found.revision)
 
         if (refused) {
             return refused
@@ -1480,7 +1544,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         )
 
         if (!rejected) {
-            return conflict(c, await store.getOpenRevision(project.id))
+            return conflict(c, access.orgId, revision, await store.getOpenRevision(project.id))
         }
 
         options.onEvent?.({

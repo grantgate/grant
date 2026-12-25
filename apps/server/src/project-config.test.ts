@@ -307,6 +307,183 @@ describe('projects and their configuration over HTTP', () => {
             })
         })
 
+        /** The writes that name the draft by its ETag, and what each is told of one that is not open. */
+        const writes = [
+            ['PUT', '/web/config/draft', { document: {} }],
+            ['DELETE', '/web/config/draft', undefined],
+            ['POST', '/web/config/publish', {}]
+        ] as const
+        type Told = { code: string; detail: string; draftVersion?: number }
+
+        /** A discarded draft's ETag and a published one's, in a project with no draft open. */
+        async function closedDrafts(owner: Who) {
+            await create(owner)
+            const discarded = (await write(owner, documentOf())).headers.get('etag') as string
+            await call(owner, 'DELETE', '/web/config/draft', undefined, { 'if-match': discarded })
+            const published = (await write(owner, documentOf())).headers.get('etag') as string
+            expect((await publish(owner, published)).status).toBe(200)
+
+            return { discarded, published }
+        }
+
+        it('says whether the draft that is gone was discarded or published, to every write on it', async () => {
+            const owner = person('owner')
+            const tags = await closedDrafts(owner)
+
+            for (const [method, path, body] of writes) {
+                for (const what of ['discarded', 'published'] as const) {
+                    const refused = await call(owner, method, path, body, { 'if-match': tags[what] })
+                    const at = `${method} ${path} ${what}`
+
+                    expect(refused.status, at).toBe(412)
+                    expect(refused.headers.get('etag'), at).toBeNull()
+                    const told = (await refused.json()) as Told
+                    expect(told.code, at).toBe(`config.draft_${what}`)
+                    expect(told.detail, at).toContain(`was ${what}`)
+                    expect(told.draftVersion, at).toBeUndefined()
+                }
+            }
+            expect((await call(owner, 'GET', '/web/config/draft')).status).toBe(404)
+        })
+
+        it('says the same when another draft has been opened since, with the ETag of that one', async () => {
+            const owner = person('owner')
+            const tags = await closedDrafts(owner)
+            const first = (await store.findProject(org, 'web'))?.publishedRevisionId as string
+            const next = (await write(owner, documentOf(), null, 'web', first)).headers.get('etag')
+
+            for (const [method, path, body] of [
+                ...writes,
+                ['POST', '/web/config/validate', undefined]
+            ] as const) {
+                for (const what of ['discarded', 'published'] as const) {
+                    const refused = await call(owner, method, path, body, { 'if-match': tags[what] })
+                    const at = `${method} ${path} ${what}`
+
+                    expect(refused.status, at).toBe(412)
+                    expect(refused.headers.get('etag'), at).toBe(next)
+                    const told = (await refused.json()) as Told
+                    expect(told.code, at).toBe(`config.draft_${what}`)
+                    expect(told.detail, at).toContain('another one has been opened since')
+                    expect(told.draftVersion, at).toBe(1)
+                }
+            }
+        })
+
+        it('says neither of a revision this project does not have', async () => {
+            const owner = person('owner')
+            const { discarded } = await closedDrafts(owner)
+            await create(owner, 'api')
+            const told = async (etag: string) =>
+                (await (await write(owner, documentOf('api'), etag, 'api')).json()) as Told
+
+            // Another project's revision, with nothing open and then with a draft open.
+            expect(await told(discarded)).toMatchObject({
+                code: 'config.draft_conflict',
+                detail: expect.stringContaining('not open in this project')
+            })
+            expect((await write(owner, documentOf('api'), null, 'api')).status).toBe(201)
+            expect(await told(discarded)).toMatchObject({
+                code: 'config.draft_conflict',
+                detail: expect.stringContaining('The draft is now'),
+                draftVersion: 1
+            })
+        })
+
+        it('answers 404 to a discard or publish with no draft open that names none it could read', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            for (const [method, path, body] of writes.slice(1)) {
+                for (const headers of [undefined, { 'if-match': '*' }]) {
+                    const refused = await call(owner, method, path, body, headers)
+
+                    expect(refused.status, `${method} ${path}`).toBe(404)
+                    expect(((await refused.json()) as Told).code).toBe('config.no_draft')
+                }
+            }
+        })
+
+        it('says the draft was discarded when the discard wins the race with any write on it', async () => {
+            const owner = person('owner')
+            const admin = person('admin')
+            await create(owner)
+            const project = (await store.findProject(org, 'web'))?.id as string
+            const discard = async () => {
+                const open = (await store.getOpenRevision(project)) as RevisionRow
+                expect(await store.discardDraft(open.id, open.draftVersion, now)).toBe(true)
+            }
+            const racing = build({
+                saveDraft: async () => void (await discard()),
+                discardDraft: async () => {
+                    await discard()
+                    return false
+                },
+                publish: async () => {
+                    await discard()
+                    return { published: false, reason: 'stale' }
+                },
+                requestApproval: async () => {
+                    await discard()
+                    return false
+                },
+                rejectApproval: async (...args) => {
+                    await store.rejectApproval(...args)
+                    await discard()
+                    return false
+                }
+            })
+            const send = async (who: Who, method: string, path: string, etag: string, body?: unknown) => {
+                const answer = await racing.request(`${BASE}/api/v1/projects/web/config/${path}`, {
+                    method,
+                    headers: { ...who.headers, 'content-type': 'application/json', 'if-match': etag },
+                    ...(body !== undefined && { body: JSON.stringify(body) })
+                })
+
+                expect(answer.status, `${method} ${path}`).toBe(412)
+                return ((await answer.json()) as { code: string }).code
+            }
+            const open = async () => (await write(owner, documentOf())).headers.get('etag') as string
+            const yes = { acknowledgeWarnings: true }
+
+            for (const [method, path, body] of [
+                ['PUT', 'draft', { document: {} }],
+                ['DELETE', 'draft', undefined],
+                ['POST', 'publish', yes]
+            ] as const) {
+                expect(await send(owner, method, path, await open(), body), `${method} ${path}`).toBe(
+                    'config.draft_discarded'
+                )
+            }
+
+            // Asking for approval, and sending the revision back, lose to it the same way.
+            await write(owner, withProduction(), await open())
+            expect(await send(owner, 'POST', 'publish', await tagOf(owner), yes)).toBe(
+                'config.draft_discarded'
+            )
+            const { revisionId, etag } = await submit(owner, withProduction())
+            expect(await send(admin, 'POST', `revisions/${revisionId}/reject`, etag, { reason: 'No' })).toBe(
+                'config.draft_discarded'
+            )
+
+            // And where another draft was opened before the loser is answered.
+            const reopened = build({
+                saveDraft: async () => {
+                    await discard()
+                    expect((await write(admin, documentOf())).status).toBe(201)
+                    return undefined
+                }
+            })
+            const late = await reopened.request(`${BASE}/api/v1/projects/web/config/draft`, {
+                method: 'PUT',
+                headers: { ...owner.headers, 'content-type': 'application/json', 'if-match': await open() },
+                body: JSON.stringify({ document: {} })
+            })
+
+            expect(late.headers.get('etag')).toBe(await tagOf(admin))
+            expect(await late.json()).toMatchObject({ code: 'config.draft_discarded', draftVersion: 1 })
+        })
+
         it('is discarded only at the ETag the caller read', async () => {
             const owner = person('owner')
             await create(owner)

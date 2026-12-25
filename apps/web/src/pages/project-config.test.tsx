@@ -1263,17 +1263,73 @@ describe('a project configuration, when others act first', () => {
         expect(editor().value).toBe('{"v": "mine"}')
     })
 
-    it('says the draft is gone when a conflict comes without a version', async () => {
+    it('says only that the draft is no longer open when a conflict comes without a version', async () => {
         server.draft = draftAt(1)
         server.once = {
             status: 412,
-            body: { code: 'config.draft_conflict', detail: 'The draft you read is gone.' }
+            body: { code: 'config.draft_conflict', detail: 'The draft you read is not open in this project.' }
         }
         await render('/projects/web')
 
         await type(editor(), '{"v": 2}')
         await press('Save')
-        expect(alert()).toContain('published or discarded by someone else')
+        expect(alert()).toContain('The draft is no longer open, so nothing was done.')
+        expect(alert()).not.toContain('published')
+        expect(alert()).not.toContain('discarded')
+    })
+
+    it.each<[string, number | undefined, boolean, string[]]>([
+        ['published', undefined, false, ['was published meanwhile, so nothing was done.']],
+        ['discarded', undefined, false, ['was discarded meanwhile, so nothing was done.']],
+        [
+            'discarded',
+            1,
+            true,
+            ['another has been opened since', 'your edits are kept', 'not only your last edit']
+        ],
+        ['discarded', 1, false, ['another has been opened since', 'Copy what you still want']],
+        [
+            'published',
+            1,
+            true,
+            ['another has been opened since', 'what the published configuration still lacks']
+        ]
+    ])('says a draft was %s (another open: %s, edits: %s)', async (how, draftVersion, edited, said) => {
+        server.draft = draftAt(1)
+        server.once = {
+            status: 412,
+            body: { code: `config.draft_${how}`, detail: 'Not the draft you read.', draftVersion }
+        }
+        await render('/projects/web')
+        if (edited) await type(editor(), '{"v": "mine"}')
+
+        await press(edited ? 'Save' : 'Publish')
+
+        for (const part of said) expect(alert()).toContain(part)
+        expect(button('Load the latest configuration')).toBeDefined()
+    })
+
+    it('says the draft was discarded when saving finds it so, and keeps the edits', async () => {
+        server.draft = draftAt(1)
+        server.once = {
+            status: 412,
+            body: { code: 'config.draft_discarded', detail: 'The draft you read was discarded.' }
+        }
+        await render('/projects/web')
+        await type(editor(), '{"v": "mine"}')
+
+        server.draft = null
+        await press('Save')
+        expect(alert()).toContain('The draft was discarded meanwhile, so nothing was done.')
+        expect(alert()).toContain('your edits are kept beside it to copy')
+        expect(alert()).not.toContain('published')
+
+        await press('Load the latest configuration')
+        expect(button('Start a draft')).toBeDefined()
+        expect(
+            (container.querySelector('textarea[aria-label="Your edits, not saved"]') as HTMLTextAreaElement)
+                .value
+        ).toBe('{"v": "mine"}')
     })
 
     it('says someone else opened a draft when starting one finds it there', async () => {
