@@ -3116,6 +3116,41 @@ describe('release cards', () => {
             }
         }
 
+        it('offers nothing to press on the card of an archived project', async () => {
+            await publish(withAction)
+            const release = await announce()
+            await store.setProjectArchived(org, project, true, clock.now())
+
+            expect(await buttons()(release)).toEqual([[]])
+        })
+
+        it.each([false, true])('recommends what its rules say, unless archived (%s)', async (archived) => {
+            await publish((document) => {
+                withAction(document)
+                const then = { recommend: 'deploy' }
+                document.rules = [{ id: 'usual', name: 'Usual', when: 'true', then, reason: 'As usual.' }]
+            })
+            const release = await announce()
+            if (archived) await store.setProjectArchived(org, project, true, clock.now())
+            const rendered: CardDocument[] = []
+
+            await run(
+                release,
+                handler((connection) => {
+                    const card = notifierOf(connection.id)
+                    const render = card.notifier.render
+
+                    card.notifier.render = (document, options) => {
+                        rendered.push(document)
+                        return render(document, options)
+                    }
+                    return card
+                })
+            )
+
+            expect(JSON.stringify(rendered).includes('Recommended')).toBe(!archived)
+        })
+
         it('gives a ready card its buttons, a failed one none, and the next build its own', async () => {
             await publish(withAction)
             const release = await announce()

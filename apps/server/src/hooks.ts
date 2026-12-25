@@ -88,6 +88,7 @@ const tooMany: Problem = {
 }
 
 const OUTDATED: Record<Outdated, string> = {
+    project_archived: 'This project is archived, so nothing can be run in it.',
     release_changed: 'This card is out of date: the release has changed since it was posted.',
     action_unavailable: 'This card is out of date: that action is not available for this release any more.',
     config_invalid:

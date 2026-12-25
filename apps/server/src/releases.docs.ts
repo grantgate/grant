@@ -49,6 +49,7 @@ export const announce: RouteDoc = {
     errors: {
         409: [
             'config.unreadable',
+            'project.archived',
             'project.not_published',
             'release.reannounce_rejected',
             'release.withdrawn'

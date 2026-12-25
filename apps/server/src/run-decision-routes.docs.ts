@@ -31,7 +31,7 @@ export const approve: RouteDoc = {
     answers: { 200: runAnswer },
     bodyOptional: true,
     errors: merged(deciding, {
-        409: ['run.policy_unavailable', 'run.rerun_not_allowed', 'run.unavailable'],
+        409: ['project.archived', 'run.policy_unavailable', 'run.rerun_not_allowed', 'run.unavailable'],
         423: ['run.freeze_active']
     })
 }

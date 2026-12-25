@@ -164,6 +164,12 @@ const invalidConfig = refusal(
     'Run configuration could not be verified',
     'Ask a Grant administrator to check the stored run and its configuration revisions.'
 )
+const projectArchived = refusal(
+    409,
+    'project.archived',
+    'Project archived',
+    'This run cannot be approved while its project is archived. Reject or cancel it, or restore the project.'
+)
 const revisionChanged = refusal(
     409,
     'run.stale_revision',
@@ -288,6 +294,8 @@ export async function evaluateRunDecision(
     const prior = await store.getRunApprovalDecision(scope, run.id, userId)
     if (prior) return { kind: 'decided', decision: prior }
     if (run.status !== 'awaiting_approval') return refused(await notWaiting(store, orgId, run))
+    // An approval would queue it. Rejecting and cancelling stay, to release its lock.
+    if (project.archived && decision === 'approved') return refused(projectArchived)
 
     const admission = await store.getRunAdmission(scope, run.id)
     if (!admission?.expiresAt) return refuseUnlessMoved(invalidConfig)

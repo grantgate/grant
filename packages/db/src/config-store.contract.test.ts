@@ -374,6 +374,38 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await nameNow()).toBe('Published')
     })
 
+    it('archives and restores a project of the organization, saying which call changed it', async () => {
+        const archivedNow = async () => (await store.getProject(projectId))?.archived
+        const set = (archived: boolean, orgId = org, id = projectId) =>
+            store.setProjectArchived(orgId, id, archived, clock.now())
+
+        expect(await archivedNow()).toBe(false)
+        expect(await set(false)).toBe(false)
+        for (const [orgId, id] of [
+            [ids.next(), projectId],
+            [org, ids.next()],
+            [org, 'not-an-id']
+        ] as const) {
+            expect(await set(true, orgId, id)).toBe(false)
+        }
+        expect(await archivedNow()).toBe(false)
+
+        expect(await set(true)).toBe(true)
+        expect(await set(true)).toBe(false)
+        expect(await archivedNow()).toBe(true)
+        expect((await store.findProject(org, projectId))?.archived).toBe(true)
+        const listed = async (unarchived?: boolean) =>
+            (await store.listProjects(org, { limit: 100, ...(unarchived && { unarchived }) })).map(
+                ({ id }) => id
+            )
+        expect(await listed()).toContain(projectId)
+        expect(await listed(true)).not.toContain(projectId)
+
+        expect(await set(false, ids.next())).toBe(false)
+        expect(await set(false)).toBe(true)
+        expect(await archivedNow()).toBe(false)
+    })
+
     it('reports a stale base before returning a draft based on a later publication', async () => {
         const first = await publishDocument(doc({ name: 'First' }))
         const current = await publishDocument(doc({ name: 'Current' }))
@@ -871,6 +903,9 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await listed(org, 'spaces/A', 1)).toEqual([`a-${tail}`])
         expect(await listed(org, 'spaces/A', 10, other)).toEqual([`d-${tail}`])
         expect(await listed(org, 'spaces/Z')).toEqual([])
+        const first = await store.findProject(org, `a-${tail}`)
+        await store.setProjectArchived(org, first?.id ?? '', true, clock.now())
+        expect(await listed(org, 'spaces/A', 1)).toEqual([`b-${tail}`])
         expect(await listed(ids.next(), 'spaces/A')).toEqual([])
         expect(await listed('not-an-id', 'spaces/A')).toEqual([])
     })

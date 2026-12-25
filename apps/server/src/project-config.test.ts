@@ -67,6 +67,7 @@ describe('projects and their configuration over HTTP', () => {
     let app: ReturnType<typeof createApp>
     let people: Map<string, Person>
     let events: ConfigEvent[]
+    let projectEvents: string[]
     const org = ids.next()
 
     const person = (role: string) => {
@@ -82,6 +83,7 @@ describe('projects and their configuration over HTTP', () => {
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
         events = []
+        projectEvents = []
         app = build()
     })
 
@@ -122,7 +124,8 @@ describe('projects and their configuration over HTTP', () => {
                     }),
                     clock,
                     ids,
-                    onConfigEvent: (event) => events.push(event)
+                    onConfigEvent: (event) => events.push(event),
+                    onProjectEvent: (event) => projectEvents.push(event.type)
                 }
             }
         })
@@ -918,6 +921,7 @@ describe('projects and their configuration over HTTP', () => {
                     id,
                     slug: 'web',
                     name: 'Web',
+                    archived: false,
                     publishedRevisionId: null
                 })
             }
@@ -978,7 +982,31 @@ describe('projects and their configuration over HTTP', () => {
             expect(await codeOf(await rename(owner))).toBe('project.name_from_config')
         })
 
-        it('is changed only by someone who may configure it, and only its name', async () => {
+        it('is archived and restored, published or not, and recorded once for each change', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await published(owner, documentOf(), null)
+            projectEvents = []
+            const archive = (archived: boolean, who = owner) => rename(who, { archived })
+            const listed = async () =>
+                ((await (await call(person('member'), 'GET', '')).json()) as { items: unknown[] }).items
+
+            const forbidden = await archive(true, person('member'))
+            expect([forbidden.status, await codeOf(forbidden)]).toEqual([403, 'auth.forbidden'])
+            expect(await codeOf(await archive(true, stranger()))).toBe('not_found')
+
+            for (const archived of [true, true, false, false]) {
+                const response = await archive(archived)
+
+                expect(response.status).toBe(200)
+                expect(await response.json()).toMatchObject({ slug: 'web', name: 'Web', archived })
+                expect(await (await read(owner)).json()).toMatchObject({ archived })
+                expect(await listed()).toEqual([expect.objectContaining({ slug: 'web', archived })])
+            }
+            expect(projectEvents).toEqual(['project.archived', 'project.restored'])
+        })
+
+        it('is changed only by someone who may configure it, one thing at a time', async () => {
             const owner = person('owner')
             await create(owner)
 
@@ -991,7 +1019,9 @@ describe('projects and their configuration over HTTP', () => {
                 { name: 'x'.repeat(61) },
                 { name: 'two\nlines' },
                 { slug: 'shop' },
-                { name: 'Shop', slug: 'shop' }
+                { name: 'Shop', slug: 'shop' },
+                { name: 'Shop', archived: true },
+                { archived: 'yes' }
             ]) {
                 const refused = await rename(owner, body)
 

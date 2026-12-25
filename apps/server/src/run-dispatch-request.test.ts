@@ -171,7 +171,8 @@ function factsOf({
             slug: 'web',
             name: 'Web app',
             publishedRevisionId: 'revision-1',
-            revisionSeq: 1
+            revisionSeq: 1,
+            archived: false
         },
         release,
         calendar: {

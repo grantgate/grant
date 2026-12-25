@@ -15,6 +15,14 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
   to rename one that has published nothing: it needs the permission to configure the project, and the slug
   stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.
+- Archive a project with `PATCH /api/v1/projects/{project}` and `{"archived": true}`, and restore it with
+  `false`. An archived project starts nothing new: it takes no announcements, no run can be started or approved
+  in it, a queued run is not sent, and its new cards have no buttons and recommend nothing. What was already
+  sent still runs to its end and says so: its reports, checklist ticks, finishing, cancelling and rejecting all
+  work. Nothing is deleted and the slug stays. The configuration can still be edited and published: publishing
+  starts nothing while the project is archived. Cards posted before keep their buttons until they next change;
+  pressing one says that the project is archived. Restoring lets it start things again; a card written while
+  it was archived offers its actions again with its next change.
 - Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
   `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
   captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,
@@ -122,7 +130,7 @@ Unless `requireAllRequired` is `false`, success needs every required item ticked
 missing ones, and failing needs none. A project admin, or an organization owner or admin, can always finish
 such a run as failed, whatever `completedBy` says and whether or not its action is still published, so that a
 run and its lock never wait on one person. Both are still taken after the run's time limit, until something
-ends the run. In an archived project nothing can be ticked, but a run can still be finished. Repeating a
+ends the run, and in an archived project too. Repeating a
 finish with the same status answers with the run and records nothing more, not even a new note. A note longer
 than 2,000 characters once the credentials in it are hidden is cut there. A finish with both a session cookie
 and a run token is refused with `400 auth.ambiguous`. A running checklist cannot be cancelled: it is finished

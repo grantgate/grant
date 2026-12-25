@@ -345,6 +345,15 @@ describe('a report whose run URL is the URL of a run', () => {
         expect(said(FALLBACK)).toEqual([])
     })
 
+    it('still ends a run that was sent before its project was archived', async () => {
+        const id = await sentRun()
+        await store.setProjectArchived(ORG, project, true, now)
+
+        await expect(send(success)).resolves.toEqual(ok)
+
+        expect(await statusOf(id)).toBe('succeeded')
+    })
+
     it('takes an address of another attempt of the run for it, and no other run’s', async () => {
         const id = await sentRun()
 

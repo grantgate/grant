@@ -264,10 +264,12 @@ describe('a member’s message', () => {
         await project('api', { via: await connect('Other chat') })
 
         expect((await ask()).text).toBe(
-            'No project posts cards to this space through this connection. To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.'
+            'No project posts cards to this space through this connection (archived projects are left out). To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.'
         )
         sql('UPDATE project SET published_revision_id = NULL').run()
-        expect((await ask({ direct: true })).text).toBe('No project has a published configuration yet.')
+        expect((await ask({ direct: true })).text).toBe(
+            'No project has a published configuration yet (archived projects are left out).'
+        )
     })
 
     it('takes every project in a direct message, and answers in it plainly', async () => {
@@ -298,6 +300,22 @@ describe('a member’s message', () => {
 
         for (const each of idle) await release(each, 'v2.0.0')
         expect((await ask()).text).toContain('2 more projects are not shown here: open Grant.')
+    })
+
+    it('leaves out archived projects, in a space and in a direct message', async () => {
+        const web = await project('web')
+        const old = await project('old')
+
+        await release(web, 'v1.0.0')
+        await release(old, 'v9.0.0')
+        await store.setProjectArchived(orgId, old.id, true, NOW)
+
+        for (const asked of [{}, { direct: true, space: 'spaces/DM1' }]) {
+            const { text } = await ask(asked)
+
+            expect(text).toContain('v1.0.0')
+            expect(text).not.toContain('v9.0.0')
+        }
     })
 
     it('says that only the first projects were checked, past 50', async () => {

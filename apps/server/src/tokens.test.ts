@@ -263,7 +263,7 @@ describe('API tokens over HTTP', () => {
         })
 
         expect(await response.json()).toEqual({
-            items: [{ id: project, slug: 'web', name: 'Web' }],
+            items: [{ id: project, slug: 'web', name: 'Web', archived: false }],
             nextCursor: null
         })
         expect((await app.request(`${BASE}/api/v1/projects`)).status).toBe(401)

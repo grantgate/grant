@@ -221,6 +221,15 @@ describe('a button press', () => {
         expect(logged()).not.toContain(url.slice(`${BASE}/l/`.length))
     })
 
+    it('says that nothing can be run in an archived project, with no link to confirm', async () => {
+        await store.setProjectArchived(orgId, projectId, true, clock.now())
+
+        const message = await addonMessage(await send())
+
+        expect(message.text).toContain('This project is archived, so nothing can be run in it.')
+        expect(linkIn(message.text) ?? '').not.toContain('/l/')
+    })
+
     it('is answered privately by a plain Chat app too', async () => {
         const id = await connect({ config: { signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] } })
         const response = await send({
@@ -453,7 +462,7 @@ describe('a message to the app', () => {
 
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         // No channel of the published configuration is this space.
-        expect(message.text).toContain('No project posts cards to this space through this connection.')
+        expect(message.text).toContain('No project posts cards to this space through this connection')
         expect(linkIn(message.text)).toBe(`${BASE}/projects`)
     })
 

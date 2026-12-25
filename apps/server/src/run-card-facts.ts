@@ -39,6 +39,8 @@ export interface RunCardRead {
     /** Everything a card needs but where it goes (`placement`), when it is sent and Grant's address. */
     facts: Omit<RunCardFacts, 'placement' | 'now' | 'baseUrl'>
     published: { id: string; number: number }
+    /** The project is archived: the card offers nothing to run. */
+    archived: boolean
     /** When the run came to be as it is: the news of a card is told apart by it. */
     newsAt: Date
 }
@@ -119,6 +121,7 @@ export async function readRunCard(
             ...(typeof expiredBy === 'string' && { expiredBy })
         },
         published: { id: published.id, number: published.number },
+        archived: project.archived,
         newsAt: runNewsAt(run, admission?.queuedAt ?? null)
     }
 }

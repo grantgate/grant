@@ -92,7 +92,8 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
         slug: project.slug,
         name: project.name,
         publishedRevisionId: project.publishedRevisionId,
-        revisionSeq: project.revisionSeq
+        revisionSeq: project.revisionSeq,
+        archived: sql<boolean>`${project.archivedAt} IS NOT NULL`.mapWith(Boolean)
     }
 
     const getProject = async (id: string): Promise<ProjectRow | undefined> => {
@@ -100,18 +101,7 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return undefined
         }
 
-        const [row] = await db
-            .select({
-                id: project.id,
-                orgId: project.orgId,
-                slug: project.slug,
-                name: project.name,
-                publishedRevisionId: project.publishedRevisionId,
-                revisionSeq: project.revisionSeq
-            })
-            .from(project)
-            .where(eq(project.id, id))
-            .limit(1)
+        const [row] = await db.select(projectColumns).from(project).where(eq(project.id, id)).limit(1)
         return row
     }
 
@@ -155,7 +145,10 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
 
         getProject,
 
-        async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
+        async listProjects(
+            orgId: string,
+            { limit, after, unarchived }: { limit: number; after?: string; unarchived?: boolean }
+        ) {
             // No slug holds U+0000, which Postgres cannot compare: nothing follows such a position.
             if (!isUuid(orgId) || after?.includes('\u0000')) {
                 return []
@@ -168,7 +161,11 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .select(projectColumns)
                 .from(project)
                 .where(
-                    and(eq(project.orgId, orgId), after === undefined ? undefined : sql`${slug} > ${after}`)
+                    and(
+                        eq(project.orgId, orgId),
+                        after === undefined ? undefined : sql`${slug} > ${after}`,
+                        unarchived ? isNull(project.archivedAt) : undefined
+                    )
                 )
                 .orderBy(slug)
                 .limit(limit)
@@ -187,7 +184,9 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             return db
                 .select(projectColumns)
                 .from(project)
-                .where(and(eq(project.orgId, orgId), inArray(project.id, posting)))
+                .where(
+                    and(eq(project.orgId, orgId), isNull(project.archivedAt), inArray(project.id, posting))
+                )
                 .orderBy(sql`${project.slug} COLLATE "C"`)
                 .limit(limit)
         },
@@ -223,6 +222,23 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                         eq(project.orgId, orgId),
                         eq(project.id, projectId),
                         isNull(project.publishedRevisionId)
+                    )
+                )
+                .returning({ id: project.id })
+            return rows.length === 1
+        },
+
+        async setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return false
+
+            const rows = await db
+                .update(project)
+                .set({ archivedAt: archived ? now : null, updatedAt: now })
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        eq(project.id, projectId),
+                        archived ? isNull(project.archivedAt) : isNotNull(project.archivedAt)
                     )
                 )
                 .returning({ id: project.id })

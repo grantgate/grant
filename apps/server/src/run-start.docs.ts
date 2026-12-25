@@ -33,6 +33,7 @@ export const startRun: RouteDoc = {
         ],
         404: ['not_found'],
         409: [
+            'project.archived',
             'run.invalid_config',
             'run.lock_conflict',
             'run.no_eligible_approver',

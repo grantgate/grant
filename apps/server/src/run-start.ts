@@ -479,6 +479,15 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             }
             const refuse = (description: Parameters<typeof problem>[1]) =>
                 refuseUnlessReplayed(() => problem(c, description))
+            // Above what follows, which would call an archived project's run out of date or not allowed.
+            if (project.archived) {
+                return refuse({
+                    status: 409,
+                    code: 'project.archived',
+                    title: 'Project archived',
+                    detail: `Project ${project.slug} is archived, so nothing can be run in it. Restore it first.`
+                })
+            }
             if (release.revision !== request.releaseRevision) return refuseUnlessReplayed(() => stale(c))
             // The project was first read before checking access. A publish could have completed since then.
             if (project.publishedRevisionId !== request.rev) {

@@ -161,22 +161,12 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
         slug: project.slug,
         name: project.name,
         publishedRevisionId: project.publishedRevisionId,
-        revisionSeq: project.revisionSeq
+        revisionSeq: project.revisionSeq,
+        archived: sql<boolean>`${project.archivedAt} IS NOT NULL`.mapWith(Boolean)
     }
 
     const getProject = async (id: string): Promise<ProjectRow | undefined> => {
-        const [row] = await db
-            .select({
-                id: project.id,
-                orgId: project.orgId,
-                slug: project.slug,
-                name: project.name,
-                publishedRevisionId: project.publishedRevisionId,
-                revisionSeq: project.revisionSeq
-            })
-            .from(project)
-            .where(eq(project.id, id))
-            .limit(1)
+        const [row] = await db.select(projectColumns).from(project).where(eq(project.id, id)).limit(1)
         return row
     }
 
@@ -245,7 +235,10 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
 
         getProject,
 
-        async listProjects(orgId: string, { limit, after }: { limit: number; after?: string }) {
+        async listProjects(
+            orgId: string,
+            { limit, after, unarchived }: { limit: number; after?: string; unarchived?: boolean }
+        ) {
             // As on Postgres, which cannot compare U+0000: no slug holds one, so nothing follows it.
             if (after?.includes('\u0000')) {
                 return []
@@ -258,7 +251,8 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .where(
                     and(
                         eq(project.orgId, sameId(orgId)),
-                        after === undefined ? undefined : gt(project.slug, after)
+                        after === undefined ? undefined : gt(project.slug, after),
+                        unarchived ? isNull(project.archivedAt) : undefined
                     )
                 )
                 .orderBy(asc(project.slug))
@@ -279,7 +273,13 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             return db
                 .select(projectColumns)
                 .from(project)
-                .where(and(eq(project.orgId, sameId(orgId)), inArray(project.id, posting)))
+                .where(
+                    and(
+                        eq(project.orgId, sameId(orgId)),
+                        isNull(project.archivedAt),
+                        inArray(project.id, posting)
+                    )
+                )
                 .orderBy(asc(project.slug))
                 .limit(limit)
         },
@@ -310,6 +310,23 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                                 eq(project.orgId, sameId(orgId)),
                                 eq(project.id, sameId(projectId)),
                                 isNull(project.publishedRevisionId)
+                            )
+                        )
+            ])
+            return changes === 1
+        },
+
+        async setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(project)
+                        .set({ archivedAt: archived ? iso(now) : null, updatedAt: iso(now) })
+                        .where(
+                            and(
+                                eq(project.orgId, sameId(orgId)),
+                                eq(project.id, sameId(projectId)),
+                                archived ? isNull(project.archivedAt) : isNotNull(project.archivedAt)
                             )
                         )
             ])

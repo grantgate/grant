@@ -8,7 +8,7 @@ import { permissionsOfOrgRole, sessionValidUntil } from '@grantgate/auth'
 import { parseConfig, type RunStatus, resultModeOf } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { checklistTicks, mayWorkOnChecklist, missingForSuccess } from '@grantgate/core'
-import type { EvaluatedRunWork, RunStore, StoredRunDetail } from '@grantgate/db'
+import type { EvaluatedRunWork, StoredRunDetail } from '@grantgate/db'
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
@@ -24,8 +24,7 @@ export type RunWorkReads = Pick<
     | 'listApprovalCandidates'
     | 'getRunAdmission'
     | 'getRevision'
-> &
-    Pick<RunStore, 'getDispatchState'>
+>
 
 export type RunWorkRequest =
     | { kind: 'tick'; itemId: string; checked: boolean }
@@ -99,13 +98,6 @@ const notManual = refusal(
     'Run is not finished by hand',
     'The result of this run is reported by its provider or workflow, so a person cannot set it. Check the run there.'
 )
-const archived = refusal(
-    409,
-    'project.archived',
-    'The project is archived',
-    'Nothing can be ticked in an archived project. You can still finish the run.'
-)
-
 const byRole = 'Ask a project admin for a role that can run this action.'
 function notYours(completedBy: Checklist['completedBy'], published: boolean, manual: boolean): Problem {
     let detail: string
@@ -228,22 +220,7 @@ export async function evaluateRunWork(
     }
     if (run.status !== 'running' || run.dispatchUncertain) return refused(notRunning(run))
 
-    if (request.kind === 'tick') {
-        const { admission } = snapshot
-        const state = await store.getDispatchState(
-            { orgId },
-            {
-                runId: run.id,
-                projectId: project.id,
-                releaseId: admission.releaseId,
-                releaseRevision: admission.releaseRevision,
-                actionId: admission.actionId,
-                environmentId: admission.environmentId,
-                rerun: snapshot.action.rerun
-            }
-        )
-        if (state?.archived) return refused(archived)
-    } else if (checklist && request.to === 'succeeded') {
+    if (request.kind === 'finish' && checklist && request.to === 'succeeded') {
         const ticks = checklistTicks(checklist, run.executorState)
         const missing = missingForSuccess(checklist, ticks)
         if (missing.length) return refused(incomplete(missing, run))

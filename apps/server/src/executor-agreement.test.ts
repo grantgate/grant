@@ -159,7 +159,8 @@ function factsOf(kind: Kind, settings: object): DispatchFacts {
             slug: 'app',
             name: 'App',
             publishedRevisionId: 'revision-1',
-            revisionSeq: 1
+            revisionSeq: 1,
+            archived: false
         },
         release,
         calendar: {

@@ -71,6 +71,9 @@ for). It is still not taken, so a ready release stays ready, for:
 
 A good build is refused for any of these.
 
+An archived project takes no announcement, of a good build or a failed one. `deploy-result` still records how a
+deploy that was already sent ended.
+
 A `run_url` that is not a usable `https` link, or that has a user name or password in it, is left out of a
 good build too.
 

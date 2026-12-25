@@ -779,6 +779,26 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    it('starts nothing in an archived project, and still answers a repeat of an accepted request', async () => {
+        const user = person('owner')
+        const accepted = { 'idempotency-key': ids.next() }
+        expect((await start(user, {}, accepted)).status).toBe(201)
+        await store.setProjectArchived(orgId, projectId, true, now)
+
+        const refused = await start(user, { environmentId: null })
+        expect(refused.status).toBe(409)
+        expect(await json(refused)).toMatchObject({
+            code: 'project.archived',
+            detail: expect.stringMatching(/is archived, so nothing can be run in it\. Restore it first\./)
+        })
+        // A release that changed since is not the answer to give: nothing about it would help.
+        expect(await json(await start(user, { releaseRevision: 2 }))).toMatchObject({
+            code: 'project.archived'
+        })
+        expect((await start(user, {}, accepted)).status).toBe(200)
+        expect(await store.listJobs()).toHaveLength(1)
+    })
+
     it('uses the scoped live membership instead of an earlier organization role', async () => {
         await publish({
             action: {

@@ -218,8 +218,20 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 })
             }
 
-            const project = c.get('project')
             const token = c.get('apiToken')
+            // Read again: a slow body leaves time for the project to be archived, or published anew.
+            const named = c.get('project')
+            const project = (await options.projects.findProject(token.orgId, named.id)) ?? named
+
+            if (project.archived) {
+                return problem(c, {
+                    status: 409,
+                    code: 'project.archived',
+                    title: 'Project archived',
+                    detail: `Project ${project.slug} is archived, so it takes no new releases.`,
+                    hint: `Restore it with PATCH /api/v1/projects/${project.slug} and {"archived": false}, then announce again.`
+                })
+            }
             const published = project.publishedRevisionId
                 ? await options.projects.getPublished(project.id)
                 : undefined
