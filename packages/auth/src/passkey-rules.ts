@@ -145,6 +145,16 @@ export function passkeyRules(options: {
             // With no session, the endpoint answers 401 itself.
             if (!current) return
 
+            // A page says whom it acts for: every tab shares the session, so another may have changed it.
+            const viewer = ctx.headers?.get('x-grant-viewer')
+            if (viewer && viewer !== current.user.id) {
+                throw new APIError('CONFLICT', {
+                    code: 'auth.session_changed',
+                    message:
+                        'Another account is signed in now, so nothing was changed. Reload the page to work with it.'
+                })
+            }
+
             const proof = await passkeyProofOf(ctx.context, current.session.id)
             const userId = current.user.id
             const change = { userId, sessionId: current.session.id, held: false }

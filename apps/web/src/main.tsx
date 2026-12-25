@@ -10,6 +10,7 @@ import { ImportProject } from './pages/import.tsx'
 import { ConfirmLink } from './pages/link.tsx'
 import { Login, readLoginSearch } from './pages/login.tsx'
 import { OlderReleaseRoute } from './pages/older-release-route.tsx'
+import { Passkeys } from './pages/passkeys.tsx'
 import { ProjectConfig } from './pages/project-config.tsx'
 import { Projects } from './pages/projects.tsx'
 import { Release, Releases, readReleaseSearch } from './pages/releases.tsx'
@@ -30,6 +31,11 @@ const loginRoute = createRoute({
 /** What a chat button's link opens (08 §10.2). */
 const linkRoute = createRoute({ getParentRoute: () => rootRoute, path: '/l/$token', component: ConfirmLink })
 const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: Setup })
+const passkeysRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/account/passkeys',
+    component: Passkeys
+})
 const tokensRoute = createRoute({ getParentRoute: () => rootRoute, path: '/tokens', component: Tokens })
 const connectionsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -90,6 +96,7 @@ const router = createRouter({
         loginRoute,
         linkRoute,
         setupRoute,
+        passkeysRoute,
         tokensRoute,
         connectionsRoute,
         newConnectionRoute,

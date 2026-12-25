@@ -146,6 +146,14 @@ export function Home() {
                     for your CI pipelines.
                 </p>
             )}
+            {meta.data.auth?.passkey && (
+                <p>
+                    <Link to="/account/passkeys" className="underline">
+                        Passkeys
+                    </Link>{' '}
+                    to sign in with, and to confirm changes that need it.
+                </p>
+            )}
             <p className="text-sm">
                 Server {meta.data.version} ({meta.data.edition}) · pre-alpha
             </p>

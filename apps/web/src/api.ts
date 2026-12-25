@@ -777,7 +777,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
             post<{ token: string; apiToken: ApiTokenView }>(`${API_BASE_PATH}/tokens`, token),
         revokeToken: (id: string) =>
             call<void>(`${API_BASE_PATH}/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-        passkeys: () => call<unknown[]>('/api/auth/passkey/list-user-passkeys'),
+        passkeys: () =>
+            call<Array<{ id: string; name?: string | null; createdAt: string }>>(
+                '/api/auth/passkey/list-user-passkeys'
+            ),
+        deletePasskey: (id: string) => post<unknown>('/api/auth/passkey/delete-passkey', { id }),
         passkeyRegisterOptions: () => call<unknown>('/api/auth/passkey/generate-register-options'),
         passkeyRegister: (response: unknown, name: string) =>
             post<unknown>('/api/auth/passkey/verify-registration', { response, name }),
@@ -796,13 +800,13 @@ export const api = createApi()
  * shared by every tab; the server refuses these requests (`auth.organization_changed`) once it works in
  * another, so the page never reads or writes another organization's project of the same slug.
  */
-export const apiFor = (organizationId: string, viewer?: string) =>
+export const apiFor = (organizationId: string | undefined, viewer?: string) =>
     createApi((input, init = {}) =>
         fetch(input, {
             ...init,
             headers: {
                 ...(init.headers as Record<string, string>),
-                'x-grant-organization': organizationId,
+                ...(organizationId !== undefined && { 'x-grant-organization': organizationId }),
                 ...(viewer !== undefined && { 'x-grant-viewer': viewer })
             }
         })

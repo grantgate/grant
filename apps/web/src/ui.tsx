@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Small pieces the sign-in and setup pages share, until packages/ui has its components (06).
 
-import type { ReactNode } from 'react'
-import type { ApiError, ConfigIssue, LoginProvider } from './api.ts'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ApiError, api, type ConfigIssue, type LoginProvider } from './api.ts'
+import { signInWithPasskey } from './passkey.ts'
 
 export function Page({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
     return (
@@ -36,8 +38,97 @@ export function Button({
     )
 }
 
+/** What a confirmation is for: who the page is for, and what was refused. */
+export interface Confirmation {
+    userId: string
+    /**
+     * Called as the button is pressed, before the passkey is asked for: holds the page still and takes the
+     * request that was refused. What it returns ends the hold, and sends that request when `confirmed`.
+     */
+    begin: () => (confirmed: boolean) => void
+}
+
+/** Whether the component is still on the page, for what comes after a wait. */
+export function useShown() {
+    const shown = useRef(false)
+
+    useEffect(() => {
+        shown.current = true
+
+        return () => {
+            shown.current = false
+        }
+    }, [])
+
+    return shown
+}
+
+/** Confirms with a passkey in place (12 §6), then sends again what was refused, unless the page was left. */
+export function ConfirmWithPasskey({ userId, begin }: Confirmation) {
+    const queryClient = useQueryClient()
+    const shown = useShown()
+    const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
+    const [busy, setBusy] = useState(false)
+    const [failed, setFailed] = useState<string | null>(null)
+
+    if (!meta.data?.auth?.passkey) {
+        return null
+    }
+
+    const confirm = async () => {
+        const end = begin()
+        let confirmed = false
+        setBusy(true)
+        setFailed(null)
+
+        try {
+            await signInWithPasskey(api)
+            // A read that left with the old cookie, one made as the prompt closed say, would be joined and
+            // answer that nobody is signed in: it is dropped first.
+            await queryClient.cancelQueries({ queryKey: ['me'] })
+            const me = await queryClient.fetchQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 0 })
+
+            if (!me) {
+                throw new Error(
+                    'This browser is signed out now, so nothing was sent again. Sign in, then try again.'
+                )
+            }
+
+            // With no session left, the passkey signs in whoever it belongs to.
+            if (me.user.id !== userId) {
+                throw new Error('That passkey signed in another account, so nothing was sent again.')
+            }
+
+            confirmed = true
+        } catch (caught) {
+            setFailed((caught as Error).message)
+        } finally {
+            setBusy(false)
+            end(confirmed && shown.current)
+        }
+    }
+
+    return (
+        <div className="mt-2 space-y-2">
+            <Button disabled={busy} onClick={confirm}>
+                Confirm with your passkey
+            </Button>
+            {failed && <p role="alert">{failed}</p>}
+        </div>
+    )
+}
+
 /** What went wrong and what to do, read out to screen readers as it appears; `children` with it. */
-export function ErrorNote({ error, children }: { error: unknown; children?: ReactNode }) {
+export function ErrorNote({
+    error,
+    confirm,
+    children
+}: {
+    error: unknown
+    /** Offered where the refusal is for want of a confirmation. */
+    confirm?: Confirmation
+    children?: ReactNode
+}) {
     if (!error) {
         return null
     }
@@ -51,6 +142,7 @@ export function ErrorNote({ error, children }: { error: unknown; children?: Reac
         >
             <p>{message ?? 'Something went wrong. Try again.'}</p>
             {hint && <p className="mt-1">{hint}</p>}
+            {code === 'auth.step_up_required' && confirm && <ConfirmWithPasskey {...confirm} />}
             {/* A new tab, so that what the page holds stays. */}
             {code === 'auth.step_up_required' && (
                 <p className="mt-1">
