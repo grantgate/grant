@@ -27,7 +27,7 @@ export const MAX_AUTHOR_COMMITS = 1_000_000
 const EMAIL = /<[^<>@]*@[^<>]*>|(?<![^\s"])[^\s"]*"[^"]*"[^\s"@]*@\S*|(?<!\S)\S+@\S+/g
 
 /** A name or login as kept: one line, nothing unseen, no email address, at most `max` characters. */
-function read(value: unknown, max: number) {
+export function read(value: unknown, max: number) {
     const seen = typeof value === 'string' ? sanitizeValue(value) : ''
     const bare = seen.replace(EMAIL, ' ')
     const text = [...bare.replace(/\s+/g, ' ').trim()].slice(0, max).join('').trim()
