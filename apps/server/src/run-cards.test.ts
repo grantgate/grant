@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { ConnectorError, type Notifier, type NotifierManifest } from '@grantgate/connector-sdk'
-import { RUN_CARD_JOB, releaseCardKey, runCardKey } from '@grantgate/core'
-import type { JobRow } from '@grantgate/db'
+import { channelCardJobKey, newCardJobKey, RUN_CARD_JOB, releaseCardKey, runCardKey } from '@grantgate/core'
+import type { CardRecord, JobRow } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DeferJob, PermanentJobError } from './jobs.ts'
 import { type RunCardOptions, runCardHandler } from './run-cards.ts'
@@ -18,6 +18,7 @@ import {
     projectId,
     publish,
     releaseId,
+    rev,
     scope,
     setUp,
     store,
@@ -143,6 +144,16 @@ async function decide(user: string, runId: string, verb: 'approve' | 'reject') {
 
 const after = (seconds: number) => new Date(clock.now().getTime() + seconds * 1000)
 
+/** As the dispatch and the callback leave a run that started, and then ended. */
+const started = (runId: string, at = after(1)) =>
+    exec(
+        "UPDATE run SET status = 'running', started_at = ?, callback_token_hash = 'h' WHERE id = ?",
+        at.toISOString(),
+        runId
+    )
+const succeeded = (runId: string, at = after(2)) =>
+    exec("UPDATE run SET status = 'succeeded', finished_at = ? WHERE id = ?", at.toISOString(), runId)
+
 async function approved() {
     const runId = await waiting()
     await show(runId)
@@ -153,6 +164,72 @@ async function approved() {
 }
 
 const card = (key: string) => store.listCardMessages(scope, projectId, key)
+
+/** An event that gave the release its status or revision, as an announce writes it. */
+const releaseNews = (at: Date) =>
+    exec(
+        "INSERT INTO release_event (org_id, release_id, type, payload, actor, created_at) VALUES (?, ?, 'announced', '{}', 'token:ci', ?)",
+        orgId,
+        releaseId,
+        at.toISOString()
+    )
+
+/** Ends a run with `status`, as a callback or the reconciler does. */
+const ended = (runId: string, status: string, at: Date) =>
+    exec('UPDATE run SET status = ?, finished_at = ? WHERE id = ?', status, at.toISOString(), runId)
+
+const release = (updateMode: 'thread' | 'new') => ({
+    event: 'release.ready',
+    channel: null,
+    releaseTypes: [],
+    updateMode,
+    blocks: [{ type: 'header', title: 'Ready' }]
+})
+
+/** Two channels: `oncall` hears of a run's start and not of its end. */
+const startsToOncall = () =>
+    publish({
+        action: { notify: [{ events: ['run.started'], channels: ['oncall'] }] },
+        project: { defaultChannel: 'releases' },
+        channels: [
+            { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' },
+            { id: 'oncall', kind: 'google_chat', connection, target: 'spaces/BBB' }
+        ]
+    })
+const at = (channel: string) => sent.filter(({ target }) => target === channel).map(({ title }) => title)
+
+/** A release's card as another job left it, sent `seconds` from now. */
+async function releaseCard(news: Pick<CardRecord, 'lastEvent'> & { runId?: string }) {
+    const holder = 'another job'
+    const now = clock.now()
+    const leased = await store.leaseCardMessage(scope, {
+        id: ids.next(),
+        projectId,
+        channelId: 'releases',
+        cardKey: releaseCardKey(releaseId),
+        connectionId: connection,
+        updateMode: 'in_place',
+        releaseId,
+        holder,
+        now,
+        until: after(60)
+    })
+    await store.recordCardMessage(scope, {
+        id: leased?.id as string,
+        holder,
+        connectionId: connection,
+        updateMode: 'in_place',
+        target: 'spaces/AAA',
+        channelMode: 'app',
+        platformRef: { name: 'spaces/AAA/messages/there' },
+        threadKey: null,
+        releaseVersion: 1,
+        releaseRevision: 1,
+        configRevisionId: rev,
+        now,
+        ...news
+    })
+}
 
 describe('a run that waits for approval', () => {
     it('gets a card of its own, which says how it is approved today', async () => {
@@ -220,6 +297,349 @@ describe('a run that waits for approval', () => {
         await show(runId)
 
         expect(sent).toEqual([])
+    })
+})
+
+describe('a run that was sent', () => {
+    it('is posted on its release’s card as it starts, and as it ends in that card’s place', async () => {
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        succeeded(runId)
+        await show(runId)
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([
+            ['post', 'Approval needed: Ship'],
+            ['update', 'Approval needed: Ship'],
+            ['post', 'Ship: v1.2.0'],
+            ['update', 'Ship succeeded: v1.2.0']
+        ])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([
+            { runId, lastEvent: 'run.finished/succeeded' }
+        ])
+    })
+
+    it('leaves the release’s card to news of the release that came later', async () => {
+        const runId = await approved()
+        started(runId)
+        await releaseCard({ lastEvent: 'release.ready' })
+        releaseNews(after(5))
+        sent = []
+
+        await show(runId)
+
+        expect(sent).toEqual([])
+
+        // The end comes after that news, and takes the card.
+        succeeded(runId, after(10))
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Ship succeeded: v1.2.0']])
+    })
+
+    it('times the release’s news by its events, not by a later write or the time it was first ready', async () => {
+        const runId = await approved()
+        started(runId)
+        await releaseCard({ lastEvent: 'release.ready' })
+        const later = after(5).toISOString()
+        exec('UPDATE release SET ready_at = ?, updated_at = ? WHERE id = ?', later, later, releaseId)
+        sent = []
+
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['update', 'Ship: v1.2.0']])
+    })
+
+    it('says how it ended where its start was told, routed there or not', async () => {
+        await startsToOncall()
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        succeeded(runId)
+        await show(runId)
+
+        expect(at('spaces/BBB').at(-1)).toBe('Ship succeeded: v1.2.0')
+        expect(at('spaces/AAA').at(-1)).toBe('Ship succeeded: v1.2.0')
+    })
+
+    it('keeps the newest news where a run that ended later is told of after one that started', async () => {
+        await startsToOncall()
+        const second = await waiting()
+        await decide(approver, second, 'reject')
+        const first = await approved()
+        started(first)
+        await show(first)
+        // The second starts, then the first ends, and the second’s job runs before the first’s.
+        exec('UPDATE run SET lock_key = NULL WHERE id = ?', second)
+        started(second, after(5))
+        succeeded(first, after(10))
+        await show(second)
+        await show(first)
+
+        expect(at('spaces/BBB').at(-1)).toBe('Ship succeeded: v1.2.0')
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([
+            { runId: first, lastEvent: 'run.finished/succeeded' },
+            { runId: first, lastEvent: 'run.finished/succeeded' }
+        ])
+    })
+
+    it('is told on a card of its own where the release’s card is not one that is edited', async () => {
+        await publish({
+            project: { defaultChannel: 'releases' },
+            channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+            cards: [release('thread')]
+        })
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        succeeded(runId)
+        await show(runId)
+
+        expect(await card(releaseCardKey(releaseId))).toEqual([])
+        expect(await card(`${releaseCardKey(releaseId)}/run:${runId}`)).toMatchObject([
+            { runId, lastEvent: 'run.finished/succeeded' }
+        ])
+        expect(sent.slice(-2).map(({ op }) => op)).toEqual(['post', 'update'])
+    })
+
+    it.each(['timed_out', 'dispatch_failed'])(
+        'posts the result that came after it was %s, where a card cannot be edited',
+        async (first) => {
+            await configured('webhook')
+            const runId = await approved()
+            started(runId)
+            ended(runId, first, after(2))
+            await show(runId)
+            await show(runId)
+            ended(runId, 'succeeded', after(3))
+            sent = []
+
+            await show(runId)
+            await show(runId)
+
+            expect(sent.map(({ op, title }) => [op, title])).toEqual([['post', 'Ship succeeded: v1.2.0']])
+        }
+    )
+
+    it('posts a late result where the post before it did not say where it went', async () => {
+        const runId = await approved()
+        started(runId)
+        ended(runId, 'timed_out', after(2))
+        failPost = new ConnectorError('timeout', 'No answer.', {
+            retryable: true,
+            sentToProvider: 'unknown'
+        })
+        await show(runId)
+        ended(runId, 'succeeded', after(3))
+        sent = []
+
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([['post', 'Ship succeeded: v1.2.0']])
+    })
+
+    it('waits where a new card for its release is asked for while it holds the card', async () => {
+        const runId = await approved()
+        started(runId)
+        const asking: RunCardOptions['store'] = {
+            ...store,
+            async leaseCardMessage(org, lease) {
+                const id = ids.next()
+                await store.enqueue({
+                    id,
+                    orgId,
+                    type: 'notify.card',
+                    payload: { releaseId, newCard: true },
+                    runAt: clock.now(),
+                    dedupeKey: newCardJobKey(releaseId, id)
+                })
+                return store.leaseCardMessage(org, lease)
+            }
+        }
+        sent = []
+
+        await expect(show(runId, { store: asking })).rejects.toBeInstanceOf(DeferJob)
+
+        expect(sent).toEqual([])
+    })
+
+    it('looks again where the card it was to take over stopped being one that is edited', async () => {
+        const runId = await approved()
+        started(runId)
+        const changing: RunCardOptions['store'] = {
+            ...store,
+            async leaseCardMessage(org, lease) {
+                if (lease.cardKey === releaseCardKey(releaseId)) {
+                    await publish({
+                        project: { defaultChannel: 'releases' },
+                        channels: [{ id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' }],
+                        cards: [release('new')]
+                    })
+                }
+                return store.leaseCardMessage(org, lease)
+            }
+        }
+        sent = []
+
+        await expect(show(runId, { store: changing })).rejects.toBeInstanceOf(DeferJob)
+        expect(sent).toEqual([])
+
+        await show(runId)
+        expect(sent.map(({ op }) => op)).toEqual(['post'])
+    })
+
+    it('leaves the release’s card to another run’s news that came later', async () => {
+        // One run at a time: the other one is over before this one is asked for.
+        const second = await waiting()
+        await decide(approver, second, 'reject')
+        const first = await approved()
+        started(first)
+        succeeded(second, after(20))
+        await releaseCard({ lastEvent: 'run.finished', runId: second })
+        sent = []
+
+        await show(first)
+
+        expect(sent).toEqual([])
+    })
+
+    it('is posted anew when a new card of the release may be out and unrecorded', async () => {
+        const runId = await approved()
+        await releaseCard({ lastEvent: 'release.ready' })
+        // A job for a new card stopped while it posted: the card in the row may not be the newest.
+        const stopped = await store.leaseCardMessage(scope, {
+            id: ids.next(),
+            projectId,
+            channelId: 'releases',
+            cardKey: releaseCardKey(releaseId),
+            connectionId: connection,
+            updateMode: 'in_place',
+            releaseId,
+            holder: 'a new card',
+            now: clock.now(),
+            until: after(60)
+        })
+        await store.markCardSend(scope, stopped?.id as string, 'a new card', 'new release.ready', after(-1))
+        started(runId)
+        sent = []
+
+        await show(runId)
+
+        expect(sent.map(({ op }) => op)).toEqual(['post'])
+    })
+
+    it('is posted once for each of its events where a card cannot be edited', async () => {
+        await configured('webhook')
+        const runId = await approved()
+        started(runId)
+        await show(runId)
+        await show(runId)
+        succeeded(runId)
+        await show(runId)
+        await show(runId)
+
+        expect(sent.map(({ op, title }) => [op, title])).toEqual([
+            ['post', 'Approval needed: Ship'],
+            ['post', 'Ship: v1.2.0'],
+            ['post', 'Ship succeeded: v1.2.0']
+        ])
+        // In the release's thread, all of them.
+        expect(new Set(sent.map(({ threadKey }) => threadKey)).size).toBe(1)
+    })
+
+    it('waits while a new card for its release is on the way', async () => {
+        const runId = await approved()
+        started(runId)
+        const id = ids.next()
+        await store.enqueue({
+            id,
+            orgId,
+            type: 'notify.card',
+            payload: { releaseId, newCard: true },
+            runAt: clock.now(),
+            dedupeKey: newCardJobKey(releaseId, id)
+        })
+        sent = []
+
+        await expect(show(runId)).rejects.toBeInstanceOf(DeferJob)
+
+        expect(sent).toEqual([])
+    })
+
+    it('waits for a new card on its way to one channel in that channel alone', async () => {
+        await startsToOncall()
+        const runId = await approved()
+        started(runId)
+        const id = ids.next()
+        await store.enqueue({
+            id,
+            orgId,
+            type: 'notify.card',
+            payload: { releaseId, newCard: true, channels: ['releases'] },
+            runAt: clock.now(),
+            dedupeKey: channelCardJobKey(releaseId, 'releases', id)
+        })
+        sent = []
+
+        await expect(show(runId)).rejects.toBeInstanceOf(DeferJob)
+
+        // Told where nothing is on its way.
+        expect(sent.map(({ op, target }) => [op, target])).toEqual([['post', 'spaces/BBB']])
+        expect(await card(releaseCardKey(releaseId))).toMatchObject([{ channelId: 'oncall' }])
+    })
+
+    it('fails the channel that cannot get the card, and queues the one that has to look again', async () => {
+        const other = ids.next()
+        await store.createConnection({
+            id: other,
+            orgId,
+            kind: 'slack',
+            name: 'Elsewhere',
+            config: {},
+            connectorVersion: '0.0.0',
+            createdBy: 'u-1',
+            now: clock.now(),
+            secrets: []
+        })
+        await publish({
+            action: { notify: [{ events: ['run.started'], channels: ['elsewhere'] }] },
+            project: { defaultChannel: 'releases' },
+            channels: [
+                { id: 'releases', kind: 'google_chat', connection, target: 'spaces/AAA' },
+                { id: 'elsewhere', kind: 'slack', connection: other, target: 'C1' }
+            ]
+        })
+        const runId = await approved()
+        started(runId)
+        const asking: RunCardOptions['store'] = {
+            ...store,
+            // A new card for one channel is queued while the job takes that channel’s release card.
+            async leaseCardMessage(org, lease) {
+                if (lease.channelId === 'releases' && lease.cardKey === releaseCardKey(releaseId)) {
+                    const id = ids.next()
+                    await store.enqueue({
+                        id,
+                        orgId,
+                        type: 'notify.card',
+                        payload: { releaseId, newCard: true, channels: ['releases'] },
+                        runAt: clock.now(),
+                        dedupeKey: channelCardJobKey(releaseId, 'releases', id)
+                    })
+                }
+                return store.leaseCardMessage(org, lease)
+            }
+        }
+        const notifierFor: RunCardOptions['notifierFor'] = ({ id }) =>
+            id === other ? undefined : { notifier, manifest }
+
+        await expect(show(runId, { notifierFor, store: asking })).rejects.toMatchObject({
+            code: 'card_not_sent'
+        })
+
+        expect((await store.listJobs()).filter((item) => item.type === RUN_CARD_JOB)).toContainEqual(
+            expect.objectContaining({ payload: { runId, channels: ['releases'] }, runAt: after(5) })
+        )
     })
 })
 

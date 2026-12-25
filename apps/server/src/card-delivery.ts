@@ -698,9 +698,10 @@ export function cardDelivery(options: CardDeliveryOptions) {
         }
 
         const busy = outcomes.flatMap((outcome) => (outcome.kind === 'busy' ? [outcome.channel] : []))
+        const moved = outcomes.flatMap((outcome) => (outcome.kind === 'moved' ? [outcome.channel] : []))
         const held = own ? limited : []
         const again = new Date(now + (held.length > 0 ? Math.max(...held.map(pauseOf)) : CARD_BUSY_RETRY_MS))
-        const waiting = [...new Set([...busy, ...held.map(({ channel }) => channel)])]
+        const waiting = [...new Set([...busy, ...moved, ...held.map(({ channel }) => channel)])]
         const dead = others
 
         // The hour of a new card's job starts here: it was queued before the chat was asked.
@@ -709,13 +710,10 @@ export function cardDelivery(options: CardDeliveryOptions) {
             await noteAfter(job, { refused: job.attempts, limitedSince: now }, unnoted)
         }
 
-        // Only a new card's job ends so, and it has one channel: nothing else of it is kept waiting.
-        if (unfinished.moved && outcomes.some((outcome) => outcome.kind === 'moved')) {
-            throw new DeferJob(again, unfinished.moved)
-        }
-
         if (waiting.length > 0 && !dead.some((failure) => failure.kind === 'failed')) {
-            throw new DeferJob(again, held.length > 0 ? 'The chat asked to slow down.' : unfinished.busy)
+            const why = (moved.length > 0 && unfinished.moved) || unfinished.busy
+
+            throw new DeferJob(again, held.length > 0 ? 'The chat asked to slow down.' : why)
         }
 
         if (dead.length > 0) {
