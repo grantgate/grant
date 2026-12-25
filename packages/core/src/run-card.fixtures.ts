@@ -2,6 +2,7 @@
 // A project, a release and a run on it, as the run card tests show them.
 import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import type { ReleaseRecord } from './ports.ts'
+import type { KeptChange } from './release-changes.ts'
 import {
     type CardDecision,
     type CardPerson,
@@ -11,6 +12,7 @@ import {
     type RunCardRun,
     runCardPlacements
 } from './run-card.ts'
+import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 
 const CONNECTION = '0193d1f2-0000-7000-8000-00000000c001'
 
@@ -63,6 +65,18 @@ export function configOf(change: Change = () => {}): ProjectConfig {
 
 /** A time on the day of the tests. */
 export const at = (time: string) => new Date(`2026-12-11T${time}${time.length > 5 ? '' : ':00'}Z`)
+
+export const keptChange = (at: number, overrides: Partial<KeptChange> = {}): KeptChange => ({
+    sha: at.toString(16).padStart(40, '0'),
+    message: `Change ${at}`,
+    authorName: 'Ann',
+    authorLogin: null,
+    prNumber: at,
+    prUrl: null,
+    issueKeys: [],
+    committedAt: null,
+    ...overrides
+})
 
 export const release = (overrides: Partial<ReleaseRecord> = {}): ReleaseRecord => ({
     id: '0193d1f2-0000-7000-8000-0000000000e1',
@@ -150,6 +164,7 @@ export interface Options {
     run?: RunCardRun
     people?: RunCardPeople
     release?: ReleaseRecord
+    snapshot?: RunReleaseSnapshot
     config?: ProjectConfig
     admitted?: ProjectConfig
     /** Which of the run's placements; the release card's when it has two. */
@@ -169,6 +184,7 @@ export function factsOf(options: Options = {}): RunCardFacts {
         placement,
         people: options.people ?? people(),
         release: options.release ?? release(),
+        snapshot: options.snapshot,
         project: { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' },
         config,
         admitted: options.admitted ?? config,

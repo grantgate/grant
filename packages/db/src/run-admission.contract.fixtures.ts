@@ -2703,6 +2703,24 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
         expect(await jobless()).toContain(run.id)
     })
 
+    it('keeps what a card shows of the release with the run, and reads it back', async () => {
+        const releaseSnapshot = {
+            v: 1 as const,
+            commitSha: 'a'.repeat(40),
+            ref: 'refs/heads/main',
+            url: 'https://acme.test/build/1',
+            fields: { image: 'web:1', size: 7 },
+            authors: [{ name: 'Ann', login: null, commits: 2 }]
+        }
+        const kept = press({ releaseSnapshot, rerun: 'always' })
+        const without = press({ rerun: 'always' })
+
+        expect(await store.createRun(kept, [jobFor(kept)])).toMatchObject({ created: true })
+        expect(await store.createRun(without, [jobFor(without)])).toMatchObject({ created: true })
+        expect((await store.getRunAdmission(scope, kept.id))?.releaseSnapshot).toEqual(releaseSnapshot)
+        expect(await store.getRunAdmission(scope, without.id)).not.toHaveProperty('releaseSnapshot')
+    })
+
     it('records the first event and returns the original run on duplicate admission', async () => {
         const run = press()
         const repeated = { ...run, id: ids.next() }

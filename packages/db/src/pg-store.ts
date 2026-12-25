@@ -2,7 +2,13 @@
 // RunStore on Postgres. Atomic groups are transactions; winners are decided by RETURNING; job claims use
 // FOR UPDATE SKIP LOCKED so any number of workers can share the queue (.plan/10 §24.3).
 
-import type { DispatchEvidence, OrgScope, RunPatch } from '@grantgate/core'
+import {
+    type DispatchEvidence,
+    type OrgScope,
+    type RunPatch,
+    readRunReleaseSnapshot,
+    runReleaseSnapshotText
+} from '@grantgate/core'
 import { and, asc, eq, getColumns, inArray, type SQL, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
@@ -604,6 +610,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                     environmentId: run.environmentId,
                     configRevisionId: run.configRevisionId,
                     releaseRevision: run.releaseRevision,
+                    releaseSnapshot: run.releaseSnapshot,
                     inputs: run.inputs,
                     reason: run.reason,
                     approvalsRequired: run.approvalsRequired,
@@ -631,8 +638,11 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                 )
             )
                 return undefined
+            const { releaseSnapshot, ...admitted } = row
+            const kept = readRunReleaseSnapshot(releaseSnapshot)
             return {
-                ...row,
+                ...admitted,
+                ...(kept && { releaseSnapshot: kept }),
                 configRevisionId: row.configRevisionId,
                 releaseRevision: row.releaseRevision,
                 inputs: row.inputs
@@ -726,6 +736,8 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             const session = admissionSessionParameters(input)
             if (session === null) return { created: false, reason: 'session_changed' }
             const jobs = session ? captureSessionJobs(proposedJobs) : proposedJobs
+            // Written out before any wait, as the rest of what was admitted is.
+            const kept = a?.releaseSnapshot ? runReleaseSnapshotText(a.releaseSnapshot) : null
             const readAdmissionClock = async (tx: Tx) => {
                 const bounds = a?.timeWindow
                 const checked = await tx.execute<{
@@ -852,14 +864,16 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                             const inserted = await tx.execute<RunRow>(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, actor_id, source, idempotency_key,
-                                         request_hash, config_revision_id, release_revision, inputs, reason,
-                                         approvals_required, expires_at, queued_at, dispatch_at, created_at, updated_at)
+                                         request_hash, config_revision_id, release_revision, release_snapshot, inputs,
+                                         reason, approvals_required, expires_at, queued_at, dispatch_at, created_at,
+                                         updated_at)
                         SELECT ${input.id}::uuid, ${input.orgId}::uuid, ${input.projectId}::uuid,
                                (SELECT COALESCE(MAX(number), 0) + 1 FROM run WHERE project_id = ${input.projectId}::uuid),
                                ${input.actionId}, ${input.releaseId}::uuid, ${input.environmentId}, ${input.status},
                                ${input.lockKey}, ${input.envKey}, ${input.envExclusive}, ${input.actorId}, ${input.source},
                                ${input.idempotencyKey ?? null}, ${a?.requestHash ?? null}, ${a?.configRevisionId ?? null}::uuid, ${a?.releaseRevision ?? null},
-                               ${a ? JSON.stringify(a.inputs) : null}::jsonb, ${a?.reason ?? null}, ${a?.approvalsRequired ?? 0},
+                               ${kept}::jsonb, ${a ? JSON.stringify(a.inputs) : null}::jsonb, ${a?.reason ?? null},
+                               ${a?.approvalsRequired ?? 0},
                                ${a?.expiresAt ?? null}::timestamptz, ${a?.queuedAt ?? null}::timestamptz,
                                ${a?.dispatchAt ?? null}::timestamptz, ${input.now}::timestamptz, ${input.now}::timestamptz
                         WHERE ${a ? rerunAllowed(input, a) : sql`true`}

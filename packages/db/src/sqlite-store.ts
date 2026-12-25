@@ -3,7 +3,7 @@
 // two is how a group of statements is made atomic: a transaction on better-sqlite3, batch() on D1.
 // Nothing here may import Node APIs: the D1 entry bundles this file for Workers.
 
-import type { OrgScope, RunPatch } from '@grantgate/core'
+import { type OrgScope, type RunPatch, readRunReleaseSnapshot, runReleaseSnapshotText } from '@grantgate/core'
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm'
 import type { SQLiteAsyncDatabase } from 'drizzle-orm/sqlite-core'
 import { isUuid } from './config-store.ts'
@@ -609,6 +609,7 @@ export function createSqliteStore(
                     environmentId: run.environmentId,
                     configRevisionId: run.configRevisionId,
                     releaseRevision: run.releaseRevision,
+                    releaseSnapshot: run.releaseSnapshot,
                     inputs: run.inputs,
                     reason: run.reason,
                     approvalsRequired: run.approvalsRequired,
@@ -639,8 +640,11 @@ export function createSqliteStore(
                 )
             )
                 return undefined
+            const { releaseSnapshot, ...admitted } = row
+            const kept = readRunReleaseSnapshot(releaseSnapshot)
             return {
-                ...row,
+                ...admitted,
+                ...(kept && { releaseSnapshot: kept }),
                 configRevisionId: row.configRevisionId,
                 releaseRevision: row.releaseRevision,
                 inputs,
@@ -740,6 +744,8 @@ export function createSqliteStore(
             const session = admissionSessionParameters(input)
             if (session === null) return { created: false, reason: 'session_changed' }
             const jobs = session ? captureSessionJobs(proposedJobs) : proposedJobs
+            // Written out before any wait, as the rest of what was admitted is.
+            const kept = a?.releaseSnapshot ? runReleaseSnapshotText(a.releaseSnapshot) : null
 
             for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
                 const token = crypto.randomUUID()
@@ -748,15 +754,17 @@ export function createSqliteStore(
                     db.run(sql`
                         INSERT INTO run (id, org_id, project_id, number, action_id, release_id, environment_id, status,
                                          lock_key, env_key, env_exclusive, op_token, actor_id, source, idempotency_key,
-                                         request_hash, config_revision_id, release_revision, inputs, reason,
-                                         approvals_required, expires_at, queued_at, dispatch_at, created_at, updated_at)
+                                         request_hash, config_revision_id, release_revision, release_snapshot, inputs,
+                                         reason, approvals_required, expires_at, queued_at, dispatch_at, created_at,
+                                         updated_at)
                         SELECT ${input.id}, ${input.orgId}, ${input.projectId},
                                (SELECT COALESCE(MAX(number), 0) + 1 FROM run WHERE project_id = ${input.projectId}),
                                ${input.actionId}, ${input.releaseId}, ${input.environmentId}, ${input.status},
                                ${input.lockKey}, ${input.envKey}, ${bool(input.envExclusive)}, ${token}, ${input.actorId},
                                ${input.source}, ${input.idempotencyKey ?? null},
                                ${a?.requestHash ?? null}, ${a?.configRevisionId ?? null}, ${a?.releaseRevision ?? null},
-                               ${a ? JSON.stringify(a.inputs) : null}, ${a?.reason ?? null}, ${a?.approvalsRequired ?? 0},
+                               ${kept}, ${a ? JSON.stringify(a.inputs) : null}, ${a?.reason ?? null},
+                               ${a?.approvalsRequired ?? 0},
                                ${isoOrNull(a?.expiresAt ?? null)}, ${isoOrNull(a?.queuedAt ?? null)},
                                ${isoOrNull(a?.dispatchAt ?? null)}, ${now}, ${now}
                         WHERE ${a ? currentSnapshot(input, a) : sql`1 = 1`}

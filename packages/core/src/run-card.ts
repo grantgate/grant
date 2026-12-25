@@ -24,6 +24,7 @@ import {
 } from './release-card.ts'
 import { parseVersion } from './release-version.ts'
 import { finishedRunCardTiming } from './run-card-timing.ts'
+import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 
 /** The card of a run that asked for approval. */
 export const runCardKey = (runId: string) => `run:${runId}`
@@ -138,6 +139,8 @@ export interface RunCardFacts {
     placement: RunCardPlacement
     people: RunCardPeople
     release: ReleaseRecord
+    /** What the run kept of its release when it was admitted; absent for a run made before that was kept. */
+    snapshot?: RunReleaseSnapshot | null
     project: CardProject
     /** The published revision: channels, routes, card templates, release types and calendars. */
     config: ProjectConfig
@@ -181,11 +184,16 @@ export function cardApprovals({ people, run }: Pick<RunCardFacts, 'people' | 'ru
 export const runReleasePage = ({ baseUrl, project, release }: RunCardFacts) =>
     `${baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
 
+/** How many changes the release that the run had lists, those a card does not name included. */
+export const changesCountOf = ({ release, run, snapshot }: RunCardFacts) =>
+    release.revision === run.releaseRevision ? release.changesCount : (snapshot?.changesCount ?? 0)
+
 /**
- * The release as the run had it. After a later build, what the row holds of that build is left out, and a
- * route that reads it does not match (`routeRunEvent`). The tag stays, so its version does.
+ * The release as the run had it. After a later build, what the row holds of that build is left out, and a card
+ * takes it from what the run kept, where it kept it. A route that reads it does not match (`routeRunEvent`).
+ * The tag stays, so its version does.
  */
-function releaseOf({ release, config, admitted, run }: RunCardFacts, announced: boolean) {
+function releaseOf({ release, config, admitted, run, snapshot }: RunCardFacts, announced: boolean) {
     const namespaceOf = announced ? releaseNamespace : cardReleaseNamespace
     if (release.revision === run.releaseRevision) return namespaceOf(release, config)
 
@@ -208,9 +216,30 @@ function releaseOf({ release, config, admitted, run }: RunCardFacts, announced: 
         changes: [],
         changesCount: 0
     }
+    // What the run kept is what a card may show, not what was announced: routes are not judged by it.
+    const kept = announced ? null : snapshot
+    const asRun = kept
+        ? {
+              ...tagOnly,
+              commitSha: kept.commitSha,
+              ref: kept.ref,
+              url: kept.url,
+              buildUrl: kept.buildUrl ?? null,
+              fields: kept.fields,
+              authors: kept.authors ?? [],
+              // What a run keeps of a change is what a card shows of one.
+              changes: (kept.changes ?? []).map((change) => ({
+                  ...change,
+                  authorLogin: null,
+                  prUrl: null,
+                  committedAt: null
+              })),
+              changesCount: kept.changesCount ?? 0
+          }
+        : tagOnly
 
     return {
-        ...namespaceOf(tagOnly, config),
+        ...namespaceOf(asRun, config),
         revision: run.releaseRevision,
         status: null,
         source: null

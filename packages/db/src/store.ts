@@ -28,6 +28,7 @@ import type {
     ReleaseWrite,
     RunApprovalDecision,
     RunDetail,
+    RunReleaseSnapshot,
     RunRepository,
     RunTransition,
     SetupRepository
@@ -79,6 +80,8 @@ export interface RunAdmission {
     configDocumentHash?: string
     releaseRevision: number
     releaseRowVersion: number
+    /** What the run keeps of that release for its cards, which a later build overwrites on the release. */
+    releaseSnapshot?: RunReleaseSnapshot | null
     /** Project bindings read by the caller to evaluate permissions and the action's guards. */
     projectAccess: ProjectAccessSnapshot
     /**
