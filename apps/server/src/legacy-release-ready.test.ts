@@ -37,7 +37,9 @@ const setting = {
         'acme/stale': { project: 'web', artifactField: { web: 'digest' } },
         'acme/draft': { project: 'draft', artifactField: {} },
         'acme/gone': { project: 'gone', artifactField: {} },
-        'acme/hand': { project: 'hand', artifactField: {} }
+        'acme/hand': { project: 'hand', artifactField: {} },
+        'acme/once': { project: 'once', artifactField: {} },
+        'acme/strict': { project: 'strict', artifactField: {} }
     }
 }
 
@@ -77,7 +79,8 @@ afterEach(async () => {
 
 function app(
     { organization }: { organization?: string } = { organization: 'acme' },
-    stored: Partial<Store> = {}
+    stored: Partial<Store> = {},
+    releases: Partial<Store> = {}
 ) {
     const write = (fields: object, message: string) => {
         lines.push({ message, ...fields })
@@ -109,7 +112,7 @@ function app(
                     ...stored
                 },
                 vault,
-                releases: { releases: store, clock, ids },
+                releases: { releases: { ...store, ...releases }, clock, ids },
                 log: { info: write, warn: write, error: write }
             }
         }
@@ -183,18 +186,273 @@ describe('release-ready', () => {
         await expect(found('mobile-7', 'mobile')).resolves.toMatchObject({ fields: { runtime: '49.0.0' } })
     })
 
-    it('refuses an artifact for a type the setting names no field for, and takes none as none', async () => {
-        const bare = { ...web, repository: 'acme/bare', status: 'failure' }
+    it('takes no artifact as none for a type the setting names no field for', async () => {
+        const bare = { ...web, repository: 'acme/bare', status: 'failure', artifact: '' }
 
-        await expect(send(bare)).resolves.toEqual(
-            no(
-                'The older release route has no field for the artifact of a web release in project web. Name one in the settings of the route, or send no artifact.'
-            )
-        )
-        await expect(found()).resolves.toBeUndefined()
-
-        await expect(send({ ...bare, artifact: '' })).resolves.toEqual(failure)
+        await expect(send(bare)).resolves.toEqual(failure)
         await expect(found()).resolves.toMatchObject({ fields: { named: 'v1.2.3' } })
+    })
+
+    // The artifact of a build that cannot be placed, and what is said about it.
+    const unplaced = [
+        [
+            'a type the setting names no field for',
+            { repository: 'acme/bare' },
+            'The older release route has no field for the artifact of a web release in project web. Name one in the settings of the route, or send no artifact.'
+        ],
+        [
+            'a field the type no longer has',
+            { repository: 'acme/stale' },
+            'The older release route puts the artifact of a web release in the field digest, which project web does not have. Fix the settings of the route.'
+        ],
+        [
+            'a value the field cannot hold',
+            { artifact: 'not an image' },
+            'Image must be an image reference such as registry/name:tag, name@sha256:… or both'
+        ]
+    ] as const
+
+    it.each(unplaced)('refuses a good build with the artifact of %s', async (_, body, reason) => {
+        const [status, answer] = await send({ ...web, ...body })
+
+        expect(status).toBe(200)
+        expect(JSON.parse(answer as string)).toEqual({ ok: false, error: expect.stringContaining(reason) })
+        await expect(found()).resolves.toBeUndefined()
+        await expect(queued()).resolves.toBe(0)
+    })
+
+    it.each(unplaced)('fails a ready release without the artifact of %s', async (_, body, reason) => {
+        await send({ ...web, commit_sha: SHA })
+        lines = []
+
+        await expect(send({ ...web, ...body, status: 'cancelled', commit_sha: SHA })).resolves.toEqual(
+            failure
+        )
+
+        await expect(found()).resolves.toMatchObject({
+            status: 'failed',
+            fields: { image: 'acme/web:1.2.3' }
+        })
+        expect(lines).toContainEqual({
+            message: 'the older release route announced a release with warnings',
+            project: 'web',
+            tag: 'v1.2.3',
+            warnings: expect.arrayContaining([
+                { field: expect.stringMatching(/^(artifact|image)$/), message: reason }
+            ])
+        })
+        expect(JSON.stringify(lines)).not.toContain('was ignored')
+    })
+
+    it.each(unplaced)('records a first build that failed without the artifact of %s', async (_, body) => {
+        await expect(send({ ...web, ...body, status: 'failure' })).resolves.toEqual(failure)
+
+        const release = await found()
+        expect(release).toMatchObject({ status: 'failed' })
+        expect(release?.fields).not.toHaveProperty('image')
+        await expect(queued()).resolves.toBe(1)
+    })
+
+    it.each([
+        ['that is not https', 'http://ci.acme.test/releases/1'],
+        ['with no scheme', 'ci.acme.test/releases/1'],
+        ['with a space in it', 'https://ci.acme.test/a b'],
+        ['longer than the route reads', `https://ci.acme.test/${'a'.repeat(2000)}`]
+    ])('fails a ready release without a link %s', async (_, release_url) => {
+        await send(web)
+        lines = []
+
+        await expect(send({ ...web, status: 'failure', release_url })).resolves.toEqual(failure)
+
+        await expect(found()).resolves.toMatchObject({ status: 'failed', url: null })
+        expect(lines).toContainEqual(
+            expect.objectContaining({
+                warnings: expect.arrayContaining([
+                    { field: 'release_url', message: expect.stringContaining('release') }
+                ])
+            })
+        )
+    })
+
+    it('leaves out both a link and an artifact that a failed build cannot keep', async () => {
+        await expect(
+            send({ ...web, status: 'failure', release_url: 'http://a.test', artifact: 'not an image' })
+        ).resolves.toEqual(failure)
+
+        await expect(found()).resolves.toMatchObject({ status: 'failed', url: null })
+        expect(lines).toContainEqual(
+            expect.objectContaining({
+                warnings: expect.arrayContaining([
+                    expect.objectContaining({ field: 'release_url' }),
+                    expect.objectContaining({ field: 'image' })
+                ])
+            })
+        )
+    })
+
+    it('takes a blank link as none, and a link with space around it without', async () => {
+        await expect(send({ ...web, release_url: '   ' })).resolves.toEqual(card)
+        await expect(found()).resolves.toMatchObject({ url: null })
+        await expect(
+            send({ ...web, release_tag: 'v1.2.4', release_url: ' https://ci.acme.test/releases/2\n' })
+        ).resolves.toEqual(card)
+        await expect(found('v1.2.4')).resolves.toMatchObject({
+            url: 'https://ci.acme.test/releases/2',
+            fields: { link: 'https://ci.acme.test/releases/2' }
+        })
+    })
+
+    it.each<[string, unknown]>([
+        ['artifact', 5],
+        ['artifact', 'x'.repeat(2001)],
+        ['release_url', 5],
+        ['run_url', {}],
+        ['changes', 'one'],
+        ['authors', {}]
+    ])('records a failed build without a %s that is not of its kind', async (field, value) => {
+        await send(web)
+
+        await expect(send({ ...web, status: 'failure', [field]: value })).resolves.toEqual(failure)
+
+        await expect(found()).resolves.toMatchObject({ status: 'failed' })
+        expect(lines).toContainEqual(
+            expect.objectContaining({
+                warnings: expect.arrayContaining([expect.objectContaining({ field })])
+            })
+        )
+    })
+
+    it.each(['success', 'failure'])(
+        'asks for a %s again when others keep writing the release',
+        async (status) => {
+            await send(web)
+            const contended = app(undefined, {}, { updateRelease: async () => undefined })
+
+            const response = await contended.request('/internal/release', {
+                method: 'POST',
+                body: JSON.stringify({
+                    secret: SECRET,
+                    kind: 'release-ready',
+                    ...web,
+                    status,
+                    commit_sha: SHA
+                })
+            })
+
+            expect([response.status, response.headers.get('retry-after'), await response.text()]).toEqual([
+                503,
+                '5',
+                '{"ok":false,"error":"busy, try again"}'
+            ])
+            await expect(found()).resolves.toMatchObject({ status: 'ready', commitSha: null })
+        }
+    )
+
+    it.each([{ commit_sha: 'main' }, { commit_sha: ['a'] }])(
+        'refuses a failed build too for %j',
+        async (bad) => {
+            await send(web)
+
+            const [status, answer] = await send({ ...web, status: 'failure', ...bad })
+
+            expect([status, JSON.parse(answer as string).ok]).toEqual([200, false])
+            await expect(found()).resolves.toMatchObject({ status: 'ready' })
+        }
+    )
+
+    /** Project `strict`, with one release type of these fields, and the release a tag of it made. */
+    async function strict(fields: object[], lifecycle: object = {}) {
+        const id = ids.next()
+        await store.createProject({ id, orgId: ORG, slug: 'strict', name: 'Strict', now })
+        const types = [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                lifecycle,
+                fields
+            }
+        ]
+        await publishConfig({ store, ids, now, orgId: ORG, projectId: id }, { slug: 'strict', types })
+
+        return () => store.findRelease({ orgId: ORG }, id, 'web', 'v1.0.0')
+    }
+
+    const build = { repository: 'acme/strict', release_tag: 'v1.0.0', status: 'success', commit_sha: SHA }
+    const readyOnly = { key: 'state', label: 'State', type: 'enum', options: ['ready'], from: 'status' }
+
+    it('fails a ready release though a field that reads the status has no word for failed', async () => {
+        const release = await strict([readyOnly])
+        await expect(send(build)).resolves.toEqual(card)
+        lines = []
+
+        await expect(send({ ...build, status: 'failure' })).resolves.toEqual(failure)
+
+        await expect(release()).resolves.toMatchObject({ status: 'failed' })
+        expect(lines).toContainEqual(
+            expect.objectContaining({
+                warnings: [{ field: 'state', message: expect.stringContaining('State must be one of') }]
+            })
+        )
+    })
+
+    it('records a failure without each field that cannot hold the tag, commit or link', async () => {
+        const number = (key: string, from: string) => ({ key, label: key, type: 'number', from })
+        const release = await strict([
+            number('named', 'tag'),
+            number('sha', 'commit'),
+            number('link', 'url'),
+            { key: 'kept', label: 'Kept', type: 'text', from: 'status' }
+        ])
+        const failed = { ...build, status: 'failure', release_url: 'https://ci.acme.test/1' }
+
+        await expect(send(failed)).resolves.toEqual(failure)
+
+        await expect(release()).resolves.toMatchObject({ status: 'failed', fields: { kept: 'failed' } })
+    })
+
+    it('records the failure of the same build for a type that takes no re-announcements', async () => {
+        // A field that reads the status makes any failure differ from the release: not another build for that.
+        const state = { key: 'state', label: 'State', type: 'text', from: 'status' }
+        const release = await strict([state], { reannounce: 'reject' })
+        await expect(send(build)).resolves.toEqual(card)
+
+        const [, other] = await send({ ...build, status: 'failure', commit_sha: 'a'.repeat(40) })
+        expect(JSON.parse(other as string).error).toMatch(/already announced with a different commit/)
+        await expect(release()).resolves.toMatchObject({ status: 'ready' })
+
+        await expect(send({ ...build, status: 'failure' })).resolves.toEqual(failure)
+        await expect(release()).resolves.toMatchObject({ status: 'failed', fields: { state: 'ready' } })
+        expect(lines).toContainEqual(
+            expect.objectContaining({ warnings: [expect.objectContaining({ field: 'fields' })] })
+        )
+    })
+
+    it('keeps the refusal of a type that takes no re-announcements', async () => {
+        const id = ids.next()
+        await store.createProject({ id, orgId: ORG, slug: 'once', name: 'Once', now })
+        const types = [
+            {
+                id: 'web',
+                name: 'Web',
+                detection: { sources: [{ kind: 'api' }] },
+                matching: { tagPattern: { value: 'v*' } },
+                lifecycle: { reannounce: 'reject' }
+            }
+        ]
+        await publishConfig({ store, ids, now, orgId: ORG, projectId: id }, { slug: 'once', types })
+        const once = { repository: 'acme/once', release_tag: 'v1.0.0', status: 'success', commit_sha: SHA }
+        const release = () => store.findRelease({ orgId: ORG }, id, 'web', 'v1.0.0')
+        await expect(send(once)).resolves.toEqual(card)
+
+        const [, answer] = await send({ ...once, status: 'failure', commit_sha: 'a'.repeat(40) })
+
+        expect(JSON.parse(answer as string).error).toMatch(/already announced with a different commit/)
+        await expect(release()).resolves.toMatchObject({ status: 'ready' })
+        // The same build failing is no re-announcement.
+        await expect(send({ ...once, status: 'failure' })).resolves.toEqual(failure)
+        await expect(release()).resolves.toMatchObject({ status: 'failed' })
     })
 
     it('gives fields that read the tag, commit, link or status what the API would give them', async () => {
@@ -222,15 +480,6 @@ describe('release-ready', () => {
             tag: 'v1.2.3',
             warnings: [{ field: 'build', message: expect.stringContaining('default') }]
         })
-    })
-
-    it('says so when the setting names a field the type no longer has', async () => {
-        await expect(send({ ...web, repository: 'acme/stale' })).resolves.toEqual(
-            no(
-                'The older release route puts the artifact of a web release in the field digest, which project web does not have. Fix the settings of the route.'
-            )
-        )
-        await expect(found()).resolves.toBeUndefined()
     })
 
     it.each(['acme/other', 'ACME/web', 'constructor', '__proto__', 'toString', ''])(

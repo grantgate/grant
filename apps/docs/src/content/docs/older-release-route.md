@@ -28,16 +28,27 @@ Each release type a pipeline announces must accept releases from the API.
 curl -fsS https://grant.acme.example/internal/release -H 'content-type: application/json' --data @payload.json
 ```
 
-| Field         | Becomes                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------- |
-| `secret`      | checked against the organization's shared secret; nothing else is read until it matches |
-| `kind`        | `release-ready`                                                                         |
-| `repository`  | the project the repository is mapped to                                                 |
-| `release_tag` | the release's tag; the project's tag patterns pick its release type                     |
-| `status`      | `success` makes a ready release; anything else a failed one                             |
-| `artifact`    | the field named for that release type; sent for a type with none named, it is refused   |
-| `commit_sha`  | the commit                                                                              |
-| `release_url` | the release's link, `https` only                                                        |
+| Field         | Becomes                                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `secret`      | checked against the organization's shared secret; nothing else is read until it matches                                             |
+| `kind`        | `release-ready`                                                                                                                     |
+| `repository`  | the project the repository is mapped to                                                                                             |
+| `release_tag` | the release's tag; the project's tag patterns pick its release type                                                                 |
+| `status`      | `success` makes a ready release; anything else a failed one                                                                         |
+| `artifact`    | the field named for that release type. With no field that takes it, a good build is refused and a failed one is recorded without it |
+| `commit_sha`  | the commit                                                                                                                          |
+| `release_url` | the release's link, `https` only                                                                                                    |
+
+A failed build is recorded even when part of the payload cannot be used. Left out, with a line in the server
+log, are: an `artifact` with no field that can hold it; a `release_url` that is not a usable `https` link; an
+`artifact`, `release_url` or `run_url` that is not text of at most 2,000 characters; `changes` or `authors`
+that are not a list; and any value a field cannot hold (such as a `status` that a choice field has no option
+for). It is still not taken, so a ready release stays ready, for:
+
+- a `commit_sha` that is not a commit SHA, or not text of at most 100 characters;
+- a release type that takes no re-announcements, when the failure is for another commit.
+
+A good build is refused for any of these.
 
 A field of the release type may also read `tag`, `commit`, `url` and `status`, as from the API. A release
 that waits for a required field is answered `"ok": false`, and its card comes when an announcement sends it.
@@ -62,4 +73,4 @@ A pipeline must read the body: an announcement that was not taken is answered `2
 | 408    | `{"ok":false,"error":"the body did not arrive in time"}`: it took over 10 seconds                                                                                                       |
 | 413    | `{"ok":false,"error":"body too large"}`: over 512 KB                                                                                                                                    |
 | 429    | `{"ok":false,"error":"too many requests"}`: over 30 announcements of a project a minute, or an address that keeps sending requests that are refused. The right secret is still checked. |
-| 503    | `{"ok":false,"error":"busy, try again"}`: too many request bodies are being read at once                                                                                                |
+| 503    | `{"ok":false,"error":"busy, try again"}`: too many request bodies are being read at once, or the release kept being written by others. Send it again.                                   |
