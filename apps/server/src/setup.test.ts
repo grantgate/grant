@@ -61,7 +61,8 @@ function fakeAuth(users: Map<string, FakeUser>, organizations: () => Promise<unk
                           id: 'session-1',
                           createdAt: clock.now(),
                           expiresAt: clock.now(),
-                          activeOrganizationId: null
+                          activeOrganizationId: null,
+                          passkeyAt: null
                       }
                   }
                 : null

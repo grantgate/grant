@@ -12,6 +12,7 @@ import { betterAuth } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { genericOAuth, organization } from 'better-auth/plugins'
+import { passkeySessions } from './passkey-session.ts'
 import { safeLogLine } from './safe-log.ts'
 
 /** The database side, as `@grantgate/db` exposes it on `Store.authDatabase`. */
@@ -160,7 +161,14 @@ export const sessionCookieName = (baseURL: string) =>
 /** The signed-in identity, in Grant's own terms rather than Better Auth's types. */
 export interface AuthSession {
     user: { id: string; email: string; name: string; emailVerified: boolean; isInstanceAdmin: boolean }
-    session: { id: string; createdAt: Date; expiresAt: Date; activeOrganizationId: string | null }
+    session: {
+        id: string
+        createdAt: Date
+        expiresAt: Date
+        activeOrganizationId: string | null
+        /** When a passkey proved who this is: set on a passkey sign-in only (12 §6). */
+        passkeyAt: Date | null
+    }
 }
 
 /**
@@ -260,6 +268,7 @@ export function createAuth(config: AuthConfig): Auth {
     ])
     // Better Auth does not name the provider in every line its callback logs.
     const callbackProvider = new AsyncLocalStorage<string | undefined>()
+    const passkeys = passkeySessions({ clock, log })
 
     const auth = betterAuth({
         appName: 'Grant',
@@ -317,7 +326,11 @@ export function createAuth(config: AuthConfig): Auth {
             modelName: 'auth_session',
             expiresIn: SESSION.idleSeconds,
             updateAge: SESSION.refreshSeconds,
-            freshAge: SESSION.freshSeconds
+            freshAge: SESSION.freshSeconds,
+            // Written when a session is made, and sent to nobody.
+            additionalFields: {
+                passkeyAt: { type: 'date', required: false, input: false, returned: false }
+            }
         },
         socialProviders: {
             ...(config.github ? { github: { ...config.github, scope: ['read:user', 'user:email'] } } : {}),
@@ -346,9 +359,15 @@ export function createAuth(config: AuthConfig): Auth {
                     refuseNonUuidIds(ctx.body)
                     refuseNonUuidIds(ctx.query)
                 }
-            })
+            }),
+            after: passkeys.endReplaced
         },
         databaseHooks: {
+            session: {
+                create: {
+                    before: async (session, ctx) => passkeys.start(session.userId, ctx ?? undefined)
+                }
+            },
             // Grant signs people in and never calls a provider on their behalf (repositories go through
             // connections), so provider tokens are not kept at all: a database leak cannot expose them (13).
             account: {
@@ -418,7 +437,9 @@ export function createAuth(config: AuthConfig): Auth {
                           rpID: url.hostname,
                           rpName: 'Grant',
                           origin: url.origin,
+                          // Asked of the authenticator, and checked in the answer it signs.
                           authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
+                          authentication: { afterVerification: passkeys.afterVerification },
                           schema: { passkey: { modelName: 'auth_passkey' } }
                       })
                   ])
@@ -450,7 +471,23 @@ export function createAuth(config: AuthConfig): Auth {
         }
     }
 
-    const toSession = ({ user, session }: FoundSession): AuthSession => ({
+    /** `passkeyAt` is left out of what Better Auth answers, so it is read from the session's row. */
+    async function passkeyAt(sessionId: string) {
+        const context = await auth.$context
+        const row = await context.adapter.findOne<{ passkeyAt?: Date | string | null }>({
+            model: 'session',
+            where: [{ field: 'id', value: sessionId }]
+        })
+
+        return row?.passkeyAt ? new Date(row.passkeyAt) : null
+    }
+
+    /** What an answer to `request` may do to the browser's session cookie. */
+    async function keepCookie(request: Headers, response: Headers) {
+        return passkeys.keepCookie(await auth.$context, request, response)
+    }
+
+    const toSession = ({ user, session }: FoundSession, proved: Date | null): AuthSession => ({
         user: {
             id: user.id,
             email: user.email,
@@ -462,7 +499,8 @@ export function createAuth(config: AuthConfig): Auth {
             id: session.id,
             createdAt: new Date(session.createdAt),
             expiresAt: new Date(session.expiresAt),
-            activeOrganizationId: session.activeOrganizationId ?? null
+            activeOrganizationId: session.activeOrganizationId ?? null,
+            passkeyAt: proved
         }
     })
 
@@ -505,25 +543,31 @@ export function createAuth(config: AuthConfig): Auth {
                 }
             }
 
-            const callback = /^\/api\/auth\/callback\/([^/]+)$/.exec(new URL(request.url).pathname)?.[1]
-            const response = await callbackProvider.run(callback, () =>
+            const { pathname } = new URL(request.url)
+            const callback = /^\/api\/auth\/callback\/([^/]+)$/.exec(pathname)?.[1]
+            let response = await callbackProvider.run(callback, () =>
                 auth.handler(new Request(request, { headers }))
             )
 
-            // A call that rejects above sends no removal. The session is deleted all the same, so the
-            // browser's next request finds none and is told to drop the cookie.
-            if (!ended) {
-                return response
+            // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it. A call
+            // that rejects above sends no removal. The session is deleted all the same, so the browser's next
+            // request finds none and is told to drop the cookie.
+            if (
+                ended &&
+                !response.headers.getSetCookie().some((cookie) => cookie.startsWith(`${cookieName}=`))
+            ) {
+                response = new Response(response.body, response)
+                response.headers.append('set-cookie', expiredCookie())
             }
 
-            // A request that signs in again (OAuth callback, passkey) sets a new session cookie: keep it.
-            if (response.headers.getSetCookie().some((cookie) => cookie.startsWith(`${cookieName}=`))) {
-                return response
-            }
+            // Signing out removes the cookie whichever one the request set out with.
+            if (pathname === '/api/auth/sign-out') return response
 
-            const copy = new Response(response.body, response)
-            copy.headers.append('set-cookie', expiredCookie())
-            return copy
+            const kept = await keepCookie(headers, response.headers)
+            if (kept === response.headers) return response
+
+            const { status, statusText } = response
+            return new Response(response.body, { status, statusText, headers: kept })
         },
 
         async getSession(headers) {
@@ -534,7 +578,8 @@ export function createAuth(config: AuthConfig): Auth {
             } catch (error) {
                 // The session was deleted while this request refreshed it (signed out in another tab).
                 if (error instanceof APIError && error.status === 'UNAUTHORIZED') {
-                    return { session: null, headers: new Headers({ 'set-cookie': expiredCookie() }) }
+                    const removal = new Headers({ 'set-cookie': expiredCookie() })
+                    return { session: null, headers: await keepCookie(headers, removal) }
                 }
                 throw error
             }
@@ -542,15 +587,19 @@ export function createAuth(config: AuthConfig): Auth {
             const found = result.response
 
             if (!found) {
-                return { session: null, headers: result.headers }
+                return { session: null, headers: await keepCookie(headers, result.headers) }
             }
 
             if (tooOld(found)) {
                 await end(found)
-                return { session: null, headers: new Headers({ 'set-cookie': expiredCookie() }) }
+                const removal = new Headers({ 'set-cookie': expiredCookie() })
+                return { session: null, headers: await keepCookie(headers, removal) }
             }
 
-            return { session: toSession(found), headers: result.headers }
+            return {
+                session: toSession(found, await passkeyAt(found.session.id)),
+                headers: await keepCookie(headers, result.headers)
+            }
         },
 
         async organizations(headers) {
@@ -605,7 +654,8 @@ export function createAuth(config: AuthConfig): Auth {
                 auth.api.setActiveOrganization({ headers, body: { organizationId }, returnHeaders: true })
             )) as { headers: Headers } | null
 
-            return result ? result.headers : null
+            // This answer may be slow enough for a passkey sign-in to have replaced the cookie meanwhile.
+            return result ? keepCookie(headers, result.headers) : null
         }
     }
 }

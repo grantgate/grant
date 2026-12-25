@@ -821,6 +821,276 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect(sessionCookies[0]).not.toMatch(/^__Host-grant_session=;/)
     })
 
+    describe('a passkey sign-in, the proof of step-up (12 §6)', () => {
+        const table = async (name: 'auth_session' | 'auth_member') => {
+            const { db, schema } = store.authDatabase as { db: any; schema: Record<string, any> }
+            return { db, table: schema[name], ...(await import('drizzle-orm')) }
+        }
+        const rows = async (userId: string) => {
+            const { db, table: sessions, eq } = await table('auth_session')
+            return (await db.select().from(sessions).where(eq(sessions.userId, userId))) as Array<{
+                id: string
+            }>
+        }
+
+        /** A signed-in browser whose person has registered a passkey. */
+        async function enrolled() {
+            const authenticator = createAuthenticator()
+            const b = browser()
+            await signIn(b, person())
+            const options = (await (
+                await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+            ).json()) as RegisterOptions
+            const response = await authenticator.register(options, APP)
+            const registered = await b.fetch(
+                `${APP}/api/auth/passkey/verify-registration`,
+                json({ response })
+            )
+            expect(registered.status).toBe(200)
+
+            return { b, authenticator, userId: (await sessionOf(b))?.user.id as string }
+        }
+
+        /** What the confirm dialog does: asks for a challenge and signs it. */
+        async function prove(b: Browser, authenticator: SoftwareAuthenticator, userVerified = true) {
+            const options = (await (
+                await b.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)
+            ).json()) as Parameters<SoftwareAuthenticator['authenticate']>[0]
+            const response = await authenticator.authenticate(options, APP, { userVerified })
+
+            return b.fetch(`${APP}/api/auth/passkey/verify-authentication`, json({ response }))
+        }
+
+        it('marks the session with when it was made, as no other sign-in or a registration does', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            expect((await sessionOf(b))?.session.passkeyAt).toBeNull()
+            expect(await rows(userId)).toHaveLength(1)
+
+            const before = Date.now()
+            expect((await prove(b, authenticator)).status).toBe(200)
+
+            const proved = (await sessionOf(b))?.session.passkeyAt?.getTime() as number
+            expect(proved).toBeGreaterThanOrEqual(before)
+            expect(proved).toBeLessThanOrEqual(Date.now())
+        })
+
+        it('refuses an answer for which the authenticator did not verify the person', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const held = await rows(userId)
+
+            expect((await prove(b, authenticator, false)).status).toBe(400)
+            expect(await rows(userId)).toEqual(held)
+            expect((await sessionOf(b))?.session.passkeyAt).toBeNull()
+
+            const options = (await (
+                await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+            ).json()) as RegisterOptions
+            const response = await createAuthenticator().register(options, APP, { userVerified: false })
+            const registered = await b.fetch(
+                `${APP}/api/auth/passkey/verify-registration`,
+                json({ response })
+            )
+            expect(registered.status).toBe(400)
+            expect(await auth.passkeyCount(cookieHeader(b))).toBe(1)
+        })
+
+        it('replaces the session it was made from, and another tab carries on with the new one', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const old = (await sessionOf(b))?.session.id
+            const replaced = cookieHeader(b)
+
+            expect((await prove(b, authenticator)).status).toBe(200)
+
+            // The tabs share the cookie jar.
+            const session = (await sessionOf(b))?.session
+            expect(session?.id).not.toBe(old)
+            expect((await rows(userId)).map(({ id }) => id)).toEqual([session?.id])
+
+            // A request that was on its way with the old cookie: signed out, and the new cookie left alone.
+            const onCookie = (headers: Headers) =>
+                headers.getSetCookie().filter((line) => line.startsWith('__Host-grant_session='))
+            const late = await auth.getSession(replaced)
+            expect(late.session).toBeNull()
+            expect(onCookie(late.headers)).toEqual([])
+            const own = await auth.handler(
+                new Request(`${APP}/api/auth/get-session`, { headers: replaced }),
+                CLIENT
+            )
+            expect(own.status).toBe(200)
+            expect(onCookie(own.headers)).toEqual([])
+            expect(await own.json()).toBeNull()
+
+            // A cookie whose session ended any other way is still removed.
+            const gone = cookieHeader(b)
+            expect((await b.fetch(`${APP}/api/auth/sign-out`, json({}))).status).toBe(200)
+            expect(onCookie((await auth.getSession(gone)).headers)).toEqual([
+                expect.stringContaining('Max-Age=0')
+            ])
+        })
+
+        it('keeps the organization the person works in only while they are a member of it', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const created = await b.fetch(
+                `${APP}/api/auth/organization/create`,
+                json({ name: 'Proved', slug: `proved-${sequence}` })
+            )
+            const { id: organizationId } = (await created.json()) as { id: string }
+            expect(await auth.setActiveOrganization(cookieHeader(b), organizationId)).not.toBeNull()
+
+            await prove(b, authenticator)
+            expect((await sessionOf(b))?.session.activeOrganizationId).toBe(organizationId)
+
+            const { db, table: members, eq } = await table('auth_member')
+            await db.delete(members).where(eq(members.userId, userId))
+            expect((await prove(b, authenticator)).status).toBe(200)
+            expect((await sessionOf(b))?.session.activeOrganizationId).toBeNull()
+        })
+
+        it('refuses the passkey of another account while somebody is signed in, and changes nothing', async () => {
+            const theirs = await enrolled()
+            const held = await rows(theirs.userId)
+            const b = browser()
+            await signIn(b, person())
+            const mine = (await sessionOf(b))?.session
+            const cookie = cookieHeader(b).get('cookie')
+
+            const refused = await prove(b, theirs.authenticator)
+
+            expect(refused.status).toBe(403)
+            expect(await refused.json()).toMatchObject({ code: 'AUTH_PASSKEY_OF_ANOTHER_ACCOUNT' })
+            expect((await sessionOf(b))?.session).toEqual(mine)
+            expect(cookieHeader(b).get('cookie')).toContain(cookie?.split('=')[1]?.split(';')[0])
+            expect(await rows(theirs.userId)).toEqual(held)
+
+            // Signed out, it signs its owner in.
+            const fresh = browser()
+            expect((await prove(fresh, theirs.authenticator)).status).toBe(200)
+            expect((await sessionOf(fresh))?.user.id).toBe(theirs.userId)
+        })
+
+        it('signs in though the old session cannot be ended, and says so without quoting why', async () => {
+            const { b, authenticator, userId } = await enrolled()
+            const lines: string[] = []
+            const logged = createAuth({
+                database: store.authDatabase,
+                baseURL: APP,
+                secret: SECRET,
+                rateLimit: false,
+                log: (_, message) => lines.push(message)
+            })
+            const tab = new Browser({ [APP]: (request) => logged.handler(request, CLIENT) }, APP)
+            tab.cookies.set(APP, new Map(b.cookies.get(APP)))
+            const unblock = await blockSessionDeletes()
+
+            try {
+                expect((await prove(tab, authenticator)).status).toBe(200)
+                expect(
+                    (await logged.getSession(cookieHeader(tab))).session?.session.passkeyAt
+                ).toBeInstanceOf(Date)
+                expect(await rows(userId)).toHaveLength(2)
+                expect(lines).toEqual([expect.stringContaining('could not end the session it replaced')])
+            } finally {
+                await unblock()
+            }
+        })
+
+        /** Sessions can no longer be deleted, until what this returns is called. */
+        async function blockSessionDeletes() {
+            const { db, sql } = await table('auth_session')
+            const run = (text: string) =>
+                name === 'sqlite' ? db.run(sql.raw(text)) : db.execute(sql.raw(text))
+
+            if (name === 'sqlite') {
+                await run(
+                    "CREATE TRIGGER stuck BEFORE DELETE ON auth_session BEGIN SELECT RAISE(ABORT, 'stuck'); END"
+                )
+            } else {
+                await run(
+                    "CREATE FUNCTION stuck() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stuck'; END $$"
+                )
+                await run(
+                    'CREATE TRIGGER stuck BEFORE DELETE ON auth_session FOR EACH ROW EXECUTE FUNCTION stuck()'
+                )
+            }
+
+            return async () => {
+                await run(name === 'sqlite' ? 'DROP TRIGGER stuck' : 'DROP TRIGGER stuck ON auth_session')
+                if (name !== 'sqlite') await run('DROP FUNCTION stuck()')
+            }
+        }
+
+        const sessionCookies = (headers: Headers) =>
+            headers.getSetCookie().filter((line) => line.startsWith('__Host-grant_session='))
+
+        /**
+         * A sign-in that has replaced a session which still answers, as it does between being marked and
+         * being deleted: what a slow request on its way with the old cookie can meet.
+         */
+        async function replacedButAnswering() {
+            const { b, authenticator, userId } = await enrolled()
+            const replaced = cookieHeader(b)
+            const old = (await sessionOf(b))?.session.id as string
+            const created = await b.fetch(
+                `${APP}/api/auth/organization/create`,
+                json({ name: 'Slow', slug: `slow-${sequence}` })
+            )
+            const { id: organizationId } = (await created.json()) as { id: string }
+            const unblock = await blockSessionDeletes()
+            try {
+                expect((await prove(b, authenticator)).status).toBe(200)
+            } finally {
+                await unblock()
+            }
+            expect(await rows(userId)).toHaveLength(2)
+
+            return { replaced, old, organizationId }
+        }
+
+        it('does not send the replaced cookie back to a request that was changing the organization', async () => {
+            const { replaced, organizationId } = await replacedButAnswering()
+
+            const changed = await auth.setActiveOrganization(replaced, organizationId)
+
+            expect(changed && sessionCookies(changed)).toEqual([])
+        })
+
+        it.each([
+            ['an app request', async (headers: Headers) => (await auth.getSession(headers)).headers],
+            [
+                'a request to Better Auth',
+                async (headers: Headers) => {
+                    const request = new Request(`${APP}/api/auth/get-session`, { headers })
+                    return (await auth.handler(request, CLIENT)).headers
+                }
+            ]
+        ])('keeps the new cookie when %s finds the replaced session past its age', async (_what, send) => {
+            const { replaced, old } = await replacedButAnswering()
+            const { db, table: sessions, eq } = await table('auth_session')
+            const createdAt = new Date(Date.now() - 31 * 86_400_000)
+            await db.update(sessions).set({ createdAt }).where(eq(sessions.id, old))
+
+            expect(sessionCookies(await send(replaced))).toEqual([])
+        })
+
+        it('cannot be claimed by the browser, and is sent to nobody', async () => {
+            const { b, authenticator } = await enrolled()
+
+            const claimed = await b.fetch(
+                `${APP}/api/auth/update-session`,
+                json({ passkeyAt: '2030-01-01T00:00:00.000Z' })
+            )
+            expect(claimed.status).toBe(400)
+            expect((await sessionOf(b))?.session.passkeyAt).toBeNull()
+
+            await prove(b, authenticator)
+            for (const path of ['get-session', 'list-sessions']) {
+                const read = await b.fetch(`${APP}/api/auth/${path}`)
+                expect(read.status).toBe(200)
+                expect(await read.text()).not.toMatch(/passkey_?at/i)
+            }
+        })
+    })
+
     it('limits passkey sign-in like every other sign-in', async () => {
         const limited = createAuth({
             database: store.authDatabase,

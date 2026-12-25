@@ -71,10 +71,15 @@ export interface SoftwareAuthenticator {
     /** Answers `navigator.credentials.create()` for the options the server generated. */
     register(
         options: { challenge: string; rp: { id?: string }; user: { id: string } },
-        origin: string
+        origin: string,
+        as?: { userVerified?: boolean }
     ): Promise<unknown>
     /** Answers `navigator.credentials.get()`. */
-    authenticate(options: { challenge: string; rpId?: string }, origin: string): Promise<unknown>
+    authenticate(
+        options: { challenge: string; rpId?: string },
+        origin: string,
+        as?: { userVerified?: boolean }
+    ): Promise<unknown>
 }
 
 /** `counter` is the signature counter the first sign-in reports (minus one); real authenticators vary. */
@@ -83,7 +88,7 @@ export function createAuthenticator({ counter = 0 }: { counter?: number } = {}):
     const FLAGS = { up: 0x01, uv: 0x04, at: 0x40 }
 
     return {
-        async register(options, origin) {
+        async register(options, origin, { userVerified = true } = {}) {
             const rpId = options.rp.id ?? new URL(origin).hostname
             const keys = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
                 'sign',
@@ -109,7 +114,7 @@ export function createAuthenticator({ counter = 0 }: { counter?: number } = {}):
             )
             const authData = concat(
                 await sha256(utf8(rpId)),
-                new Uint8Array([FLAGS.up | FLAGS.uv | FLAGS.at, 0, 0, 0, 0]),
+                new Uint8Array([FLAGS.up | (userVerified ? FLAGS.uv : 0) | FLAGS.at, 0, 0, 0, 0]),
                 new Uint8Array(16),
                 new Uint8Array([0, credential.id.length]),
                 credential.id,
@@ -145,7 +150,7 @@ export function createAuthenticator({ counter = 0 }: { counter?: number } = {}):
             }
         },
 
-        async authenticate(options, origin) {
+        async authenticate(options, origin, { userVerified = true } = {}) {
             const credential = credentials[0]
             if (!credential) {
                 throw new Error('no passkey registered')
@@ -156,7 +161,7 @@ export function createAuthenticator({ counter = 0 }: { counter?: number } = {}):
             const authData = concat(
                 await sha256(utf8(rpId)),
                 new Uint8Array([
-                    FLAGS.up | FLAGS.uv,
+                    FLAGS.up | (userVerified ? FLAGS.uv : 0),
                     (counter >>> 24) & 0xff,
                     (counter >>> 16) & 0xff,
                     (counter >>> 8) & 0xff,
