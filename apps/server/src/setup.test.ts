@@ -11,7 +11,7 @@ import { createAuth, createSetupTokens } from '@grantgate/auth'
 import { startSetup, uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { rateLimit } from './rate-limit.ts'
 
 const BASE = 'https://grant.test'
@@ -144,8 +144,11 @@ describe('setup over HTTP', () => {
         const fake = fakeAuth(users, async () => {
             // biome-ignore lint/suspicious/noExplicitAny: the auth tables are typed per dialect.
             const db = store.authDatabase.db as any
+            // biome-ignore lint/suspicious/noExplicitAny: as above.
+            const table = store.authDatabase.schema.auth_organization as any
 
-            return db.select().from(store.authDatabase.schema.auth_organization)
+            // What the real adapter answers with: no other column.
+            return db.select({ id: table.id, name: table.name, slug: table.slug }).from(table)
         })
 
         handled = fake.handled

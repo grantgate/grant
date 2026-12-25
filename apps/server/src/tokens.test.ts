@@ -11,8 +11,8 @@ import { openSqlite, type Store } from '@grantgate/db'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type ApiTokenVariables, requireApiToken } from './api-token-auth.ts'
-import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
 let now = new Date('2026-12-09T10:00:00Z')

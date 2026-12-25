@@ -114,7 +114,9 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
 
         const checked = await checkSetupToken(options.ports, token)
 
-        return checked.ok ? c.json({ expiresAt: checked.expiresAt.toISOString() }) : fail(c, checked.error)
+        if (!checked.ok) return fail(c, checked.error)
+
+        return c.json({ expiresAt: checked.expiresAt.toISOString() } satisfies z.infer<typeof api.open>)
     })
 
     app.post('/', describe(api.completeSetup, body))
@@ -197,7 +199,9 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
                 options.onActivationFailed?.(errorFields(error))
             }
 
-            return c.json({ organization: { id: result.organizationId } }, 201)
+            const answer: z.infer<typeof api.completed> = { organization: { id: result.organizationId } }
+
+            return c.json(answer, 201)
         }
     )
 

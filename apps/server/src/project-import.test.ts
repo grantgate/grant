@@ -9,8 +9,8 @@ import { SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
 /** A JSON answer, read loosely: the tests say which fields they expect. */

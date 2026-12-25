@@ -181,7 +181,7 @@ export const connectionView = (row: ConnectionRow, registry: ConnectorRegistry =
 })
 
 /** The kinds an organization may create, for the dashboard to offer. */
-const kindView = (manifest: ConnectorManifest) => ({
+export const kindView = (manifest: ConnectorManifest) => ({
     kind: manifest.id,
     name: manifest.displayName,
     version: manifest.version,
@@ -280,7 +280,7 @@ export function connectionRoutes(
 
         return c.json({
             items: (await store.listConnections({ orgId })).map((row) => connectionView(row, registry))
-        })
+        } satisfies z.infer<typeof api.connectionList>)
     })
 
     app.get('/:id', describe(api.one))
@@ -659,7 +659,7 @@ export function connectionRoutes(
             checkedAt: result.checkedAt.toISOString(),
             recorded,
             ...(tested && { connection: connectionView(tested, registry) })
-        })
+        } satisfies z.infer<typeof api.tested>)
     })
 
     app.delete('/:id', describe(api.remove))

@@ -17,8 +17,9 @@ import {
 import { parseVersion, type RunApprovalDecision, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite, type RunCompletion } from '@grantgate/db'
 import { expect } from 'vitest'
-import { type AppOptions, createApp } from './app.ts'
+import type { AppOptions } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { evaluateRunDecision } from './run-decision.ts'
 
 export type Store = ReturnType<typeof openSqlite>

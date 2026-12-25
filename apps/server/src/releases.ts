@@ -232,7 +232,7 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                     outcome: result.outcome,
                     release: releaseView(result.release),
                     warnings: result.warnings
-                },
+                } satisfies z.infer<typeof api.announced>,
                 result.outcome === 'created' ? 201 : 200
             )
         }

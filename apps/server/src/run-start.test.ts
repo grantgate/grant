@@ -13,8 +13,8 @@ import {
 import { parseVersion, RUN_NAMES, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 
 type Store = ReturnType<typeof openSqlite>

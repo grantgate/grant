@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { anyObject, type RouteDoc } from './api-docs.ts'
+import { z } from 'zod'
+import type { RouteDoc } from './api-docs.ts'
+import { run } from './run-shared.docs.ts'
+
+/** A workflow is not told the version, which is for people acting on the run. */
+export const reported = z.strictObject({ run: run.omit({ version: true }) })
 
 export const finish: RouteDoc = {
     id: 'finishRunByCallback',
     summary: "Report a run's result from its workflow.",
     caller: 'runToken',
-    answers: { 200: anyObject }
+    answers: { 200: reported }
 }
 
 export const events: RouteDoc = {
     id: 'reportRunEvent',
     summary: "Report a run's progress from its workflow.",
     caller: 'runToken',
-    answers: { 200: anyObject }
+    answers: { 200: reported }
 }

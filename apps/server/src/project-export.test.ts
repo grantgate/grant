@@ -16,8 +16,8 @@ import {
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { EXPORT_BODY_LIMIT } from './project-export.ts'
 
 const BASE = 'https://grant.test'

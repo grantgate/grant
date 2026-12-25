@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { projectConfigJsonSchema } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
-import { createApp, probeApp } from './app.ts'
+import { probeApp } from './app.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const app = createApp({ version: '0.0.0-test', baseUrl: 'http://localhost:8080' })
 

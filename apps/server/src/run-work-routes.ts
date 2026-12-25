@@ -79,7 +79,10 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
         problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
 
     const answer = (c: Context, { run, checklist }: Pick<Ready, 'run' | 'checklist'>) =>
-        c.json({ run: runView(run), ...(checklist && { checklist: progressOf(checklist, run) }) })
+        c.json({
+            run: runView(run),
+            ...(checklist && { checklist: progressOf(checklist, run) })
+        } satisfies z.infer<typeof api.work>)
 
     /** The run as it is now, for a write known to be stored. */
     const recorded = async (c: Context, ready: Ready) => {

@@ -7,6 +7,7 @@ import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
 import type { ReleaseRecord } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
@@ -28,14 +29,14 @@ export const RELEASE_EVENTS_SHOWN = 50
 export const MAX_SEARCH = 255
 
 /** What a list or a release's page shows of a release: what it is, and who or what announced it. */
-const readView = (release: ReleaseRecord) => ({
+export const readView = (release: ReleaseRecord) => ({
     ...releaseView(release),
     source: release.source,
     announcedBy: release.announcedBy,
     supersededBy: release.supersededBy
 })
 
-const eventView = (event: ReleaseEventRow) => ({
+export const eventView = (event: ReleaseEventRow) => ({
     id: event.id,
     type: event.type,
     actor: event.actor,
@@ -171,7 +172,7 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
             items: items.map(readView),
             nextCursor:
                 rows.length > page.limit && last ? writeCursor([last.createdAt.toISOString(), last.id]) : null
-        })
+        } satisfies z.infer<typeof api.releasePage>)
     })
 
     app.get('/releases/:releaseId', describe(api.release))
@@ -200,7 +201,7 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
             project: { id: project.id, slug: project.slug, name: project.name },
             events: events.slice(-RELEASE_EVENTS_SHOWN).map(eventView),
             olderEvents: events.length > RELEASE_EVENTS_SHOWN
-        })
+        } satisfies z.infer<typeof api.releaseDetail>)
     })
 
     return app

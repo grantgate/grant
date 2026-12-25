@@ -12,8 +12,8 @@ import { pino } from 'pino'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 import { Browser } from '../../../packages/auth/src/browser.fixtures.ts'
 import { createFakeIdp, type FakeIdp } from '../../../packages/auth/src/fake-idp.fixtures.ts'
-import { createApp } from './app.ts'
 import { betterAuthLog } from './auth-log.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 
 const BASE = 'https://grant.test'
 const AUTH = `${BASE}/api/auth`

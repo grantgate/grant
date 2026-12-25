@@ -2,6 +2,7 @@
 import { readdirSync } from 'node:fs'
 import type { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import { describedBy, type RouteDoc } from './api-docs.ts'
 import { type AppOptions, createApp } from './app.ts'
 import { fakeAuth } from './auth.fixtures.ts'
@@ -108,6 +109,8 @@ describe('route descriptions', () => {
             const docs = await import(`./${file.slice(0, -'.docs.ts'.length)}.docs.ts`)
 
             for (const [name, doc] of Object.entries(docs)) {
+                // A docs file also exports the shapes of its answers.
+                if (doc instanceof z.ZodType) continue
                 expect(carried.has(doc as RouteDoc), `${file} exports ${name}`).toBe(true)
             }
         }
@@ -340,6 +343,18 @@ describe('GET /api/v1/openapi.json', () => {
         expect(operation(document, 'DELETE /api/v1/tokens/{id}').responses['204']).toEqual({
             description: 'No content'
         })
+    })
+
+    it('leaves an answer open to fields it does not list, and a request body closed to them', async () => {
+        const document = await documentOf(everything)
+        const chooses = operation(document, 'POST /api/v1/me/active-org')
+        const shape = (content: any) => content.content['application/json'].schema
+
+        expect(shape(chooses.requestBody).additionalProperties).toBe(false)
+        expect(shape(chooses.responses['200'])).toMatchObject({ required: ['activeOrganizationId'] })
+        expect(
+            JSON.stringify(operationsOf(document).map(({ operation }) => operation.responses))
+        ).not.toContain('"additionalProperties":false')
     })
 
     it('adds the run callbacks once they are mounted', async () => {

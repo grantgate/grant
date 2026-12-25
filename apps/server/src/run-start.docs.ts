@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { anyObject, type RouteDoc } from './api-docs.ts'
+import type { RouteDoc } from './api-docs.ts'
+import { runAnswer } from './run-shared.docs.ts'
 
 export const startRun: RouteDoc = {
     id: 'startRun',
     summary: 'Ask to run an action on a release.',
     caller: 'member',
-    answers: { 200: anyObject, 201: anyObject },
+    answers: { 200: runAnswer, 201: runAnswer },
     headers: [
         {
             name: 'Idempotency-Key',
