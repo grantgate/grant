@@ -22,7 +22,7 @@ export function warnOfMismatch(
 /** The first result a workflow reported that is not `provider`. */
 function otherResult(events: readonly RunEventRow[], provider: RunStatus): CallbackStatus | undefined {
     for (const { type, actor, payload } of events) {
-        if (type !== 'callback_event' || actor !== 'run_token') continue
+        if (type !== 'callback_event' || (actor !== 'run_token' && actor !== 'system:legacy_shim')) continue
         const said = CALLBACK_STATUSES.find((status) => status === payload.status)
         if (said && said !== provider) return said
     }

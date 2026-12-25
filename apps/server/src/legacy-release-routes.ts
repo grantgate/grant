@@ -61,6 +61,8 @@ export interface LegacyReleaseOptions {
     log: RouteLog
     /** A `release-ready` whose secret matched: its fields, without the secret. */
     releaseReady(orgId: string, fields: Record<string, unknown>): Promise<Answer>
+    /** The same for a `deploy-result`; absent where the process serves no run callbacks. */
+    deployResult?(orgId: string, fields: Record<string, unknown>): Promise<Answer>
     timeoutMs?: number
     maxHeldBytes?: number
     maxHeldBytesPerAddress?: number
@@ -194,7 +196,7 @@ export function legacyReleaseRoutes(options: LegacyReleaseOptions): Hono {
                 fields.kind === 'release-ready'
                     ? await options.releaseReady(orgId, fields)
                     : fields.kind === 'deploy-result'
-                      ? DEPLOY_RESULT_NOT_TAKEN
+                      ? ((await options.deployResult?.(orgId, fields)) ?? DEPLOY_RESULT_NOT_TAKEN)
                       : UNKNOWN_KIND
         } catch (error) {
             log.error({ ...used, ...logFields(error) }, 'the older release route failed')
@@ -209,7 +211,7 @@ export function legacyReleaseRoutes(options: LegacyReleaseOptions): Hono {
         return send(c, answer)
     }
 
-    app.post('/release', describe(api.announce, api.releaseReady))
+    app.post('/release', describe(api.announce, api.body))
     app.post('/release', async (c) => {
         const source = clientIp(c)
         const address = source ?? 'unknown'

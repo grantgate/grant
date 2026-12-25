@@ -22,6 +22,7 @@ import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
+import { type LegacyDeployResultOptions, legacyDeployResult } from './legacy-release-deploy.ts'
 import { type LegacyReleaseReadyOptions, legacyReleaseReady } from './legacy-release-ready.ts'
 import { type LegacyReleaseOptions, legacyReleaseRoutes } from './legacy-release-routes.ts'
 import {
@@ -104,6 +105,7 @@ export interface AppOptions {
             vault: LegacyReleaseOptions['vault'] & LegacyReleaseSettingsOptions['vault']
             store: LegacyReleaseOptions['store'] &
                 LegacyReleaseReadyOptions['store'] &
+                LegacyDeployResultOptions['store'] &
                 LegacyReleaseSettingsOptions['store']
             releases: LegacyReleaseReadyOptions['releases']
             onEvent?: LegacyReleaseSettingsOptions['onEvent']
@@ -243,7 +245,8 @@ export function createApp(options: AppOptions): Hono {
                     ...legacy,
                     clock: legacy.releases.clock,
                     clientIp,
-                    releaseReady: legacyReleaseReady(legacy)
+                    releaseReady: legacyReleaseReady(legacy),
+                    ...(runs && { deployResult: legacyDeployResult({ ...legacy, callbacks: runs }) })
                 })
             )
             app.route(

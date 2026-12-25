@@ -64,14 +64,19 @@ export async function publishConfig(
         orgId: string
         projectId: string
     },
-    { slug = 'web', types = releaseTypes }: { slug?: string; types?: object[] } = {}
+    {
+        slug = 'web',
+        types = releaseTypes,
+        environments = [{ id: 'production', name: 'Production' }],
+        actions = []
+    }: { slug?: string; types?: object[]; environments?: object[]; actions?: object[] } = {}
 ) {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
         project: { slug, name: slug },
-        environments: [{ id: 'production', name: 'Production' }],
+        environments,
         releaseTypes: types,
-        actions: [],
+        actions,
         rules: []
     })
 
