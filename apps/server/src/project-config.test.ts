@@ -1564,13 +1564,64 @@ describe('projects and their configuration over HTTP', () => {
             expect(again.status).toBe(200)
             expect(again.headers.get('etag')).toBe(etag)
             expect(await again.json()).toEqual(await opened.json())
-            expect(events.map(({ type }) => type)).toEqual(['config.revision.restored'])
+            // The repeat says it again: the first may have ended before it could.
+            expect(events.map(({ type }) => type)).toEqual(Array(2).fill('config.revision.restored'))
             // Not theirs, or not what they ask for now: a draft is open.
             expect(await codeOf(await restore(admin, first, second))).toBe('config.draft_open')
             expect(await codeOf(await restore(owner, second, second))).toBe('config.draft_open')
 
             expect((await write(owner, named('One'), etag)).status).toBe(200)
             expect(await codeOf(await restore(owner, first, second))).toBe('config.draft_open')
+        })
+
+        it('emits the event on the repeat when the first answer was lost after the write', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            app = build(
+                {
+                    openDraft: async (input) => {
+                        const opened = await store.openDraft(input)
+                        if (opened.created) throw new Error('the answer was lost')
+                        return opened
+                    }
+                },
+                undefined,
+                { error: () => {} }
+            )
+
+            expect((await restore(owner, first, second)).status).toBe(500)
+            expect(events).toEqual([])
+            const again = await restore(owner, first, second)
+
+            expect(again.status).toBe(200)
+            expect(events).toMatchObject([
+                {
+                    type: 'config.revision.restored',
+                    revisionId: ((await again.json()) as { id: string }).id,
+                    source: { revisionId: first, number: 1 }
+                }
+            ])
+        })
+
+        it.each([
+            ['once more when nothing was published', 1, 201],
+            ['no more than twice', 2, 409]
+        ])('asks for the draft %s after one in the way is gone', async (_, gone, status) => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            let asked = 0
+            app = build({
+                openDraft: async (input) =>
+                    ++asked <= gone
+                        ? { created: false, reason: 'rebase', publishedRevisionId: second }
+                        : store.openDraft(input)
+            })
+
+            const answer = await restore(owner, first, second)
+
+            expect(answer.status).toBe(status)
+            expect(asked).toBe(2)
+            expect(events).toHaveLength(status === 201 ? 1 : 0)
         })
 
         it('restores nothing twice once the restored draft is published', async () => {
@@ -1695,7 +1746,39 @@ describe('projects and their configuration over HTTP', () => {
             expect(events).toEqual([])
         })
 
-        it('never restores a stored document that does not match its hash, and logs that', async () => {
+        it.each([
+            ['is not there', null],
+            ['has no project', { schemaVersion: SCHEMA_VERSION }],
+            ['has no object for a project', { schemaVersion: SCHEMA_VERSION, project: 'web' }]
+        ])('opens nothing from a stored document that %s', async (_, document) => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            const hash = await documentHash(document)
+            app = build({
+                getRevision: async (...args) => {
+                    const revision = await store.getRevision(...args)
+                    return revision && { ...revision, document, documentHash: hash }
+                }
+            })
+
+            const refused = await restore(owner, first, second)
+
+            expect(refused.status).toBe(409)
+            expect(await codeOf(refused)).toBe('config.unreadable')
+            expect(await hasDraft(owner)).toBe(false)
+            expect(events).toEqual([])
+        })
+
+        const nested = () => {
+            let value: unknown = 'leaf'
+            for (let depth = 0; depth < 100_000; depth++) value = [value]
+            return value
+        }
+
+        it.each([
+            ['does not match its hash', () => named('Changed in the database')],
+            ['is nested too deeply to be hashed', nested]
+        ])('never restores a stored document that %s, and logs that', async (_, changed) => {
             const owner = person('owner')
             const { first, second } = await twice(owner)
             const logged: unknown[] = []
@@ -1703,7 +1786,7 @@ describe('projects and their configuration over HTTP', () => {
                 {
                     getRevision: async (...args) => {
                         const revision = await store.getRevision(...args)
-                        return revision && { ...revision, document: named('Changed in the database') }
+                        return revision && { ...revision, document: changed() }
                     }
                 },
                 undefined,

@@ -14,7 +14,8 @@ export function matchesRevisionHash({
     try {
         canonical = canonicalJson(document)
     } catch (error) {
-        if (error instanceof TypeError) return false
+        // A RangeError: nested too deeply to be written out, as nothing that was published is.
+        if (error instanceof TypeError || error instanceof RangeError) return false
         throw error
     }
     return createHash('sha256').update(canonical).digest('hex') === documentHash

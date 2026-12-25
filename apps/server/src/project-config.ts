@@ -148,6 +148,9 @@ const rejectBody = z.strictObject({
 export const etagOf = (revision: Pick<RevisionRow, 'id' | 'draftVersion'>) =>
     `"${revision.id}.${revision.draftVersion}"`
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
 /** The revision and version an `If-Match` names; undefined when none is sent, null when it is not ours. */
 function readIfMatch(c: Context): { id: string; version: number } | null | undefined {
     const header = c.req.header('if-match')
@@ -700,20 +703,35 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 'Ask a Grant administrator to check the stored revision.'
             )
         }
-        const migrated = migrate(source.document as Record<string, unknown>)
+        // Found before the write: a draft opened from such a document could not be answered with.
+        const notConfiguration = () =>
+            unreadable(
+                'What is stored for this revision is not a project configuration, so it was not restored.',
+                'Ask a Grant administrator to check the stored revision.'
+            )
+        if (!isObject(source.document)) return notConfiguration()
+        const migrated = migrate(source.document)
         if (migrated.issue)
             return unreadable(migrated.issue.message, 'Upgrade Grant, or restore another revision.')
+        const old = migrated.document.project
+        if (!isObject(old)) return notConfiguration()
 
         // The slug is the project's address, so it stays as it is now.
-        const old = migrated.document.project as Record<string, unknown>
         const document = { ...migrated.document, project: { ...old, slug: project.slug } }
+        const slugKept = old.slug === project.slug ? undefined : { slug: project.slug, inRevision: old.slug }
         const userId = access.session.user.id
-        const view = (draft: RevisionRow) => ({
-            ...draftView(draft),
-            ...(old.slug !== project.slug && { slugKept: { slug: project.slug, inRevision: old.slug } })
-        })
+        const view = (draft: RevisionRow) => ({ ...draftView(draft), ...(slugKept && { slugKept }) })
+        const restored = (draft: Pick<RevisionRow, 'id'>) =>
+            options.onEvent?.({
+                type: 'config.revision.restored',
+                projectId: project.id,
+                orgId: access.orgId,
+                revisionId: draft.id,
+                actor: `user:${userId}`,
+                source: { revisionId: source.id, number: source.number }
+            })
 
-        const opened = await store.openDraft({
+        const draft = {
             id: options.ids.next(),
             orgId: access.orgId,
             projectId: project.id,
@@ -722,17 +740,14 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             schemaVersion: SCHEMA_VERSION,
             authorId: userId,
             now: options.clock.now()
-        })
+        }
+        let opened = await store.openDraft(draft)
+        // A draft in the way may be gone by the time it is read: nothing was published, so ask once more.
+        if (!opened.created && opened.reason === 'rebase' && opened.publishedRevisionId === published)
+            opened = await store.openDraft(draft)
 
         if (opened.created) {
-            options.onEvent?.({
-                type: 'config.revision.restored',
-                projectId: project.id,
-                orgId: access.orgId,
-                revisionId: opened.draft.id,
-                actor: `user:${userId}`,
-                source: { revisionId: source.id, number: source.number }
-            })
+            restored(opened.draft)
             return c.json(view(opened.draft), 201, { etag: etagOf(opened.draft) })
         }
         if (opened.reason === 'rebase') return stale()
@@ -747,7 +762,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             existing.editors[0] === userId &&
             existing.baseRevisionId === published &&
             canonicalJson(existing.document) === canonicalJson(document)
-        if (untouched) return c.json(view(existing), 200, { etag: etagOf(existing) })
+        if (untouched) {
+            // The first answer may have been lost before the event was emitted, so it is emitted here too:
+            // it can then appear twice.
+            restored(existing)
+            return c.json(view(existing), 200, { etag: etagOf(existing) })
+        }
 
         return problem(
             c,
