@@ -39,6 +39,8 @@ function cardOf(options: Options & { channel?: string } = {}) {
                 return [block.title, block.subtitle ?? '']
             case 'status':
                 return [`${block.label}${block.text ? ` · ${block.text}` : ''}`]
+            case 'text':
+                return [plainText(block.text)]
             case 'facts':
                 return block.items.map((fact) => `${fact.label}: ${fact.value}`)
             case 'list':
@@ -603,5 +605,181 @@ describe('a run that a deploy result of the older release route spoke of', () =>
         expect(note.startsWith('{{ release.tag }} ')).toBe(true)
         expect([...note].length).toBeLessThanOrEqual(500)
         expect(card.text).not.toContain('hunter2')
+    })
+})
+
+describe('why a run did not succeed', () => {
+    const refused = {
+        code: 'invalid_request',
+        message: 'ship.yml does not declare every input Grant sends.',
+        hint: 'Declare every input the action sends under on.workflow_dispatch.inputs.'
+    }
+    const WHY = `${refused.message} ${refused.hint}`
+    const ended = (status: 'failed' | 'timed_out' | 'dispatch_failed', error = refused) =>
+        finished({ status, result: { error } })
+
+    it.each(['failed', 'timed_out', 'dispatch_failed'] as const)(
+        'says under the status what is stored of a %s run, and what to do',
+        (status) => {
+            const card = cardOf({ run: ended(status) })
+
+            expect(card.input.context.result).toMatchObject({ error: WHY })
+            expect(card.lines.slice(2, 5)).toEqual([expect.any(String), WHY, 'Requested by: Alice'])
+        }
+    )
+
+    it('says the message alone where there is no advice', () => {
+        const error = { code: 'run_timed_out', message: 'Grant ended it.' }
+
+        expect(cardOf({ run: finished({ status: 'timed_out', result: { error } }) }).lines).toContain(
+            'Grant ended it.'
+        )
+    })
+
+    it('has none on a success, whatever was left behind, nor where nothing was stored', () => {
+        for (const current of [
+            finished({ result: { error: refused } }),
+            finished({ status: 'failed', result: { conclusion: 'failed' } }),
+            finished({ status: 'failed' })
+        ]) {
+            const card = cardOf({ run: current })
+
+            expect(card.input.context.result, current.status).toMatchObject({ error: null })
+            expect(card.document.blocks.map(({ type }) => type)).not.toContain('text')
+            expect(card.warnings).toEqual([])
+        }
+    })
+
+    it('takes it as text: no credential, no mention or markup, and not past its limit', () => {
+        const message = `<users/all> **now** [here](https://evil.example) ${TOKEN}`
+        const card = cardOf({ run: ended('failed', { code: 'x', message, hint: 'h'.repeat(2000) }) })
+        const { message: sent } = renderGoogleChat(card.document, { mode: 'app', buttonFunction: 'grant' })
+        const chat = JSON.stringify(sent)
+
+        expect(card.text).not.toContain(TOKEN)
+        expect(card.text).toContain('[REDACTED:')
+        expect(chat).toContain('&lt;users/all&gt; **now** [here](https://evil.example)')
+        expect(chat).not.toContain('<users/all>')
+        expect(chat).not.toContain('<a href=\\"https://evil.example')
+        expect(Array.from((card.input.context.result as { error: string }).error)).toHaveLength(1000)
+    })
+
+    it('stands beside the title and note that a report gave', () => {
+        const reported = { title: 'Web did not go out', note: 'Roll back with the last tag.' }
+
+        expect(cardOf({ run: ended('failed'), reported }).lines).toEqual([
+            'Web did not go out: v1.4.2',
+            'Web · Production',
+            'Failed',
+            WHY,
+            'Requested by: Alice',
+            'Duration: 4m 12s',
+            'Next: Roll back with the last tag.',
+            `Open in Grant <${PAGE}>`
+        ])
+    })
+
+    it('says it on the approval card of a request that was never sent', () => {
+        const unsent = run({ status: 'dispatch_failed', result: { error: refused } })
+        const card = cardOf({ run: unsent })
+
+        expect(card.input.cardKey).toBe(`run:${unsent.id}`)
+        expect(card.lines.slice(2, 4)).toEqual(['Failed · 2 of 2', WHY])
+    })
+
+    it.each(['approval_expired', 'config_changed', 'release_changed', 'release_failed'])(
+        'says of a request that expired why nothing was run: %s',
+        (expiredBy) => {
+            const current = run({ status: 'expired' })
+            const english = cardOf({ run: current, expiredBy })
+            const thai = cardOf({ run: current, expiredBy, channel: 'oncall' })
+
+            expect(english.lines[3]).toContain('nothing was run')
+            expect(english.lines[3]).toContain('Run the action')
+            expect(thai.lines[3]).toContain('จึงยังไม่ได้รันอะไร')
+        }
+    )
+
+    it('says of an expired request that had one of two approvals that it did not get enough', () => {
+        const card = cardOf({ run: run({ status: 'expired' }), expiredBy: 'approval_expired' })
+
+        expect(card.lines.slice(2, 4)).toEqual([
+            'Expired · 1 of 2',
+            'It did not get enough approvals in time, so nothing was run. Run the action again to ask anew.'
+        ])
+        expect(card.lines).toContainEqual(expect.stringMatching(/^Bob approved · /))
+    })
+
+    it('writes a time the words name in the channel’s zone, and no code marks', () => {
+        const until = '2030-01-07T17:00:00.000Z'
+        const error = {
+            code: 'dispatch_frozen',
+            message: `The environment \`production\` is frozen until ${until} (Holiday), so this run was not sent.`,
+            hint: 'Start a new run after the freeze ends.',
+            instant: until
+        }
+        const said = (project: string | undefined, channel?: string) => {
+            const config = configOf((document) => {
+                document.project.timezone = project
+            })
+            const releases = config.channels[0]
+            // Set past validation, as a zone this server does not know would be.
+            if (channel && releases) releases.timezone = channel
+
+            return cardOf({ run: finished({ status: 'failed', result: { error } }), config }).lines[3]
+        }
+
+        expect(said('Asia/Bangkok')).toBe(
+            'The environment production is frozen until 2030-01-08 00:00 Asia/Bangkok (Holiday), so this run was not sent. Start a new run after the freeze ends.'
+        )
+        expect(said('UTC', 'Asia/Tokyo')).toContain('until 2030-01-08 02:00 Asia/Tokyo (Holiday)')
+        // Nothing says a zone, or says one that is none: the reader must not take UTC for their own time.
+        expect(said(undefined)).toContain('until 2030-01-07 17:00 UTC (Holiday)')
+        expect(said('Asia/Bangkok', 'Mars/Olympus')).toContain('until 2030-01-07 17:00 UTC (Holiday)')
+    })
+
+    it('says no reason it does not know, and none of a request still waiting or rejected', () => {
+        for (const options of [
+            { run: run({ status: 'expired' }) },
+            { run: run({ status: 'expired' }), expiredBy: 'toString' },
+            { run: run(), expiredBy: 'approval_expired' },
+            { run: run({ status: 'rejected', result: { error: refused } }) }
+        ]) {
+            const card = cardOf(options)
+
+            expect(card.input.context.result, options.run.status).toBeNull()
+            expect(card.document.blocks.map(({ type }) => type)).not.toContain('text')
+        }
+    })
+
+    it('cuts the list of changes before the reason to fit what Google Chat takes', () => {
+        const message = 'แก้ไขการชำระเงินที่ล้มเหลวเมื่อผู้ใช้กดปุ่มยืนยันซ้ำหลายครั้ง '.repeat(10)
+        const changes = Array.from({ length: 50 }, (_, at) => keptChange(at, { message }))
+        const config = configOf((document) => {
+            document.cards = [
+                {
+                    event: 'run.finished',
+                    blocks: [
+                        { type: 'header', title: '{{ result.title }}' },
+                        { type: 'text', text: '{{ result.error }}' },
+                        { type: 'list', source: 'changes', maxItems: 50 }
+                    ]
+                }
+            ]
+        })
+        const why = 'เ'.repeat(490)
+        const card = cardOf({
+            run: ended('failed', { code: 'x', message: why, hint: '' }),
+            config,
+            release: release({ changes, changesCount: 50 })
+        })
+        const { message: sent } = renderGoogleChat(card.document, { mode: 'app', buttonFunction: 'grant' })
+
+        const bytes = encodeURIComponent(JSON.stringify(sent)).replace(/%../g, '.').length
+        expect(bytes).toBeLessThanOrEqual(32_000)
+        expect(JSON.stringify(sent)).toContain(why)
+        // What was cut is the list, to its first few.
+        expect(card.document.blocks).toContainEqual(expect.objectContaining({ type: 'list' }))
+        expect(JSON.stringify(sent).split('แก้ไขการชำระเงิน').length - 1).toBeLessThan(50 * 10)
     })
 })

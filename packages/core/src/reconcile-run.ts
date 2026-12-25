@@ -367,7 +367,9 @@ function timeoutError(run: RunDetail, look: Look) {
     if (said?.status === 'succeeded') {
         return {
             code,
-            message: `The provider reports that this run succeeded (${said.providerStatus}), but its result did not reach Grant within the time limit.`,
+            // The provider's own word for it is kept beside this, in `result.providerStatus`.
+            message:
+                'The provider reports that this run succeeded, but its result did not reach Grant within the time limit.',
             hint: 'Check the run at the provider. If the workflow is meant to report its result, check that step.'
         }
     }

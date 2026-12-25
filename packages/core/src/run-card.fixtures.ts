@@ -171,6 +171,7 @@ export interface Options {
     /** Which of the run's placements; the release card's when it has two. */
     card?: RunCardPlacement['card']
     reported?: ReportedWords
+    expiredBy?: string
 }
 
 export function factsOf(options: Options = {}): RunCardFacts {
@@ -188,6 +189,7 @@ export function factsOf(options: Options = {}): RunCardFacts {
         release: options.release ?? release(),
         snapshot: options.snapshot,
         reported: options.reported,
+        expiredBy: options.expiredBy,
         project: { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' },
         config,
         admitted: options.admitted ?? config,

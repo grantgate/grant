@@ -12,6 +12,13 @@ interface Catalog {
     /** A status word with the person it is owed to. */
     statusBy: (status: string, name: string) => string
     mayStillBeRunning: string
+    /** Why a request that waited expired, by the reason its status change records (.plan/10 §14). */
+    expired: {
+        approval_expired: string
+        config_changed: string
+        release_changed: string
+        release_failed: string
+    }
     /** As the approvals list says each decision. */
     decisions: Record<'approved' | 'rejected', string>
     /** Stands for someone who decided and whose name Grant no longer has. */
@@ -85,6 +92,16 @@ const CATALOGS: Record<Locale, Catalog> = {
         },
         statusBy: (status, name) => `${status} by ${name}`,
         mayStillBeRunning: 'may still be running',
+        expired: {
+            approval_expired:
+                'It did not get enough approvals in time, so nothing was run. Run the action again to ask anew.',
+            config_changed:
+                'The project configuration changed while it waited, so nothing was run. Run the action again to ask anew.',
+            release_changed:
+                'The release was built again while it waited, so nothing was run. Run the action on the new build.',
+            release_failed:
+                'The release failed while it waited, so nothing was run. Run the action again once the release is ready.'
+        },
         decisions: { approved: 'approved', rejected: 'rejected' },
         unknownPerson: 'Unknown user',
         more: (count) => `… and ${count} more`,
@@ -146,6 +163,12 @@ const CATALOGS: Record<Locale, Catalog> = {
         },
         statusBy: (status, name) => `${status}โดย ${name}`,
         mayStillBeRunning: 'อาจยังทำงานอยู่',
+        expired: {
+            approval_expired: 'ได้รับอนุมัติไม่ครบภายในเวลาที่กำหนด จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเพื่อขออนุมัติใหม่',
+            config_changed: 'การตั้งค่าโปรเจกต์เปลี่ยนระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเพื่อขออนุมัติใหม่',
+            release_changed: 'Release ถูกบิลด์ใหม่ระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันกับบิลด์ใหม่',
+            release_failed: 'Release ล้มเหลวระหว่างรออนุมัติ จึงยังไม่ได้รันอะไร สั่งรันอีกครั้งเมื่อ release พร้อมแล้ว'
+        },
         decisions: { approved: 'อนุมัติ', rejected: 'ปฏิเสธ' },
         unknownPerson: 'ไม่ทราบชื่อผู้ใช้',
         more: (count) => `… และอีก ${count} รายการ`,

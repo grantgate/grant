@@ -20,9 +20,9 @@ export interface RunRefusalOptions {
  */
 export async function endRefusedRun(
     { store, log }: RunRefusalOptions,
-    { runId, expectedVersion, code, message }: DispatchRefusal
+    { runId, expectedVersion, code, message, instant }: DispatchRefusal
 ): Promise<'ended' | 'moved' | 'retry'> {
-    const error = { code, message }
+    const error = { code, message, ...(instant && { instant }) }
     try {
         const run = await store.getRunDetail(runId)
         // The run's own times are the application's, whose clock may be ahead: it does not end before them.

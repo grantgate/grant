@@ -19,13 +19,21 @@ channel when no route matches, and those the action's `notify` setting adds. The
   channel's card has none.
 - The title and note of a finished run are the action's, or those that a deploy result of the
   [older release route](/older-release-route/) gave.
+- A run that did not succeed says why and what to do next, where Grant knows it: under its status, and in
+  `result.error` for a card template of your own, which is empty on a success. These are sentences of Grant's
+  or of its connector's: they may name a repository, a branch or the HTTP status that the provider answered
+  with, and do not quote a provider's own words. A time such a sentence names is written in the channel's
+  time zone, else the project's, else UTC, and says which.
 - Once a release has been built again, its card is about that build. How a run of an earlier build ends is told
   on a card of the run's own, which says which build it was and has no buttons. The same card is used where the
   release's own card template posts a thread or a new message.
 - Where a card cannot be updated, such as through a webhook or when its template posts a thread or a new
   message, the request for approval, the start and each result are posted once. Later approvals are not
   announced there.
-- A run that is rejected, expires or is cancelled before it was sent changes only its approval card.
+- A run that is rejected, expires or is cancelled before it was sent changes only its approval card. An
+  expired one says there why.
+- A run that could not be sent says why on its approval card, and changes no other. One that needed no
+  approval has no such card: the card of its release tells it.
 
 ## Approving
 

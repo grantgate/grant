@@ -301,6 +301,19 @@ describe('a run that waits for approval', () => {
         expect(warnings).toEqual([])
     })
 
+    it('has that card say why, when it expired with nothing run', async () => {
+        const runId = await waiting()
+        await show(runId)
+        exec('UPDATE run SET expires_at = ? WHERE id = ?', after(-1).toISOString(), runId)
+        await store.expireDueApprovals(clock.now(), 10)
+
+        await show(runId)
+
+        expect(sent.map(({ op }) => op)).toEqual(['post', 'update'])
+        expect(sent[1]?.card).toContain('Expired')
+        expect(sent[1]?.card).toContain('It did not get enough approvals in time, so nothing was run.')
+    })
+
     it('gets no card for having ended, when none was ever posted', async () => {
         const runId = await waiting()
         await decide(approver, runId, 'reject')
@@ -432,6 +445,19 @@ describe('a run that was sent', () => {
             expect(sent.map(({ op, title }) => [op, title])).toEqual([['post', 'Ship succeeded: v1.2.0']])
         }
     )
+
+    it('says why a run did not succeed, in the words stored of it', async () => {
+        const runId = await approved()
+        started(runId)
+        const error = { code: 'run_timed_out', message: 'Grant ended it.', hint: 'Check the provider.' }
+        ended(runId, 'timed_out', after(2))
+        exec('UPDATE run SET result = ? WHERE id = ?', JSON.stringify({ error }), runId)
+
+        await show(runId)
+
+        expect(sent.at(-1)?.title).toBe('Ship timed out: v1.2.0')
+        expect(sent.at(-1)?.card).toContain('Grant ended it. Check the provider.')
+    })
 
     it('posts a late result where the post before it did not say where it went', async () => {
         const runId = await approved()
