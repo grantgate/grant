@@ -63,6 +63,23 @@ export function createSqliteProjectRoleStore(driver: SqliteDriver): ProjectRoleS
             return groupApprovalCandidates(rows)
         },
 
+        async memberByVerifiedEmail({ orgId }, email) {
+            const [row] = await db
+                .select({ userId: authMember.userId })
+                .from(authMember)
+                .innerJoin(authUser, eq(authUser.id, authMember.userId))
+                .where(
+                    and(
+                        eq(authMember.organizationId, orgId),
+                        eq(authUser.email, email.toLowerCase()),
+                        eq(authUser.emailVerified, true)
+                    )
+                )
+                .limit(1)
+
+            return row?.userId
+        },
+
         async projectRolesOf(scope, projectId, userId, now) {
             const rows = await db
                 .select({ role: roleBinding.role })

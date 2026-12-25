@@ -807,6 +807,54 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect((await store.getRevision(draft.id))?.status).toBe('draft')
     })
 
+    it('lists the organization’s projects with a channel of a connection to a space', async () => {
+        const [chat, other, tail] = [ids.next(), ids.next(), ids.next().slice(-6)]
+
+        for (const id of [chat, other]) {
+            await store.createConnection({
+                id,
+                orgId: org,
+                kind: 'google_chat',
+                name: `Chat ${id}`,
+                config: {},
+                connectorVersion: '0.0.0',
+                createdBy: ids.next(),
+                now: clock.now(),
+                secrets: []
+            })
+        }
+
+        /** A project that posts to these spaces through `connection`. */
+        const posting = async (slug: string, targets: string[], connection = chat) => {
+            projectId = ids.next()
+            await store.createProject({ id: projectId, orgId: org, slug, name: slug, now: clock.now() })
+            await publishDocument({
+                ...documentOf({ slug }),
+                channels: targets.map((target, at) => ({
+                    id: at === 0 ? 'releases' : `more-${at}`,
+                    kind: 'google_chat',
+                    connection,
+                    target
+                }))
+            })
+        }
+
+        await posting(`b-${tail}`, ['spaces/A', 'spaces/A'])
+        await posting(`a-${tail}`, ['spaces/B', 'spaces/A'])
+        await posting(`c-${tail}`, ['spaces/B'])
+        await posting(`d-${tail}`, ['spaces/A'], other)
+
+        const listed = async (orgId: string, target: string, limit = 10, connectionId = chat) =>
+            (await store.listProjectsByChannel(orgId, { connectionId, target }, limit)).map((p) => p.slug)
+
+        expect(await listed(org, 'spaces/A')).toEqual([`a-${tail}`, `b-${tail}`])
+        expect(await listed(org, 'spaces/A', 1)).toEqual([`a-${tail}`])
+        expect(await listed(org, 'spaces/A', 10, other)).toEqual([`d-${tail}`])
+        expect(await listed(org, 'spaces/Z')).toEqual([])
+        expect(await listed(ids.next(), 'spaces/A')).toEqual([])
+        expect(await listed('not-an-id', 'spaces/A')).toEqual([])
+    })
+
     it('rolls the whole publish back when one projection row fails', async () => {
         const opened = await openDraft()
         const draft = draftOf(opened)

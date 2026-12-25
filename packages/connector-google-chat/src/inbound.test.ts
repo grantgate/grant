@@ -624,7 +624,11 @@ describe('parse', () => {
         const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
 
         expect(events).toEqual([expect.objectContaining({ type: 'interaction.button' })])
-        expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
+        expect(actorOf(events)).toMatchObject({
+            emailVerified: false,
+            identityProven: false,
+            identityUnavailable: true
+        })
     })
 
     it('answers kinds it does not handle with no event, before looking at the user', async () => {
@@ -720,7 +724,7 @@ describe('parse', () => {
                     ...chat,
                     messagePayload: {
                         ...chat.messagePayload,
-                        space: { name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE' }
+                        space: { name: 'spaces/DM1', spaceType: 'DIRECT_MESSAGE', singleUserBotDm: true }
                     }
                 }
             }
@@ -746,12 +750,77 @@ describe('parse', () => {
         ] as const
 
         for (const [s, body, trigger, text] of cases) {
-            expect(await parse(s, body)).toEqual([
-                expect.objectContaining({ type: 'interaction.message', trigger, text })
-            ])
+            const [event] = await parse(s, body)
+
+            expect(event).toEqual(expect.objectContaining({ type: 'interaction.message', trigger, text }))
+            expect(event && 'direct' in event).toBe(trigger === 'direct')
+        }
+
+        // A command and joining can be in a direct message too, which their trigger does not say.
+        const dm = { name: 'spaces/DM1', type: 'DM' }
+
+        for (const type of ['ADDED_TO_SPACE', 'MESSAGE'] as const) {
+            const sent = { ...slash(plain.chat.chatAppEvent('MESSAGE')), type, space: dm }
+
+            expect(await parse(plain, sent)).toEqual([expect.objectContaining({ direct: true })])
         }
 
         expect(await parse(plain, plain.chat.chatAppEvent('REMOVED_FROM_SPACE'))).toEqual([])
+    })
+
+    it('takes a direct message between two people for no conversation with the app', async () => {
+        const addon = await setup()
+        const body = addon.chat.addonEvent('command')
+        const { appCommandPayload } = body.chat as { appCommandPayload: { space: unknown } }
+
+        appCommandPayload.space = {
+            name: 'spaces/DM2',
+            spaceType: 'DIRECT_MESSAGE',
+            singleUserBotDm: false
+        }
+
+        const [event] = await parse(addon, body)
+
+        expect(event).toMatchObject({ trigger: 'command', context: { channel: 'spaces/DM2' } })
+        expect(event && 'direct' in event).toBe(false)
+    })
+
+    it.each<[string, object, boolean]>([
+        ['the older type alone', { type: 'DM' }, true],
+        [
+            'the older type where the space says it is between people',
+            { type: 'DM', singleUserBotDm: false },
+            false
+        ],
+        ['the older type beside a newer one', { type: 'DM', spaceType: 'DIRECT_MESSAGE' }, false],
+        ['a direct message with the app', { spaceType: 'DIRECT_MESSAGE', singleUserBotDm: true }, true]
+    ])('takes %s for what it is', async (_, space, direct) => {
+        const plain = await plainApp()
+        const sent = { ...plain.chat.chatAppEvent('MESSAGE'), space: { name: 'spaces/DM3', ...space } }
+        const [event] = await parse(plain, sent)
+
+        expect(event && 'direct' in event).toBe(direct)
+    })
+
+    it('gives no event for being added by a mention, whose message follows', async () => {
+        const addon = await setup()
+
+        expect(await parse(addon, addon.chat.addonEvent('added', { interactionAdd: true }))).toEqual([])
+    })
+
+    it.each<[string, Record<string, unknown>, boolean]>([
+        ['a gmail.com address', { email: 'Alice@gmail.com' }, true],
+        ['an address of a Workspace domain', { hd: 'example.com' }, true],
+        ['another verified address', {}, false],
+        ['a domain that only ends alike', { email: 'alice@notgmail.com' }, false],
+        ['an empty domain claim', { hd: '' }, false]
+    ])('says whether Google is the authority for %s', async (_, claims, authoritative) => {
+        const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
+        const userIdToken = await userToken(s, claims)
+        const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
+
+        expect(actorOf(events)?.identityProven).toBe(true)
+        expect(actorOf(events)?.emailAuthoritative).toBe(authoritative || undefined)
     })
 
     it.each([

@@ -308,6 +308,15 @@ export interface ConfigStore {
      * byte on every dialect, so pages are the same everywhere.
      */
     listProjects(orgId: string, page: { limit: number; after?: string }): Promise<ProjectRow[]>
+    /**
+     * The organization's projects with a published channel of this connection to `target`, by slug, at most
+     * `limit`. Which of those channels anything routes to is for the caller, who reads the configuration.
+     */
+    listProjectsByChannel(
+        orgId: string,
+        channel: { connectionId: string; target: string },
+        limit: number
+    ): Promise<ProjectRow[]>
     /** A project of the organization, by id or slug (09 D-09.7). */
     findProject(orgId: string, ref: string): Promise<ProjectRow | undefined>
     /** Opens the project's single draft (D-03.1), based on the published revision. */

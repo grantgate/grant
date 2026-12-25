@@ -265,6 +265,25 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .limit(limit)
         },
 
+        async listProjectsByChannel(orgId: string, { connectionId, target }, limit: number) {
+            const posting = db
+                .select({ id: projectChannel.projectId })
+                .from(projectChannel)
+                .where(
+                    and(
+                        eq(projectChannel.connectionId, sameId(connectionId)),
+                        eq(projectChannel.target, target)
+                    )
+                )
+
+            return db
+                .select(projectColumns)
+                .from(project)
+                .where(and(eq(project.orgId, sameId(orgId)), inArray(project.id, posting)))
+                .orderBy(asc(project.slug))
+                .limit(limit)
+        },
+
         async findProject(orgId: string, ref: string) {
             const [row] = await db
                 .select(projectColumns)
