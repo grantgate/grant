@@ -23,6 +23,7 @@ export {
     semverSatisfies
 } from './functions.ts'
 export { ExpressionError, type Issue } from './issues.ts'
+export { judgeNames, type NameJudgement, type NameRead, type Presence, type PresenceOf } from './names.ts'
 export {
     type ConfigNode,
     checkTemplate,
