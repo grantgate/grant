@@ -4,7 +4,7 @@
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
 import type { CardEvent, Channel, ProjectConfig, ReleaseType } from '@grantgate/config-model'
-import { ExpressionError, evaluateCondition, nullRulesOutTrue } from '@grantgate/expression'
+import { ExpressionError, evaluateCondition, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
@@ -162,6 +162,98 @@ export interface RoutedChannels {
     }>
 }
 
+type NamePath = ReadonlyArray<string | number>
+
+/**
+ * Whether what stands at a name of an event, such as `['event', 'release', 'url']`, is not known, or anything
+ * under it. A route whose answer may depend on one does not match, and is no failure.
+ */
+export type UnknownNames = (path: NamePath) => boolean
+
+/** Whether a map stands at `path`, reached through maps only: that much is always known. */
+function isThere(scope: unknown, path: NamePath) {
+    let value = scope
+
+    for (const key of path) {
+        if ((value as object | undefined)?.constructor !== Object || !Object.hasOwn(value as object, key))
+            return false
+        value = (value as Record<string, unknown>)[key]
+    }
+
+    return (value as object | undefined)?.constructor === Object
+}
+
+/**
+ * The names not known that `when` mentions, on whichever side of it: one too many costs nothing, as CEL
+ * settles a side that does not matter. A map taken as a value is one of them when anything under it is not
+ * known, and is then left out whole: whatever else reads under it fails too, so such a route may be passed
+ * over though its answer was there.
+ */
+function unknownIn(when: string, unknown: UnknownNames, activation: Record<string, unknown>): NamePath[] {
+    return mentionedNames(when, 'routing.when')
+        .filter(({ path, asked }) => !(asked && isThere(activation, path)) && unknown(path))
+        .map(({ path }) => path)
+}
+
+/** What a name that is not known fails with. No failure of the engine's own reads so. */
+const NOT_KNOWN = 'The value of this name is not known'
+
+/** `map`, failing where one of `paths` begins with a name that it does not have. */
+function failing(map: Record<string, unknown>, paths: readonly NamePath[]) {
+    // What was not there to begin with fails too, rather than answer `has()` with a false.
+    const gone = new Set(paths.map(([key]) => String(key)).filter((key) => !Object.hasOwn(map, key)))
+    const refuse = (key: string | symbol) => {
+        if (typeof key === 'string' && gone.has(key)) throw new ExpressionError('EXP-200', NOT_KNOWN)
+    }
+
+    return new Proxy(map, {
+        get: (target, key, receiver) => (refuse(key), Reflect.get(target, key, receiver)),
+        has: (target, key) => (refuse(key), Reflect.has(target, key)),
+        getOwnPropertyDescriptor: (target, key) => (
+            refuse(key), Reflect.getOwnPropertyDescriptor(target, key)
+        )
+    })
+}
+
+/** `scope` without each of `paths`. Reading one under a name it keeps, or asking whether it is there, fails. */
+function without(scope: object, paths: readonly NamePath[]): Record<string, unknown> {
+    const under = new Map<string, NamePath[]>()
+
+    for (const [key, ...rest] of paths) under.set(String(key), [...(under.get(String(key)) ?? []), rest])
+
+    return Object.fromEntries(
+        Object.entries(scope).flatMap(([key, value]): [string, unknown][] => {
+            const rest = under.get(key)
+
+            if (!rest) return [[key, value]]
+            // Only a map can lose a part of itself: anything else goes whole.
+            const map = rest.every((path) => path.length > 0) && value?.constructor === Object
+
+            return map ? [[key, failing(without(value as object, rest), rest)]] : []
+        })
+    )
+}
+
+/**
+ * Whether `when` is true whatever the names at `paths` hold: they are made to fail, and CEL takes a true `||`
+ * over a failed side, and a false `&&`. No value is ever guessed for one. A failure that is not theirs is
+ * thrown on, to fail the route as any other would; where both sides fail, CEL keeps one of the two.
+ */
+function isTrueWithout(when: string, activation: Record<string, unknown>, paths: readonly NamePath[]) {
+    const scope = without(activation, paths)
+
+    try {
+        return evaluateCondition(when, scope, 'routing.when')
+    } catch (error) {
+        const message = asExpressionError(error)?.message
+
+        // `event` taken whole is left out altogether, and the engine then says it has no such name.
+        if (message === NOT_KNOWN || (!('event' in scope) && message === 'Unknown variable: event'))
+            return false
+        throw error
+    }
+}
+
 /**
  * The channels an event goes to (03 §11): every matching route in order, until one says `stop`; when none
  * matches, the project's default channel; with neither, no channel (the event shows on the web only).
@@ -173,7 +265,11 @@ export interface RoutedChannels {
  * `event.environment.id == "production"` of a release event, which has no environment. It is about other
  * events, and only does not match.
  */
-export function routeEvent(config: ProjectConfig, activation: Record<string, unknown>): RoutedChannels {
+export function routeEvent(
+    config: ProjectConfig,
+    activation: Record<string, unknown>,
+    unknown?: UnknownNames
+): RoutedChannels {
     const ids: string[] = []
     const failed: RoutedChannels['failed'] = []
     let matched = false
@@ -182,7 +278,12 @@ export function routeEvent(config: ProjectConfig, activation: Record<string, unk
         let matches = false
 
         try {
-            matches = evaluateCondition(route.when, activation, 'routing.when')
+            const hidden = unknown ? unknownIn(route.when, unknown, activation) : []
+
+            matches =
+                hidden.length > 0
+                    ? isTrueWithout(route.when, activation, hidden)
+                    : evaluateCondition(route.when, activation, 'routing.when')
         } catch (error) {
             const refusal = asExpressionError(error)
 

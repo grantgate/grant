@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// A run on chat cards (.plan/08 §6–§7): which cards show it as it stands and what its event holds (07 §4).
-// Pure: the job that posts it reads and writes through ports.
+// A run on chat cards (.plan/08 §6–§7): which cards show it as it stands, what its event holds (07 §4) and
+// which channels that goes to (03 D-03.6). Pure: the job that posts it reads and writes through ports.
 //
 // A run that waits for approval has a card of its own, so that another run's news does not replace the one
 // card someone has to act on. What became of a run that was or may have been sent is on its release's card.
@@ -11,7 +11,16 @@ import type { CardEvent, ProjectConfig, RunStatus } from '@grantgate/config-mode
 import { calendarAt } from './calendar.ts'
 import { cardLink, cardText } from './card-values.ts'
 import type { ReleaseRecord, RunResult } from './ports.ts'
-import { type CardProject, cardReleaseNamespace, releaseCardKey } from './release-card.ts'
+import {
+    type CardProject,
+    cardReleaseNamespace,
+    projectNamespace,
+    type RoutedChannels,
+    releaseCardKey,
+    releaseNamespace,
+    routeEvent,
+    type UnknownNames
+} from './release-card.ts'
 import { parseVersion } from './release-version.ts'
 import { finishedRunCardTiming } from './run-card-timing.ts'
 
@@ -172,11 +181,12 @@ export const runReleasePage = ({ baseUrl, project, release }: RunCardFacts) =>
     `${baseUrl.replace(/\/+$/, '')}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
 
 /**
- * The release as the run had it. After a later build, what the row holds of that build is left out. The tag
- * stays, so its version does.
+ * The release as the run had it. After a later build, what the row holds of that build is left out, and a
+ * route that reads it does not match (`routeRunEvent`). The tag stays, so its version does.
  */
-function releaseOf({ release, config, admitted, run }: RunCardFacts) {
-    if (release.revision === run.releaseRevision) return cardReleaseNamespace(release, config)
+function releaseOf({ release, config, admitted, run }: RunCardFacts, announced: boolean) {
+    const namespaceOf = announced ? releaseNamespace : cardReleaseNamespace
+    if (release.revision === run.releaseRevision) return namespaceOf(release, config)
 
     const scheme = admitted.releaseTypes.find((type) => type.id === release.releaseTypeId)?.version
     const version = (scheme && parseVersion(release.tag, scheme)) ?? {
@@ -188,7 +198,7 @@ function releaseOf({ release, config, admitted, run }: RunCardFacts) {
     const tagOnly = { ...release, version, commitSha: null, ref: null, url: null, fields: {} }
 
     return {
-        ...cardReleaseNamespace(tagOnly, config),
+        ...namespaceOf(tagOnly, config),
         revision: run.releaseRevision,
         status: null,
         source: null
@@ -247,18 +257,20 @@ function actionOf({ run, config, admitted }: RunCardFacts) {
 
 /**
  * The namespaces a run's event has (07 §4.3–§4.8). An approval card stays as the approval left it, so what
- * happens to the run afterwards does not change it. Credentials in what was sent are hidden.
+ * happens to the run afterwards does not change it. `announced` keeps what was sent as it came, for routes to
+ * be judged by; else credentials are hidden, for a card.
  */
-export function runScope(facts: RunCardFacts) {
+export function runScope(facts: RunCardFacts, announced = false) {
     const { run, placement, people } = facts
     const onRelease = placement.card === 'release'
     const startedAt = onRelease ? run.startedAt : null
     const finishedAt = onRelease && placement.event === 'run.finished' ? run.finishedAt : null
     const { durationSeconds } = finishedRunCardTiming({ startedAt, finishedAt }, 'en').run
-    const requestedBy = carded(people.requester)
+    const person = announced ? identity : carded
+    const requestedBy = person(people.requester)
 
     return {
-        release: releaseOf(facts),
+        release: releaseOf(facts, announced),
         environment: environmentOf(facts),
         action: actionOf(facts),
         run: {
@@ -268,15 +280,15 @@ export function runScope(facts: RunCardFacts) {
             url: runReleasePage(facts),
             status: placement.status,
             attempt: null,
-            reason: run.reason === null ? null : cardText(run.reason),
+            reason: run.reason === null || announced ? run.reason : cardText(run.reason),
             requestedBy,
             approvedBy: cardApprovals(facts)
-                .map(carded)
-                .filter((person) => person.name !== null),
+                .map(person)
+                .filter(({ name }) => name !== null),
             startedAt,
             finishedAt,
             durationSeconds,
-            externalUrl: onRelease ? cardLink(run.externalUrl) : null
+            externalUrl: !onRelease ? null : announced ? run.externalUrl : cardLink(run.externalUrl)
         },
         // Who asked, on every card of the run (08 §6.1). Who ended it is said with the status.
         actor: {
@@ -291,8 +303,8 @@ export function runScope(facts: RunCardFacts) {
 }
 
 /** The `event` namespace of a run event, which routes and card templates read (07 §4.8). */
-export function runEventNamespace(facts: RunCardFacts) {
-    const scope = runScope(facts)
+export function runEventNamespace(facts: RunCardFacts, announced = false) {
+    const scope = runScope(facts, announced)
 
     return {
         type: facts.placement.event,
@@ -307,3 +319,75 @@ export function runEventNamespace(facts: RunCardFacts) {
 
 /** The parts of `release` that belong to one build of it, and change with the next. */
 export const OF_ONE_BUILD = ['status', 'source', 'url', 'commit', 'fields']
+
+/** Of the actor of a run's event, what is never put there: it is empty whatever the person holds. */
+const NOT_HELD = ['orgRole', 'roles', 'groups']
+
+/** Of the environment, what its calendar says. */
+const OF_CALENDAR = ['frozen', 'freezeReason', 'withinBusinessHours']
+
+/**
+ * The names of a run's event that Grant cannot answer for: what a later build has replaced, a name, an address
+ * or an id it does not have of someone, the actor's roles and groups, and what a calendar it cannot read
+ * would say. A list of approvers lacks a name or an address when any of them does, those too that cannot be
+ * named and so are not listed: a condition does not say which of them it means. A map has in it whatever
+ * stands under it, so the event taken whole has all of these.
+ */
+function unknownNames(facts: RunCardFacts): UnknownNames {
+    const rebuilt = facts.release.revision !== facts.run.releaseRevision
+    const requestedBy = identity(facts.people.requester)
+    const actor = { id: facts.people.requester?.id ?? null, ...requestedBy }
+    const lacks = (person: object, key?: string | number) =>
+        key === undefined
+            ? Object.values(person).includes(null)
+            : (person as Record<string, unknown>)[key] === null
+    const approvers = cardApprovals(facts).some((decision) => lacks(identity(decision)))
+    // It is null only when the calendar could not be read.
+    const uncalendared = environmentOf(facts)?.frozen === null
+
+    return ([namespace, part, key, field]) => {
+        if (namespace !== 'event') return false
+        // The actor's roles are in it.
+        if (part === undefined) return true
+        if (part === 'release') return rebuilt && (key === undefined || OF_ONE_BUILD.includes(`${key}`))
+        if (part === 'actor') return key === undefined || NOT_HELD.includes(`${key}`) || lacks(actor, key)
+        if (part === 'environment') {
+            return uncalendared && (key === undefined || OF_CALENDAR.includes(`${key}`))
+        }
+        if (part !== 'run') return false
+        if (key === undefined) return approvers || lacks(requestedBy)
+
+        return key === 'requestedBy' ? lacks(requestedBy, field) : key === 'approvedBy' && approvers
+    }
+}
+
+/**
+ * The channels a run's event goes to: those the project's routes give, and those its action's `notify` adds
+ * for the event (03 D-03.6). The action is read as published now, or as admitted when it is gone.
+ *
+ * A route whose answer may depend on what is not known of the run does not match: anything of a build that a
+ * later one has replaced, or a name, address or id Grant lacks. It is not a failure, so the run's news still
+ * reaches the other routes' channels or the default one.
+ */
+export function routeRunEvent(facts: RunCardFacts): RoutedChannels {
+    const { config, admitted, run, placement, project, now } = facts
+    const event = runEventNamespace(facts, true)
+    const routed = routeEvent(
+        config,
+        { event, project: projectNamespace(project, config), now },
+        unknownNames(facts)
+    )
+    const action = actionIn(config, run.actionId) ?? actionIn(admitted, run.actionId)
+    const ids = new Set(routed.channels.map((channel) => channel.id))
+
+    for (const entry of action?.notify ?? []) {
+        if (entry.events.includes(placement.event)) {
+            for (const id of entry.channels) ids.add(id)
+        }
+    }
+
+    return {
+        channels: [...ids].flatMap((id) => config.channels.filter((channel) => channel.id === id)),
+        failed: routed.failed
+    }
+}
