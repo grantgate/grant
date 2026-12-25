@@ -420,6 +420,42 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect((await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)).status).toBe(404)
         expect((await b.fetch(`${APP}/api/auth/passkey/generate-authenticate-options`)).status).toBe(404)
         expect(await off.passkeyCount(cookieHeader(b))).toBe(0)
+        const userId = (await sessionOf(b))?.user.id as string
+        expect(await off.stepUpLacks(userId, true)).toEqual({
+            unavailable: 'passkeys are turned off (GRANT_AUTH_PASSKEY=false)'
+        })
+    })
+
+    it('says what a refused step-up lacks, and logs it with the user id alone', async () => {
+        const b = browser()
+        await signIn(b, person())
+        const userId = (await sessionOf(b))?.user.id as string
+        logged.length = 0
+
+        expect(await auth.stepUpLacks(userId, true)).toBe('passkey')
+        const authenticator = createAuthenticator()
+        const options = (await (
+            await b.fetch(`${APP}/api/auth/passkey/generate-register-options`)
+        ).json()) as RegisterOptions
+        const response = await authenticator.register(options, APP)
+        await b.fetch(`${APP}/api/auth/passkey/verify-registration`, json({ response }))
+        expect(await auth.stepUpLacks(userId, true)).toBe('confirmation')
+        // A read that asks says nothing was refused.
+        expect(await auth.stepUpLacks(userId, false)).toBe('confirmation')
+
+        const refused = ['info', `A step-up was refused for account ${userId}`]
+        expect(logged.filter(([, message]) => message.startsWith('A step-up'))).toEqual([refused, refused])
+
+        const unusable = createAuth({
+            database: store.authDatabase,
+            baseURL: APP,
+            secret: SECRET,
+            passkeyProblem: 'passkeys cannot work at this address',
+            log: () => {}
+        })
+        expect(await unusable.stepUpLacks(userId, true)).toEqual({
+            unavailable: 'passkeys cannot work at this address'
+        })
     })
 
     it('refuses state-changing requests from another origin', async () => {
@@ -752,7 +788,7 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         ).toThrow(/GRANT_BASE_URL must start with https:\/\//)
     })
 
-    it('ends sessions 30 days after sign-in even if they were used every day, and knows when step-up is due', async () => {
+    it('ends sessions 30 days after sign-in even if they were used every day', async () => {
         const b = browser()
         await signIn(b, person())
         const session = await sessionOf(b)
@@ -773,8 +809,8 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         expect((await later(29).getSession(cookieHeader(b))).session).not.toBeNull()
         expect((await later(31).getSession(cookieHeader(b))).session).toBeNull()
 
-        expect(isFresh(session, new Date(started + 4 * 60_000))).toBe(true)
-        expect(isFresh(session, new Date(started + 6 * 60_000))).toBe(false)
+        // Signed in just now, with a provider: that meets no step-up.
+        expect(isFresh(session, new Date(started))).toBe(false)
     })
 
     it('keeps the new session cookie when a sign-in arrives with a session past 30 days', async () => {
@@ -870,9 +906,13 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             const before = Date.now()
             expect((await prove(b, authenticator)).status).toBe(200)
 
-            const proved = (await sessionOf(b))?.session.passkeyAt?.getTime() as number
+            const session = await sessionOf(b)
+            const proved = session?.session.passkeyAt?.getTime() as number
             expect(proved).toBeGreaterThanOrEqual(before)
             expect(proved).toBeLessThanOrEqual(Date.now())
+            // The proof is the session's start: a deadline counted from either is the same.
+            expect(proved).toBe(session?.session.createdAt.getTime())
+            expect(session && isFresh(session, new Date())).toBe(true)
         })
 
         it('refuses an answer for which the authenticator did not verify the person', async () => {

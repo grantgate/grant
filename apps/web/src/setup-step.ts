@@ -108,11 +108,11 @@ export function passkeyBlocker({ secure, hostname }: { secure: boolean; hostname
     const ip = /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':')
 
     if (ip) {
-        return `Passkeys need a host name, and Grant is open at the address ${host}. Open Grant at its host name, or have the server admin set GRANT_AUTH_PASSKEY=false and restart it.`
+        return `Passkeys need a host name, and Grant is open at the address ${host}. Open Grant at its host name, or ask whoever runs it to give it one.`
     }
 
     if (!secure) {
-        return 'Passkeys need https (or localhost). Open Grant over https, or have the server admin set GRANT_AUTH_PASSKEY=false and restart it.'
+        return 'Passkeys need https (or localhost). Open Grant over https, or ask whoever runs it to serve it that way.'
     }
 
     return null

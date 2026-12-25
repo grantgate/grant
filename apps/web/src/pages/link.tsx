@@ -4,7 +4,7 @@
 // starts nothing.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, useParams, useRouter } from '@tanstack/react-router'
+import { Link, Navigate, useParams } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
 import { ApiError, api, apiFor, type LinkView, pastClockSkew, type RunRequest } from '../api.ts'
 import { Button, ConfirmWithPasskey, ErrorNote, Page, useShown } from '../ui.tsx'
@@ -82,11 +82,25 @@ const asksForWords = (error: ApiError) =>
 function told(error: Error | null, sent: string | undefined, label: string) {
     if (!(error instanceof ApiError)) return error
 
-    // The button under the note signs in and comes back here, so the note carries no link of its own.
+    // The button under the note confirms in place.
     if (error.code === 'auth.step_up_required') {
         return {
+            message: 'This action needs a passkey confirmation from the last 5 minutes. Nothing was run.'
+        }
+    }
+
+    if (error.code === 'auth.passkey_required') {
+        return {
+            // With the code, the note links to where one is added.
+            code: error.code,
+            message: `This action needs a passkey confirmation, and you have no passkey yet. Nothing was run. Add one, then press Run ${label} again.`
+        }
+    }
+
+    if (error.code === 'auth.passkey_unavailable') {
+        return {
             message:
-                'This action needs a recent sign-in. Sign in again, and you come back to this page. Nothing was run.'
+                'This action needs a passkey confirmation, and this server cannot take passkeys. Nothing was run. Ask whoever runs Grant to fix that.'
         }
     }
 
@@ -114,7 +128,6 @@ interface Press {
 }
 
 function Confirm({ view, token }: { view: LinkView; token: string }) {
-    const router = useRouter()
     const queryClient = useQueryClient()
     const [typed, setTyped] = useState<Typed | null>(null)
     const [words, setWords] = useState('')
@@ -161,14 +174,6 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
             ) {
                 void queryClient.invalidateQueries({ queryKey: ['link', token] })
             }
-        }
-    })
-    const signIn = useMutation({
-        // A step-up is a sign-in made just now (12 §6): end this one, then come back here.
-        mutationFn: () => api.signOut(),
-        onSuccess: () => {
-            queryClient.clear()
-            router.history.push(`/login?next=${encodeURIComponent(`/l/${token}`)}`)
         }
     })
     // Held still while a passkey is asked for, and until what it confirmed has been answered.
@@ -310,30 +315,22 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                 </p>
             ))}
             {holder && <p className="text-sm">Run #{holder.number} holds it.</p>}
-            {refused?.code === 'auth.step_up_required' && (
-                <>
-                    {/* Sent as refused, under the link's own idempotency key, so it cannot run twice. Not
-                        offered, nor sent, once the page shows something else. */}
-                    {run.variables?.holds === holds && (
-                        <ConfirmWithPasskey
-                            userId={requester.id}
-                            begin={() => {
-                                const refused = run.variables as Press
-                                setConfirming(true)
+            {/* Sent as refused, under the link's own idempotency key, so it cannot run twice. Not offered, nor
+                sent, once the page shows something else. */}
+            {refused?.code === 'auth.step_up_required' && run.variables?.holds === holds && (
+                <ConfirmWithPasskey
+                    userId={requester.id}
+                    begin={() => {
+                        const sent = run.variables as Press
+                        setConfirming(true)
 
-                                return (confirmed) => {
-                                    setConfirming(false)
-                                    if (confirmed) run.mutate({ ...refused, confirmed: true })
-                                }
-                            }}
-                        />
-                    )}
-                    <Button disabled={signIn.isPending || held} onClick={() => signIn.mutate()}>
-                        Sign in again
-                    </Button>
-                </>
+                        return (confirmed) => {
+                            setConfirming(false)
+                            if (confirmed) run.mutate({ ...sent, confirmed: true })
+                        }
+                    }}
+                />
             )}
-            <ErrorNote error={signIn.error} />
             {toRelease}
         </Page>
     )

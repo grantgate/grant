@@ -23,7 +23,14 @@ export const startRun: RouteDoc = {
     ],
     errors: {
         400: ['run.idempotency_key_required'],
-        403: ['auth.forbidden', 'auth.step_up_required', 'run.access_changed', 'run.not_in_run_list'],
+        403: [
+            'auth.forbidden',
+            'auth.passkey_required',
+            'auth.passkey_unavailable',
+            'auth.step_up_required',
+            'run.access_changed',
+            'run.not_in_run_list'
+        ],
         404: ['not_found'],
         409: [
             'run.invalid_config',

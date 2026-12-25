@@ -117,7 +117,7 @@ const ifMatched: Errors = {
 
 /** Of publishing a revision, directly or by approving it. */
 const publishing = merged(ifMatched, {
-    403: ['auth.step_up_required'],
+    403: ['auth.passkey_required', 'auth.passkey_unavailable', 'auth.step_up_required'],
     404: ['not_found'],
     409: [
         'config.base_unavailable',

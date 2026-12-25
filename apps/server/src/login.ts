@@ -69,11 +69,11 @@ export function passkeyProblem(baseUrl: string): string | undefined {
     const local = host === 'localhost' || host.endsWith('.localhost')
 
     if (isIP(host)) {
-        return `passkeys cannot work at ${baseUrl}: browsers need a host name, not an IP address. Give Grant a host name in GRANT_BASE_URL, or set GRANT_AUTH_PASSKEY=false`
+        return `passkeys cannot work at ${baseUrl}: browsers need a host name, not an IP address. Give Grant a host name in GRANT_BASE_URL`
     }
 
     if (protocol !== 'https:' && !local) {
-        return `passkeys cannot work at ${baseUrl}: browsers allow them only over https (or on localhost). Serve Grant over https, or set GRANT_AUTH_PASSKEY=false`
+        return `passkeys cannot work at ${baseUrl}: browsers allow them only over https (or on localhost). Serve Grant over https`
     }
 
     return undefined

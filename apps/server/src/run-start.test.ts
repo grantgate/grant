@@ -13,7 +13,7 @@ import {
 import { parseVersion, RUN_NAMES, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { fakeAuth, heldBack, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 
@@ -2163,6 +2163,98 @@ describe('POST /api/v1/runs', () => {
         expect(admitted.status).toBe(201)
         expect(await json(admitted)).toMatchObject({ run: { status: 'awaiting_approval' } })
         expect(await store.listJobs()).toEqual([])
+    })
+
+    it('refuses a provider sign-in, then runs once under the same key after a passkey proof', async () => {
+        person('admin')
+        await publish({ environment: { protected: true } })
+        const owner = person('owner')
+        const signedIn = people.get(owner) as Person
+        const key = ids.next()
+        const headers = { 'X-Grant-Confirm': 'yes', 'idempotency-key': key }
+        Object.assign(signedIn, { passkeyAt: null, lacks: 'passkey' })
+        const none = await start(owner, {}, headers)
+        expect(none.status).toBe(403)
+        expect(await json(none)).toMatchObject({ code: 'auth.passkey_required' })
+        signedIn.lacks = undefined
+        expect(await json(await start(owner, {}, headers))).toMatchObject({ code: 'auth.step_up_required' })
+        expect(await store.findRunRequest({ orgId }, `user:${owner}:${key}`)).toBeUndefined()
+
+        signedIn.passkeyAt = now
+        const admitted = await start(owner, {}, headers)
+        expect(admitted.status).toBe(201)
+        const { run } = await json(admitted)
+        expect(await json(await start(owner, {}, headers))).toMatchObject({ run: { id: run.id } })
+    })
+
+    it('refuses no step-up for a run that a request with the same key had accepted meanwhile', async () => {
+        await publish({ action: { guards: { stepUp: true } } })
+        const owner = person('owner')
+        const signedIn = people.get(owner) as Person
+        const headers = { 'idempotency-key': ids.next() }
+        const { run } = await json(await start(owner, {}, headers))
+        // The retry finds no proof, and its first lookup runs before the other request's write.
+        signedIn.passkeyAt = null
+        Object.defineProperty(signedIn, 'lacks', {
+            get: () => {
+                throw new Error('asked what a run already accepted lacks')
+            }
+        })
+        const find = store.findRunRequest.bind(store)
+        let lookups = 0
+        app = build({
+            findRunRequest: async (...query) => (lookups++ === 0 ? undefined : find(...query))
+        })
+
+        expect(await json(await start(owner, {}, headers))).toMatchObject({ run: { id: run.id } })
+    })
+
+    it('judges the proof the session has once the body is in, however long it is held back', async () => {
+        await publish({ action: { guards: { stepUp: true } } })
+        const owner = person('owner')
+        const signedIn = people.get(owner) as Person
+        const body = heldBack(
+            { releaseId, releaseRevision: 1, rev, actionId: 'ship', environmentId: 'staging' },
+            () => {
+                signedIn.passkeyAt = null
+            }
+        )
+        const headers = {
+            origin: BASE,
+            'content-type': 'application/json',
+            'idempotency-key': ids.next(),
+            cookie: `__Host-grant_session=${owner}`
+        }
+
+        const answered = await app.request(`${BASE}/api/v1/runs`, {
+            method: 'POST',
+            headers,
+            body,
+            duplex: 'half'
+        } as RequestInit)
+
+        expect(await json(answered)).toMatchObject({ code: 'auth.step_up_required' })
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('answers 503, running nothing, when what a step-up lacks cannot be read', async () => {
+        await publish({ action: { guards: { stepUp: true } } })
+        const owner = person('owner')
+        const signedIn = people.get(owner) as Person
+        signedIn.passkeyAt = null
+        Object.defineProperty(signedIn, 'lacks', {
+            get: () => {
+                throw new Error('database is down')
+            }
+        })
+        const key = ids.next()
+
+        const answered = await start(owner, {}, { 'idempotency-key': key })
+
+        expect(answered.status).toBe(503)
+        expect(answered.headers.get('retry-after')).toBe('1')
+        expect(await json(answered)).toMatchObject({ code: 'run.snapshot_unavailable' })
+        expect(await store.findRunRequest({ orgId }, `user:${owner}:${key}`)).toBeUndefined()
     })
 
     it('intersects the allowlist with role permission, and then looks at the freeze of the environment', async () => {

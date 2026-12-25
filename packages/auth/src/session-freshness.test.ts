@@ -5,7 +5,11 @@ import { type AuthSession, freshUntil, isFresh, SESSION, sessionValidUntil } fro
 
 const started = Date.parse('2026-12-15T12:00:00Z')
 const at = (deltaMs: number) => new Date(started + deltaMs)
-const session = (expiresAt = at(SESSION.idleSeconds * 1000)): AuthSession => ({
+/** A passkey sign-in unless `passkeyAt` says otherwise. */
+const session = (
+    expiresAt = at(SESSION.idleSeconds * 1000),
+    passkeyAt: Date | null = at(0)
+): AuthSession => ({
     user: {
         id: 'user',
         email: 'user@example.test',
@@ -13,7 +17,7 @@ const session = (expiresAt = at(SESSION.idleSeconds * 1000)): AuthSession => ({
         emailVerified: true,
         isInstanceAdmin: false
     },
-    session: { id: 'session', createdAt: at(0), expiresAt, activeOrganizationId: null, passkeyAt: null }
+    session: { id: 'session', createdAt: at(0), expiresAt, activeOrganizationId: null, passkeyAt }
 })
 
 describe('isFresh', () => {
@@ -30,6 +34,24 @@ describe('isFresh', () => {
         expect(isFresh(s, at(59_999))).toBe(true)
         expect(isFresh(s, at(60_000))).toBe(false)
         expect(isFresh(s, at(60_001))).toBe(false)
+    })
+
+    it('is never met without a passkey proof, however recent the sign-in', () => {
+        const unproven = session(undefined, null)
+        expect(isFresh(unproven, at(0))).toBe(false)
+        expect(freshUntil(unproven)).toBeUndefined()
+        expect(sessionValidUntil(unproven, true)).toBeUndefined()
+        expect(sessionValidUntil(unproven, false)).toBe(started + SESSION.idleSeconds * 1000)
+    })
+
+    it('counts the window from the proof, and refuses one that is no time', () => {
+        const limit = SESSION.freshSeconds * 1000
+        const proved = session(undefined, at(60_000))
+        expect(isFresh(proved, at(60_000 + limit))).toBe(true)
+        expect(isFresh(proved, at(60_000 + limit + 1))).toBe(false)
+        expect(freshUntil(proved)).toBe(started + 60_000 + limit + 1)
+        expect(isFresh(session(undefined, at(NaN)), at(0))).toBe(false)
+        expect(freshUntil(session(undefined, at(NaN)))).toBeUndefined()
     })
 
     it('rejects invalid time or window', () => {

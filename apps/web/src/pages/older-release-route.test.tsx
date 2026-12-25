@@ -354,15 +354,16 @@ describe('the shared secret of the older release route', () => {
         expect(text()).toContain('Saved.')
     })
 
-    it('keeps what was typed when the sign-in is too old, and links to sign in again', async () => {
-        server.secret = problem(403, 'auth.step_up_required', 'Sign in again, then save it again.')
+    it('keeps what was typed when saving needs a confirmation', async () => {
+        server.secret = problem(403, 'auth.step_up_required', 'Confirm with your passkey, then save again.')
         await render()
 
         await type(SECRET)
         await press()
 
-        expect(alerts()[0]).toContain('Sign in again, then save it again.')
-        expect(container.querySelector('a[href="/login"]')?.textContent).toBe('Sign in again')
+        expect(alerts()[0]).toContain('Confirm with your passkey, then save again.')
+        // A provider sign-in would confirm nothing.
+        expect(container.querySelector('a[href="/login"]')).toBeNull()
         expect(secretField().value).toBe(SECRET)
     })
 

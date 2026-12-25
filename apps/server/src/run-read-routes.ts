@@ -122,7 +122,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
 
     /** For a run that waits. A read that fails hides the buttons and the count only. */
     const approvalOf = (access: OrgAccess, run: ViewedRun, configOf: ReturnType<typeof admittedConfigs>) =>
-        judged(run.id, 'decide on', () => openApproval({ store, clock, ids }, access, run, configOf), {
+        judged(run.id, 'decide on', () => openApproval({ store, clock, ids, auth }, access, run, configOf), {
             mine: {
                 canApprove: false,
                 canReject: false,

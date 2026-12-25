@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { ApiError, api, apiFor } from '../api.ts'
 import { passkeyName, registerPasskey } from '../passkey.ts'
 import { passkeyBlocker } from '../setup-step.ts'
-import { Button, ConfirmWithPasskey, ErrorNote, Page } from '../ui.tsx'
+import { Button, ErrorNote, Page } from '../ui.tsx'
 
 const TITLE = 'Passkeys'
 
@@ -84,7 +84,6 @@ export function Passkeys() {
     }
 
     const code = failed?.error instanceof ApiError ? failed.error.code : undefined
-    const unconfirmed = code === 'auth.step_up_required'
     const listed = passkeys.data
     const blocked = passkeyBlocker({ secure: window.isSecureContext, hostname: window.location.hostname })
 
@@ -152,29 +151,31 @@ export function Passkeys() {
                     , then add it.
                 </p>
             ) : (
-                // Without the code: signing in with a provider again is no confirmation for this.
-                <ErrorNote error={unconfirmed ? { message: failed?.error.message } : failed?.error}>
-                    {unconfirmed && failed && (
-                        <ConfirmWithPasskey
-                            userId={me.data.user.id}
-                            begin={() => {
-                                const refused = failed
-                                setConfirming(true)
+                <ErrorNote
+                    error={failed?.error}
+                    confirm={
+                        failed
+                            ? {
+                                  userId: me.data.user.id,
+                                  begin: () => {
+                                      const refused = failed
+                                      setConfirming(true)
 
-                                return (confirmed) => {
-                                    setConfirming(false)
-                                    if (!confirmed) return
-                                    if (!refused.adds) return void run(refused.step)
+                                      return (confirmed) => {
+                                          setConfirming(false)
+                                          if (!confirmed) return
+                                          if (!refused.adds) return void run(refused.step)
 
-                                    // Some browsers give a passkey prompt only to a press, and confirming
-                                    // used this one up.
-                                    setFailed(null)
-                                    setNotice({ text: 'Confirmed. Press Add a passkey again.', viewer })
-                                }
-                            }}
-                        />
-                    )}
-                </ErrorNote>
+                                          // Some browsers give a passkey prompt only to a press, and
+                                          // confirming used this one up.
+                                          setFailed(null)
+                                          setNotice({ text: 'Confirmed. Press Add a passkey again.', viewer })
+                                      }
+                                  }
+                              }
+                            : undefined
+                    }
+                />
             )}
             {notice && (
                 <p role="status" className="text-sm">

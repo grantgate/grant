@@ -42,7 +42,7 @@ import {
     type OrgAuth,
     orgAccess,
     type ProjectRoles,
-    signInTooOld
+    stepUpRefusal
 } from './org-access.ts'
 import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
@@ -532,22 +532,17 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     : 'Change project.slug in the draft.'
             })
 
-        // 12 §6.1, §17.2: published directly or approved, a protected change needs a recent sign-in. The
+        // 12 §6.1, §17.2: published directly or approved, a protected change needs a passkey confirmation. The
         // session is the one read after the body, and the write does not check it: one revoked since still
         // publishes, as no configuration write checks its session.
         if (prepared.summary.touchesProtected && !isFresh(actor.session, options.clock.now())) {
-            // A new sign-in would not free a slug that is taken, so that is said first. A request that goes on
+            // Confirming would not free a slug that is taken, so that is said first. A request that goes on
             // has it checked by the write, which also sees one taken meanwhile.
             const holder = await store.findProject(actor.orgId, config.project.slug)
             if (holder && holder.id !== project.id && holder.slug === config.project.slug) return slugTaken()
 
-            return problem(
-                c,
-                signInTooOld(
-                    'Publishing a change that can affect a protected environment',
-                    'send the request again'
-                )
-            )
+            const what = 'Publishing a change that can affect a protected environment'
+            return problem(c, await stepUpRefusal(options.auth, actor.userId, what, 'send the request again'))
         }
 
         const result = await store.publish({

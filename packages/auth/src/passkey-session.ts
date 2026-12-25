@@ -97,8 +97,12 @@ export function passkeySessions(options: {
         /**
          * What a session being made starts with, for `databaseHooks.session.create.before`: the proof, on a
          * passkey sign-in only, and the organization of the session it replaces, if still a member of it.
+         * The proof is the session's own start, so a deadline counted from either is the same.
          */
-        async start(userId: string, ctx: GenericEndpointContext | undefined) {
+        async start(
+            { userId, createdAt }: { userId: string; createdAt?: Date },
+            ctx: GenericEndpointContext | undefined
+        ) {
             if (ctx?.path !== SIGN_IN_PATH) return undefined
 
             const organizationId = (await signedIn(ctx, clock.now()))?.session.activeOrganizationId as
@@ -115,7 +119,10 @@ export function passkeySessions(options: {
                 }))
 
             return {
-                data: { passkeyAt: clock.now(), ...(member && { activeOrganizationId: organizationId }) }
+                data: {
+                    passkeyAt: createdAt ?? clock.now(),
+                    ...(member && { activeOrganizationId: organizationId })
+                }
             }
         },
 

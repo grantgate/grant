@@ -10,6 +10,27 @@ export interface Person {
     roles: Record<string, string>
     /** When they signed in; each request is a sign-in just now when unset. */
     signedInAt?: Date
+    /** When a passkey proved them; unset, the sign-in was with one. Null for a provider's sign-in. */
+    passkeyAt?: Date | null
+    /** What a refused step-up finds they lack; a confirmation when unset. */
+    lacks?: Awaited<ReturnType<Auth['stepUpLacks']>>
+}
+
+/**
+ * A JSON body the server gets only when it asks for it, which is after it has read who is asking:
+ * `meanwhile` runs then.
+ */
+export function heldBack(body: unknown, meanwhile: () => void) {
+    return new ReadableStream<Uint8Array>(
+        {
+            pull(controller) {
+                meanwhile()
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(body)))
+                controller.close()
+            }
+        },
+        { highWaterMark: 0 }
+    )
 }
 
 export function fakeAuth(
@@ -45,7 +66,7 @@ export function fakeAuth(
                         createdAt,
                         expiresAt: expiresAt(createdAt),
                         activeOrganizationId: person.active,
-                        passkeyAt: null
+                        passkeyAt: person.passkeyAt === undefined ? createdAt : person.passkeyAt
                     }
                 },
                 headers: responseHeaders
@@ -57,6 +78,8 @@ export function fakeAuth(
             return person ? Object.keys(person.roles).map((id) => ({ id, name: id, slug: id })) : null
         },
         passkeyCount: async () => 1,
+        stepUpLacks: async (userId) =>
+            [...people.values()].find((person) => person.id === userId)?.lacks ?? 'confirmation',
         async setActiveOrganization(headers, organizationId) {
             const person = personOf(headers)
 

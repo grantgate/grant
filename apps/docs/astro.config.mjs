@@ -13,7 +13,7 @@ export default defineConfig({
                 th: { label: 'ไทย', lang: 'th' }
             },
             sidebar: [
-                { label: 'Start here', items: ['index'] },
+                { label: 'Start here', items: ['index', 'passkeys'] },
                 { label: 'Connectors', items: ['connectors/github', 'connectors/http'] },
                 { label: 'Moving to Grant', items: ['older-release-route'] }
             ]

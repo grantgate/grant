@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The older release route's settings (.plan/15 §7.2), for the owners of the one organization it serves:
 // which project each repository belongs to, and the shared secret. The secret only goes in: nothing here
-// returns, logs or renders it, and setting it needs a recent sign-in (12 §6).
+// returns, logs or renders it, and setting it needs a passkey confirmation (12 §6).
 
 import { createHash } from 'node:crypto'
 import { isFresh } from '@grantgate/auth'
@@ -16,7 +16,7 @@ import { readBody } from './body.ts'
 import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import * as api from './legacy-release-settings-routes.docs.ts'
-import { type OrgAuth, orgAccess, signInTooOld } from './org-access.ts'
+import { type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { problem } from './problem.ts'
 import { releaseTypeReader } from './releases.ts'
 import type { SecretVault } from './secret-vault.ts'
@@ -360,10 +360,18 @@ export function legacyReleaseSettingsRoutes(options: LegacyReleaseSettingsOption
 
         if (!owner.ok) return owner.response
 
-        const { orgId, session } = owner.access
+        // Judged again once the body is in: a sender may hold it back, long enough for the proof the
+        // session had to be withdrawn.
+        await c.req.text().catch(() => undefined)
+        const sent = await asOwner(c)
+
+        if (!sent.ok) return sent.response
+
+        const { orgId, session } = sent.access
 
         if (!isFresh(session, clock.now())) {
-            return problem(c, signInTooOld('Setting the secret of the older release route', 'save it again'))
+            const what = 'Setting the secret of the older release route'
+            return problem(c, await stepUpRefusal(auth, session.user.id, what, 'save it again'))
         }
 
         const body = await readBody(c, secretBody)

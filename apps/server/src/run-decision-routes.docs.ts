@@ -7,7 +7,13 @@ import { acting, runAnswer } from './run-shared.docs.ts'
 const settling = merged(acting, { 503: ['run.decision_recorded'] })
 
 const deciding = merged(settling, {
-    403: ['approval.not_eligible', 'approval.self_approval', 'auth.step_up_required'],
+    403: [
+        'approval.not_eligible',
+        'approval.self_approval',
+        'auth.passkey_required',
+        'auth.passkey_unavailable',
+        'auth.step_up_required'
+    ],
     409: [
         'approval.duplicate',
         'approval.expired',

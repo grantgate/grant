@@ -119,7 +119,7 @@ function SecretForm({
                 </label>
                 <p className="text-sm">
                     At least 32 characters. It may be the one your pipelines already send. Saving needs a
-                    recent sign-in.
+                    passkey confirmation.
                 </p>
                 <Button type="submit">Save secret</Button>
             </fieldset>

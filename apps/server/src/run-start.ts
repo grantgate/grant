@@ -44,12 +44,13 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRequired } from './org-access.ts'
+import { forbidden, type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import {
+    accessOnceSent,
     calendarHold,
     calendarUnreadable,
     clockSkewAnswer,
@@ -229,6 +230,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
             await next()
         },
         limit,
+        accessOnceSent(auth, sessionChanged),
         retried(async (c, last) => {
             const access = c.get('access')
             const body = await readBody(c, bodySchema)
@@ -679,11 +681,25 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                     freshUntil !== null &&
                     !(isFresh(access.session, now) && storeTime.getTime() < freshUntil)
                 ) {
-                    return refuse(
-                        stepUpRequired(
-                            'Sign in again to confirm your identity, then retry with the same idempotency key.'
-                        )
-                    )
+                    // Asked only for a run not already accepted: asking logs a refusal.
+                    return refuseUnlessReplayed(async () => {
+                        const then = 'send the request again with the same idempotency key'
+                        try {
+                            return problem(c, await stepUpRefusal(auth, user.id, 'Running this action', then))
+                        } catch {
+                            log?.error('could not read what a step-up lacks for run admission')
+                            return problem(
+                                c,
+                                {
+                                    status: 503,
+                                    code: 'run.snapshot_unavailable',
+                                    title: 'Could not check your passkey',
+                                    detail: 'This attempt created no run. Send the same request with the same idempotency key again.'
+                                },
+                                { 'retry-after': '1' }
+                            )
+                        }
+                    })
                 }
                 if (
                     (typed || action.guards.reasonRequired) &&

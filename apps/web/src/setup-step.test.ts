@@ -77,6 +77,7 @@ describe('passkeyBlocker', () => {
 
         if (blocked) {
             expect(found).toMatch(blocked)
+            expect(found).not.toContain('GRANT_AUTH_PASSKEY')
         } else {
             expect(found).toBeNull()
         }

@@ -11,7 +11,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody, readOptional } from './body.ts'
-import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { type OrgAccess, type OrgAuth, orgAccess, stepUpRefusal } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
 import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
@@ -26,10 +26,18 @@ import {
     type RunDecisionReads,
     readApprovers,
     runNotFound,
+    STEP_UP_DECISION,
     sessionChanged
 } from './run-decision.ts'
 import * as api from './run-decision-routes.docs.ts'
-import { clockSkewAnswer, mayCancel, recheckAccess, runView, unusableId } from './run-shared.ts'
+import {
+    accessOnceSent,
+    clockSkewAnswer,
+    mayCancel,
+    recheckAccess,
+    runView,
+    unusableId
+} from './run-shared.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunDecisionRouteOptions {
@@ -330,7 +338,12 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
                 decision,
                 comment: body.value.comment ?? null
             })
-            if (judged.kind === 'refused') return problem(c, judged.problem)
+            if (judged.kind === 'refused') {
+                // Said once the run and the calendar hold nothing against it: then as the person can act.
+                if (judged.problem.code !== 'auth.step_up_required') return problem(c, judged.problem)
+                const { id } = access.session.user
+                return problem(c, await stepUpRefusal(auth, id, ...STEP_UP_DECISION))
+            }
             if (judged.kind === 'moved') return 'moved'
             if (judged.kind === 'decided')
                 return judged.decision === decision
@@ -404,7 +417,8 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
     app.post('/:runId/reject', describe(api.reject, rejectionBody))
     app.post('/:runId/cancel', describe(api.cancel, cancellationBody))
     for (const kind of KINDS) {
-        app.post(`/:runId/${kind.verb}`, admit, limit(kind.noun), (c) => decide(c, kind))
+        const arrived = accessOnceSent(auth, sessionChanged)
+        app.post(`/:runId/${kind.verb}`, admit, limit(kind.noun), arrived, (c) => decide(c, kind))
     }
     app.post('/:runId/cancel', admit, limit('cancellation'), cancel)
 

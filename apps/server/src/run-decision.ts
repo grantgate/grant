@@ -39,7 +39,7 @@ import type {
     RunStore,
     StoredRunDetail
 } from '@grantgate/db'
-import { type OrgAccess, signInTooOld } from './org-access.ts'
+import { type OrgAccess, stepUpRequired } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
@@ -89,6 +89,8 @@ const refusal = (status: 403 | 404 | 409 | 423, code: string, title: string, det
 })
 
 export const runNotFound = refusal(404, 'not_found', 'Run not found', 'Choose a run in your organization.')
+/** What a decision refused for want of step-up is called, and what to do once confirmed. */
+export const STEP_UP_DECISION = ['This decision', 'send your decision again'] as const
 const changedSession = (sent: 'decision' | 'cancellation') =>
     refusal(
         409,
@@ -389,7 +391,7 @@ export async function evaluateRunDecision(
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(sessionChanged)
     const stepUpUntil = needsStepUp(action, environment) ? (sessionValidUntil(session, true) as number) : null
     if (stepUpUntil !== null && !(isFresh(session, clock.now()) && now.getTime() < stepUpUntil))
-        return refuseUnlessMoved(signInTooOld('This decision', 'send your decision again'))
+        return refuseUnlessMoved(stepUpRequired(...STEP_UP_DECISION))
 
     const evidence: EvaluatedVote = {
         voteId: ids.next(),

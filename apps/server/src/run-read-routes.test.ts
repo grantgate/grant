@@ -12,6 +12,7 @@ import {
     grant,
     ids,
     orgId,
+    people,
     person,
     post,
     projectId,
@@ -646,6 +647,18 @@ const cases: Case[] = [
         async () => {
             await publish({ environment: { protected: true } })
             return { runId: await waiting(), user: person('admin', { at: since(400_000) }) }
+        }
+    ],
+    [
+        'a provider sign-in of someone with no passkey, for a protected environment',
+        neither('auth.passkey_required'),
+        async () => {
+            await publish({ environment: { protected: true } })
+            const runId = await waiting()
+            const user = person('admin')
+            const signedIn = people.get(user)
+            if (signedIn) Object.assign(signedIn, { passkeyAt: null, lacks: 'passkey' })
+            return { runId, user }
         }
     ],
     [
