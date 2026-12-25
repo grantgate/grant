@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: Apache-2.0
+// The `notify.run_card` job (09 §7.1, 08 §6–§7): shows a run as it stands on the cards it belongs on
+// (`runCardPlacements`), in the channels its event is routed to. How a card is sent is every card job's
+// (card-delivery.ts).
+//
+// A run that waits for approval has a card of its own, edited where the channel can; where it cannot, the
+// card that asks is posted once. What became of a run that was sent is for its release's card, which nothing
+// here posts to yet.
+//
+// The run is read again under each card's lease. One that has moved on since it was routed is left to the job
+// its change queues, so older news never takes the place of newer.
+//
+// A run changes far more often than what its card says, so a card that says it already is left alone. That is
+// judged only while the last send of the card is accounted for: an extra edit that changes nothing is
+// harmless, a card left wrong is not.
+
+import { createHash } from 'node:crypto'
+import { type CardDocument, howToApprove, renderCard } from '@grantgate/card-model'
+import type { Channel, ChannelMode } from '@grantgate/config-model'
+import type { MessageRef } from '@grantgate/connector-sdk'
+import {
+    type IdGenerator,
+    RUN_CARD_JOB,
+    type RunCardPlacement,
+    routeRunEvent,
+    runCardInput,
+    runCardKey,
+    runCardPlacements,
+    selectCardTemplate
+} from '@grantgate/core'
+import type {
+    CardMessageRow,
+    CardMessageStore,
+    CardUpdateMode,
+    ConnectionRow,
+    ConnectionStore,
+    JobRow,
+    RunStore
+} from '@grantgate/db'
+import {
+    CARD_LEASE_MS,
+    CARD_STALE_MS,
+    type CardDeliveryOptions,
+    type CardNotifier,
+    cardDelivery,
+    editing,
+    feasibleMode,
+    type Outcome,
+    type Sent
+} from './card-delivery.ts'
+import { type JobHandler, PermanentJobError } from './jobs.ts'
+import { type RunCardRead, type RunCardStore, readRunCard, UnreadableConfig } from './run-card-facts.ts'
+
+/** Behind every other job, so that a release's card never waits on the cards of runs. */
+export const RUN_CARD_PRIORITY = -1
+
+export interface RunCardOptions extends Pick<CardDeliveryOptions, 'notifierFor' | 'clock' | 'wait' | 'pace'> {
+    log: CardDeliveryOptions['log'] & Parameters<typeof readRunCard>[1]
+    store: RunCardStore &
+        Pick<ConnectionStore, 'getConnection'> &
+        Pick<RunStore, 'enqueue' | 'amendJob'> &
+        CardMessageStore
+    ids: IdGenerator
+    /** GRANT_BASE_URL. */
+    baseUrl: string
+}
+
+/** One channel a placement of the run goes to. */
+interface Target {
+    placement: RunCardPlacement
+    channel: Channel
+    /** Whether a card may be posted there. False: the one that is there is only kept up to date. */
+    posts: boolean
+}
+
+/** A card under its lease, and how it goes to its channel. */
+interface Leased {
+    card: CardNotifier
+    connection: ConnectionRow
+    updateMode: CardUpdateMode
+    leased: CardMessageRow
+    holder: string
+}
+
+/**
+ * What a card says to a channel: what would be sent, through what and to where. The configuration's revision
+ * number is left out, so that a publish which changes nothing else sends nothing.
+ */
+function hashOf(
+    card: CardNotifier,
+    document: CardDocument,
+    home: { connection: ConnectionRow; mode: ChannelMode; target: string }
+) {
+    const unnumbered = JSON.parse(JSON.stringify(document), (key, value) =>
+        key === 'rev' ? 0 : (value as unknown)
+    ) as CardDocument
+    const message = card.notifier.render(unnumbered, { mode: home.mode })
+    const { id, rowVersion } = home.connection
+
+    return createHash('sha256')
+        .update(JSON.stringify([id, rowVersion, home.mode, home.target, message]))
+        .digest('hex')
+}
+
+const samePlacement = (one: RunCardPlacement) => (other: RunCardPlacement) =>
+    one.card === other.card && one.event === other.event && one.status === other.status
+
+export function runCardHandler(options: RunCardOptions): JobHandler {
+    const { store, clock, ids, log, baseUrl } = options
+    const { channelCard, cardSender, underLease, attempt, finish } = cardDelivery({
+        ...options,
+        noun: 'run card'
+    })
+
+    /** The run as it stands; undefined when there is nothing to show of it. */
+    async function read(orgId: string, runId: string, draw = false) {
+        try {
+            return await readRunCard(store, log, orgId, runId, { draw })
+        } catch (error) {
+            if (error instanceof UnreadableConfig) {
+                throw new PermanentJobError('invalid_config', error.message)
+            }
+            throw error
+        }
+    }
+
+    /** The channels a placement goes to. */
+    async function targetsOf(
+        orgId: string,
+        { facts }: RunCardRead,
+        placement: RunCardPlacement
+    ): Promise<Target[]> {
+        const { config, project, run } = facts
+        let routed: Channel[] = []
+
+        if (placement.posts) {
+            const judged = routeRunEvent({ ...facts, placement, now: clock.now(), baseUrl })
+
+            for (const failed of judged.failed) {
+                log.warn(
+                    // The code or class only: the engine's message can quote the values the condition read.
+                    {
+                        project: project.slug,
+                        route: failed.routeId,
+                        code: failed.code,
+                        errorName: failed.errorName
+                    },
+                    'a route of a run card could not be evaluated and was left out; check its condition'
+                )
+            }
+            routed = judged.channels
+        }
+
+        // The run's own card is brought up to date wherever it is, routed there still or not.
+        const cards = await store.listCardMessages({ orgId }, project.id, runCardKey(run.id))
+        const there = new Set(cards.map(({ channelId }) => channelId))
+        const posts = new Set(routed.map(({ id }) => id))
+
+        return config.channels
+            .filter(({ id }) => there.has(id) || posts.has(id))
+            .map((channel) => ({ placement, channel, posts: posts.has(channel.id) }))
+    }
+
+    async function deliver(
+        job: JobRow,
+        target: Target,
+        found: RunCardRead,
+        signal: AbortSignal
+    ): Promise<Outcome> {
+        const scope = { orgId: job.orgId as string }
+        const { placement, channel } = target
+        const { run, release, project, config } = found.facts
+        const { connection, card } = await channelCard(scope, channel, signal)
+        const template = selectCardTemplate(config, placement.event, channel, release.releaseTypeId)
+        const mode = (channel.mode ?? 'app') as ChannelMode
+        const updateMode = feasibleMode(template.updateMode, mode, card)
+        const holder = `${job.id}:${job.attempts}:${ids.next()}`
+        const now = clock.now()
+        const leased = await store.leaseCardMessage(scope, {
+            id: ids.next(),
+            projectId: project.id,
+            channelId: channel.id,
+            cardKey: runCardKey(run.id),
+            connectionId: connection.id,
+            updateMode: 'in_place',
+            releaseId: release.id,
+            holder,
+            now,
+            until: new Date(now.getTime() + CARD_LEASE_MS)
+        })
+
+        if (!leased) {
+            return { kind: 'busy', channel: channel.id }
+        }
+
+        return underLease(scope, channel.id, leased, holder, undefined, () =>
+            send(scope.orgId, run.id, target, { card, connection, updateMode, leased, holder })
+        )
+    }
+
+    /**
+     * Sends the card under the lease, and says what to record; undefined when there is nothing to send (the
+     * run has moved on, or the card says it already), `busy` when the lease was lost.
+     */
+    async function send(
+        orgId: string,
+        runId: string,
+        { placement, channel, posts }: Target,
+        { card, connection, updateMode, leased, holder }: Leased
+    ): Promise<Sent | 'busy' | undefined> {
+        const found = await read(orgId, runId, true)
+        const still = found && runCardPlacements(found.facts.run).find(samePlacement(placement))
+
+        // Gone, or moved on: the change that moved it queues its own job.
+        if (!found || !still) return undefined
+
+        const { facts, published } = found
+        const { run, release, project, config } = facts
+        const { event } = placement
+        const mode = (channel.mode ?? 'app') as ChannelMode
+        const sameHome =
+            leased.connectionId === connection.id &&
+            leased.target === channel.target &&
+            leased.channelMode === mode &&
+            leased.updateMode === updateMode
+
+        const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
+        // How to approve the run is said only while it can be.
+        const how = howToApprove(channel.locale)
+        const template =
+            placement.status === 'awaiting_approval'
+                ? chosen
+                : {
+                      ...chosen,
+                      blocks: chosen.blocks.filter((block) => block.type !== 'context' || block.text !== how)
+                  }
+        const { input, warnings } = runCardInput({
+            ...facts,
+            placement,
+            now: clock.now(),
+            baseUrl,
+            channel,
+            revision: published.number
+        })
+        const document = renderCard(template, input)
+        const message = card.notifier.render(document, { mode })
+        const hash = hashOf(card, document, { connection, mode, target: channel.target })
+
+        for (const { code, path, message: said } of [
+            ...warnings,
+            ...document.warnings,
+            ...message.warnings
+        ]) {
+            log.warn(
+                { project: project.slug, channel: channel.id, code, path, message: said },
+                'a run card was rendered with a warning'
+            )
+        }
+
+        const threadKey = `grant-${channel.id}-${release.id}`
+        const carried = [event, run.id, connection.id, mode, channel.target].join(' ')
+        const record = (ref: MessageRef | null): Sent => ({
+            ref,
+            record: {
+                renderHash: ref === null ? null : hash,
+                runId: run.id,
+                connectionId: connection.id,
+                updateMode,
+                target: channel.target,
+                channelMode: mode,
+                platformRef: ref === null ? null : { ...ref },
+                threadKey: updateMode === 'thread' ? threadKey : null,
+                lastEvent: event,
+                releaseVersion: release.rowVersion,
+                releaseRevision: release.revision,
+                configRevisionId: published.id
+            }
+        })
+        // Where a card cannot be edited, what it asked is said once.
+        if (updateMode !== 'in_place' && (!posts || (sameHome && leased.lastEvent === event))) {
+            return undefined
+        }
+
+        const { post, edit } = cardSender({
+            scope: { orgId },
+            channel,
+            card,
+            leased,
+            holder,
+            anew: undefined,
+            event,
+            carried,
+            posting: carried,
+            target: { mode, address: channel.target },
+            message,
+            updateMode,
+            threadKey,
+            record,
+            reposts: posts
+        })
+
+        if (updateMode !== 'in_place') return post()
+
+        if (!sameHome || leased.platformRef === null) {
+            // The card may be there from a post that did not say where.
+            if (sameHome && leased.runId === run.id && leased.lastEvent === event) return undefined
+            return posts ? post() : undefined
+        }
+
+        // The card says this already: nothing of it is out unrecorded, and it is of the same run and build.
+        if (
+            leased.lapsedSend === null &&
+            leased.runId === run.id &&
+            leased.lastEvent === event &&
+            leased.releaseRevision === release.revision &&
+            leased.renderHash === hash
+        ) {
+            return undefined
+        }
+
+        return editing(card.notifier) ? edit(card.notifier, leased.platformRef) : undefined
+    }
+
+    return async (job, { signal }) => {
+        const payload = (job.payload ?? {}) as { runId?: unknown; channels?: unknown }
+        const { runId, channels: only } = payload
+
+        if (typeof runId !== 'string' || !job.orgId) {
+            throw new PermanentJobError('invalid_payload', 'A notify.run_card job names no run.')
+        }
+
+        if (only !== undefined && !(Array.isArray(only) && only.every((id) => typeof id === 'string'))) {
+            throw new PermanentJobError(
+                'invalid_payload',
+                'A notify.run_card job names its channels wrongly.'
+            )
+        }
+
+        if (clock.now().getTime() - job.createdAt.getTime() > CARD_STALE_MS) {
+            log.warn(
+                { jobId: job.id, runId, queuedAt: job.createdAt },
+                'skipped a run card job queued over a day ago; the card would be old news'
+            )
+            return
+        }
+
+        const found = await read(job.orgId, runId)
+        if (!found) return
+
+        // The release's card takes a sent run's news once it is posted there; until then, only the run's own.
+        const placements = runCardPlacements(found.facts.run).filter(({ card }) => card === 'approval')
+        const targets: Target[] = []
+
+        for (const placement of placements) {
+            targets.push(...(await targetsOf(job.orgId, found, placement)))
+        }
+
+        const outcomes: Outcome[] = []
+
+        for (const target of targets) {
+            const { channel } = target
+
+            if (only && !only.includes(channel.id)) continue
+
+            outcomes.push(await attempt(channel.id, () => deliver(job, target, found, signal)))
+        }
+
+        await finish(job, signal, outcomes, {
+            type: RUN_CARD_JOB,
+            payload: (channels) => ({ runId, channels }),
+            busy: 'Another card job is posting this run’s card.',
+            priority: RUN_CARD_PRIORITY
+        })
+    }
+}

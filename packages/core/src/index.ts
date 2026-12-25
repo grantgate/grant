@@ -214,6 +214,7 @@ export {
     type CardDecision,
     type CardPerson,
     cardKeyOf,
+    RUN_CARD_JOB,
     type RunCardFacts,
     type RunCardPeople,
     type RunCardPlacement,

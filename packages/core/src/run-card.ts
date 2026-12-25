@@ -29,6 +29,9 @@ import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 /** The card of a run that asked for approval. */
 export const runCardKey = (runId: string) => `run:${runId}`
 
+/** The job that shows a run as it stands on its cards. Its payload names the run. */
+export const RUN_CARD_JOB = 'notify.run_card'
+
 export interface CardPerson {
     /** Grant's user id; null when Grant no longer has the person. */
     id: string | null

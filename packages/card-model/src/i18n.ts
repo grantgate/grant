@@ -30,6 +30,8 @@ interface Catalog {
     /** The builder-visible text of the default cards (08 §7, §15); no `{{`, no markdown-lite markers. */
     defaults: {
         approvalNeeded: string
+        /** How a waiting run is approved or rejected today: the routes' paths follow it. */
+        howToApprove: string
         /** Between two counts: "1 of 2". */
         of: string
         isFrozen: string
@@ -95,6 +97,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         commits: (count) => `${count} ${plural('en', count, { one: 'commit', other: 'commits' })}`,
         defaults: {
             approvalNeeded: 'Approval needed',
+            howToApprove: 'Approve or reject it with a signed-in session; a rejection needs a comment',
             of: 'of',
             isFrozen: 'is frozen',
             commit: 'Commit',
@@ -154,6 +157,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         commits: (count) => `${count} commit`,
         defaults: {
             approvalNeeded: 'รออนุมัติ',
+            howToApprove: 'อนุมัติหรือปฏิเสธด้วยเซสชันที่ลงชื่อเข้าใช้ การปฏิเสธต้องใส่ความเห็น',
             of: 'จาก',
             isFrozen: 'ถูกระงับชั่วคราว',
             commit: 'Commit',
