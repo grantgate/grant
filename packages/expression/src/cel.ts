@@ -35,9 +35,12 @@ export const LIMITS = {
     softMs: 5
 } as const
 
+/** The newest changes that a condition, a template or a card reads (07 §4.1). */
+export const MAX_FACT_CHANGES = 250
+
 /** Largest list Grant ever puts in each path; any other list counts as 100 (.plan/07 §7). */
 const LIST_BOUNDS: Record<string, number> = {
-    'release.changes': 500,
+    'release.changes': MAX_FACT_CHANGES,
     'release.authors': 100,
     'release.changedPaths': 1000,
     'actor.roles': 20

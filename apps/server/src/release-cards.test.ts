@@ -589,6 +589,18 @@ describe('release cards', () => {
         expect(JSON.stringify(entries)).not.toContain('hunter2')
     })
 
+    it('posts a card without a build link that holds a credential, and says so', async () => {
+        await publish()
+        const secret = `ghp_${'a'.repeat(36)}`
+        const buildUrl = `https://ci.acme.test/runs/1?token=${secret}`
+
+        const { entries } = await runLogged(await announce('ready', 'v1.4.2', { buildUrl }))
+
+        expect(sent).toHaveLength(1)
+        expect(entries).toMatchObject([{ channel: 'releases', code: 'CARD-208' }])
+        expect(JSON.stringify([entries, sent])).not.toContain(secret)
+    })
+
     it.each([
         ['ssh://git@git.example.com/acme/web', 'ssh://git@'],
         ['https://ci:hunter2@git.example.com/releases/1', 'https://']

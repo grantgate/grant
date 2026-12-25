@@ -318,6 +318,7 @@ describe('release cards', () => {
                   : []
         const config = configOf()
         const full = release({
+            buildUrl: 'https://ci.acme.test/1',
             version: {
                 scheme: 'semver',
                 raw: '1.4.2-rc.1+9',
@@ -556,6 +557,125 @@ describe('release cards', () => {
             'Ann <b>Lee</b> · 3 commits',
             expect.not.stringContaining('commit')
         ])
+    })
+
+    it('carries the changes and the build link to the default card, with credentials hidden', () => {
+        const config = configOf()
+        const token = `ghp_${'a'.repeat(36)}`
+        const channel = config.channels[0] as ProjectConfig['channels'][0]
+        const change = {
+            sha: '',
+            message: '',
+            authorName: null,
+            authorLogin: null,
+            prNumber: null,
+            prUrl: null,
+            issueKeys: [],
+            committedAt: null
+        }
+        const input = releaseCardInput({
+            release: release({
+                changes: [
+                    {
+                        ...change,
+                        sha: 'abcdef0123456789',
+                        message: `fix: <b>one</b> ${token}`,
+                        prNumber: 4,
+                        issueKeys: ['WEB-1']
+                    },
+                    { ...change, message: 'feat: two', authorName: 'Ann' }
+                ],
+                changesCount: 2,
+                buildUrl: 'https://ci.acme.test/runs/1'
+            }),
+            config,
+            project,
+            event: 'release.ready',
+            channel,
+            revision: 7,
+            baseUrl: 'https://grant.example.com',
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+        const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
+
+        expect(input.lists?.changes).toEqual([
+            {
+                sha: 'abcdef0123456789',
+                shortSha: 'abcdef012',
+                message: expect.any(String),
+                pr: 4,
+                issues: ['WEB-1']
+            },
+            { sha: '', shortSha: '', message: 'feat: two', author: 'Ann' }
+        ])
+        expect(input.urls.buildLog).toBe('https://ci.acme.test/runs/1')
+        expect(JSON.stringify(input)).not.toContain(token)
+        // A release event carries no change list (07 §4.8); the release itself does.
+        expect(input.context.event).toMatchObject({ release: { changes: [], buildUrl: expect.any(String) } })
+        expect(input.context.release).toMatchObject({ changes: [{ pr: 4 }, { author: 'Ann' }] })
+
+        const changes = card.blocks.find((block) => block.type === 'collapsible')
+
+        expect(changes).toMatchObject({ title: expect.stringContaining('(2)') })
+        expect(JSON.stringify(changes)).toContain('fix: <b>one</b>')
+        expect(JSON.stringify(card.blocks)).toContain('https://ci.acme.test/runs/1')
+    })
+
+    it('gives a condition the newest changes, and says when there are more', () => {
+        const change = {
+            sha: '',
+            authorName: null,
+            authorLogin: null,
+            prNumber: null,
+            prUrl: null,
+            issueKeys: [],
+            committedAt: null
+        }
+        const of = (count: number) =>
+            releaseNamespace(
+                release({
+                    changes: Array.from({ length: count }, (_, at) => ({ ...change, message: `c${at}` })),
+                    changesCount: count
+                }),
+                configOf()
+            )
+
+        expect(of(250)).toMatchObject({ changesTruncated: false })
+        expect(of(250).changes).toHaveLength(250)
+        expect(of(251)).toMatchObject({ changesTruncated: true })
+        expect(of(251).changes).toHaveLength(250)
+        expect(of(251).changes[0]?.message).toBe('c0')
+    })
+
+    it('counts every change on the card, though it carries the newest 250', () => {
+        const config = configOf()
+        const channel = config.channels[0] as ProjectConfig['channels'][0]
+        const change = { sha: '', message: 'a', authorName: null, authorLogin: null, issueKeys: [] }
+        const changes = Array.from({ length: 400 }, () => ({
+            ...change,
+            prNumber: null,
+            prUrl: null,
+            committedAt: null
+        }))
+        const input = releaseCardInput({
+            release: release({ changes, changesCount: 700 }),
+            config,
+            project,
+            event: 'release.ready',
+            channel,
+            revision: 7,
+            baseUrl: 'https://grant.example.com',
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+        const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
+
+        expect(card.blocks.find((block) => block.type === 'collapsible')).toMatchObject({
+            title: expect.stringContaining('(700)'),
+            blocks: [{ type: 'list', more: 650 }]
+        })
+        // An event carries no change list, so nothing of one says that there are more.
+        expect(input.context.event).toMatchObject({ release: { changes: [], changesTruncated: false } })
+        expect(input.context.release).toMatchObject({ changesTruncated: true })
     })
 
     it('carries what is recommended, with a credential in a rule’s reason hidden', () => {

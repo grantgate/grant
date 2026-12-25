@@ -690,6 +690,12 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 'the release notes link was left off a card: it carries a user name, a password or a credential, or is no address; announce the release with a plain link'
             )
         }
+        if (release.buildUrl && !input.urls.buildLog) {
+            log.warn(
+                { project: context.project.slug, channel: channel.id, code: 'CARD-208' },
+                'the build link was left off a card: it carries a credential, or is no address; announce the release with a plain link'
+            )
+        }
         let document = renderCard(template, input)
         let message: RenderedMessage
 

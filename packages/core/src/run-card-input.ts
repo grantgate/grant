@@ -7,7 +7,7 @@ import type { Channel } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
 import { cardText } from './card-values.ts'
 import { storedText } from './redact.ts'
-import { listedAuthor, projectNamespace, shownFields } from './release-card.ts'
+import { listedAuthor, listedChange, projectNamespace, shownFields } from './release-card.ts'
 import { CANCELLED_UNCONFIRMED } from './run-callback.ts'
 import {
     actionIn,
@@ -162,6 +162,8 @@ export function runCardInput(
     const sameBuild = release.revision === run.releaseRevision
     if (sameBuild && release.url && !scope.release.url)
         warnings.push(withheld('release notes', 'urls.releaseNotes'))
+    if (sameBuild && release.buildUrl && !scope.release.buildUrl)
+        warnings.push(withheld('build log', 'urls.buildLog'))
     if (placement.card === 'release' && run.externalUrl && !scope.run.externalUrl)
         warnings.push(withheld('run log', 'urls.runLog'))
 
@@ -196,6 +198,7 @@ export function runCardInput(
             freeze: null
         },
         lists: {
+            changes: scope.release.changes.map(listedChange),
             authors: scope.release.authors.map(listedAuthor),
             approvals: decisions.map(({ name, email, decision, at }) => ({
                 name,
@@ -204,6 +207,8 @@ export function runCardInput(
                 at: at.toISOString()
             }))
         },
+        // None for a build since replaced, whose list is left out.
+        ...(scope.release.changes.length > 0 && { totals: { changes: facts.release.changesCount } }),
         releaseFields: shownFields(type, scope.release.fields),
         status: placement.status,
         ...(statusBy && { statusBy }),
@@ -213,6 +218,7 @@ export function runCardInput(
         urls: {
             openInGrant: runReleasePage(facts),
             ...(scope.release.url && { releaseNotes: scope.release.url }),
+            ...(scope.release.buildUrl && { buildLog: scope.release.buildUrl }),
             ...(scope.run.externalUrl && { runLog: scope.run.externalUrl })
         }
     }

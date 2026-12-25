@@ -14,6 +14,7 @@ import type { ReleaseRecord, RunResult } from './ports.ts'
 import {
     type CardProject,
     cardReleaseNamespace,
+    inEvent,
     projectNamespace,
     type RoutedChannels,
     releaseCardKey,
@@ -333,7 +334,7 @@ export function runEventNamespace(facts: RunCardFacts, announced = false) {
     return {
         type: facts.placement.event,
         status: facts.placement.status,
-        release: scope.release,
+        release: inEvent(scope.release),
         environment: scope.environment,
         action: scope.action,
         run: scope.run,
@@ -342,7 +343,20 @@ export function runEventNamespace(facts: RunCardFacts, announced = false) {
 }
 
 /** The parts of `release` that belong to one build of it, and change with the next. */
-export const OF_ONE_BUILD = ['status', 'source', 'url', 'commit', 'fields', 'authors']
+export const OF_ONE_BUILD = [
+    'status',
+    'source',
+    'url',
+    'buildUrl',
+    'commit',
+    'fields',
+    'changes',
+    'changesTruncated',
+    'authors'
+]
+
+/** Of them, what an event holds the same whatever the build, as it carries no change list (07 §4.8). */
+const UNCARRIED = ['changes', 'changesTruncated']
 
 /** Of the actor of a run's event, what is never put there: it is empty whatever the person holds. */
 const NOT_HELD = ['orgRole', 'roles', 'groups']
@@ -373,7 +387,11 @@ function unknownNames(facts: RunCardFacts): UnknownNames {
         if (namespace !== 'event') return false
         // The actor's roles are in it.
         if (part === undefined) return true
-        if (part === 'release') return rebuilt && (key === undefined || OF_ONE_BUILD.includes(`${key}`))
+        if (part === 'release') {
+            const replaced = OF_ONE_BUILD.includes(`${key}`) && !UNCARRIED.includes(`${key}`)
+
+            return rebuilt && (key === undefined || replaced)
+        }
         if (part === 'actor') return key === undefined || NOT_HELD.includes(`${key}`) || lacks(actor, key)
         if (part === 'environment') {
             return uncalendared && (key === undefined || OF_CALENDAR.includes(`${key}`))

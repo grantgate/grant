@@ -15,10 +15,7 @@ describe('RUN_NAMES', () => {
 
     it('says which release facts a run does not have, as a condition names them', () => {
         expect([...UNRECORDED_RELEASE_FACTS].sort()).toEqual([
-            'buildUrl',
             'changedPaths',
-            'changes',
-            'changesTruncated',
             'commit.message',
             'deployments',
             'pullRequests',

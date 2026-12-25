@@ -12,6 +12,10 @@ A release keeps who wrote it. The announce API and `grant release announce --aut
 `authors`, the older release route keeps the ones it was already sent, and release cards, the release page and
 conditions (`release.authors`) show them. No email address is kept.
 
+In a rule and in a `visibleWhen`, `release.authors` is null for a release that was told none. What takes it
+then fails and a rule applies, while `==`, `!=` and `has()` answer: write `release.authors == null || …`, or
+`release.authors != null && …`. Of the authors, the 100 with the most commits are kept.
+
 What changes for callers:
 
 - The announce API refuses `authors` that is not a list of `{ name, login, commits }`.

@@ -100,6 +100,20 @@ const release = {
     source: 'api',
     fields: resolved.fields,
     authors: [{ name: 'Ann', login: 'ann', commits: 2 }],
+    changes: [
+        {
+            sha: 'b'.repeat(40),
+            message: 'feat: one',
+            authorName: 'Ann',
+            authorLogin: 'ann',
+            prNumber: 4,
+            prUrl: null,
+            issueKeys: ['WEB-1'],
+            committedAt: NOW
+        }
+    ],
+    changesCount: 1,
+    buildUrl: 'https://ci.acme.test/runs/1',
     revision: 1,
     createdAt: NOW
 } as unknown as ReleaseRecord

@@ -28,6 +28,32 @@ function messages(of: { rule?: string; asked?: string; route?: string; scheme?: 
 }
 
 describe('a value that may be null, given straight to what fails on one', () => {
+    it.each([
+        ['release.changes[0].message.startsWith("x")', 'release.changes', 'release.changes != null'],
+        ['release.changes[0].sha == "x"', 'release.changes', 'release.changes != null'],
+        [
+            'size(release.changes) > 0 && release.changes[0].sha == "x"',
+            'release.changes',
+            'release.changes != null'
+        ],
+        [
+            'release.changes[0].pr > 1',
+            'release.changes[0].pr',
+            'release.changes != null && release.changes[0].pr != null'
+        ],
+        [
+            'release.authors[0].login.startsWith("a")',
+            'release.authors[0].login',
+            'release.authors != null && release.authors[0].login != null'
+        ]
+    ])('starts the guard of %s with its list', (rule, named, guard) => {
+        const said = messages({ rule })
+
+        expect(said).toHaveLength(1)
+        expect(said[0]).toContain(`\`${named}\``)
+        expect(said[0]).toContain(`Guard it with \`${guard}\`.`)
+    })
+
     it('is a warning that names the guard', () => {
         expect(messages({ rule: 'release.url.startsWith("x")' })).toEqual([
             '`release.url` may be null here, and `startsWith` fails when it is null, so this condition may fail, and then the rule fails closed: `ship` is disabled. Guard it with `release.url != null`.'
@@ -40,7 +66,17 @@ describe('a value that may be null, given straight to what fails on one', () => 
         { asked: 'actor.email.endsWith("@acme.test")' },
         { asked: 'inputs.ticket.startsWith("x")' },
         { route: 'event.release.commit.message.contains("x")' },
-        { route: 'event.run.durationSeconds > 240' }
+        { route: 'event.run.durationSeconds > 240' },
+        { rule: 'size(release.authors) > 0' },
+        { rule: 'size(release.changes) > 50' },
+        { asked: 'release.changes.exists(c, c.message == "x")' },
+        { rule: '!release.changesTruncated' },
+        { rule: 'release.changesTruncated' },
+        { rule: 'release.tag == "a" || release.changesTruncated' },
+        { rule: '"x" in release.changes' },
+        { rule: 'release.changesTruncated ? true : release.tag == "a"' },
+        { rule: 'release.changes[0].message == "x"' },
+        { rule: 'release.authors[0].login == "a"' }
     ])('is said of %o', (change) => {
         expect(messages(change)).toHaveLength(1)
     })
@@ -57,13 +93,21 @@ describe('a value that may be null, given straight to what fails on one', () => 
         { route: 'event.run != null && event.environment.name.startsWith("x") || event.release.tag == "x"' },
         // Not plain: it may not be looked at, or what stands beside it may settle the answer.
         { rule: 'release.tag == "a" ? release.url.startsWith("x") : false' },
-        { route: 'event.release.buildUrl != null && event.release.url.startsWith("x")' },
+        { route: 'event.release.commit.message != null && event.release.url.startsWith("x")' },
         // Never null here.
         { rule: 'release.version.major > 1' },
         { asked: 'inputs.region.startsWith("x")' },
         // A release event has none of these, and only passes the route over.
         { route: 'event.environment.name.startsWith("x")' },
-        { route: 'event.actor.email.endsWith("@acme.test")' }
+        { route: 'event.actor.email.endsWith("@acme.test")' },
+        { rule: 'release.authors != null && size(release.authors) > 0' },
+        { rule: 'release.changes == null || size(release.changes) > 50' },
+        { rule: 'release.changes != null && (size(release.changes) > 50 || release.changesTruncated)' },
+        { rule: 'release.changes == null || release.changes[0].message == "x"' },
+        { rule: 'release.changes != null && (release.changesTruncated ? true : release.tag == "a")' },
+        // An event's lists are never null.
+        { route: 'size(event.release.authors) > 0' },
+        { route: 'event.release.changesTruncated && event.release.url.startsWith("x")' }
     ])('is not said of %o', (change) => {
         expect(messages(change)).toEqual([])
     })

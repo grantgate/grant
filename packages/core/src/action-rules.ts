@@ -33,6 +33,17 @@ export type ActionAvailability =
     | { visible: true }
     | { visible: false; reason: 'AVAILABILITY' | 'VISIBLE_WHEN'; expressionError?: string }
 
+/**
+ * The release as a template writes it. A condition reads null for a list Grant was told none of
+ * (`runRuleContext`); a template writes such a list as empty.
+ */
+export const writtenRelease = <Release extends Record<string, unknown>>(release: Release) => ({
+    ...release,
+    authors: release.authors ?? [],
+    changes: release.changes ?? [],
+    changesTruncated: release.changesTruncated ?? false
+})
+
 const activationOf = ({ project, release, environment, now }: ActionRuleContext) => ({
     project,
     release,
@@ -145,6 +156,8 @@ const MAX_REASON_LENGTH = 300
 export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleContext): ActionRules {
     const activation = activationOf(context)
     const condition = actionConditionActivation(activation, context.unavailableReleaseFacts)
+    // A reason is a template.
+    const written = { ...activation, release: writtenRelease(activation.release) }
     let recommendedActionId: string | null = null
     const applied: AppliedActionRule[] = []
 
@@ -180,7 +193,7 @@ export function evaluateActionRules(rules: readonly Rule[], context: ActionRuleC
         }
 
         recommendedActionId ??= rule.then.recommend ?? null
-        const rendered = render(rule.reason, activation, {
+        const rendered = render(rule.reason, written, {
             context: 'rule.reason',
             target: 'text',
             timezone: context.project.timezone ?? 'UTC'

@@ -48,6 +48,66 @@ describe('bareUses', () => {
         }
     }
 
+    it('says of a yes or no given as it stands, and of a list looked into, where told which those are', () => {
+        const of = (kind: 'yes-or-no' | 'list', source: string) =>
+            bareUses(
+                source,
+                'routing.when',
+                () => false,
+                (path) => (path[1] === 'x' ? kind : undefined)
+            ).map(({ path, by }) => `${path.join('.')} ${by}`)
+
+        for (const [kind, source, by] of [
+            ['yes-or-no', 'event.x', ''],
+            ['yes-or-no', '!event.x', '!'],
+            ['yes-or-no', 'event.y == "a" || event.x', '||'],
+            ['list', '"a" in event.x', 'in'],
+            ['yes-or-no', 'event.x ? true : false', '?:'],
+            ['yes-or-no', '!event.x ? true : false', '!'],
+            ['yes-or-no', 'event.y == "b" && (event.x ? true : false)', '?:']
+        ] as const) {
+            expect([source, of(kind, source)]).toEqual([source, [`event.x ${by}`]])
+            // It does fail there.
+            expect(() => evaluateCondition(source, { event: { x: null, y: 'b' } }, 'routing.when')).toThrow()
+        }
+        for (const [kind, source] of [
+            ['yes-or-no', 'event.x == true'],
+            ['yes-or-no', 'event.x != null && event.x'],
+            ['list', 'event.x != null && "a" in event.x'],
+            ['list', 'event.x in ["a"]'],
+            ['yes-or-no', 'event.x == null || (event.x ? true : false)']
+        ] as const) {
+            expect([source, of(kind, source)]).toEqual([source, []])
+        }
+        expect(said('"a" in event.x')).toEqual([])
+    })
+
+    it('says of a read through an entry of a list, whatever takes it, where told which names are such', () => {
+        const of = (source: string) =>
+            bareUses(
+                source,
+                'routing.when',
+                () => false,
+                (path) => (path[1] === 'x' && path.length > 2 ? 'entry' : undefined)
+            ).map(({ path, by }) => `${path.join('.')} ${by}`)
+
+        for (const [source, by] of [
+            ['event.x[0].a == "b"', ''],
+            ['event.x[0].a == null', ''],
+            ['event.x[0].a != "b"', ''],
+            ['event.x[0].a.startsWith("b")', 'startsWith']
+        ] as const) {
+            expect([source, of(source)]).toEqual([source, [`event.x.0.a ${by}`]])
+            expect(() => evaluateCondition(source, { event: { x: null } }, 'routing.when')).toThrow()
+        }
+        for (const source of [
+            'event.x != null && event.x[0].a == "b"',
+            'event.x == null || event.x[0].a == "b"'
+        ]) {
+            expect([source, of(source)]).toEqual([source, []])
+        }
+    })
+
     it('says nothing but of a condition that the null does fail', () => {
         let warned = 0
 

@@ -2,14 +2,15 @@
 // CEL conditions and `{{ path }}` templates (.plan/07). The CEL engine stays behind this module so it
 // can be replaced without touching callers (D-04).
 
-export { type BareUse, bareUses } from './bare-uses.ts'
+export { type BareUse, bareUses, type Held } from './bare-uses.ts'
 export {
     type CompiledProgram,
     compileCel,
     type Evaluation,
     evaluateCel,
     evaluateCondition,
-    LIMITS
+    LIMITS,
+    MAX_FACT_CHANGES
 } from './cel.ts'
 export { type Comparison, comparisonsOf, type Operand } from './comparisons.ts'
 export { allows, CONTEXTS, type ContextId, NAMESPACES, type Namespace, STRICT_CONTEXTS } from './contexts.ts'

@@ -338,6 +338,19 @@ describe('the request of an HTTP call', () => {
             }
         })
     })
+
+    it('writes a list the release was told none of as empty, though a condition reads it as null', () => {
+        const mapping = {
+            changes: '{{ release.changes }}',
+            authors: '{{ release.authors }}',
+            more: '{{ release.changesTruncated }}'
+        }
+
+        expect(requestOf({ action: { executor: http({}), mapping } }).mapping).toEqual({
+            kind: 'json',
+            value: { changes: [], authors: [], more: false }
+        })
+    })
 })
 
 describe('the words of a checklist', () => {
@@ -719,7 +732,16 @@ describe('publishing and rendering agree on the names a template reads', () => {
         const without = (facts: DispatchFacts) =>
             none ? { ...facts.snapshot, environment: null } : facts.snapshot
         const authors = [{ name: 'Ann', login: 'ann', commits: 2 }]
-        const release = { ...filled.release, url: 'https://acme.test/releases/1', authors }
+        const change = { sha: 'a1b2c3d', message: 'x', authorName: 'Ann', authorLogin: null, prNumber: 7 }
+        const changes = [{ ...change, prUrl: null, issueKeys: ['WEB-1'], committedAt: null }]
+        const release = {
+            ...filled.release,
+            url: 'https://acme.test/releases/1',
+            buildUrl: 'https://ci.acme.test/1',
+            authors,
+            changes,
+            changesCount: 1
+        }
         const everything = {
             image: 'web:1.2.0',
             note: 'n',
@@ -823,7 +845,8 @@ describe('publishing and rendering agree on the names a template reads', () => {
     const names = Object.entries(RUN_NAMES).flatMap(([namespace, name]) => namesUnder(name, namespace))
 
     /** A list may be shorter than the index read, which nothing says beforehand. */
-    const beyond = (source: string) => /(roles|approvedBy|regions|zones|shown|authors)\[/.test(source)
+    const beyond = (source: string) =>
+        /(roles|approvedBy|regions|zones|shown|authors|changes|issues)\[/.test(source)
 
     it.each([
         ['with an environment', { environments: ['staging'], statuses: ['ready'] }],

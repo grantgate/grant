@@ -200,7 +200,7 @@ describe('a name nothing has', () => {
     // Looking into the changes, once they are recorded, shows a name that no release could have then.
     it('stops a name that a guard for it was said of too', () => {
         const rule =
-            'has(release.nope) || (size(release.changes) > 0 ? release.nope == 1 : release.nope == 2)'
+            'has(release.nope) || (size(release.pullRequests) > 0 ? release.nope == 1 : release.nope == 2)'
 
         expect(findings({ rule })).toContain('error EXP-112')
     })
@@ -252,7 +252,7 @@ describe('the names each condition has', () => {
         },
         { route: 'event.type == "release.ready" && event.status == "ready" && project.slug == "web"' },
         // A release event holds what Grant does not record yet, as null or empty.
-        { route: 'event.release.buildUrl == null && size(event.release.changes) == 0' },
+        { route: 'event.release.buildUrl == null && size(event.release.changedPaths) == 0' },
         { route: 'event.release.deployments.staging.status == null && event.release.commit.message == null' },
         // And nothing of a run, whose names are therefore not judged.
         { route: 'event.run.nope == 1 || event.environment.nope == 1 || event.actor.nope == 1' }
@@ -419,7 +419,7 @@ describe('`in` on what is no map and no list', () => {
     })
 
     it('has nothing to offer of a fact a release event holds as null', () => {
-        const [finding, ...others] = found({ route: '"x" in event.release.buildUrl' })
+        const [finding, ...others] = found({ route: '"x" in event.release.commit.message' })
 
         expect(others).toEqual([])
         expect(finding).toMatchObject({ severity: 'error' })
@@ -532,7 +532,7 @@ describe('what a finding says of where the condition is read', () => {
 
 describe('a position in a list', () => {
     it.each([
-        'event.release.changes[0].sha == "x"',
+        'event.release.changedPaths[0] == "x"',
         'event.release.succeededEnvironments[0] == "staging"',
         'event.release.pullRequests[0].title == "x"'
     ])('is an error where a release event always has the list empty: %s', (route) => {
@@ -684,14 +684,14 @@ describe('a route that fails', () => {
     })
 
     it('says nothing of a list position in a condition that can succeed without it', () => {
-        const guarded = 'size(event.release.changes) > 0 && event.release.changes[0].sha == "x"'
+        const guarded = 'size(event.release.changedPaths) > 0 && event.release.changedPaths[0] == "x"'
 
         expect(found({ route: guarded })).toEqual([])
     })
 
     it('does not take what else is absent to make a guarded list position fail', () => {
         const chosen =
-            'size(event.release.changes) > 0 ? event.release.changes[0].sha == "x" : project.vars.NOPE == "x"'
+            'size(event.release.changedPaths) > 0 ? event.release.changedPaths[0] == "x" : project.vars.NOPE == "x"'
 
         expect(messages({ route: chosen })).toEqual([expect.stringContaining('NOPE')])
     })
@@ -705,7 +705,7 @@ describe('a route that fails', () => {
     })
 
     it.each([
-        'event.release.status == "ready" && "a" in event.release.buildUrl',
+        'event.release.status == "ready" && "a" in event.release.commit.message',
         '"a" in event.release.commit.message',
         '"a" in event.release.deployments.staging.status'
     ])('holds back nothing for what Grant does not record: %s', (route) => {
@@ -754,17 +754,60 @@ describe('`in` on what may hold null', () => {
 
 describe('the authors of a release', () => {
     it('are a fact Grant records, to a rule and to a route', () => {
-        const shared = 'release.authors.exists(a, a.commits > 2 && a.name == "Ann")'
+        const shared =
+            'release.authors != null && release.authors.exists(a, a.commits > 2 && a.name == "Ann")'
 
         expect(found({ rule: shared })).toEqual([])
-        expect(found({ shown: 'size(release.authors) > 1' })).toEqual([])
+        expect(found({ shown: 'release.authors != null && size(release.authors) > 1' })).toEqual([])
         expect(found({ route: 'event.release.authors.exists(a, a.login == "ann")' })).toEqual([])
     })
 
     it('carry no email, and a login that may be null', () => {
-        expect(findings({ rule: 'release.authors[0].email == "x"' })).toEqual(['error EXP-112'])
+        const first = 'release.authors != null && release.authors[0]'
+        // The name is wrong, and the list it is read through may be null.
+        const both = ['error EXP-112', 'warning EXP-121']
+        expect(findings({ rule: 'release.authors[0].email == "x"' })).toEqual(both)
         expect(findings({ rule: 'release.authors[0].login.startsWith("a")' })).toEqual(['warning EXP-121'])
-        expect(findings({ rule: 'release.authors[0].name.startsWith("a")' })).toEqual([])
+        expect(findings({ rule: `${first}.name.startsWith("a")` })).toEqual([])
+    })
+})
+
+describe('the changes and build link of a release', () => {
+    it('are facts Grant records, to a rule', () => {
+        const rule =
+            'release.changes == null || release.changesTruncated || release.changes.exists(c, "WEB-1" in c.issues)'
+
+        expect(found({ rule })).toEqual([])
+        const first = 'release.changes != null && release.changes[0].message.startsWith("feat")'
+        expect(found({ rule: first })).toEqual([])
+        expect(found({ route: 'event.release.buildUrl != null' })).toEqual([])
+    })
+
+    it('hold a build link, author and pull request that may be null', () => {
+        expect(findings({ rule: 'release.buildUrl.startsWith("https://")' })).toEqual(['warning EXP-121'])
+        expect(findings({ rule: 'release.changes[0].author.startsWith("a")' })).toEqual(['warning EXP-121'])
+        expect(findings({ rule: 'release.changes[0].email == "x"' })).toEqual([
+            'error EXP-112',
+            'warning EXP-121'
+        ])
+    })
+
+    it('are not carried by a release event, which a route is told', () => {
+        const route = 'event.release.changes[0].sha == "x"'
+
+        expect(findings({ route })).toEqual(['error EXP-112'])
+        expect(messages({ route })[0]).toContain('carries no change list')
+    })
+
+    it.each([
+        'size(event.release.changes) > 0',
+        'event.release.changes.exists(c, c.pr == 1)',
+        'has(event.release.changes)',
+        'event.release.changesTruncated',
+        'event["release"].changes == []'
+    ])('are said to a route that reads %s', (route) => {
+        expect(findings({ route })).toEqual(['warning EXP-112'])
+        expect(messages({ route })[0]).toContain('An event carries no change list')
     })
 })
 
@@ -791,8 +834,8 @@ describe('a fact Grant does not record yet', () => {
     })
 
     it.each([
-        'has(release.changes)',
-        '"changes" in release',
+        'has(release.pullRequests)',
+        '"pullRequests" in release',
         'pathsChanged("docs/**")',
         'release.commit.message == "x"'
     ])('warns of `%s` in a rule, whose every look fails', (rule) => {
@@ -804,7 +847,7 @@ describe('a fact Grant does not record yet', () => {
     })
 
     it('says may fail where another branch may settle the rule', () => {
-        const [message] = messages({ rule: 'release.tag == "a" && size(release.changes) > 0' })
+        const [message] = messages({ rule: 'release.tag == "a" && size(release.pullRequests) > 0' })
 
         expect(message).toContain('may fail')
         expect(message).not.toContain('always fails')
@@ -812,22 +855,22 @@ describe('a fact Grant does not record yet', () => {
 
     // The name is right in one and wrong in the other: only the wrong one is for the author to correct.
     it.each([
-        ['size(release.changes) > release.nope', ['error EXP-112', 'warning EXP-112']],
+        ['size(release.pullRequests) > release.nope', ['error EXP-112', 'warning EXP-112']],
         ['release.deployments.stagin.status == "x"', ['error EXP-112', 'warning EXP-112']],
-        ['release.changes.size() == release.fields.nope', ['error CFG-210', 'warning EXP-112']]
+        ['release.pullRequests.size() == release.fields.nope', ['error CFG-210', 'warning EXP-112']]
     ])('still stops a misspelt name beside it: %s', (rule, expected) => {
         expect(findings({ rule }).sort()).toEqual(expected)
     })
 
     // With the changes recorded, one with none would answer false before the name is read.
     it('only warns of a misspelt name that a recorded fact could make `&&` pass over', () => {
-        expect(findings({ rule: 'size(release.changes) > 0 && release.nope == 1' })).toEqual([
+        expect(findings({ rule: 'size(release.pullRequests) > 0 && release.nope == 1' })).toEqual([
             'warning EXP-112',
             'warning EXP-112'
         ])
     })
 
-    it.each(['has(release.changes)', 'release.changes.size() > 0', 'pathsChanged("docs/**")'])(
+    it.each(['has(release.pullRequests)', 'release.pullRequests.size() > 0', 'pathsChanged("docs/**")'])(
         'stops `%s` in the visibleWhen of an action, which could never be shown',
         (shown) => {
             expect(findings({ shown })).toEqual(['error EXP-112'])
@@ -835,9 +878,9 @@ describe('a fact Grant does not record yet', () => {
     )
 
     it('is left out, not refused, in the visibleWhen of an input', () => {
-        expect(findings({ asked: 'release.changes.size() > 0' })).toEqual(['error EXP-112'])
-        expect(findings({ asked: 'has(release.changes)' })).toEqual(['warning EXP-112'])
-        expect(messages({ asked: 'has(release.changes)' })[0]).toContain('never true')
+        expect(findings({ asked: 'release.pullRequests.size() > 0' })).toEqual(['error EXP-112'])
+        expect(findings({ asked: 'has(release.pullRequests)' })).toEqual(['warning EXP-112'])
+        expect(messages({ asked: 'has(release.pullRequests)' })[0]).toContain('never true')
     })
 
     it('includes the identity provider groups of the actor', () => {

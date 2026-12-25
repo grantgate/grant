@@ -65,6 +65,7 @@ export interface Change {
     message: string
     author?: string
     pr?: number
+    issues?: string[]
 }
 
 export interface Author {
@@ -101,6 +102,8 @@ export interface CardInput {
         pullRequests?: PullRequest[]
         approvals?: Approval[]
     }
+    /** How many a list stands for where it holds only the first of them: counted, and said as more. */
+    totals?: { changes?: number }
     /** Release custom fields with `showOnCard`, in release-type order (08 §4.5). */
     releaseFields?: Array<{ label: string; value: string; mono?: boolean }>
     status?: RunStatus | null
@@ -346,11 +349,11 @@ function sourceItems(
                 entries: lists.changes ?? [],
                 format: (entry) => {
                     const change = entry as Change
+                    const sha = sanitizeValue(change.shortSha)
+                    const message = truncate(sanitizeValue(firstLine(change.message)), 120).text
 
-                    return [
-                        { text: sanitizeValue(change.shortSha), code: true },
-                        { text: ` ${truncate(sanitizeValue(firstLine(change.message)), 120).text}` }
-                    ]
+                    // One sent as a line of text has no SHA.
+                    return sha ? [{ text: sha, code: true }, { text: ` ${message}` }] : plain(message)
                 }
             }
         case 'authors':
@@ -408,9 +411,11 @@ function sourceItems(
 }
 
 function listCount(source: ListSource | undefined, state: State): number | undefined {
-    const lists = state.input.lists ?? {}
+    if (!source || source === 'custom') return undefined
 
-    return source && source !== 'custom' ? (lists[source]?.length ?? 0) : undefined
+    const held = state.input.lists?.[source]?.length ?? 0
+
+    return source === 'changes' ? Math.max(held, state.input.totals?.changes ?? 0) : held
 }
 
 /**
@@ -458,7 +463,7 @@ function renderList(
     } else {
         const { entries, format } = sourceItems(block.source, state)
 
-        total = entries.length
+        total = listCount(block.source, state) ?? entries.length
 
         for (const entry of entries) {
             if (items.length === max) {

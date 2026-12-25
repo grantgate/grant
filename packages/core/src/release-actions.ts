@@ -39,7 +39,14 @@ export function runRuleContext({
     calendar: CalendarState
     now: Date
 }) {
-    const { commit, version, ...releaseFields } = releaseNamespace(release, config)
+    const { commit, version, authors, changes, changesTruncated, ...releaseFields } = releaseNamespace(
+        release,
+        config
+    )
+    // Grant cannot tell a list it was told nothing of from a list of nothing, and says neither: what takes it
+    // fails, as for a fact not recorded, so what a rule holds stays held (07 D-07.4). A comparison with it
+    // answers instead, so a condition that guards something asks for null first.
+    const listed = changes.length > 0
     // Do not interpret unavailable history as an empty history, including in CEL presence checks.
     return {
         unavailableReleaseFacts: UNRECORDED_RELEASE_FACTS,
@@ -52,7 +59,14 @@ export function runRuleContext({
             revision: BigInt(release.revision),
             version: actionRuleVersion(version),
             // Whole numbers of CEL, as revision is: a rule may add them up.
-            authors: release.authors.map((author) => ({ ...author, commits: BigInt(author.commits) })),
+            authors:
+                authors.length > 0
+                    ? authors.map((author) => ({ ...author, commits: BigInt(author.commits) }))
+                    : null,
+            changes: listed
+                ? changes.map((change) => ({ ...change, pr: change.pr === null ? null : BigInt(change.pr) }))
+                : null,
+            changesTruncated: listed ? changesTruncated : null,
             commit: { sha: commit.sha, shortSha: commit.shortSha, branch: commit.branch }
         },
         project: projectNamespace({ ...project, slug: config.project.slug }, config),
