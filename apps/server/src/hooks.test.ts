@@ -194,7 +194,7 @@ afterEach(async () => {
 })
 
 describe('a button press', () => {
-    it('is answered privately with a link to confirm exactly what was pressed, and starts nothing', async () => {
+    it('is answered privately with a link to confirm exactly what was pressed, and starts nothing (PV-13)', async () => {
         const response = await send()
 
         expect(response.status).toBe(200)
@@ -586,7 +586,7 @@ describe('the hook route', () => {
         expect(logged()).not.toContain('not-an-id')
     })
 
-    it('reads no byte of a request whose token does not pass', async () => {
+    it('reads no byte of a request whose token does not pass (PV-29)', async () => {
         for (const authorization of [undefined, 'Bearer not-a-jwt', `Bearer ${await chat.systemToken()}`]) {
             const body = watched()
             const response = await raw(authorization, body.stream)

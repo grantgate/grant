@@ -139,7 +139,7 @@ const answered = async (response: Promise<{ status: number; text: string }>) => 
     return [status, text]
 }
 
-describe('POST /internal/release, before the secret has matched', () => {
+describe('POST /internal/release, before the secret has matched (PV-30)', () => {
     it.each([
         ['the variable is unset', { organization: undefined }],
         ['no organization has that slug', { organization: 'globex' }]
@@ -211,7 +211,7 @@ describe('POST /internal/release, before the secret has matched', () => {
     })
 })
 
-describe('POST /internal/release, once the secret has matched', () => {
+describe('POST /internal/release, once the secret has matched (PV-30)', () => {
     it('hands a release-ready over without the secret, and answers what it is told', async () => {
         const route = setup()
 
@@ -295,7 +295,7 @@ describe('POST /internal/release, once the secret has matched', () => {
     })
 })
 
-describe('limits of POST /internal/release', () => {
+describe('limits of POST /internal/release (PV-30)', () => {
     it('refuses a body over the limit, declared or not', async () => {
         const route = setup()
         const long = JSON.stringify({ ...release, padding: 'x'.repeat(MAX_LEGACY_BODY) })

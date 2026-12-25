@@ -61,7 +61,7 @@ async function endAtGitHub() {
 const outcome = () => JSON.stringify(server.messages[1]?.body)
 
 describe('the run cards of the example projects', () => {
-    it('shows who started a run on the release’s card, with a link to the workflow run', async () => {
+    it('shows who started a run on the release’s card, with a link to the workflow run (PV-15, PV-16)', async () => {
         await released('acme-web', 'v1.4.2')
         const [first, second] = [await pressed(), await pressed()]
         const started = await server.confirm(first)
@@ -79,10 +79,10 @@ describe('the run cards of the example projects', () => {
             title: 'Ship to production: v1.4.2',
             facts: { 'Started by': 'Owner' }
         })
-        expect(shown(server.messages[0]).buttons).toContain('Run log')
+        expect(shown(server.messages[0]).buttons).toEqual(['Run log', 'Open in Grant'])
     })
 
-    it('says a run of the Thai example in Thai, in Grant’s words and the action’s own', async () => {
+    it('says a run of the Thai example in Thai, in Grant’s words and the action’s own (PV-23)', async () => {
         await released('acme-shop', 'web-v1.4.2')
         await running()
 
@@ -100,7 +100,7 @@ describe('the run cards of the example projects', () => {
         expect(outcome()).toContain('สั่งโดย owner@acme.test')
     })
 
-    it('tells what happens next after a hand-over of the Thai example, in Thai', async () => {
+    it('tells what happens next after a hand-over of the Thai example, in Thai (PV-23, PV-24)', async () => {
         await released('acme-shop', 'mobile-v2.0.1')
         await running()
 
@@ -167,7 +167,7 @@ describe('a deploy result of the older release route, on the run cards', () => {
     /** The release's card of the run, without what says who asked for it. */
     const finished = () => shown(server.messages[0])
 
-    it('changes no card while the run is going, and gives the finished one the report’s words', async () => {
+    it('changes no card while the run is going, and gives the finished one the report’s words (PV-25)', async () => {
         const run = await appRunning()
         const before = JSON.stringify(server.messages)
 
@@ -186,7 +186,7 @@ describe('a deploy result of the older release route, on the run cards', () => {
         expect(server.messages).toHaveLength(2)
     })
 
-    it('ends a run that its workflow reports, with the report’s words on its card', async () => {
+    it('ends a run that its workflow reports, with the report’s words on its card (PV-21, PV-22)', async () => {
         await released('acme-web', 'v1.4.2', 'deploy')
         const run = await running()
 
@@ -194,12 +194,18 @@ describe('a deploy result of the older release route, on the run cards', () => {
         expect((await server.store.getRun(run.id))?.status).toBe('succeeded')
         await server.tellRuns()
 
-        expect(server.messages).toHaveLength(2)
+        // The card is changed where it stands, and the outcome is a message of its own.
+        expect(server.messages.map((message) => [message.space, message.updates > 0])).toEqual([
+            [SPACE, true],
+            [SPACE, false]
+        ])
         expect(finished()).toMatchObject({
             title: 'Hotfix shipped: v1.4.2',
             facts: { 'Requested by': 'Owner', Next: 'Ask Sam to look.' }
         })
         expect(outcome()).toContain('acme/web v1.4.2: Hotfix shipped')
+        expect(outcome()).toContain('Asked for by owner@acme.test.')
+        expect(outcome()).toContain(run.url)
     })
 
     // A report’s title need not say how the run ended, so each message says it itself.
@@ -293,7 +299,7 @@ describe('a deploy result of the older release route, on the run cards', () => {
 
 describe('a tag built again after it was run', () => {
     it.each(['never_after_success', 'after_failure'])(
-        'can be run again for a new commit, and not for the same one, under %s',
+        'can be run again for a new commit, and not for the same one, under %s (PV-26)',
         async (rerun) => {
             server = await startServer({ runActions: true })
             const project = await server.install('acme-web', { rerun })

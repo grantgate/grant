@@ -217,7 +217,7 @@ afterEach(async () => {
 })
 
 describe('a member’s message', () => {
-    it('is answered privately with the ready releases of the projects that post to the space', async () => {
+    it('is answered privately with the ready releases of the projects that post to the space (PV-27)', async () => {
         const web = await project('web', { name: 'Web app' })
         const api = await project('api', { spaces: ['spaces/BBBB'] })
 

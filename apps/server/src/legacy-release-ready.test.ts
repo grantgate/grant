@@ -733,7 +733,7 @@ describe('release-ready', () => {
     it.each([
         ['rel-1', '"\\"rel-1\\" does not name a release of acme/web. Expected v* or mobile-*"'],
         ['a"b ก', '"\\"a\\"b ก\\" does not name a release of acme/web. Expected v* or mobile-*"']
-    ])('names the patterns when no type takes the tag %j', async (tag, error) => {
+    ])('names the patterns when no type takes the tag %j (PV-11)', async (tag, error) => {
         await expect(send({ ...web, release_tag: tag })).resolves.toEqual([
             200,
             `{"ok":false,"error":${error}}`

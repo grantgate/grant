@@ -34,7 +34,7 @@ async function ready(name: Example, tag: string) {
 const statusOf = async (runId: string) => (await server.store.getRunDetail(runId))?.status
 
 describe('the buttons of the example projects', () => {
-    it('starts one run for two presses at once, and tells the second who holds it', async () => {
+    it('starts one run for two presses at once, and tells the second who holds it (PV-15)', async () => {
         const { press } = await ready('acme-web', 'v1.4.2')
         const answers = await Promise.all([press('deploy'), press('deploy')])
         const [started, refused] = answers.sort((a, b) => a.http - b.http)
@@ -73,7 +73,7 @@ describe('the buttons of the example projects', () => {
         ['acme-shop', 'mobile-v2.0.1', 'update', 'acme/shop', 'ship-mobile.yml', 'trunk'],
         ['acme-shop', 'mobile-v2.0.0', 'build', 'acme/shop', 'ship-mobile.yml', 'trunk']
     ])(
-        'sends for %s %s the tag, the requester and the chosen action (%s), on the branch and not the tag',
+        'sends for %s %s the tag, the requester and the chosen action (%s), on the branch and not the tag (PV-18, PV-20)',
         async (name, tag, actionId, repo, workflow, ref) => {
             const { press } = await ready(name, tag)
 
@@ -89,7 +89,7 @@ describe('the buttons of the example projects', () => {
     it.each<[Example, string, string]>([
         ['acme-web', 'v1.4.2', 'deploy'],
         ['acme-shop', 'web-v2.0.0', 'deploy-web']
-    ])('sends for %s %s no `action` input, as there is one button', async (name, tag, actionId) => {
+    ])('sends for %s %s no `action` input, as there is one button (PV-19)', async (name, tag, actionId) => {
         const { press } = await ready(name, tag)
 
         expect(await press(actionId)).toMatchObject({ http: 201 })
@@ -100,7 +100,7 @@ describe('the buttons of the example projects', () => {
         ])
     })
 
-    it('frees the lock when the provider refuses the send, so it can be pressed again', async () => {
+    it('frees the lock when the provider refuses the send, so it can be pressed again (PV-17)', async () => {
         const { press } = await ready('acme-web', 'v1.4.2')
         server.github.failNext('dispatch', {
             status: 422,

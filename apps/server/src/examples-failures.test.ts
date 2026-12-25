@@ -93,7 +93,7 @@ const lost = async () => {
     await server.look()
 }
 
-describe('a run that goes wrong, as the space is told', () => {
+describe('a run that goes wrong, as the space is told (PV-28)', () => {
     it.each([
         [
             422,
@@ -182,7 +182,7 @@ describe('a run that goes wrong, as the space is told', () => {
     })
 })
 
-describe('a press that starts nothing, as the person is told', () => {
+describe('a press that starts nothing, as the person is told (PV-28)', () => {
     it('answers a second request with the run that holds the lock', async () => {
         await released()
         const [first, second] = [linkIn(await press()), linkIn(await press())]
@@ -201,20 +201,32 @@ describe('a press that starts nothing, as the person is told', () => {
     it('refuses another run of a build that has succeeded', async () => {
         await released()
         const link = linkIn(await press())
-        await sent()
+        const id = await sent()
         server.github.updateRun(server.github.runs[0]?.id as number, {
             status: 'completed',
             conclusion: 'success'
         })
         await server.look()
 
-        expect(await server.confirm(link)).toMatchObject({ http: 409, code: 'run.rerun_not_allowed' })
+        // The words, and the run they are about.
+        expect(await server.confirm(link)).toMatchObject({
+            http: 409,
+            code: 'run.rerun_not_allowed',
+            title: 'Rerun not allowed',
+            detail: expect.stringContaining('Check that run or choose an eligible release revision.'),
+            blockedBy: { id, status: 'succeeded' }
+        })
     })
 
-    it('refuses someone who is not on the action’s run list', async () => {
+    it('refuses someone who is not on the action’s run list (PV-13)', async () => {
         await released({ runners: ['release-manager@acme.test'] })
 
-        expect(await ask()).toMatchObject({ http: 403, code: 'run.not_in_run_list' })
+        expect(await ask()).toMatchObject({
+            http: 403,
+            code: 'run.not_in_run_list',
+            title: 'Not on the action’s run list',
+            detail: expect.stringContaining('Ask a project admin to allow your role or verified email')
+        })
         await server.work()
         expect(server.github.runs).toEqual([])
     })
