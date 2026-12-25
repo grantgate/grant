@@ -58,6 +58,16 @@ export const ORGANIZATION_HEADER = 'x-grant-organization'
 const noOrganization = (c: Context, detail: string) =>
     problem(c, { status: 403, code: 'auth.no_organization', title: 'No organization to work in', detail })
 
+/**
+ * What a member of the organization may do there, or null for anyone else. The one answer to whether someone
+ * is a member, for a session (`orgAccess`) and for who writes from chat.
+ */
+export async function memberAccess(auth: Pick<OrgAuth, 'memberRole'>, userId: string, orgId: string) {
+    const role = await auth.memberRole(userId, orgId)
+
+    return role === null ? null : { orgId, orgRole: role, permissions: permissionsOfOrgRole(role) }
+}
+
 /** The caller's access, or the response that refuses them. */
 export async function orgAccess(
     c: Context,
@@ -122,10 +132,10 @@ export async function orgAccess(
         }
     }
 
-    const role = await auth.memberRole(session.user.id, orgId)
+    const member = await memberAccess(auth, session.user.id, orgId)
 
     // Removed from it since the list was read.
-    if (role === null) {
+    if (member === null) {
         return {
             ok: false,
             response: noOrganization(
@@ -135,7 +145,7 @@ export async function orgAccess(
         }
     }
 
-    return { ok: true, access: { session, orgId, orgRole: role, permissions: permissionsOfOrgRole(role) } }
+    return { ok: true, access: { session, ...member } }
 }
 
 export type ProjectRoles = Pick<ProjectRoleStore, 'projectRolesOf'>

@@ -39,7 +39,9 @@ interface Fixture {
 export async function publishConfig(
     { store, ids, now, orgId, projectId }: Fixture,
     base: string | null,
-    actions: object[] = [ship]
+    actions: object[] = [ship],
+    /** More of the document, or another of what is above. */
+    more: object = {}
 ): Promise<string> {
     const { config, issues } = parseConfig({
         schemaVersion: SCHEMA_VERSION,
@@ -50,7 +52,8 @@ export async function publishConfig(
         ],
         releaseTypes: [releaseType],
         actions,
-        rules: []
+        rules: [],
+        ...more
     })
 
     if (!config) throw new Error(JSON.stringify(issues))
