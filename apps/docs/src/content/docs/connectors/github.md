@@ -1,0 +1,168 @@
+---
+
+title: GitHub connection
+description: Start a GitHub Actions workflow from a release button.
+---
+
+A GitHub connection starts a `workflow_dispatch` workflow and records how its run ends. Grant signs in as a
+GitHub App that you own.
+
+:::caution[Runs are not sent yet]
+You can create and test a connection today. Grant does not send a run yet: one that is asked for stays
+`queued` and starts nothing on GitHub. What this page says about running is how it works once sending is
+turned on.
+:::
+
+## The GitHub App
+
+- Give it the repository permission **Actions: Read and write**. GitHub adds **Metadata: Read-only** itself.
+- Install it on every repository whose workflow Grant is to run. A permission added later has to be accepted
+  on each installation.
+- It needs no webhook. Grant receives none from GitHub: it asks GitHub for a run's status.
+
+Each call uses a token limited to the one repository and the permission the call needs.
+
+## Create a connection
+
+- **Client ID** and **Private key**: from the App's settings page. Paste the whole `.pem` file.
+- **App ID**: optional.
+- **API URL** and **Web URL**: only for GitHub Enterprise Server, both `https`. A private address must be
+  listed in `GRANT_EGRESS_ALLOW_PRIVATE` by whoever runs Grant.
+- **Webhook secret**: leave it empty.
+
+**Test** signs in as the App with the key and lists where it is installed, warning when that is nowhere or an
+installation is suspended. It does **not** check the App's permissions, that a particular repository is in an
+installation, or that the workflow exists and declares its inputs. Those show only when a run is sent.
+
+## Action settings
+
+```json
+{ "repo": "acme/app", "workflow": "deploy.yml", "ref": "main" }
+```
+
+| Setting               | Default                 | Meaning                                    |
+| --------------------- | ----------------------- | ------------------------------------------ |
+| `repo`                | the first GitHub source | `owner/name`.                              |
+| `workflow`            | required                | The workflow's file name.                  |
+| `ref`                 | see below               | The branch the workflow runs on.           |
+| `includeGrantContext` | `true`                  | Sends the `grant_context` input, as below. |
+
+Without `repo`, the action uses the repository of the project's first GitHub source. Without `ref`, it uses
+the default branch written on the project's source for that repository, or else the repository's own.
+
+`repo`, `workflow` and `ref` may be templates, and none may use a secret. The mapping gives the workflow's
+inputs: at most 25 counting `grant_context`, 60 KB in all, and never holding a secret. A name is letters,
+digits, `-` and `_`, starting with a letter or `_`. No two names may make the same environment variable, as
+`app-name`, `app_name` and `APP_NAME` do.
+
+## The workflow
+
+- Its file must be on the repository's default branch, which GitHub requires, and on `ref`.
+- `on.workflow_dispatch.inputs` must declare every input the mapping sends, and `grant_context`. GitHub
+  refuses a dispatch with an input the workflow does not declare, and the run ends `dispatch_failed`.
+- `run-name` must hold `grant:<run id>`. It is how Grant finds a run whose answer was lost.
+
+`grant_context` is JSON with the run's id and address, its callback URL and its run token. Turn
+`includeGrantContext` off only for a workflow that cannot declare it: the `callback` result mode then cannot
+be used, Grant cannot search for a lost run, and an older GitHub Enterprise Server, which does not say which
+run a dispatch started, is refused unless the result mode is `fire_and_forget`.
+
+```yaml
+on:
+    workflow_dispatch:
+        inputs:
+            release_tag: { type: string, required: true }
+            grant_context: { type: string, required: true }
+
+run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"
+
+jobs:
+    deploy:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+            - name: Deploy
+              env:
+                  RELEASE_TAG: ${{ inputs.release_tag }}
+              run: ./scripts/deploy.sh
+```
+
+## Result modes
+
+| Mode              | What ends the run                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| `provider_status` | How GitHub says the workflow run ended. The default.                                              |
+| `callback`        | The workflow's report. A failure or cancellation on GitHub ends it too; a success alone does not. |
+| `manual`          | A person, with `POST /api/v1/runs/{runId}/finish`. A report is only noted.                        |
+| `fire_and_forget` | GitHub accepting the dispatch: the run is `succeeded` at once.                                    |
+
+A report from the workflow ends a run in every mode but `manual`, `provider_status` included.
+
+Grant looks at GitHub 30 seconds after a run starts, and again 30 seconds after each change it sees. While
+nothing changes it looks after 1 minute, then 2 minutes, then every 5 minutes. **An end can therefore show up
+to about five and a half minutes late**, and later when GitHub asks Grant to slow down.
+
+## Report from the workflow
+
+For the `callback` result mode, add this as the last step. It calls Grant's API with the address and token in
+`grant_context`, read from the event file so that neither is printed with the step's environment.
+
+```yaml
+- name: Report the result to Grant
+  if: always()
+  env:
+      JOB_STATUS: ${{ job.status }}
+  run: |
+      context=$(jq -er '.inputs.grant_context' "$GITHUB_EVENT_PATH")
+      url=$(jq -er '.callbackUrl' <<<"$context")
+      token=$(jq -er '.token' <<<"$context")
+      echo "::add-mask::$token"
+      case "$JOB_STATUS" in
+          success) status=succeeded ;;
+          failure) status=failed ;;
+          *) status=cancelled ;;
+      esac
+      code=$(curl -sS --retry 5 -o grant.json -w '%{http_code}' -X POST "$url/finish" \
+          -H @- -H 'Content-Type: application/json' -d "{\"status\":\"$status\"}" \
+          <<<"Authorization: Bearer $token")
+      cat grant.json
+      # 409: the run takes no result any more, such as one that was cancelled.
+      [ "$code" = 200 ] || [ "$code" = 409 ]
+```
+
+The body may also hold a `note`. Grant must be reachable from the runner at the address it is configured with.
+
+`grant_context` is a workflow input, so **anyone who can read the repository's Actions may be able to see the
+run token**. It works for that one run only, but whoever holds it can report how that run ended. Use these
+actions only in repositories where every reader may be trusted with that.
+
+## Time limit
+
+A run has 2 hours from when it is sent, or the action's `result.timeout`, from `1m` to `7d`. At the limit
+Grant asks GitHub once more, then ends the run `timed_out` and frees its lock. The workflow is not stopped.
+
+A `succeeded` or `failed` report that arrives up to an hour after the limit replaces `timed_out`. A run of
+result mode `manual` stays `timed_out`: a report is noted on it, if it arrives within 15 minutes after it
+ended.
+
+## A send whose answer was lost
+
+GitHub may have started the workflow without Grant hearing so, as after a `5xx` answer or a time-out. Grant
+never sends it again. The run stays `queued` and keeps its lock while Grant looks for the `grant:<run id>`
+marker:
+
+- Found: the run is `running`. A `fire_and_forget` run is `succeeded`, and a report that comes later is
+  refused with 409.
+- Not found by a search two minutes or more after sending: `dispatch_failed`, and the lock is free. **Check
+  GitHub before running it again.** A report that still arrives is taken.
+- The search fails, or GitHub accepted the dispatch without naming the run: Grant keeps searching until a
+  report or the time limit.
+- The action sends no `grant_context`: no search can find the run, which waits for its time limit.
+
+## Cancel
+
+- A run not yet sent: `POST /api/v1/runs/{runId}/cancel`.
+- A run Grant cannot tell was started: the same, after checking GitHub, with `"confirmMayStillBeRunning": true`,
+  60 seconds or more after sending began.
+- A running run: stop it in GitHub Actions. **Grant does not cancel on GitHub.** Under `provider_status` and
+  `callback` it sees the cancellation and marks the run `cancelled`; under `manual` a person finishes it.

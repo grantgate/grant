@@ -950,7 +950,7 @@ describe('connections over HTTP', () => {
                 checks: [
                     { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant (fake).' },
                     { id: 'installed', status: 'warn' },
-                    { id: 'webhook_secret', status: 'warn' }
+                    { id: 'webhook_secret', status: 'ok' }
                 ],
                 connection: {
                     status: 'degraded',

@@ -14,7 +14,7 @@ export default defineConfig({
             },
             sidebar: [
                 { label: 'Start here', items: ['index'] },
-                { label: 'Connectors', items: ['connectors/http'] }
+                { label: 'Connectors', items: ['connectors/github', 'connectors/http'] }
             ]
         })
     ]
