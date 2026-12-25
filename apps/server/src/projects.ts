@@ -3,109 +3,150 @@
 // lists and picks from. Creating one makes an empty project: its configuration is a draft to write and
 // publish (09 §13.3), and a member who creates one becomes its project_admin (12 §12.3 P2). Importing an
 // export is in project-import.ts.
+// One project is read by anyone in the organization. Its name can be changed here only until something is
+// published: from then it is the one the configuration gives it (10 §7.1).
 
 import { label, slug } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
-import { type ConfigStore, isSlugClash } from '@grantgate/db'
-import { Hono } from 'hono'
+import { type ConfigStore, isSlugClash, type ProjectRow } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
-import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
+import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { cursorText, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
 import * as api from './projects.docs.ts'
 
 export interface ProjectRouteOptions {
     auth: OrgAuth
-    projects: Pick<ConfigStore, 'listProjects' | 'createProject'>
+    projects: Pick<ConfigStore, 'listProjects' | 'createProject' | 'findProject' | 'renameProject'>
+    /** The caller's roles in a project, which add to what their organization role allows (12 §12.4). */
+    roles: ProjectRoles
     clock: Clock
     ids: IdGenerator
-    onEvent?: (event: { type: 'project.created'; projectId: string; orgId: string; actor: string }) => void
+    onEvent?: (event: {
+        type: 'project.created' | 'project.renamed'
+        projectId: string
+        orgId: string
+        actor: string
+    }) => void
 }
 
 /** The slug and name a published document can later change (03 §5): the same rules apply here. */
 const createBody = z.strictObject({ slug, name: label })
+const renameBody = z.strictObject({ name: label })
 
-export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRouteOptions): Hono {
+const smallBody = (detail: string) =>
+    bodyLimit({
+        maxSize: 4 * 1024,
+        onError: (c) =>
+            problem(c, { status: 413, code: 'request.too_large', title: 'Body too large', detail })
+    })
+
+const detailOf = ({ id, slug, name, publishedRevisionId }: ProjectRow) =>
+    ({ id, slug, name, publishedRevisionId }) satisfies z.infer<typeof api.projectDetail>
+
+export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: ProjectRouteOptions): Hono {
     const app = new Hono()
 
+    /** The project of the caller's organization the path names, or the answer to send instead. */
+    async function found(c: Context) {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed
+        const ref = c.req.param('project') ?? ''
+        const project = await projects.findProject(allowed.access.orgId, ref)
+
+        return project
+            ? { ok: true as const, access: allowed.access, project }
+            : {
+                  ok: false as const,
+                  response: problem(c, {
+                      status: 404,
+                      code: 'not_found',
+                      title: 'Project not found',
+                      detail: `There is no project ${ref} in this organization.`
+                  })
+              }
+    }
+
+    /** The same, for a caller who may configure the project. */
+    async function configurable(c: Context) {
+        const project = await found(c)
+        if (!project.ok) return project
+        const access = await inProject(project.access, roles, project.project.id, clock.now())
+
+        return access.permissions.has('project.configure')
+            ? project
+            : {
+                  ok: false as const,
+                  response: forbidden(
+                      c,
+                      'project.configure',
+                      `Your roles in this organization and in project ${project.project.slug} cannot change it. Ask a project admin for the builder role.`
+                  )
+              }
+    }
+
     app.post('/', describe(api.createProject, createBody))
-    app.post(
-        '/',
-        bodyLimit({
-            maxSize: 4 * 1024,
-            onError: (c) =>
-                problem(c, {
-                    status: 413,
-                    code: 'request.too_large',
-                    title: 'Body too large',
-                    detail: 'Send only {"slug": "…", "name": "…"}.'
-                })
-        }),
-        async (c) => {
-            const allowed = await orgAccess(c, auth)
+    app.post('/', smallBody('Send only {"slug": "…", "name": "…"}.'), async (c) => {
+        const allowed = await orgAccess(c, auth)
 
-            if (!allowed.ok) {
-                return allowed.response
-            }
-
-            const { orgId, permissions, session } = allowed.access
-
-            if (!permissions.has('project.create')) {
-                return forbidden(
-                    c,
-                    'project.create',
-                    'Your role in this organization cannot create projects.'
-                )
-            }
-
-            const body = await readBody(c, createBody)
-
-            if (!body.ok) {
-                return problem(c, {
-                    status: 422,
-                    code: 'validation.failed',
-                    title: 'The project is not valid',
-                    detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
-                    errors: body.issues
-                })
-            }
-
-            const id = ids.next()
-            // A member who creates a project runs it (12 §12.3 P2); owners and admins already run every one.
-            const admin = permissions.has('project.access.manage')
-                ? undefined
-                : { bindingId: ids.next(), userId: session.user.id }
-
-            try {
-                await projects.createProject({
-                    id,
-                    orgId,
-                    ...body.value,
-                    now: clock.now(),
-                    ...(admin && { admin })
-                })
-            } catch (error) {
-                if (isSlugClash(error)) {
-                    return problem(c, {
-                        status: 409,
-                        code: 'project.slug_taken',
-                        title: 'Slug taken',
-                        detail: `This organization already has a project ${body.value.slug}. Choose another slug.`
-                    })
-                }
-
-                throw error
-            }
-
-            onEvent?.({ type: 'project.created', projectId: id, orgId, actor: `user:${session.user.id}` })
-            const answer: z.infer<typeof api.project> = { id, ...body.value }
-
-            return c.json(answer, 201)
+        if (!allowed.ok) {
+            return allowed.response
         }
-    )
+
+        const { orgId, permissions, session } = allowed.access
+
+        if (!permissions.has('project.create')) {
+            return forbidden(c, 'project.create', 'Your role in this organization cannot create projects.')
+        }
+
+        const body = await readBody(c, createBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The project is not valid',
+                detail: 'The slug is lowercase letters, digits and dashes (such as web-app), and the name is 1 to 60 characters on one line.',
+                errors: body.issues
+            })
+        }
+
+        const id = ids.next()
+        // A member who creates a project runs it (12 §12.3 P2); owners and admins already run every one.
+        const admin = permissions.has('project.access.manage')
+            ? undefined
+            : { bindingId: ids.next(), userId: session.user.id }
+
+        try {
+            await projects.createProject({
+                id,
+                orgId,
+                ...body.value,
+                now: clock.now(),
+                ...(admin && { admin })
+            })
+        } catch (error) {
+            if (isSlugClash(error)) {
+                return problem(c, {
+                    status: 409,
+                    code: 'project.slug_taken',
+                    title: 'Slug taken',
+                    detail: `This organization already has a project ${body.value.slug}. Choose another slug.`
+                })
+            }
+
+            throw error
+        }
+
+        onEvent?.({ type: 'project.created', projectId: id, orgId, actor: `user:${session.user.id}` })
+        const answer: z.infer<typeof api.project> = { id, ...body.value }
+
+        return c.json(answer, 201)
+    })
 
     app.get('/', describe(api.listProjects))
     app.get('/', async (c) => {
@@ -133,6 +174,50 @@ export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRo
             items: items.map(({ id, slug, name }) => ({ id, slug, name })),
             nextCursor: rows.length > page.limit && last ? writeCursor([last.slug]) : null
         } satisfies z.infer<typeof api.projectPage>)
+    })
+
+    app.get('/:project', describe(api.getProject))
+    app.get('/:project', async (c) => {
+        const read = await found(c)
+
+        return read.ok ? c.json(detailOf(read.project)) : read.response
+    })
+
+    app.patch('/:project', describe(api.changeProject, renameBody))
+    app.patch('/:project', smallBody('Send only {"name": "…"}.'), async (c) => {
+        const before = await configurable(c)
+        if (!before.ok) return before.response
+        const body = await readBody(c, renameBody)
+
+        if (!body.ok) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'The change is not valid',
+                detail: 'Send {"name": "…"}: 1 to 60 characters on one line. The slug does not change.',
+                errors: body.issues
+            })
+        }
+
+        // Asked again: a slow body leaves time to lose the role, or for a configuration to be published.
+        const now = await configurable(c)
+        if (!now.ok) return now.response
+        const { access, project } = now
+        const renamed = await projects.renameProject(access.orgId, project.id, body.value.name, clock.now())
+
+        if (!renamed) {
+            return problem(c, {
+                status: 409,
+                code: 'project.name_from_config',
+                title: 'The configuration names this project',
+                detail: `Project ${project.slug} is published, so its name is the one its configuration gives it. Change project.name in the draft and publish it.`
+            })
+        }
+
+        const actor = `user:${access.session.user.id}`
+        onEvent?.({ type: 'project.renamed', projectId: project.id, orgId: access.orgId, actor })
+
+        return c.json(detailOf({ ...project, name: body.value.name }))
     })
 
     return app

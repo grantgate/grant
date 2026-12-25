@@ -4,7 +4,7 @@
 // every later statement only acts while that token is on the row (.plan/10 §12.2). Projection rows travel
 // as one JSON parameter expanded with json_each, because D1 allows 100 bound parameters per statement.
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
     changedRunTargets,
@@ -297,6 +297,23 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
                 .limit(1)
 
             return row
+        },
+
+        async renameProject(orgId: string, projectId: string, name: string, now: Date) {
+            const [changes] = await driver.atomic([
+                (db) =>
+                    db
+                        .update(project)
+                        .set({ name, updatedAt: iso(now) })
+                        .where(
+                            and(
+                                eq(project.orgId, sameId(orgId)),
+                                eq(project.id, sameId(projectId)),
+                                isNull(project.publishedRevisionId)
+                            )
+                        )
+            ])
+            return changes === 1
         },
 
         async openDraft(input: OpenDraft) {

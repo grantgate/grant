@@ -319,6 +319,11 @@ export interface ConfigStore {
     ): Promise<ProjectRow[]>
     /** A project of the organization, by id or slug (09 D-09.7). */
     findProject(orgId: string, ref: string): Promise<ProjectRow | undefined>
+    /**
+     * Only while the project has published nothing: from then its name is the one its configuration gives it
+     * (10 §7.1). False when it has published, or the organization has no such project.
+     */
+    renameProject(orgId: string, projectId: string, name: string, now: Date): Promise<boolean>
     /** Opens the project's single draft (D-03.1), based on the published revision. */
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */
