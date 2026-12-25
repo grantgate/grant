@@ -113,6 +113,22 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         ])
     })
 
+    scenario('gives back a card with the fields of its type, and no other column', async () => {
+        const fields = [
+            'channelId channelMode connectionId configRevisionId cardKey createdAt id lapsedSend lastEvent orgId',
+            'platformRef projectId releaseId releaseRevision releaseVersion seq target threadKey updateMode',
+            'updatedAt'
+        ]
+            .join(' ')
+            .split(' ')
+            .sort()
+        const leased = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+        const [listed] = await store.listCardMessages({ orgId: org }, project, `release:${release}`)
+
+        expect(Object.keys(leased ?? {}).sort()).toEqual(fields)
+        expect(Object.keys(listed ?? {}).sort()).toEqual(fields)
+    })
+
     scenario('lets the holder take its own lease again', async () => {
         await store.leaseCardMessage({ orgId: org }, lease('job-1'))
 

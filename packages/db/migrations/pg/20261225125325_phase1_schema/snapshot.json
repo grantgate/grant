@@ -1,0 +1,646 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "e6d02671-eec4-44f6-af32-9590e12bbfa8",
+  "prevIds": [
+    "25c16941-69f4-4861-8346-87ae1b63fec2"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "change"
+      ],
+      "writes": [
+        "s|tbl|public.change",
+        "n|tbl|public.change",
+        "e|tbl|public.change",
+        "n|rel|public.change",
+        "n|type|public.change",
+        "n|rel|public.change_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "card_message",
+        "run_id"
+      ],
+      "writes": [
+        "s|col|public.card_message.run_id",
+        "n|col|public.card_message.run_id",
+        "e|col|public.card_message.run_id"
+      ],
+      "reads": [
+        "n|tbl|public.card_message",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "card_message",
+        "render_hash"
+      ],
+      "writes": [
+        "s|col|public.card_message.render_hash",
+        "n|col|public.card_message.render_hash",
+        "e|col|public.card_message.render_hash"
+      ],
+      "reads": [
+        "n|tbl|public.card_message",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "card_message",
+        "refused_hash"
+      ],
+      "writes": [
+        "s|col|public.card_message.refused_hash",
+        "n|col|public.card_message.refused_hash",
+        "e|col|public.card_message.refused_hash"
+      ],
+      "reads": [
+        "n|tbl|public.card_message",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "release",
+        "build_url"
+      ],
+      "writes": [
+        "s|col|public.release.build_url",
+        "n|col|public.release.build_url",
+        "e|col|public.release.build_url"
+      ],
+      "reads": [
+        "n|tbl|public.release",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run",
+        "card_version"
+      ],
+      "writes": [
+        "s|col|public.run.card_version",
+        "n|col|public.run.card_version",
+        "e|col|public.run.card_version"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "run",
+        "release_snapshot"
+      ],
+      "writes": [
+        "s|col|public.run.release_snapshot",
+        "n|col|public.run.release_snapshot",
+        "e|col|public.run.release_snapshot"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "auth_session",
+        "passkey_at"
+      ],
+      "writes": [
+        "s|col|public.auth_session.passkey_at",
+        "n|col|public.auth_session.passkey_at",
+        "e|col|public.auth_session.passkey_at"
+      ],
+      "reads": [
+        "n|tbl|public.auth_session",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "change",
+        "change_release_position"
+      ],
+      "writes": [
+        "s|idx|public.change_release_position",
+        "n|idx|public.change_release_position",
+        "e|idx|public.change_release_position",
+        "n|rel|public.change_release_position"
+      ],
+      "reads": [
+        "n|tbl|public.change",
+        "n|sch|public",
+        "n|col|public.change.release_id",
+        "n|col|public.change.position"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "run",
+        "run_card_due"
+      ],
+      "writes": [
+        "s|idx|public.run_card_due",
+        "n|idx|public.run_card_due",
+        "e|idx|public.run_card_due",
+        "n|rel|public.run_card_due"
+      ],
+      "reads": [
+        "n|tbl|public.run",
+        "n|sch|public",
+        "n|col|public.run.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "change"
+      ],
+      "writes": [
+        "s|fk|public.change.change_release_id_release_id_fkey",
+        "n|fk|public.change.change_release_id_release_id_fkey",
+        "e|fk|public.change.change_release_id_release_id_fkey",
+        "n|con|public.change.change_release_id_release_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.change",
+        "n|sch|public",
+        "n|tbl|public.release",
+        "n|sch|public",
+        "n|col|public.change.release_id",
+        "n|col|public.release.id",
+        "e|uniqueness|public.release.id"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "release_event"
+      ],
+      "writes": [
+        "s|ck|public.release_event.release_event_type_check"
+      ],
+      "reads": [
+        "n|tbl|public.release_event",
+        "n|sch|public",
+        "n|col|public.release_event.type",
+        "e|col|public.release_event.type"
+      ],
+      "sqlHash": "5b2f121c9ce605e5"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "change",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "run_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "render_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "card_message",
+        "name": "refused_hash",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "org_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "release_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "position",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "sha",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "author_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "author_login",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "message",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "pr_number",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "pr_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "issue_keys",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "committed_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "release",
+        "name": "build_url",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run",
+        "name": "card_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run",
+        "name": "release_snapshot",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "auth_session",
+        "name": "passkey_at",
+        "type": "timestamp with time zone",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "change_release_position",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "release_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "position",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "run",
+        "name": "run_card_due",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "card_version < version",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "change_release_id_release_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "release_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "release",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "change",
+        "name": "change_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"release_event\",\"release_event_type_check\"]",
+      "set": {
+        "value": "type IN ('announced', 'reannounced', 'enriched', 'failed', 'superseded', 'restored', 'withdrawn', 'fields_updated', 'external_result')"
+      }
+    }
+  ]
+}

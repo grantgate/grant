@@ -44,6 +44,7 @@ import {
     releaseSourceCheck,
     releaseStatusCheck,
     revisionStatusCheck,
+    runCardDuePredicate,
     runEventTypeCheck,
     runSourceCheck,
     runStatusCheck,
@@ -97,7 +98,12 @@ export const run = pgTable(
         nextReconcileAt: timestamp('next_reconcile_at', tz),
         createdAt: timestamp('created_at', tz).notNull(),
         updatedAt: timestamp('updated_at', tz).notNull(),
-        version: integer('version').notNull().default(1)
+        version: integer('version').notNull().default(1),
+        // The `version` a card job was last queued for.
+        cardVersion: integer('card_version').notNull().default(0),
+        // What the run's card shows of its release, as it was at admission: a rebuild overwrites the release's
+        // row. Null for a run it was not kept for. Never a secret.
+        releaseSnapshot: jsonb('release_snapshot')
     },
     (t) => [
         check('run_status_check', runStatusCheck),
@@ -118,7 +124,8 @@ export const run = pgTable(
         ),
         index('run_release').on(t.releaseId, t.createdAt.desc()),
         index('run_project_recent').on(t.projectId, t.createdAt.desc()),
-        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
+        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate),
+        index('run_card_due').on(t.id).where(runCardDuePredicate)
     ]
 )
 
@@ -372,6 +379,7 @@ export const release = pgTable(
         commitSha: text('commit_sha'),
         ref: text('ref'),
         url: text('url'),
+        buildUrl: text('build_url'),
         status: text('status').notNull(),
         source: text('source').notNull(),
         fields: jsonb('fields').notNull().default({}),
@@ -425,6 +433,31 @@ export const releaseEvent = pgTable(
         check('release_event_type_check', releaseEventTypeCheck),
         index('release_event_release').on(t.releaseId, t.id)
     ]
+)
+
+// The commits a release holds, newest first (.plan/10 §8.3). A later build replaces them all.
+export const change = pgTable(
+    'change',
+    {
+        id: uuid('id').primaryKey(),
+        orgId: uuid('org_id').notNull(),
+        releaseId: uuid('release_id')
+            .notNull()
+            .references(() => release.id, { onDelete: 'cascade' }),
+        position: integer('position').notNull(),
+        // Empty when the caller sent none.
+        sha: text('sha').notNull(),
+        // No address is kept: nothing reads one.
+        authorName: text('author_name'),
+        authorLogin: text('author_login'),
+        // The first line.
+        message: text('message').notNull(),
+        prNumber: integer('pr_number'),
+        prUrl: text('pr_url'),
+        issueKeys: jsonb('issue_keys').notNull().default([]),
+        committedAt: timestamp('committed_at', tz)
+    },
+    (t) => [uniqueIndex('change_release_position').on(t.releaseId, t.position)]
 )
 
 /**
@@ -543,6 +576,11 @@ export const cardMessage = pgTable(
         cardKey: text('card_key').notNull(),
         updateMode: text('update_mode').notNull(),
         releaseId: uuid('release_id'),
+        // The run the card shows.
+        runId: uuid('run_id'),
+        // SHA-256, as hex, of what was last sent and of what the channel last refused for good.
+        renderHash: text('render_hash'),
+        refusedHash: text('refused_hash'),
         threadKey: text('thread_key'),
         // Where it was posted, and how: a card moved elsewhere is posted anew, not edited where it was.
         target: text('target'),

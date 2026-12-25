@@ -37,7 +37,7 @@ type Row = typeof release.$inferSelect
 const readCommitted = { isolationLevel: 'read committed' } as const
 
 const toRecord = (row: Row): ReleaseRecord => {
-    const { opToken: _token, changesCount: _count, authors: _authors, ...rest } = row
+    const { opToken: _token, changesCount: _count, authors: _authors, buildUrl: _url, ...rest } = row
 
     return {
         ...rest,

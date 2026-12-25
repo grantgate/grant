@@ -543,6 +543,53 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
         ).toBe(true)
     })
 
+    // `passkey_at` is Grant's own column on Better Auth's table, not one of its fields.
+    it('keeps passkey_at through refresh, choosing an organization and revoking, and sends it to nobody', async () => {
+        const user = person()
+        const b = browser()
+        const second = browser()
+        await signIn(b, user)
+        await signIn(second, user)
+        const [mine, theirs] = [await sessionOf(b), await sessionOf(second)]
+        const { db, schema } = store.authDatabase as { db: any; schema: Record<string, any> }
+        const table = schema.auth_session
+        const { eq } = await import('drizzle-orm')
+        const row = async (id = mine?.session.id) =>
+            (await db.select().from(table).where(eq(table.id, id)))[0]
+        expect((await row()).passkeyAt).toBeNull()
+        const proved = new Date('2026-12-01T10:00:00.000Z')
+        await db
+            .update(table)
+            .set({ passkeyAt: proved, expiresAt: new Date(Date.now() + 5 * 86_400_000) })
+            .where(eq(table.id, mine?.session.id))
+
+        const read = await b.fetch(`${APP}/api/auth/get-session`)
+        expect(read.status).toBe(200)
+        expect(await read.text()).not.toMatch(/passkey_?at/i)
+        // That read refreshed the session.
+        expect((await row()).expiresAt.getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000)
+
+        const created = await b.fetch(
+            `${APP}/api/auth/organization/create`,
+            json({ name: 'Stepped', slug: `stepped-${sequence}` })
+        )
+        expect(created.status).toBe(200)
+        const { id: organizationId } = (await created.json()) as { id: string }
+        expect(await auth.setActiveOrganization(cookieHeader(b), organizationId)).not.toBeNull()
+        expect((await row()).activeOrganizationId).toBe(organizationId)
+        expect((await row()).passkeyAt).toEqual(proved)
+
+        const listed = await b.fetch(`${APP}/api/auth/list-sessions`)
+        expect(listed.status).toBe(200)
+        const sessions = (await listed.json()) as Array<{ id: string; token: string }>
+        expect(JSON.stringify(sessions)).not.toMatch(/passkey_?at/i)
+
+        const token = sessions.find(({ id }) => id === theirs?.session.id)?.token
+        expect((await b.fetch(`${APP}/api/auth/revoke-session`, json({ token }))).status).toBe(200)
+        expect(await row(theirs?.session.id)).toBeUndefined()
+        expect((await row()).passkeyAt).toEqual(proved)
+    })
+
     it('returns no session, without throwing, for a cookie whose session is gone', async () => {
         const b = browser()
         await signIn(b, person())

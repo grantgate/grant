@@ -106,7 +106,8 @@ const EVENT_TEXT: Record<ReleaseEventType, string> = {
     superseded: 'Superseded by a newer release',
     restored: 'Restored: the release that superseded it left ready',
     withdrawn: 'Withdrawn',
-    fields_updated: 'Fields updated'
+    fields_updated: 'Fields updated',
+    external_result: 'Deploy result reported, with no run to record it on'
 }
 
 /** Who or what an actor is, without ids that mean nothing to a reader. */

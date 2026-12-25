@@ -42,6 +42,9 @@ export const lockHoldingList = list(LOCK_HOLDING_STATUSES)
 /** Runs the reconciler looks at (.plan/09 §9). */
 export const reconcilePredicate = sql`status IN ('queued', 'running')`
 
+/** Runs whose card has not been queued for what they are now: the card scan reads these alone. */
+export const runCardDuePredicate = sql`card_version < version`
+
 /** Partial index predicate behind job dedupe (.plan/10 §11.1). */
 export const jobOpenPredicate = sql`dedupe_key IS NOT NULL AND status IN ('pending', 'running')`
 

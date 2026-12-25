@@ -92,7 +92,9 @@ export const RELEASE_EVENT_TYPES = [
      */
     'restored',
     'withdrawn',
-    'fields_updated'
+    'fields_updated',
+    /** A deploy result that was reported for the release when it had no run it could belong to. */
+    'external_result'
 ] as const
 export type ReleaseEventType = (typeof RELEASE_EVENT_TYPES)[number]
 
