@@ -14,6 +14,8 @@ interface Catalog {
     mayStillBeRunning: string
     /** As the approvals list says each decision. */
     decisions: Record<'approved' | 'rejected', string>
+    /** Stands for someone who decided and whose name Grant no longer has. */
+    unknownPerson: string
     more: (count: number) => string
     moreActions: string
     moreFacts: string
@@ -80,6 +82,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         statusBy: (status, name) => `${status} by ${name}`,
         mayStillBeRunning: 'may still be running',
         decisions: { approved: 'approved', rejected: 'rejected' },
+        unknownPerson: 'Unknown user',
         more: (count) => `… and ${count} more`,
         moreActions: 'More actions',
         moreFacts: 'More',
@@ -138,6 +141,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         statusBy: (status, name) => `${status}โดย ${name}`,
         mayStillBeRunning: 'อาจยังทำงานอยู่',
         decisions: { approved: 'อนุมัติ', rejected: 'ปฏิเสธ' },
+        unknownPerson: 'ไม่ทราบชื่อผู้ใช้',
         more: (count) => `… และอีก ${count} รายการ`,
         moreActions: 'การทำงานอื่น',
         moreFacts: 'เพิ่มเติม',

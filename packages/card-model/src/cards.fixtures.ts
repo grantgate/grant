@@ -68,7 +68,7 @@ const base = (event: CardEvent, overrides: Partial<CardInput> = {}): CardInput =
         environment: { name: 'Production' },
         action: { label: 'Deploy' },
         run: {
-            requestedBy: { email: 'alice@example.com' },
+            requestedBy: { name: 'alice@example.com', email: 'alice@example.com' },
             reason: 'Hotfix for checkout',
             approvedBy: [{ name: 'bob@example.com' }]
         },
@@ -170,7 +170,7 @@ export const FIXTURES: Fixture[] = [
                     ...input.context,
                     project: { name: HOSTILE },
                     release: { tag: HOSTILE, commit: { shortSha: '`x`' } },
-                    run: { requestedBy: { email: HOSTILE }, reason: HOSTILE }
+                    run: { requestedBy: { name: HOSTILE }, reason: HOSTILE }
                 },
                 lists: {
                     changes: [{ sha: 'a'.repeat(40), shortSha: 'aaaaaaa', message: HOSTILE }],
