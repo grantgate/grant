@@ -101,7 +101,7 @@ describe('verify', () => {
         ]
     ]
 
-    it.each(refusals)('refuses %s, without reading the body', async (_, token, reason) => {
+    it.each(refusals)('refuses %s, without reading the body (PV-29)', async (_, token, reason) => {
         const body = vi.fn(async () => new Uint8Array())
         const request = { ...s.chat.request({}, await token()), body }
 
@@ -528,7 +528,7 @@ describe('parse', () => {
             ...claims
         })
 
-    it('turns an add-on button press into the canonical payload, with the email from the user’s ID token', async () => {
+    it('turns an add-on button press into the canonical payload, with the email from the user’s ID token (PV-14)', async () => {
         const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
         const userIdToken = await userToken(s)
 
@@ -565,7 +565,7 @@ describe('parse', () => {
         expect(event).toMatchObject({ button: { releaseId: 'r1', releaseRevision: 3, rev: 7 } })
     })
 
-    it('takes no email from an add-on event’s body, nor from a user token that fails', async () => {
+    it('takes no email from an add-on event’s body, nor from a user token that fails (PV-14)', async () => {
         const s = await setup({ userTokenAudiences: [ADDON_CLIENT] })
         const tokens = {
             forged: await s.chat.idToken(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The projects under examples/, from their import to the cards their releases are told of with. What they
 // show of a release is what a team moving here from a chat release bot goes by.
+// PV numbers in test names are the parity checklist for teams moving from a chat release bot.
 
 import { parseConfig } from '@grantgate/config-model'
 import { type CalendarState, evaluateActionRules, runRuleContext } from '@grantgate/core'
@@ -53,7 +54,7 @@ describe('the example projects', () => {
         await server.install(name)
     })
 
-    it('posts a ready card that names the repository and tag, with the commit’s first nine characters', async () => {
+    it('posts a ready card that names the repository and tag, with the commit’s first nine characters (PV-01, PV-03)', async () => {
         await released('acme-web', {
             tag: 'v1.4.2',
             commit: COMMIT,
@@ -71,7 +72,7 @@ describe('the example projects', () => {
         })
     })
 
-    it('shows a dash for what a release has none of, and no link without an address', async () => {
+    it('shows a dash for what a release has none of, and no link without an address (PV-02, PV-06)', async () => {
         await released('acme-web', { tag: 'v1.4.2' })
 
         expect(shown(server.messages[0])).toMatchObject({ facts: { Image: '-', Commit: '-' }, buttons: [] })
@@ -81,15 +82,6 @@ describe('the example projects', () => {
         await released('acme-app', { tag: 'v1.4.2', fields: { runtime_version: '<b>14</b>&latest' } })
 
         expect(shown(server.messages[0]).facts['Runtime version']).toBe('&lt;b&gt;14&lt;/b&gt;&amp;latest')
-    })
-
-    it('posts a failed build’s card with no buttons to run anything', async () => {
-        await released('acme-web', { tag: 'v1.4.2', status: 'failed', commit: COMMIT })
-
-        expect(shown(server.messages[0])).toMatchObject({
-            title: 'Release failed',
-            buttons: ['Open in Grant']
-        })
     })
 
     it('changes the card where it stands when a ready build fails later', async () => {
@@ -121,7 +113,7 @@ describe('the example projects', () => {
     it.each([
         ['web-v1.4.2', 'web', 'บิลด์เว็บพร้อมแล้ว'],
         ['mobile-v1.4.2', 'mobile', 'release ของแอปมือถือพร้อมแล้ว']
-    ])('takes %s of one repository to its %s release type', async (tag, type, title) => {
+    ])('takes %s of one repository to its %s release type (PV-12)', async (tag, type, title) => {
         const { release } = await released('acme-shop', { tag })
 
         expect(release.type).toBe(type)
@@ -134,7 +126,7 @@ describe('the example projects', () => {
         ['acme-shop', 'mobile-v2.0.0', 'build'],
         ['acme-shop', 'mobile-v2.0.1', 'update'],
         ['acme-shop', 'web-v2.0.0', null]
-    ])('recommends for %s %s by its published rules: %s', async (name, tag, recommended) => {
+    ])('recommends for %s %s by its published rules: %s (PV-09)', async (name, tag, recommended) => {
         const { project, release } = await released(name, { tag })
         const published = await server.store.getPublished(project.projectId)
         const { config } = parseConfig(published?.document)
@@ -163,13 +155,16 @@ describe('the example projects', () => {
         ['acme-shop', 'mobile-v2.0.1', 'ส่ง OTA update · Production'],
         // No rule speaks of the web: the card says nothing of it.
         ['acme-shop', 'web-v2.0.0', undefined]
-    ])('names on the ready card of %s %s what its rules recommend: %s', async (name, tag, suggested) => {
-        await released(name, { tag })
+    ])(
+        'names on the ready card of %s %s what its rules recommend: %s (PV-08)',
+        async (name, tag, suggested) => {
+            await released(name, { tag })
 
-        // The Thai example labels it in Thai.
-        const label = name === 'acme-shop' ? 'แนะนำ' : 'Suggested'
-        expect(shown(server.messages[0]).facts[label]).toBe(suggested)
-    })
+            // The Thai example labels it in Thai.
+            const label = name === 'acme-shop' ? 'แนะนำ' : 'Suggested'
+            expect(shown(server.messages[0]).facts[label]).toBe(suggested)
+        }
+    )
 
     it.each<[Example, string]>([
         ['acme-web', 'v1.4.2'],
@@ -211,21 +206,35 @@ describe('the example projects', () => {
         expect(JSON.stringify(server.messages[0]?.body)).toContain('ผู้เขียน')
     })
 
-    it('lists who made a release and what changed', async () => {
+    it('lists who made a release and what changed (PV-04, PV-05, PV-07)', async () => {
         await released('acme-web', {
             tag: 'v1.4.2',
             authors: [
+                { name: 'Lee Cho', commits: 0 },
                 { name: 'Kim Park', commits: 1 },
                 { name: 'Sam Ito', commits: 2 }
             ],
             changes: [{ message: 'fix: <b>the</b> login' }, { message: 'feat: a new page\nand more' }]
         })
 
-        // The most commits first, and the changes as they were sent, a line each.
-        const sent = JSON.stringify(server.messages[0]?.body)
-        expect(sent).toMatch(/Who made it.*Sam Ito.*Kim Park/)
-        expect(sent).toMatch(/What changed \(2\).*fix: &lt;b&gt;the&lt;\/b&gt; login.*feat: a new page/)
-        expect(sent).not.toContain('and more')
+        // biome-ignore lint/suspicious/noExplicitAny: a posted card, read loosely.
+        const posted = server.messages[0]?.body as any
+        const { sections } = posted.cardsV2[0].card
+        const under = (header: string) =>
+            sections.find((section: { header?: string }) => section.header?.startsWith(header))
+
+        // Never folded away, the most commits first; an author with none is a name alone.
+        expect(under('Who made it')).toEqual({
+            header: 'Who made it',
+            widgets: [{ textParagraph: { text: 'Sam Ito · 2 commits<br>Kim Park · 1 commit<br>Lee Cho' } }]
+        })
+        // Every change is folded, under a heading that says how many, a line each as it was sent.
+        expect(under('What changed')).toEqual({
+            header: 'What changed (2)',
+            collapsible: true,
+            uncollapsibleWidgetsCount: 0,
+            widgets: [{ textParagraph: { text: 'fix: &lt;b&gt;the&lt;/b&gt; login<br>feat: a new page' } }]
+        })
     })
 
     it('links the build', async () => {
@@ -253,7 +262,7 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
         // No rule speaks of the web, so nothing is recommended there.
         ['acme-shop', 'web-v2.0.0', ['deploy-web'], false],
         ['acme-web', 'v1.4.2', ['deploy'], true]
-    ])('offers for %s %s: %j', async (name, tag, actions, recommends) => {
+    ])('offers for %s %s: %j (PV-08)', async (name, tag, actions, recommends) => {
         const { release } = await released(name, { tag })
         const buttons = pressable(server.messages[0])
 
@@ -273,6 +282,15 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
                 rev: '1'
             })
         }
+    })
+
+    it('posts a failed build’s card with no buttons to run anything (PV-10)', async () => {
+        await released('acme-web', { tag: 'v1.4.2', status: 'failed', commit: COMMIT })
+
+        expect(shown(server.messages[0])).toMatchObject({
+            title: 'Release failed',
+            buttons: ['Open in Grant']
+        })
     })
 
     it('takes the buttons off the card of a build that fails, and puts the next one’s on', async () => {
@@ -342,7 +360,7 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
         })
     })
 
-    it('sends a single button’s run on the branch, naming who asked and no action', async () => {
+    it('sends a single button’s run on the branch, naming who asked and no action (PV-18, PV-19, PV-20)', async () => {
         await released('acme-web', { tag: 'v1.4.2' })
         await start()
         await server.work()
@@ -358,7 +376,7 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
         ])
     })
 
-    it('frees the release when GitHub refuses the send, and says why', async () => {
+    it('frees the release when GitHub refuses the send, and says why (PV-17)', async () => {
         await released('acme-web', { tag: 'v1.4.2' })
         server.github.failNext('dispatch', { status: 422, body: { message: 'Unexpected inputs provided' } })
 
