@@ -6,8 +6,14 @@
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { type FormEvent, useEffect, useState } from 'react'
-import type { PublishedConfig, ReleaseEventView, ReleaseFilter, ReleaseView } from '../api.ts'
+import { type FormEvent, Fragment, useEffect, useState } from 'react'
+import type {
+    PublishedConfig,
+    ReleaseChangeView,
+    ReleaseEventView,
+    ReleaseFilter,
+    ReleaseView
+} from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
 
@@ -165,9 +171,12 @@ export function timeText(at: string, timeZone?: string) {
     }).format(new Date(at))
 }
 
+/** Whether a value from outside is safe to link to. */
+const isWebUrl = (value: string) => /^https?:\/\//i.test(value)
+
 /** A field's value as text, or a link for a URL field that is one. */
 function FieldValue({ value, type }: { value: unknown; type: string }) {
-    if (type === 'url' && typeof value === 'string' && /^https?:\/\//i.test(value)) {
+    if (type === 'url' && typeof value === 'string' && isWebUrl(value)) {
         return (
             <a href={value} target="_blank" rel="noopener noreferrer" className="underline">
                 {value}
@@ -508,7 +517,7 @@ function ReleaseDetail({
         )
     }
 
-    const { release, project: owner, events, olderEvents } = detail.data
+    const { release, changes, project: owner, events, olderEvents } = detail.data
 
     // The id names the release in the whole organization: a link written before a rename, or with the
     // project's id, opens it under the project's slug now.
@@ -575,6 +584,14 @@ function ReleaseDetail({
                         </dd>
                     </>
                 )}
+                {release.buildUrl && (
+                    <>
+                        <dt className="font-medium">Build log</dt>
+                        <dd>
+                            <FieldValue value={release.buildUrl} type="url" />
+                        </dd>
+                    </>
+                )}
                 {release.authors.length > 0 && (
                     <>
                         <dt className="font-medium">Authors</dt>
@@ -598,11 +615,84 @@ function ReleaseDetail({
                     </div>
                 ))}
             </dl>
+            {release.changesCount > 0 && (
+                <Changes key={release.id} changes={changes} count={release.changesCount} />
+            )}
             <h3 className="text-lg font-semibold">What happened</h3>
             {olderEvents && (
                 <p className="text-sm">Older events are not shown: these are the latest {events.length}.</p>
             )}
             <Timeline events={events} />
+        </>
+    )
+}
+
+/** How many changes are shown before the reader asks for the rest. */
+const CHANGES_SHOWN = 5
+
+/** What is in a release, newest first. Everything a change says is written as text. */
+function Changes({ changes, count }: { changes: ReleaseChangeView[]; count: number }) {
+    const [all, setAll] = useState(false)
+
+    return (
+        <section aria-label="Changes" className="space-y-2">
+            <h3 className="text-lg font-semibold">Changes ({count})</h3>
+            <ul className="space-y-1 text-sm">
+                {(all ? changes : changes.slice(0, CHANGES_SHOWN)).map((change, at) => (
+                    // A change has no id, and the list never changes its order.
+                    // biome-ignore lint/suspicious/noArrayIndexKey: see above
+                    <li key={at}>
+                        <Change change={change} />
+                    </li>
+                ))}
+            </ul>
+            {changes.length > CHANGES_SHOWN && (
+                <button type="button" className="underline" aria-expanded={all} onClick={() => setAll(!all)}>
+                    {all ? 'Show fewer changes' : `Show all ${changes.length} changes`}
+                </button>
+            )}
+            {count > changes.length && (
+                <p className="text-sm">Grant keeps the first {changes.length} of them.</p>
+            )}
+        </section>
+    )
+}
+
+function Change({ change }: { change: ReleaseChangeView }) {
+    const { sha, message, author, pr, prUrl, issues } = change
+    const number = pr !== null && `#${pr}`
+    const about = [
+        author?.name,
+        // Alone, a change that says nothing is named by its commit.
+        message && sha && (
+            <span key="sha" className="font-mono">
+                {sha.slice(0, 7)}
+            </span>
+        ),
+        prUrl && isWebUrl(prUrl) ? (
+            <a key="pr" href={prUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                {number || 'Pull request'}
+            </a>
+        ) : (
+            number
+        ),
+        issues.join(', ')
+    ].filter(Boolean)
+
+    return (
+        <>
+            <span className="break-words">
+                {message || <span className="font-mono">{sha.slice(0, 7)}</span>}
+            </span>
+            <span className="block text-xs opacity-70">
+                {about.map((part, at) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one change stay as they are
+                    <Fragment key={at}>
+                        {at > 0 && ' · '}
+                        {part}
+                    </Fragment>
+                ))}
+            </span>
         </>
     )
 }
