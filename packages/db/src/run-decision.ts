@@ -169,11 +169,18 @@ const queue: Effect = (at) => ({
     event: sql`'status_changed', 'awaiting_approval', 'queued'`
 })
 
+/**
+ * A person's words as the routes take them: at most 2,000 characters, counted as they count them, so that an
+ * emoji is one though it is two UTF-16 units. A store that counted otherwise would refuse, as stale evidence,
+ * what reading again never repairs.
+ */
 export const storableComment = (comment: unknown) =>
     comment === null ||
     (typeof comment === 'string' &&
         !!comment.trim() &&
-        comment.length <= 2000 &&
+        // No text of 2,000 characters is longer: a huge one is not walked through.
+        comment.length <= 4000 &&
+        Array.from(comment).length <= 2000 &&
         !comment.includes('\u0000') &&
         !/[\uD800-\uDFFF]/u.test(comment))
 

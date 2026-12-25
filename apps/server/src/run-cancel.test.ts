@@ -585,7 +585,8 @@ describe('POST /api/v1/runs/{runId}/cancel', () => {
             expect([limited.status, limited.headers.get('retry-after')]).toEqual([429, '60'])
         }
         expect(calls).toBe(0)
-        expect(await cancel(approver, runId, { comment: 'x'.repeat(2000) })).toMatchObject({ http: 200 })
+        // Characters as the route counts them: each of these is two UTF-16 units.
+        expect(await cancel(approver, runId, { comment: '😀'.repeat(2000) })).toMatchObject({ http: 200 })
     })
 })
 
