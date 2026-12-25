@@ -9,6 +9,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate } from '@tanstack/react-router'
 import { type ReactNode, useRef } from 'react'
 import { ApiError, api, apiFor, type Me } from './api.ts'
+import { PROJECT_ACCESS } from './project-access.ts'
 import { ErrorNote, Page } from './ui.tsx'
 
 /**
@@ -28,6 +29,10 @@ export function useAskAgainWhenRefused() {
                 caught.code === 'auth.forbidden')
         ) {
             void queryClient.invalidateQueries({ queryKey: ['me'] })
+        }
+        // It may be the role in a project that changed, which is not in that answer.
+        if (caught instanceof ApiError && caught.code === 'auth.forbidden') {
+            void queryClient.invalidateQueries({ queryKey: [PROJECT_ACCESS] })
         }
     }
 }

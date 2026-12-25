@@ -8,7 +8,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { ApiError, type ConfigIssue, type ExportRequest } from '../api.ts'
-import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
+import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { useProjectPermissions } from '../project-access.ts'
+import { AccessNote } from '../project-access-note.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 import { ProjectNav } from './releases.tsx'
 
@@ -16,19 +18,46 @@ export function ExportProject() {
     const { project } = useParams({ from: '/projects/$project/export' })
 
     return (
-        <OrgGate
-            title={`Export ${project}`}
-            permission="project.configure"
-            denied={
-                <p>
-                    Your role in this organization cannot see project configuration, so it cannot export it.
-                    Ask an owner or admin of the organization.
-                </p>
-            }
-            wide
-        >
-            {(_me, organization) => <Exporter key={project} project={project} organization={organization} />}
+        <OrgGate title={`Export ${project}`} wide>
+            {(_me, organization) => (
+                <ForConfigurers key={project} project={project} organization={organization} />
+            )}
         </OrgGate>
+    )
+}
+
+/**
+ * The exporter, for who may configure the project, by their roles in the organization and in it: what it
+ * gives is the configuration.
+ */
+function ForConfigurers({ project, organization }: { project: string; organization: PinnedOrganization }) {
+    const access = useProjectPermissions(project, organization)
+    const may = access.permissions?.includes('project.configure')
+    // Once shown it stays, with what was chosen in it: the server refuses who no longer may.
+    const [shown, setShown] = useState(false)
+
+    if (may && !shown) setShown(true)
+
+    return (
+        <>
+            {/* In one place whatever follows, so that the focus on it stays. */}
+            <ProjectNav project={project} current="export" organization={organization} saysAccess={false} />
+            <AccessNote access={access} unknown="So this page cannot say whether you may export it." />
+            {may === false &&
+                (shown ? (
+                    <p role="alert" className="text-sm">
+                        Your roles no longer allow exporting this project.
+                    </p>
+                ) : (
+                    <p>
+                        Your roles in this organization and in this project cannot see its configuration, so
+                        they cannot export it. A project admin, or an owner or admin of the organization, can
+                        give you the builder role.
+                    </p>
+                ))}
+            {!shown && access.state === 'loading' && <p>Loading…</p>}
+            {shown && <Exporter project={project} organization={organization} />}
+        </>
     )
 }
 
@@ -63,6 +92,7 @@ const field = 'mt-1 w-full rounded-md border px-3 py-2'
 
 function Exporter({ project, organization }: { project: string; organization: PinnedOrganization }) {
     const { id: org, client, stopped } = organization
+    const askAgainWhenRefused = useAskAgainWhenRefused()
     const config = useQuery({
         queryKey: ['config', org, project],
         queryFn: () => client.config(project),
@@ -194,6 +224,9 @@ function Exporter({ project, organization }: { project: string; organization: Pi
                 })
             }
         } catch (caught) {
+            // The role may be what changed, which the page then says.
+            askAgainWhenRefused(caught)
+
             if (ask === asked.current) {
                 setError(caught)
 
@@ -226,7 +259,6 @@ function Exporter({ project, organization }: { project: string; organization: Pi
 
     return (
         <>
-            <ProjectNav project={project} current="export" organization={organization} />
             {config.isPending && <p>Loading the configuration…</p>}
             <ErrorNote error={config.error} />
             {config.data === null && (

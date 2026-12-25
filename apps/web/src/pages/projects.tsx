@@ -46,7 +46,6 @@ function ProjectList({
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
-    const [created, setCreated] = useState<string | null>(null)
 
     // A create refused because the session works in another organization now: the gate checks, and stops the
     // page (the query cache does the same for the list).
@@ -62,22 +61,13 @@ function ProjectList({
         event.preventDefault()
         setBusy(true)
         setError(null)
-        setCreated(null)
 
         try {
             const project = await client.createProject({ slug, name })
 
             await queryClient.invalidateQueries({ queryKey: ['projects'] })
 
-            // Someone who cannot configure it would land on a page with nothing to do (project roles, which
-            // would make its creator its admin, arrive in Phase 2).
-            if (!canConfigure) {
-                setCreated(project.name)
-                setSlug('')
-                setName('')
-                return
-            }
-
+            // Whoever may create a project runs the one they created (12 §12.3): its page is theirs.
             await navigate({ to: '/projects/$project', params: { project: project.slug } })
         } catch (caught) {
             setError(caught)
@@ -157,12 +147,6 @@ function ProjectList({
                         Create project
                     </Button>
                     <ErrorNote error={error} />
-                    {created && (
-                        <p role="status" className="text-sm">
-                            Created {created}. An owner or admin of the organization configures it before it
-                            takes releases.
-                        </p>
-                    )}
                 </form>
             ) : (
                 <p className="text-sm">Your role in this organization cannot create projects.</p>

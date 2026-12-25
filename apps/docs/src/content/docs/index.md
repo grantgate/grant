@@ -10,8 +10,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 
 - Set up an instance, sign in, and create projects. Edit, validate, publish, and approve project configuration.
   Browse published and superseded revisions from the Configuration page. Opening a revision document
-  requires configuration permission in the project and does not modify the draft. If your configuration
-  permissions come only from a project role, use the HTTP API to edit or manage drafts and to export.
+  requires configuration permission in the project and does not modify the draft. A builder or project admin of
+  a project edits, publishes and exports its configuration in the dashboard, whatever their role in the
+  organization.
 - Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
   to rename one that has published nothing: it needs the permission to configure the project, and the slug
   stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.

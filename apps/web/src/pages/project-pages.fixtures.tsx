@@ -181,6 +181,8 @@ export const server = {
     exportAnswer: null as Record<string, unknown> | Problem | null,
     /** Holds the next export's answer, as the server had it when asked, until released. */
     holdExport: null as Promise<void> | null,
+    /** Holds the next read of the roles in the project, until released. */
+    holdAccessGet: null as Promise<void> | null,
     /** Project web's releases, newest first. */
     releases: [] as ReleaseView[],
     /** Each release's events, by release id. */
@@ -470,10 +472,11 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         })
     }
 
-    if (url === '/api/v1/me' && server.me !== 'ok') {
-        return server.me === 'down'
-            ? json(503, { code: 'unavailable', detail: 'Down.' })
-            : json(401, { code: 'unauthenticated', detail: 'Sign in.' })
+    // With the session ended every request says so.
+    if (server.me === 'ended') return json(401, { code: 'unauthenticated', detail: 'Sign in.' })
+
+    if (url === '/api/v1/me' && server.me === 'down') {
+        return json(503, { code: 'unavailable', detail: 'Down.' })
     }
 
     if (url === '/api/v1/me') {
@@ -570,10 +573,17 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     }
     const mine = url.match(/^\/api\/v1\/projects\/([^/]+)\/me$/)?.[1]
 
-    if (method === 'GET' && mine && server.projects.some(({ id, slug }) => mine === id || mine === slug)) {
+    // For 'web' whether the list has it or not: a list read before the project was made leaves it out.
+    const known = mine === 'web' || server.projects.some(({ id, slug }) => mine === id || mine === slug)
+
+    if (method === 'GET' && known) {
         const problem = problemToAnswer('accessProblem')
-        if (problem) return json(problem.status, problem.body)
-        return json(200, { permissions: [...server.permissions, ...server.projectPermissions] })
+        const answer = problem
+            ? json(problem.status, problem.body)
+            : json(200, { permissions: [...server.permissions, ...server.projectPermissions] })
+        const held = server.holdAccessGet
+        server.holdAccessGet = null
+        return held ? held.then(() => answer) : answer
     }
     if (method === 'GET' && url.startsWith(`${config}/revisions/`)) {
         const problem = problemToAnswer('documentProblem')
@@ -998,6 +1008,7 @@ export function scriptedPages() {
             holdDraftGet: null,
             exportAnswer: null,
             holdExport: null,
+            holdAccessGet: null,
             releases: [],
             releaseEvents: {},
             releaseChanges: {},

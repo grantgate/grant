@@ -330,7 +330,92 @@ describe('exporting a project', () => {
         server.permissions = ['project.create']
         await render('/projects/web/export')
 
-        expect(container.textContent).toContain('cannot see project configuration, so it cannot export it')
+        expect(container.textContent).toContain('cannot see its configuration, so they cannot export it')
+        expect(container.textContent).toContain(
+            'A project admin, or an owner or admin of the organization, can give you the builder role.'
+        )
+        // Not a dead end.
+        expect(container.querySelector('nav[aria-label="Project"]')).not.toBeNull()
+        expect(container.querySelector('form')).toBeNull()
         expect(sent('POST', '/projects/web/export')).toEqual([])
+    })
+
+    it('is for a builder of the project, whatever their role in the organization', async () => {
+        publish()
+        server.exportAnswer = envelope
+        server.permissions = []
+        server.projectPermissions = ['project.configure']
+        await render('/projects/web/export')
+
+        await press('Export')
+
+        expect(sent('POST', '/projects/web/export')).toHaveLength(1)
+    })
+
+    it('says why when the role in the project cannot be read, and offers nothing', async () => {
+        publish()
+        server.accessProblem = {
+            status: 500,
+            body: { code: 'internal', detail: 'Down for a moment.' },
+            // Every try of the read.
+            times: 99
+        }
+        await render('/projects/web/export')
+
+        expect(alert()).toContain('Down for a moment.')
+        expect(container.querySelector('form')).toBeNull()
+        expect(container.querySelector('nav[aria-label="Project"]')).not.toBeNull()
+
+        server.accessProblem = null
+        await press('Retry checking your roles')
+        expect(container.querySelector('form')).not.toBeNull()
+    })
+
+    it('keeps the focus on a link of the project as the roles come', async () => {
+        publish()
+        server.accessProblem = {
+            status: 500,
+            body: { code: 'internal', detail: 'Down for a moment.' },
+            times: 99
+        }
+        await render('/projects/web/export')
+        const link = container.querySelector('nav[aria-label="Project"] a') as HTMLAnchorElement
+        link.focus()
+
+        server.accessProblem = null
+        await press('Retry checking your roles')
+
+        expect(container.querySelector('form')).not.toBeNull()
+        expect(globalThis.document.activeElement).toBe(link)
+    })
+
+    it('says that the role is gone when an export is refused for it', async () => {
+        publish()
+        await render('/projects/web/export')
+        server.permissions = []
+        server.exportAnswer = {
+            status: 403,
+            body: { code: 'auth.forbidden', detail: 'Your roles cannot export it.' }
+        }
+
+        await press('Export')
+
+        expect(container.textContent).toContain('Your roles no longer allow exporting this project.')
+        expect(container.textContent).toContain('Your roles cannot export it.')
+    })
+
+    it('keeps what was chosen once the role is taken away, and says so', async () => {
+        publish()
+        await render('/projects/web/export')
+        expect(container.querySelector('form')).not.toBeNull()
+
+        server.permissions = []
+        await act(async () => {
+            await queries.refetchQueries()
+        })
+        await settle()
+
+        expect(alert()).toContain('Your roles no longer allow exporting this project.')
+        expect(container.querySelector('form')).not.toBeNull()
     })
 })

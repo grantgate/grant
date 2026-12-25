@@ -434,6 +434,9 @@ export const isRefused = (error: unknown) =>
     error instanceof ApiError &&
     (error.status === 0 || (error.status >= 400 && error.status < 500 && !PASSING.includes(error.status)))
 
+/** A refusal because what was asked about is not there. */
+export const isNotFound = (error: unknown) => error instanceof ApiError && error.code === 'not_found'
+
 /**
  * Whether a query tries again, up to three times: not after a refusal, so the page says so at once instead
  * of after several seconds.

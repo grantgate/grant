@@ -26,6 +26,8 @@ import {
 } from '../api.ts'
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
+import { useProjectPermissions } from '../project-access.ts'
+import { AccessNote } from '../project-access-note.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
 import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNav } from './releases.tsx'
@@ -251,6 +253,7 @@ function ProjectPage({
                 project={project}
                 current="configuration"
                 organization={organization}
+                saysAccess={false}
                 focusNote={archivedHere}
                 onNoteFocused={noteFocused}
             />
@@ -259,7 +262,8 @@ function ProjectPage({
                 // Another project under this address starts over: no question stays open for it.
                 <ArchiveProject
                     key={found.id}
-                    project={found.id}
+                    project={project}
+                    id={found.id}
                     name={found.name}
                     organization={organization}
                     onArchived={() => setArchivedHere(true)}
@@ -282,8 +286,10 @@ function ConfigEditor({
     const queryClient = useQueryClient()
     const navigate = useNavigate()
     const askAgainWhenRefused = useAskAgainWhenRefused()
-    const canConfigure = me.permissions.includes('project.configure')
-    const canPublish = me.permissions.includes('project.publish')
+    // By the roles in the organization and in this project, as the server judges each request.
+    const access = useProjectPermissions(project, organization)
+    const canConfigure = access.permissions?.includes('project.configure') === true
+    const canPublish = access.permissions?.includes('project.publish') === true
     // Every request says which organization it is for, and the server refuses it once the session works in
     // another (09 D-09.27); the gate then stops the page.
     const { id: org, stopped } = organization
@@ -327,7 +333,10 @@ function ConfigEditor({
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
     const [findings, setFindings] = useState<HistoryState['findings']>()
-    const fetched = canConfigure ? open.data : undefined
+    // What the server says of the draft on this visit: a copy from before may be of one since made.
+    const fetched = canConfigure && open.isFetchedAfterMount ? open.data : undefined
+    // The page has shown what it read.
+    const [opened, setOpened] = useState(false)
     // Where the router has arrived, not where it is going: the location moves before the page for it
     // mounts, and this page must not take (and clear) a notice carried to the next one.
     const arrived = useRouterState({ select: (state) => state.resolvedLocation })
@@ -626,12 +635,18 @@ function ConfigEditor({
             organization={organization}
             project={project}
             viewer={me.user.id}
-            orgCanConfigure={canConfigure}
             publishedId={published.data?.revisionId ?? null}
         />
     )
 
-    if (!published.isFetchedAfterMount || (canConfigure && !open.isFetchedAfterMount)) {
+    const waiting =
+        !published.isFetchedAfterMount ||
+        access.state === 'loading' ||
+        (canConfigure && !open.isFetchedAfterMount)
+    if (!waiting && !opened) setOpened(true)
+
+    // The first load only: a read asked for again takes nothing off the page.
+    if (waiting && !opened) {
         return (
             <>
                 {historyPanel}
@@ -656,6 +671,11 @@ function ConfigEditor({
                 </Link>
             </p>
             <ErrorNote error={published.error ?? open.error} />
+            <AccessNote
+                access={access}
+                unknown="So this page cannot say what you may change."
+                besides={published.error ?? open.error}
+            />
             <ErrorNote error={meta.error} />
             {published.data && (
                 <p>
@@ -668,9 +688,14 @@ function ConfigEditor({
 
             {!canConfigure && (
                 <>
-                    <p className="text-sm">
-                        Your role in this organization can read the configuration, not change it.
-                    </p>
+                    {/* A role that could not be read says nothing of what it allows. */}
+                    {access.state === 'known' && (
+                        <p className="text-sm">
+                            Your roles in this organization and in this project can read the configuration,
+                            not change it. A project admin, or an owner or admin of the organization, can give
+                            you the builder role.
+                        </p>
+                    )}
                     {published.data && (
                         <pre className="overflow-auto rounded-md border p-3 text-sm">
                             {pretty(published.data.document)}
@@ -687,6 +712,9 @@ function ConfigEditor({
                     )}
                 </>
             )}
+
+            {/* A role given after the page opened. */}
+            {canConfigure && !open.isFetchedAfterMount && <p>Loading the draft…</p>}
 
             {/* Only when the editor shows no draft and the server said there is none: one it could not read
                 may well exist, and one that went away is first replaced with "Load the latest". */}
