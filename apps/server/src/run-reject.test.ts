@@ -138,6 +138,14 @@ describe('POST /api/v1/runs/{runId}/reject', () => {
 describe.each(variants)('$what: access and input', (chosen) => {
     beforeEach(use(chosen))
 
+    it('takes 2,000 characters that are each two UTF-16 units', async () => {
+        const runId = await waiting()
+        const comment = '😀'.repeat(2000)
+
+        expect(await send(approver, runId, { comment })).toMatchObject({ http: 200 })
+        expect(votes()).toMatchObject([{ comment }])
+    })
+
     it('passes a refusal on with its status, code and extensions', async () => {
         const runId = await waiting()
         expect(await send(requester, runId)).toMatchObject({ http: 403, code: 'approval.self_approval' })
