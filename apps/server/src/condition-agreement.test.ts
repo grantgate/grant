@@ -376,13 +376,20 @@ function findings(change: Change) {
     return names
 }
 
+/** A note to a route of an event's change list, which claims nothing of what the condition comes to. */
+const isNote = (message: string) =>
+    message.startsWith('An event carries no change list') && !message.includes(' fail')
+
 /** What publishing says of them. */
 function publishing(change: Change): Said {
     const names = findings(change)
 
     if (names.some(({ severity }) => severity === 'error')) return 'error'
 
-    const said = names.map(({ message }) => message).join(' ')
+    const said = names
+        .map(({ message }) => message)
+        .filter((message) => !isNote(message))
+        .join(' ')
 
     if (said.includes('always fails')) return 'always fails'
     if (said.includes('may fail')) return 'may fail'
@@ -619,7 +626,7 @@ describe('what publishing says of a name, and what the server finds', () => {
         ['action.visibleWhen', '[1].map(x, has(release.fields.note), release.fields.note).size() > 0'],
         [
             'rule.when',
-            'has(release.nope) || (size(release.changes) > 0 ? release.nope == 1 : release.nope == 2)'
+            'has(release.nope) || (size(release.pullRequests) > 0 ? release.nope == 1 : release.nope == 2)'
         ],
         ['rule.when', 'release.tag in release.commit.sha'],
         ['rule.when', '"x" in release.tag || release.type == "web"'],
@@ -664,7 +671,7 @@ describe('what publishing says of a name, and what the server finds', () => {
         ],
         // Passed over: a release event holds what Grant does not record as null.
         [
-            'event.release.status == "ready" && "a" in event.release.buildUrl',
+            'event.release.status == "ready" && "a" in event.release.commit.message',
             true,
             true,
             ['rest'],
@@ -680,7 +687,7 @@ describe('what publishing says of a name, and what the server finds', () => {
             'the route never sends anything.'
         ],
         [
-            'event.release.deployments.production.status.startsWith("x") || "a" in event.release.buildUrl',
+            'event.release.deployments.production.status.startsWith("x") || "a" in event.release.commit.message',
             true,
             true,
             [],
@@ -787,9 +794,9 @@ describe('what publishing says of a name, and what the server finds', () => {
         'fails every look at what Grant does not record in %s',
         (id) => {
             for (const condition of [
-                'has(release.changes)',
-                '"changes" in release',
-                'size(release.changes) >= 0',
+                'has(release.pullRequests)',
+                '"pullRequests" in release',
+                'size(release.pullRequests) >= 0',
                 'has(release.commit.message)',
                 'has(release.deployments.staging.status)'
             ]) {
@@ -799,8 +806,10 @@ describe('what publishing says of a name, and what the server finds', () => {
     )
 
     it('leaves it out of the visibleWhen of an input, where `has()` and `in` answer false', () => {
-        expect(came('input.visibleWhen', 'has(release.changes) || "changes" in release')).toEqual([false])
-        expect(came('input.visibleWhen', 'size(release.changes) >= 0')).toEqual(['failed'])
+        const asked = 'has(release.pullRequests) || "pullRequests" in release'
+
+        expect(came('input.visibleWhen', asked)).toEqual([false])
+        expect(came('input.visibleWhen', 'size(release.pullRequests) >= 0')).toEqual(['failed'])
     })
 
     // `where` is optional, and `gone` is required and never shown.

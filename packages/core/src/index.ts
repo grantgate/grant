@@ -13,7 +13,8 @@ export {
     evaluateActionRules,
     matchesActionTarget,
     offeredEffects,
-    ruleEffectsFor
+    ruleEffectsFor,
+    writtenRelease
 } from './action-rules.ts'
 export {
     type AnnounceError,

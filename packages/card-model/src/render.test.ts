@@ -167,6 +167,17 @@ describe('lists', () => {
         expect(list?.items[0]?.[1]?.text).not.toContain('body')
     })
 
+    it('shows a change that has no SHA by its message alone', () => {
+        const input = typical('release.ready')
+        const changes = [{ sha: '', shortSha: '', message: 'fix: a line' }]
+        const blocks = blocksOf(card([{ type: 'list', source: 'changes' }]), {
+            ...input,
+            lists: { ...input.lists, changes }
+        })
+
+        expect(find(blocks, 'list')?.items).toEqual([[{ text: 'fix: a line' }]])
+    })
+
     it('formats items with the item template and custom items with markdown', () => {
         const blocks = blocksOf(
             card([
@@ -221,6 +232,35 @@ describe('lists', () => {
         )
 
         expect(bad.warnings).toEqual([expect.objectContaining({ code: 'CARD-208', path: 'blocks[0].item' })])
+    })
+
+    it('counts by what a list stands for where it holds only the first, and carries issues', () => {
+        const changes = Array.from({ length: 3 }, (_, at) => ({
+            sha: '',
+            shortSha: '',
+            message: `Change ${at}`,
+            issues: ['WEB-1', 'WEB-2']
+        }))
+        const shown = card([
+            {
+                type: 'collapsible',
+                title: 'Changes',
+                countSource: 'changes',
+                blocks: [{ type: 'list', source: 'changes', maxItems: 2, item: '{{ item.issues | join }}' }]
+            }
+        ])
+        const of = (total?: number) =>
+            blocksOf(shown, {
+                ...typical('release.ready'),
+                lists: { changes },
+                ...(total !== undefined && { totals: { changes: total } })
+            })[0]
+
+        expect(of(400)).toMatchObject({ title: 'Changes (400)', blocks: [{ type: 'list', more: 398 }] })
+        expect(of()).toMatchObject({ title: 'Changes (3)', blocks: [{ type: 'list', more: 1 }] })
+        // Never fewer than it holds.
+        expect(of(1)).toMatchObject({ title: 'Changes (3)' })
+        expect(JSON.stringify(of())).toContain('WEB-1, WEB-2')
     })
 
     it('gives the engine’s code, not its words, for what could not be rendered', () => {

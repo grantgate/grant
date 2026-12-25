@@ -21,6 +21,7 @@ import {
     compileCel,
     type Issue,
     judgeNames,
+    mentionedNames,
     type NameRead,
     nullRulesOutTrue,
     type PresenceOf
@@ -84,10 +85,10 @@ const EVENT_KEYS = ['type', 'status', 'release', ...EVENT_PARTS]
 const isPart = (name: Segment) => typeof name === 'string' && EVENT_PARTS.includes(name)
 /** The values of the catalog that are no text: numbers, bools and times. */
 const NOT_TEXT =
-    /^(release\.(revision|createdAt|changesTruncated|authors\.\d+\.commits|version\.(major|minor|patch)|deployments\..+\.(runNumber|finishedAt))|environment\.(order|protected|frozen|locked|withinBusinessHours))$/
+    /^(release\.(revision|createdAt|changesTruncated|authors\.\d+\.commits|changes\.\d+\.pr|version\.(major|minor|patch)|deployments\..+\.(runNumber|finishedAt))|environment\.(order|protected|frozen|locked|withinBusinessHours))$/
 /** The texts that are never null; any other is ruled out as null before it is looked in. */
 const ALWAYS_TEXT =
-    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|authors\.\d+\.name|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
+    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|authors\.\d+\.name|changes\.\d+\.(sha|shortSha|message|issues\.\d+)|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
 /** The input types whose values are text. */
 const TEXT_INPUTS = new Set(['text', 'textarea', 'select'])
 const IDENTIFIER = /^[A-Za-z_]\w*$/
@@ -98,10 +99,7 @@ const ROUTED_UNREADY: readonly ReleaseStatus[] = ['failed']
 
 /** What a release event holds of each fact Grant does not record: null or empty (07 D-07.16). */
 export const factShapes = (environments: ProjectConfig['environments']): Record<string, RunName> => ({
-    buildUrl: 'value',
     'commit.message': 'value',
-    changes: { list: 'open' },
-    changesTruncated: 'value',
     changedPaths: { list: 'value' },
     pullRequests: { list: 'open' },
     deployments: {
@@ -447,13 +445,23 @@ function lookup(
         const segment = rest[at] as Segment
         const final = at === rest.length - 1
 
-        if (empty && typeof node === 'object' && 'list' in node && typeof segment === 'number') {
+        // 07 §4.8: an event carries no change list, whatever its release has.
+        const uncarried = root === 1 && namespace === 'release' && at === 1 && rest[0] === 'changes'
+
+        if (
+            (empty || uncarried) &&
+            typeof node === 'object' &&
+            'list' in node &&
+            typeof segment === 'number'
+        ) {
             const list = written(name.slice(0, root + 1 + at))
 
             return {
                 presence: 'never',
                 code: 'EXP-112',
-                cause: `A release event always has an empty \`${list}\`, as Grant does not record it yet`,
+                cause: uncarried
+                    ? `${UNCARRIED}, so \`${list}\` is always empty`
+                    : `A release event always has an empty \`${list}\`, as Grant does not record it yet`,
                 fix: 'Remove it.',
                 position: true
             }
@@ -637,6 +645,9 @@ export function whereOf(config: ProjectConfig, place: ConditionPlace): Where[] {
     })
 }
 
+/** Said of a route that reads the change list of its event. */
+const UNCARRIED = 'An event carries no change list'
+
 /** What is wrong with the names a condition that compiles reads. */
 export function conditionNameCheck(config: ProjectConfig) {
     const vars = new Set(config.variables.map((variable) => variable.key))
@@ -675,6 +686,32 @@ export function conditionNameCheck(config: ProjectConfig) {
             inputs: new Map('action' in place ? place.action.inputs.map((input) => [input.key, input]) : []),
             suggest: suggester(searches)
         }
+    }
+
+    /** 07 §4.8: an event carries no change list, so whatever a route asks of one says nothing of the release. */
+    const ofEventLists = (place: ConditionPlace, source: string, said: readonly Issue[]): Issue[] => {
+        // A position in the list is said of its name.
+        if (place.context !== 'routing.when' || said.some(({ message }) => message.includes(UNCARRIED)))
+            return []
+
+        const read = mentionedNames(source, place.context)
+        const of = (key: string) =>
+            read.some(({ path }) => path[0] === 'event' && path[1] === 'release' && path[2] === key)
+
+        return [
+            ['changes', 'empty'],
+            ['changesTruncated', 'false']
+        ].flatMap(([key, held]) =>
+            of(key as string)
+                ? [
+                      {
+                          code: 'EXP-112',
+                          severity: 'warning' as const,
+                          message: `${UNCARRIED}, so \`event.release.${key}\` is always ${held}. Remove it.`
+                      }
+                  ]
+                : []
+        )
     }
 
     return (place: ConditionPlace, source: string): Issue[] => {
@@ -773,6 +810,8 @@ export function conditionNameCheck(config: ProjectConfig) {
         ]
 
         // A name read twice is said once.
-        return [...new Map(found.map((each) => [each.message, each])).values()]
+        const names = [...new Map(found.map((each) => [each.message, each])).values()]
+
+        return [...names, ...ofEventLists(place, source, names)]
     }
 }

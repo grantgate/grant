@@ -162,9 +162,9 @@ describe('the names a run’s template reads', () => {
     })
 
     it.each([
-        'release.changes',
+        'release.changedPaths',
         'release.deployments.staging.status',
-        'release.buildUrl',
+        'release.pullRequests',
         'release.commit.message',
         'actor.groups[0]',
         'run.startedAt',
@@ -368,9 +368,9 @@ describe('the names a run’s template reads', () => {
                 }
             }).filter((found) => found.startsWith('error'))
 
-        expect(item("{{ run.externalUrl | default('') }} {{ release.changes | default(' ') }}")).toEqual([
-            'error TPL-111 executor.config.items[a].text'
-        ])
+        expect(item("{{ run.externalUrl | default('') }} {{ release.changedPaths | default(' ') }}")).toEqual(
+            ['error TPL-111 executor.config.items[a].text']
+        )
         expect(item("Open {{ run.externalUrl | default('') }}")).toEqual([])
         expect(item("{{ run.externalUrl | default('the run') }}")).toEqual([])
         expect(item("{{ inputs.ticket | default('') }}")).toEqual([])
@@ -473,7 +473,7 @@ describe('the nearest name there is', () => {
         '{{ release.tag.lenght }}',
         // A secret input cannot be sent, and a fact Grant does not record is no better a name.
         '{{ inputs.api_ky }}',
-        '{{ release.changez }}',
+        '{{ release.changedPathz }}',
         // A variable's value is no name.
         '{{ project.vars.eu }}'
     ])('is not made up for %s', (source) => {

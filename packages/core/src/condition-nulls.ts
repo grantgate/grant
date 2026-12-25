@@ -3,7 +3,7 @@
 // has nothing that could be its guard (`bareUses`). Only warnings, beside what is said of names.
 
 import type { ProjectConfig } from '@grantgate/config-model'
-import { bareUses, type Issue, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
+import { bareUses, type Held, type Issue, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
 import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
 import { releaseEventNulls } from './release-card.ts'
 import { RUN_EVENT_NULLS } from './run-card.ts'
@@ -13,10 +13,17 @@ import { UNRECORDED_RELEASE_FACTS } from './run-names.ts'
 type Null = 'always' | 'sometimes'
 
 /** What a release is without when it was made without them (`releaseNamespace`). */
-const SOMETIMES = /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build)|authors\.\d+\.login)$/
+const SOMETIMES =
+    /^(url|commit\.(sha|shortSha|branch)|version\.(prerelease|build)|buildUrl|authors\.\d+\.login|changes\.\d+\.(author|pr))$/
+/** What a rule's or an action's condition holds null where Grant was told no list (`runRuleContext`). */
+const UNTOLD = /^(authors|changes|changesTruncated)$/
+/** What is read through a position of such a list, which fails with the list. */
+const ENTRY = /^(authors|changes)\.\d+(\.|$)/
+/** What every release event holds the same: it carries no change list (07 §4.8). */
+const UNCARRIED = /^changes(Truncated)?$/
 const NUMBER = /^version\.(major|minor|patch)$/
 /** What a release event holds as null, as Grant does not record it yet. */
-const NOT_RECORDED = /^(buildUrl|commit\.message|deployments\.[^.]+\.[^.]+)$/
+const NOT_RECORDED = /^(commit\.message|deployments\.[^.]+\.[^.]+)$/
 const RUN = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.run))
 const ENVIRONMENT = new Map<string, Null>(Object.entries(RUN_EVENT_NULLS.environment))
 const KIND = ['release.type', 'release.version.scheme']
@@ -25,6 +32,7 @@ const TOLD_BY = new Map([
     ['environment.freezeReason', ['environment.frozen']],
     ['release.commit.sha', ['release.commit.shortSha']],
     ['release.commit.shortSha', ['release.commit.sha']],
+    ['release.changesTruncated', ['release.changes']],
     ...['major', 'minor', 'patch'].map((part): [string, string[]] => [`release.version.${part}`, KIND]),
     ['run.startedAt', ['type', 'status']],
     ['run.finishedAt', ['type', 'status']],
@@ -58,7 +66,10 @@ export function conditionNullCheck(config: ProjectConfig) {
                 // Elsewhere reading what is not recorded fails, which is said of its name.
                 if (routed && NOT_RECORDED.test(name)) return 'always'
 
-                return SOMETIMES.test(name) ? 'sometimes' : undefined
+                // A route reads its event's lists, which are never null.
+                if (SOMETIMES.test(name)) return 'sometimes'
+
+                return !routed && (UNTOLD.test(name) || ENTRY.test(name)) ? 'sometimes' : undefined
             }
             const hasEnvironment = routed || where.some((each) => each.environments.length > 0)
             if (namespace === 'environment') return hasEnvironment ? ENVIRONMENT.get(name) : undefined
@@ -77,6 +88,7 @@ export function conditionNullCheck(config: ProjectConfig) {
             const [namespace, name] = split(path)
 
             if ((namespace === 'environment' && name === 'locked') || nullOf(path) === 'always') return true
+            if (routed && namespace === 'release' && UNCARRIED.test(name)) return true
 
             // What stands under an unrecorded fact too, as `deployments.<id>.status` does.
             const facts = [name, name.split('.')[0] as string]
@@ -97,7 +109,21 @@ export function conditionNullCheck(config: ProjectConfig) {
         const reachable =
             routed && !nullRulesOutTrue(source, place.context, { event: releaseEventNulls(config) })
 
-        return bareUses(source, place.context, fixed).flatMap(({ path, by }): Issue[] => {
+        /** What goes null with a list of a release, and how a condition comes to fail on it. */
+        const holds = (path: Array<string | number>): Held | undefined => {
+            const [namespace, name] = split(path)
+
+            if (routed || namespace !== 'release') return undefined
+            if (ENTRY.test(name)) return 'entry'
+            if (!UNTOLD.test(name)) return undefined
+
+            return name === 'changesTruncated' ? 'yes-or-no' : 'list'
+        }
+
+        const uses = bareUses(source, place.context, fixed, holds)
+        /** The lists a finding is of already, which what is read under them need not say again. */
+        const bare = new Set(uses.map(({ path }) => short(path)))
+        const said = uses.flatMap(({ path, by }): string[] => {
             const [namespace] = split(path)
             const held = nullOf(path)
             // What stands over it is missing on a release event, which the event's type may rule out.
@@ -106,10 +132,29 @@ export function conditionNullCheck(config: ProjectConfig) {
 
             if (told(TOLD_BY.get(short(path))) || (!held && !over)) return []
 
-            const guard = [over && `${code(path.slice(0, 2))} != null`, held && `${code(path)} != null`]
-            const message = `\`${code(path)}\` may be null here, and \`${by}\` fails when it is null, so this condition may fail${consequences(config, place)[1]}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
+            const under = holds(path) === 'entry'
+            const list = path.slice(0, 2)
+            // The read itself may be null beside the list, and then only what takes it fails on that.
+            const itself = !under || (by !== '' && SOMETIMES.test(split(path)[1]))
 
-            return [{ code: 'EXP-121', severity: 'warning', message }]
+            if (under && !itself && bare.has(short(list))) return []
+
+            const guard = [
+                (over || under) && `${code(list)} != null`,
+                held && itself && `${code(path)} != null`
+            ]
+            const taken = by ? `\`${by}\`` : 'the condition'
+            const fails =
+                under && !itself
+                    ? `\`${code(list)}\` may be null here, and reading \`${code(path)}\` fails when it is`
+                    : `\`${code(path)}\` may be null here, and ${taken} fails when it is null`
+
+            return [
+                `${fails}, so this condition may fail${consequences(config, place)[1]}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
+            ]
         })
+
+        // Two reads under one list fail for one reason.
+        return [...new Set(said)].map((message) => ({ code: 'EXP-121', severity: 'warning', message }))
     }
 }

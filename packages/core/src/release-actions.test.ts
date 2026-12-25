@@ -2,7 +2,7 @@
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import type { ReleaseRecord } from './ports.ts'
-import { releaseButtons } from './release-actions.ts'
+import { releaseButtons, releasePlaces } from './release-actions.ts'
 
 const CONNECTION = '0193d1f2-0000-7000-8000-00000000c001'
 /** A Friday. */
@@ -78,7 +78,10 @@ const release = {
     revision: 3,
     createdAt: NOW,
     supersededBy: null,
-    authors: []
+    authors: [],
+    changes: [],
+    changesCount: 0,
+    buildUrl: null
 } as unknown as ReleaseRecord
 const project = { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' }
 
@@ -92,6 +95,70 @@ const offered = (change?: (document: Record<string, any>) => void, of?: ReleaseR
     )
 
 describe('the buttons of a release', () => {
+    it('judges a rule by what is in the release, with a pull request as a whole number', () => {
+        const blocked = (document: Record<string, any>) => {
+            document.rules = [
+                rule('held', { disable: ['ship'] }, { when: 'release.changes.exists(c, c.pr == 12)' })
+            ]
+        }
+        const change = {
+            sha: '',
+            message: 'a',
+            authorName: null,
+            authorLogin: null,
+            issueKeys: [],
+            prUrl: null,
+            committedAt: null
+        }
+        const of = (prNumber: number) => ({ ...release, changes: [{ ...change, prNumber }], changesCount: 1 })
+
+        expect(offered(blocked, of(12))).not.toContain('run ship@production')
+        expect(offered(blocked, of(13))).toContain('run ship@production')
+    })
+
+    it('fails a rule that reads a list the release was told none of, so what it holds stays held', () => {
+        const change = {
+            sha: '',
+            message: 'a',
+            authorName: null,
+            authorLogin: null,
+            prNumber: 1,
+            prUrl: null,
+            issueKeys: [],
+            committedAt: null
+        }
+        const authors = [{ name: 'Ann', login: 'ann', commits: 1 }]
+        const told = { ...release, changes: [change], changesCount: 1, authors }
+        const ships = (when: string, of: ReleaseRecord) =>
+            offered((document) => {
+                document.rules = [rule('held', { disable: ['ship'] }, { when })]
+            }, of).includes('run ship@production')
+
+        for (const when of [
+            'size(release.changes) > 50 || release.changesTruncated',
+            'release.changes.exists(c, c.pr == 12)',
+            'release.authors.exists(a, a.login == "bo")',
+            '!release.changesTruncated && size(release.authors) > 5'
+        ]) {
+            expect([when, ships(when, release), ships(when, told)]).toEqual([when, false, true])
+        }
+        // What a guarded condition makes of a list it was not told is the rule's own choice.
+        expect(ships('release.changes != null && size(release.changes) > 50', release)).toBe(true)
+        expect(ships('release.changes == null || size(release.changes) > 50', release)).toBe(false)
+    })
+
+    it('writes an empty list where the reason of a rule reads one it was told none of', () => {
+        const config = configOf((document) => {
+            const reason = 'By [{{ release.authors | join }}], with [{{ release.changes | join }}].'
+            document.rules = [
+                rule('held', { disable: ['ship'] }, { when: 'release.changes == null', reason })
+            ]
+        })
+        const [first] = releasePlaces({ release, config, project, now: NOW })
+
+        expect(first?.rules.applied).toMatchObject([{ reason: 'By [], with [].' }])
+    })
+
     it('offers each action where it runs, by the environment’s order and then the action’s', () => {
         expect(offered()).toEqual([
             'run wipe@staging',

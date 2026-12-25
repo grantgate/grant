@@ -31,15 +31,13 @@ const person = of('email name')
 
 /** By namespace: those a `mapping` may read. */
 export const RUN_NAMES = {
-    release: of('id tag type typeName status revision source url createdAt', {
+    release: of('id tag type typeName status revision source url buildUrl createdAt changesTruncated', {
         version: of('raw scheme major minor patch prerelease build'),
         commit: of('sha shortSha branch', all('message', 'unrecorded')),
         fields: 'fields',
         authors: { list: of('name login commits') },
-        ...all(
-            'buildUrl changes changesTruncated changedPaths pullRequests deployments succeededEnvironments',
-            'unrecorded'
-        )
+        changes: { list: of('sha shortSha message author pr', { issues: { list: 'value' } }) },
+        ...all('changedPaths pullRequests deployments succeededEnvironments', 'unrecorded')
     }),
     project: of('id slug name timezone', { vars: 'vars' }),
     environment: of('id name order protected frozen freezeReason locked lockReason withinBusinessHours'),
@@ -80,7 +78,7 @@ const unrecordedUnder = (keys: Readonly<Record<string, RunName>>, prefix: string
             : []
     })
 
-/** The release facts a run does not have, as a condition names them: `changes`, `commit.message`. */
+/** The release facts a run does not have, as a condition names them: `changedPaths`, `commit.message`. */
 export const UNRECORDED_RELEASE_FACTS: ReadonlySet<string> = new Set(
     unrecordedUnder(RUN_NAMES.release.keys, '')
 )
@@ -114,7 +112,14 @@ const releaseType = map({
     commit: map(typed('sha shortSha branch message', 'string')),
     // By release type: see `FIELD_VALUE_TYPES`.
     fields: map(),
-    ...typed('changes pullRequests', { list: map() }),
+    pullRequests: { list: map() },
+    changes: {
+        list: map({
+            ...typed('sha shortSha message author', 'string'),
+            pr: 'number',
+            issues: { list: 'string' }
+        })
+    },
     authors: { list: map({ ...typed('name login', 'string'), commits: 'number' }) },
     changesTruncated: 'bool',
     ...typed('changedPaths succeededEnvironments', { list: 'string' }),

@@ -122,6 +122,19 @@ other than by its name, as in `dyn(environment).name`. A position in a list, suc
 only in a list a release event always has empty: refused where the condition cannot succeed with it, and
 warned of where nothing else in the condition looks at the list.
 
+A release does not always come with its authors or its changes, and Grant cannot tell a list it was told
+nothing of from an empty one. So in a rule, and in a `visibleWhen`, `release.authors`, `release.changes` and
+`release.changesTruncated` are null for such a release. What takes one then fails, as `size()`, `exists()`,
+`!` and a position such as `changes[0]` do, and a rule whose condition fails applies. A comparison of one does
+not fail: `==` and `!=` answer on null and `has()` is true of it, so that `release.changesTruncated == true`
+is false there. Say what a condition holds of a release without them: `release.changes == null || …` for one
+that is to hold, `release.changes != null && …` for one that is not, and the same with `authors`. Templates
+and cards write an empty list, and a release event carries no change list at all.
+
+A condition is given the newest 250 changes, and `release.changesTruncated` is true where there are more: a
+guard that looks among them holds for a longer list too with `|| release.changesTruncated`. Of the authors,
+the 100 with the most commits are kept, and nothing tells a condition that there were more.
+
 A comparison between two types is warned of too, where the types are known: of names, of written values,
 and of what `size()`, `int()`, `timestamp()` and a few others answer. `release.version.major == "1"` is never
 true, as the major version is a number, so a rule written so never applies. A JSON field holds what the

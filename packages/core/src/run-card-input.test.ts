@@ -227,9 +227,14 @@ describe('a run’s card', () => {
         expect(cardOf({ run: finished(), config }).warnings).toEqual([])
     })
 
-    it('warns of a result text that reads the authors of a build since replaced', () => {
+    it.each([
+        'release.authors | json',
+        'release.buildUrl',
+        'release.changes | json',
+        'release.changesTruncated'
+    ])('warns of a result text that reads %s of a build since replaced', (name) => {
         const config = configOf((document) => {
-            document.actions[0].result = { note: 'By {{ release.authors | json }}' }
+            document.actions[0].result = { note: `By {{ ${name} }}` }
         })
         const card = cardOf({ run: finished(), config, release: release({ revision: 2 }) })
 

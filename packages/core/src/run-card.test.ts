@@ -23,6 +23,7 @@ import {
     routeRunEvent,
     runCardPlacements,
     runEventNamespace,
+    runScope,
     runWasSent
 } from './run-card.ts'
 
@@ -154,6 +155,20 @@ describe('what a run’s event holds', () => {
             revision: 2,
             status: 'building',
             url: 'https://acme.test/build/2',
+            buildUrl: 'https://acme.test/runs/2',
+            changes: [
+                {
+                    sha: '',
+                    message: 'of the later build',
+                    authorName: null,
+                    authorLogin: null,
+                    prNumber: null,
+                    prUrl: null,
+                    issueKeys: [],
+                    committedAt: null
+                }
+            ],
+            changesCount: 400,
             // Read again from the tag: the row's is the later build's.
             version: {
                 scheme: 'semver',
@@ -176,8 +191,11 @@ describe('what a run’s event holds', () => {
             url: null,
             commit: { sha: null, shortSha: null, message: null, branch: null },
             fields: {},
-            version: { raw: '1.4.2', major: 1, minor: 4, patch: 2 }
+            version: { raw: '1.4.2', major: 1, minor: 4, patch: 2 },
+            buildUrl: null,
+            changesTruncated: false
         })
+        expect(runScope(factsOf({ run: finished(), release: rebuilt })).release.changes).toEqual([])
         expect(eventOf({ run: finished() }).release).toMatchObject({
             status: 'ready',
             source: 'api',
@@ -362,13 +380,26 @@ describe('where a run’s event is routed', () => {
         "event['release']['status'] == 'ready'",
         '!has(event.release.url)',
         'size(event.release.authors) == 0',
-        "!event.release.authors.exists(a, a.login == 'ann')"
+        "!event.release.authors.exists(a, a.login == 'ann')",
+        'event.release.buildUrl == null'
     ])('does not match %s once the release was built again, and still tells the default channel', (when) => {
         expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
             channels: [{ id: 'releases' }],
             failed: []
         })
         expect(channelsFor(routes({ when }))).toMatchObject({ failed: [] })
+    })
+
+    // 07 §4.8: an event carries no change list, so what it says of one is the same of every build.
+    it.each([
+        '!event.release.changesTruncated',
+        'size(event.release.changes) == 0',
+        'event.release.changes == [] && !("x" in event.release.changes)'
+    ])('still routes a rebuilt release by %s', (when) => {
+        expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
+            channels: [{ id: 'oncall' }],
+            failed: []
+        })
     })
 
     it('still routes a rebuilt release by its tag and version, and passes over a masked stop route', () => {

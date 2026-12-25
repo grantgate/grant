@@ -4,10 +4,17 @@
 
 import { type BlockTemplate, type CardInput, type CardTemplate, defaultCards } from '@grantgate/card-model'
 import type { CardEvent, Channel, ProjectConfig, ReleaseType } from '@grantgate/config-model'
-import { ExpressionError, evaluateCondition, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
+import {
+    ExpressionError,
+    evaluateCondition,
+    MAX_FACT_CHANGES,
+    mentionedNames,
+    nullRulesOutTrue
+} from '@grantgate/expression'
 import { cardLink, cardText, cardValue } from './card-values.ts'
 import { classOf } from './class-of.ts'
 import type { ReleaseRecord } from './ports.ts'
+import type { KeptChange } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import type { FieldValue } from './release-type.ts'
 
@@ -35,7 +42,6 @@ export function projectNamespace(project: CardProject, config: ProjectConfig) {
 
 /** What Grant does not record of a release yet, which every release holds as null (07 D-07.16). */
 const unrecordedOf = (config: ProjectConfig) => ({
-    buildUrl: null,
     commit: { message: null },
     // Every environment of the project, with what is not known yet as null.
     deployments: Object.fromEntries(
@@ -44,6 +50,41 @@ const unrecordedOf = (config: ProjectConfig) => ({
             { status: null, runNumber: null, finishedAt: null }
         ])
     )
+})
+
+const changeFact = ({ sha, message, authorName, prNumber, issueKeys }: KeptChange) => ({
+    sha,
+    shortSha: sha.slice(0, 9),
+    message,
+    author: authorName,
+    pr: prNumber,
+    issues: issueKeys
+})
+
+/** A change as a card's list takes it (08 §6.3). */
+export const listedChange = ({
+    sha,
+    shortSha,
+    message,
+    author,
+    pr,
+    issues
+}: ReturnType<typeof changeFact>) => ({
+    sha,
+    shortSha,
+    message,
+    ...(author !== null && { author }),
+    ...(pr !== null && { pr }),
+    ...(issues.length > 0 && { issues })
+})
+
+/** A release as an event carries it: without its change list (07 §4.8). */
+export const inEvent = <Release extends { changes: unknown[]; changesTruncated: boolean }>(
+    release: Release
+) => ({
+    ...release,
+    changes: [] as Release['changes'],
+    changesTruncated: false
 })
 
 /** What every release event holds as null, whatever its release: a publish judges a route by it. */
@@ -57,7 +98,7 @@ export const releaseEventNulls = (config: ProjectConfig) => ({
 
 /**
  * The `release` namespace (07 §4.1). Every documented path is there (D-07.2): what the release row does not
- * hold yet (enrichment, deployments) is null or empty, so a condition such as `release.buildUrl == null`
+ * hold yet (enrichment, deployments) is null or empty, so a condition such as `release.commit.message == null`
  * evaluates instead of failing.
  */
 export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) {
@@ -74,7 +115,7 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
         revision: release.revision,
         source: release.source,
         url: release.url,
-        buildUrl: unrecorded.buildUrl,
+        buildUrl: release.buildUrl,
         createdAt: release.createdAt,
         version: {
             raw: release.version.raw,
@@ -92,8 +133,8 @@ export function releaseNamespace(release: ReleaseRecord, config: ProjectConfig) 
             branch: branchOf(release.ref, release.tag)
         },
         fields: release.fields,
-        changes: [],
-        changesTruncated: false,
+        changes: release.changes.slice(0, MAX_FACT_CHANGES).map(changeFact),
+        changesTruncated: release.changesCount > MAX_FACT_CHANGES,
         changedPaths: [],
         authors: release.authors,
         pullRequests: [],
@@ -114,6 +155,8 @@ export function cardReleaseNamespace(release: ReleaseRecord, config: ProjectConf
         version: shown(value.version),
         commit: shown(value.commit),
         url: cardLink(value.url),
+        buildUrl: cardLink(value.buildUrl),
+        changes: shown(value.changes),
         fields: shown(value.fields),
         authors: shown(value.authors)
     }
@@ -145,7 +188,7 @@ export function releaseEventNamespace(release: ReleaseRecord, config: ProjectCon
     return {
         type: event,
         status: release.status,
-        release: releaseNamespace(release, config),
+        release: inEvent(releaseNamespace(release, config)),
         environment: null,
         action: null,
         run: null,
@@ -425,7 +468,7 @@ export function releaseCardInput(options: {
             timezone: channel.timezone ?? config.project.timezone
         }),
         context: {
-            event: { ...releaseEventNamespace(release, config, event), release: releaseValue },
+            event: { ...releaseEventNamespace(release, config, event), release: inEvent(releaseValue) },
             project: projectNamespace(project, config),
             release: releaseValue,
             now: options.now,
@@ -443,13 +486,19 @@ export function releaseCardInput(options: {
             result: null,
             freeze: null
         },
-        lists: { authors: releaseValue.authors.map(listedAuthor) },
+        lists: {
+            changes: releaseValue.changes.map(listedChange),
+            authors: releaseValue.authors.map(listedAuthor)
+        },
+        // The list holds the newest only.
+        totals: { changes: release.changesCount },
         releaseFields: shownFields(type, releaseValue.fields),
         status: event === 'release.failed' ? 'failed' : null,
         buttons: options.buttons ?? { auto: [] },
         urls: {
             openInGrant: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`,
-            ...(releaseValue.url && { releaseNotes: releaseValue.url })
+            ...(releaseValue.url && { releaseNotes: releaseValue.url }),
+            ...(releaseValue.buildUrl && { buildLog: releaseValue.buildUrl })
         }
     }
 }

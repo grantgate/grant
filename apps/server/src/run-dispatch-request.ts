@@ -20,7 +20,8 @@ import {
     inputsActivation,
     isStorableText,
     type ReleaseRecord,
-    runRuleContext
+    runRuleContext,
+    writtenRelease
 } from '@grantgate/core'
 import type { NewRun, ProjectRow } from '@grantgate/db'
 import { type RenderOptions, render } from '@grantgate/expression'
@@ -213,7 +214,11 @@ function activationOf(facts: DispatchFacts): Activation {
     const { run, snapshot, project, release, calendar, now, actor, source } = facts
     const { admission, config, action, environment } = snapshot
     const url = runUrlOf(facts)
-    const { unavailableReleaseFacts: _, ...context } = runRuleContext({
+    const {
+        unavailableReleaseFacts: _,
+        release: read,
+        ...context
+    } = runRuleContext({
         release,
         config,
         project,
@@ -225,6 +230,7 @@ function activationOf(facts: DispatchFacts): Activation {
 
     return {
         ...context,
+        release: writtenRelease(read),
         action: {
             id: action.id,
             label: action.label,
