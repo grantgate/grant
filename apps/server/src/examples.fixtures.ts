@@ -8,23 +8,28 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createApiTokens, SESSION } from '@grantgate/auth'
 import { createTestContext, fakeGitHub, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
-import { RELEASE_CARD_JOB, uuidv7Generator } from '@grantgate/core'
-import { openSqlite } from '@grantgate/db'
+import { RELEASE_CARD_JOB, RUN_CARD_JOB, uuidv7Generator } from '@grantgate/core'
+import { type ConnectionRow, openSqlite } from '@grantgate/db'
 import { expect } from 'vitest'
 import { createApp } from './app.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { type ConnectorRuntimeOptions, connectorContext, memoryKv } from './connector-runtime.ts'
 import { MODULES } from './connectors.ts'
 import { createJobRunner } from './jobs.ts'
+import { LEGACY_SECRET_NAME } from './legacy-release-routes.ts'
 import { createLinkTokens } from './link-token.ts'
 import { releaseCardHandler } from './release-cards.ts'
+import { runCardScan } from './run-card-scan.ts'
+import { runCardHandler } from './run-cards.ts'
 import { composeRuns } from './run-composition.ts'
 import { RECONCILE_SCAN_MS } from './run-reconcile-scan.ts'
 import { createScheduler } from './scheduler.ts'
+import { createSecretVault } from './secret-vault.ts'
 
 export const BASE = 'https://grant.acme.example'
 export const SPACE = 'spaces/AAAAAAAA'
 export const OWNER_EMAIL = 'owner@acme.test'
+const LEGACY_SECRET = 'correct-horse-battery-staple-correct-horse'
 
 /** The repositories the examples name, each workflow taking what its action sends and nothing more. */
 const WORKFLOW = { inputs: ['release_tag', 'requested_by'] }
@@ -49,11 +54,29 @@ export const envelopeOf = (name: Example) =>
         document: { actions: unknown[] }
     }
 
+/** As REPOS, where every workflow also takes the input that lets it report back. */
+const reporting = () =>
+    Object.fromEntries(
+        Object.entries(REPOS).map(([name, repo]) => [
+            name,
+            {
+                ...repo,
+                workflows: Object.fromEntries(
+                    Object.entries(repo.workflows).map(([file, { inputs }]) => [
+                        file,
+                        { inputs: [...inputs, 'grant_context'] }
+                    ])
+                )
+            }
+        ])
+    )
+
 /**
  * One server with an organization, its owner, and a GitHub and a Google Chat connection. `runActions` is
- * what main.ts gives its cards and its hooks.
+ * what main.ts gives its cards and its hooks. `reports`: the action of this id takes its result from its
+ * workflow, as a team that moved on from `provider_status` sets it.
  */
-export async function startServer({ runActions = false } = {}) {
+export async function startServer({ runActions = false, reports = '' } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'grant-examples-'))
     const store = openSqlite(join(dir, 'grant.db'))
     const clock = { now: () => new Date() }
@@ -95,7 +118,8 @@ export async function startServer({ runActions = false } = {}) {
     const logs: { fields: object; message: string }[] = []
     const record = (fields: object, message: string) => logs.push({ fields, message })
     const chat = await fakeGoogleChat({ hookUrl: `${BASE}/hooks/c`, spaces: [SPACE], now: clock.now })
-    const github = await fakeGitHub({ repos: REPOS, now: clock.now })
+    const github = await fakeGitHub({ repos: reports ? reporting() : REPOS, now: clock.now })
+    const shimVault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
     const connect = async (kind: 'github' | 'google_chat', config: Record<string, unknown>) => {
         const id = ids.next()
 
@@ -198,9 +222,18 @@ export async function startServer({ runActions = false } = {}) {
                 ports: { apiTokens: store, tokens: createApiTokens(), clock, ids },
                 projects: store,
                 releases: { releases: store, clock, ids }
+            },
+            legacyRelease: {
+                organization: 'acme',
+                store,
+                vault: shimVault,
+                releases: { releases: store, clock, ids },
+                log: { info: record, ...runLog }
             }
         }
     })
+    // As a server that has had run cards on from the start: what a run does from here on is news.
+    await store.runCardsSince()
 
     /** A request as the dashboard sends it, signed in as the owner. */
     const asOwner = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -222,7 +255,18 @@ export async function startServer({ runActions = false } = {}) {
      */
     async function install(name: Example) {
         const envelope = envelopeOf(name)
-        const warned = envelope.document.actions.map(() => 'executor.github.correlation_needs_context')
+        const actions = envelope.document.actions as Array<{
+            id: string
+            result: { mode: string }
+            executor: { config: { includeGrantContext: boolean } }
+        }>
+        for (const action of actions.filter(({ id }) => id === reports)) {
+            action.result.mode = 'callback'
+            action.executor.config.includeGrantContext = true
+        }
+        const warned = actions
+            .filter(({ id }) => id !== reports)
+            .map(() => 'executor.github.correlation_needs_context')
         const imported = await asOwner('POST', '/projects/import', {
             envelope,
             project: { slug: name, name },
@@ -277,28 +321,60 @@ export async function startServer({ runActions = false } = {}) {
         }
     }
 
+    /** How a pipeline of the older bot sends what became of its deploy, once its repository is mapped. */
+    async function deployResult(project: Example, body: Record<string, unknown>) {
+        const repository = project.replace('-', '/')
+        const secretId = ids.next()
+
+        await store.saveLegacyShimSetting(
+            { orgId },
+            {
+                secretName: LEGACY_SECRET_NAME,
+                repositories: { [repository]: { project, artifactField: {} } }
+            },
+            clock.now()
+        )
+        await store.writeOrgSecret(
+            { orgId },
+            {
+                id: secretId,
+                name: LEGACY_SECRET_NAME,
+                version: 1,
+                ...shimVault.seal({ orgId, secretId, version: 1 }, LEGACY_SECRET)
+            },
+            owner,
+            clock.now()
+        )
+        const response = await app.request(`${BASE}/internal/release`, {
+            method: 'POST',
+            body: JSON.stringify({ secret: LEGACY_SECRET, kind: 'deploy-result', repository, ...body })
+        })
+
+        return json(response)
+    }
+
     /** Every card job that is due, to its end. */
     async function postCards() {
+        const cards = {
+            store,
+            notifierFor: (connection: ConnectionRow, signal: AbortSignal) => {
+                const module = MODULES.get(connection.kind)
+                const notifier = module?.create(connectorContext(runtime, connection, signal)).notifier
+                const manifest = module?.manifest.notifier
+
+                return notifier && manifest ? { notifier, manifest } : undefined
+            },
+            baseUrl: BASE,
+            runActions,
+            clock,
+            ids,
+            log: { info: record, ...runLog }
+        }
         const runner = createJobRunner({
             store,
             handlers: {
-                [RELEASE_CARD_JOB]: releaseCardHandler({
-                    store,
-                    notifierFor: (connection, signal) => {
-                        const module = MODULES.get(connection.kind)
-                        const notifier = module?.create(
-                            connectorContext(runtime, connection, signal)
-                        ).notifier
-                        const manifest = module?.manifest.notifier
-
-                        return notifier && manifest ? { notifier, manifest } : undefined
-                    },
-                    baseUrl: BASE,
-                    runActions,
-                    clock,
-                    ids,
-                    log: { warn: record, info: record }
-                })
+                [RELEASE_CARD_JOB]: releaseCardHandler(cards),
+                [RUN_CARD_JOB]: runCardHandler(cards)
             },
             worker: ids.next(),
             concurrency: 4,
@@ -308,6 +384,12 @@ export async function startServer({ runActions = false } = {}) {
         })
 
         while (await runner.poll()) await runner.idle()
+    }
+
+    /** What the scan for run cards queues of the runs that changed, and every card job then due. */
+    async function tellRuns() {
+        await runCardScan({ store, ids }).run(clock.now())
+        await postCards()
     }
 
     /** Every run job that is due, and those they queue, to their end. */
@@ -388,6 +470,8 @@ export async function startServer({ runActions = false } = {}) {
         messages: chat.messages,
         install,
         postCards,
+        tellRuns,
+        deployResult,
         async close() {
             await store.close()
             rmSync(dir, { recursive: true, force: true })

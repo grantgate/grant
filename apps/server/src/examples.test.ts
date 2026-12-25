@@ -187,8 +187,30 @@ describe('the example projects', () => {
         await expect(`${sent}\n`).toMatchFileSnapshot(`../__snapshots__/examples/${name}.ready.json`)
     })
 
-    it.todo('lists who made a release and what changed')
-    it.todo('links the build')
+    it('lists who made a release and what changed', async () => {
+        await released('acme-web', {
+            tag: 'v1.4.2',
+            authors: [
+                { name: 'Kim Park', commits: 1 },
+                { name: 'Sam Ito', commits: 2 }
+            ],
+            changes: [{ message: 'fix: <b>the</b> login' }, { message: 'feat: a new page\nand more' }]
+        })
+
+        // The most commits first, and the changes as they were sent, a line each.
+        const sent = JSON.stringify(server.messages[0]?.body)
+        expect(sent).toMatch(/Who made it.*Sam Ito.*Kim Park/)
+        expect(sent).toMatch(/What changed \(2\).*fix: &lt;b&gt;the&lt;\/b&gt; login.*feat: a new page/)
+        expect(sent).not.toContain('and more')
+    })
+
+    it('links the build', async () => {
+        await released('acme-web', { tag: 'v1.4.2', buildUrl: 'https://ci.acme.example/builds/7' })
+
+        const card = JSON.stringify(server.messages[0]?.body)
+        expect(card).toContain('"url":"https://ci.acme.example/builds/7"')
+        expect(shown(server.messages[0]).buttons).toEqual(['Build log'])
+    })
 })
 
 describe('the buttons on the ready cards, where runs are turned on', () => {
@@ -270,5 +292,74 @@ describe('the buttons on the ready cards, where runs are turned on', () => {
         expect(server.github.runs.map((run) => run.inputs)).toStrictEqual([
             { release_tag: 'v1.3.0', requested_by: OWNER_EMAIL, action: 'build' }
         ])
+    })
+
+    /** The nth button of the card pressed in Chat, and its link confirmed. */
+    async function start(at = 0) {
+        const button = pressable(server.messages[0])[at]
+
+        if (!button) throw new Error(`the card has no button ${at}`)
+
+        const answer = await server.pressInChat(button)
+
+        return server.confirm(/<(https:[^|>]+)\|/.exec(answer)?.[1] as string)
+    }
+
+    const statusOf = async (id: string) => (await server.store.getRun(id))?.status
+
+    it('does not run the two buttons of one release at once', async () => {
+        await released('acme-app', { tag: 'v1.3.0' })
+        const first = await start(0)
+
+        expect(await start(1)).toMatchObject({
+            http: 409,
+            code: 'run.lock_conflict',
+            holder: { id: first.run.id }
+        })
+    })
+
+    it('sends a single button’s run on the branch, naming who asked and no action', async () => {
+        await released('acme-web', { tag: 'v1.4.2' })
+        await start()
+        await server.work()
+
+        expect(
+            server.github.runs.map(({ workflow, ref, inputs }) => ({ workflow, ref, inputs }))
+        ).toStrictEqual([
+            {
+                workflow: 'ship.yml',
+                ref: 'main',
+                inputs: { release_tag: 'v1.4.2', requested_by: OWNER_EMAIL }
+            }
+        ])
+    })
+
+    it('frees the release when GitHub refuses the send, and says why', async () => {
+        await released('acme-web', { tag: 'v1.4.2' })
+        server.github.failNext('dispatch', { status: 422, body: { message: 'Unexpected inputs provided' } })
+
+        const refused = await start()
+        await server.work()
+
+        expect(await server.store.getRunDetail(refused.run.id)).toMatchObject({
+            status: 'dispatch_failed',
+            result: { error: { message: 'ship.yml does not declare every input Grant sends.' } }
+        })
+        expect(await start()).toMatchObject({ http: 201 })
+    })
+
+    it('ends a run as its workflow run ends', async () => {
+        await released('acme-web', { tag: 'v1.4.2' })
+        const { run } = await start()
+        await server.work()
+        expect(await statusOf(run.id)).toBe('running')
+
+        server.github.updateRun(server.github.runs[0]?.id as number, {
+            status: 'completed',
+            conclusion: 'success'
+        })
+        await server.look()
+
+        expect(await statusOf(run.id)).toBe('succeeded')
     })
 })
