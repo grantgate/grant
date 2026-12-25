@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import type { CallbackStartEvidence } from '@grantgate/core'
 import { sql } from 'drizzle-orm'
 import { tryLockProjectRuns } from './pg-project-run-lock.ts'
 import type { PgDb, Tx } from './pg-store.ts'
@@ -9,6 +10,7 @@ import {
     type EvaluatedCallbackResult,
     isPgWriteBusy,
     prepareCallbackResult,
+    prepareCallbackStart,
     sqlState
 } from './run-callback-result.ts'
 
@@ -34,6 +36,17 @@ export const limitWriteWaits = (tx: Tx) =>
         SELECT set_config(name, LEAST(COALESCE(NULLIF(setting::integer, 0), cap), cap)::text, true)
         FROM pg_settings JOIN (VALUES ('lock_timeout', 250), ('statement_timeout', 2000))
         AS limits(parameter, cap) ON parameter = name`)
+
+/** False for a write this module refused; otherwise throws what may be said of the failure. */
+function failed(error: unknown, what: 'result' | 'start'): false {
+    if (error === refused) return false
+    if (error instanceof CallbackResultBusyError || isPgWriteBusy(error)) throw new CallbackResultBusyError()
+    // Neither the credential hash nor callback payload belongs in an error or log message, so only the
+    // SQLSTATE of the driver error is passed on.
+    const state = sqlState(error)
+    const code = state === undefined ? '' : ` (SQLSTATE ${state})`
+    throw new Error(`Could not commit the callback ${what}${code}. Retry or contact an administrator.`)
+}
 
 export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackResult): Promise<boolean> {
     const evidence = prepareCallbackResult(input)
@@ -129,13 +142,68 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
             { isolationLevel: 'read committed' }
         )
     } catch (error) {
-        if (error === refused) return false
-        if (error instanceof CallbackResultBusyError || isPgWriteBusy(error))
-            throw new CallbackResultBusyError()
-        // Neither the credential hash nor callback payload belongs in an error or log message, so only the
-        // SQLSTATE of the driver error is passed on.
-        const state = sqlState(error)
-        const code = state === undefined ? '' : ` (SQLSTATE ${state})`
-        throw new Error(`Could not commit the callback result${code}. Retry or contact an administrator.`)
+        return failed(error, 'result')
+    }
+}
+
+/** As the result write, for a run that a report proved started: see `commitCallbackStart`. */
+export async function commitPgCallbackStart(db: PgDb, input: CallbackStartEvidence): Promise<boolean> {
+    const evidence = prepareCallbackStart(input)
+    if (!evidence) return false
+    const { runId, version, started, links, deadline, payload } = evidence
+    const { credential, owner, releaseOwner, owned } = pgCallbackScope(evidence)
+    const before = sql`${credential} AND ${owned} AND version = ${version} AND status COLLATE "C" = 'queued'
+        AND dispatch_uncertain
+        AND created_at >= timestamptz '0001-01-01 00:00:00+00'
+        AND updated_at >= timestamptz '0001-01-01 00:00:00+00'
+        AND GREATEST(created_at, updated_at) < timestamptz '10000-01-01 00:00:00+00'`
+    const kept = sql`executor_state - 'correlationError'::text - 'lateLookups'::text`
+    const state =
+        links === undefined
+            ? kept
+            : sql`jsonb_set(COALESCE(${kept}, '{}'::jsonb), '{reportedLinks}', ${links}::jsonb)`
+    try {
+        return await db.transaction(
+            async (tx) => {
+                const live = sql`pg_catalog.clock_timestamp() < ${deadline}::timestamptz`
+                await limitWriteWaits(tx)
+                const current = await tx.execute<{ id: string }>(
+                    sql`SELECT id FROM run WHERE ${before} AND ${live}`
+                )
+                if (!current.rows.length) return false
+                const project = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM project WHERE ${owner} AND ${live} FOR SHARE NOWAIT`)
+                if (!project.rows.length) return false
+                const release = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM release WHERE ${releaseOwner} FOR SHARE NOWAIT`)
+                if (!release.rows.length) return false
+                const target = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM run WHERE ${before} AND ${live} FOR UPDATE NOWAIT`)
+                if (!target.rows.length) return false
+                const written = await tx.execute<{ recorded_at: string }>(sql`
+                    WITH tick AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() AS instant)
+                    UPDATE run SET status = 'running', version = version + 1, dispatch_uncertain = false,
+                        executor_state = ${state}, started_at = ${started}::timestamptz,
+                        next_reconcile_at = timeout_at,
+                        updated_at = GREATEST(date_trunc('milliseconds', tick.instant), created_at, updated_at)
+                    FROM tick WHERE ${before} AND tick.instant < ${deadline}::timestamptz
+                    RETURNING to_char(tick.instant AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at`)
+                const recordedAt = written.rows[0]?.recorded_at
+                if (recordedAt === undefined) throw refused
+                const event = await tx.execute<{ id: string }>(sql`
+                    INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
+                    SELECT org_id, id, 'status_changed', 'queued', 'running', ${payload}::jsonb, 'run_token',
+                        ${recordedAt}::timestamptz
+                    FROM run WHERE id = ${runId}::uuid RETURNING id::text AS id`)
+                if (!event.rows.length) throw inconsistent
+                await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`)
+                const final = await tx.execute<{ live: boolean }>(sql`SELECT ${live} AS live`)
+                if (final.rows[0]?.live !== true) throw refused
+                return true
+            },
+            { isolationLevel: 'read committed' }
+        )
+    } catch (error) {
+        return failed(error, 'start')
     }
 }

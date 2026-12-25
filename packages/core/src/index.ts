@@ -173,6 +173,7 @@ export {
     type CallbackResult,
     type CallbackResultEvidence,
     type CallbackResultIssue,
+    type CallbackStartEvidence,
     type CallbackStatus,
     EVENTS_GRACE_MS,
     type EventInput,

@@ -8,7 +8,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
 import { isUuid } from './config-store.ts'
 import { appendPgCallbackEvent } from './pg-callback-event.ts'
-import { commitPgCallbackResult } from './pg-callback-result.ts'
+import { commitPgCallbackResult, commitPgCallbackStart } from './pg-callback-result.ts'
 import {
     lockMatchingProjectMember,
     pgProjectMemberCurrent,
@@ -456,6 +456,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             return databaseDate(clock.rows[0]?.now)
         },
         commitCallbackResult: (input) => commitPgCallbackResult(db, input),
+        commitCallbackStart: (input) => commitPgCallbackStart(db, input),
         appendCallbackEvent: (input) => appendPgCallbackEvent(db, input),
         async expireDueApprovals(now, limit) {
             if (!Number.isSafeInteger(limit) || limit < 1) return 0
@@ -1139,6 +1140,7 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                     orgId: row.orgId,
                     projectId: row.projectId,
                     releaseId: row.releaseId,
+                    configRevisionId: row.configRevisionId,
                     number: row.number,
                     status: row.status as RunDetail['status'],
                     actorId: row.actorId,

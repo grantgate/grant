@@ -4,6 +4,7 @@ import {
     CALLBACK_STATUSES,
     type CallbackEventEvidence,
     type CallbackResultEvidence,
+    type CallbackStartEvidence,
     isStorableText,
     type RunResult
 } from '@grantgate/core'
@@ -111,13 +112,43 @@ function prepareDetails({ note, links }: CallbackEventEvidence): Omit<RunResult,
 /** Validate and capture the values of an event append. */
 export function prepareCallbackEvent(input: CallbackEventEvidence) {
     const credential = prepareCredential(input)
-    const status = input.afterCancel?.status
+    const late = input.afterCancel?.status
+    const status = late ?? input.reported
     if (!credential || (status !== undefined && !CALLBACK_STATUSES.includes(status))) return undefined
     return {
         ...credential,
         afterCancel: input.afterCancel !== undefined,
-        type: status === undefined ? 'callback_event' : 'late_update',
+        type: late === undefined ? 'callback_event' : 'late_update',
         payload: JSON.stringify({ ...(status !== undefined && { status }), ...prepareDetails(input) })
+    }
+}
+
+/** Validate and capture the values of a start that a report proved. */
+export function prepareCallbackStart(input: CallbackStartEvidence) {
+    const credential = prepareCredential(input)
+    const { version, startedAt } = input
+    let started: string
+    try {
+        started = Date.prototype.toISOString.call(startedAt)
+    } catch {
+        return undefined
+    }
+    if (
+        !credential ||
+        !Number.isInteger(version) ||
+        version < 1 ||
+        version >= 2_147_483_647 ||
+        started.length !== 24 ||
+        started.startsWith('0000-')
+    )
+        return undefined
+    const { links } = prepareDetails(input)
+    return {
+        ...credential,
+        version,
+        started,
+        links: links?.length ? JSON.stringify(links) : undefined,
+        payload: JSON.stringify({ source: 'callback' })
     }
 }
 

@@ -313,6 +313,7 @@ describe('run callback routes', () => {
                 results: {
                     getRunDetail: (id) => store.getRunDetail(id),
                     commitCallbackResult: fail,
+                    commitCallbackStart: fail,
                     appendCallbackEvent: fail
                 },
                 tokens,
@@ -347,6 +348,7 @@ describe('run callback routes', () => {
                         throw lost
                     },
                     commitCallbackResult: (input) => store.commitCallbackResult(input),
+                    commitCallbackStart: (input) => store.commitCallbackStart(input),
                     appendCallbackEvent: (input) => store.appendCallbackEvent(input)
                 },
                 tokens,
