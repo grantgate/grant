@@ -17,10 +17,21 @@ address only a part of the room for request bodies, so that one stranger cannot 
 everyone. Without it every request carries the proxy's address: a private one has no part of its own, which
 leaves only the limit over all callers together, and a public one is a single part for everyone.
 
-The route also needs the shared secret pipelines send, and which project each repository belongs to. They are
-kept for that organization. There is no way to save them in Grant yet.
+Then an owner of that organization (admins cannot) saves what the route needs, under
+`/api/v1/legacy-release`:
 
-Each release type a pipeline announces must accept releases from the API.
+- **The shared secret** pipelines send, with `PUT /api/v1/legacy-release/secret` and `{"value": "…"}`: at
+  least 32 characters, and it may be the one your pipelines already hold. It needs a recent sign-in, and no
+  answer, log or export shows it again.
+- **Which project each repository belongs to**, and which field of each release type takes the artifact, with
+  `PUT /api/v1/legacy-release`:
+
+    ```json
+    { "repositories": { "acme/web": { "project": "web", "artifactField": { "web": "image" } } } }
+    ```
+
+    Each project must be published, and each release type a pipeline announces must accept releases from the
+    API.
 
 ## `release-ready`
 

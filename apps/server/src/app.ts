@@ -24,6 +24,10 @@ import type { errorFields } from './error-text.ts'
 import { type HookOptions, hookRoutes } from './hooks.ts'
 import { type LegacyReleaseReadyOptions, legacyReleaseReady } from './legacy-release-ready.ts'
 import { type LegacyReleaseOptions, legacyReleaseRoutes } from './legacy-release-routes.ts'
+import {
+    type LegacyReleaseSettingsOptions,
+    legacyReleaseSettingsRoutes
+} from './legacy-release-settings-routes.ts'
 import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
@@ -94,9 +98,13 @@ export interface AppOptions {
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
         /** `POST /internal/release`, for pipelines of the older release bot (.plan/15 §7). */
-        legacyRelease?: Pick<LegacyReleaseOptions, 'organization' | 'vault' | 'log'> & {
-            store: LegacyReleaseOptions['store'] & LegacyReleaseReadyOptions['store']
+        legacyRelease?: Pick<LegacyReleaseOptions, 'organization' | 'log'> & {
+            vault: LegacyReleaseOptions['vault'] & LegacyReleaseSettingsOptions['vault']
+            store: LegacyReleaseOptions['store'] &
+                LegacyReleaseReadyOptions['store'] &
+                LegacyReleaseSettingsOptions['store']
             releases: LegacyReleaseReadyOptions['releases']
+            onEvent?: LegacyReleaseSettingsOptions['onEvent']
         }
         /** What chat platforms send (09 §7.3). */
         hooks?: HookOptions
@@ -233,6 +241,15 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
                     clock: legacy.releases.clock,
                     clientIp,
                     releaseReady: legacyReleaseReady(legacy)
+                })
+            )
+            app.route(
+                '/api/v1/legacy-release',
+                legacyReleaseSettingsRoutes({
+                    ...legacy,
+                    auth: identity.auth,
+                    clock: legacy.releases.clock,
+                    ids: legacy.releases.ids
                 })
             )
         }
