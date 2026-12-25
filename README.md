@@ -18,7 +18,8 @@ Grant is not feature-complete. On `main` you can:
 - Create projects; write, check, publish and approve their configuration; export a project or a template.
   The Configuration page lists published and superseded revisions. Opening a revision document requires
   configuration permission in that project and does not change the draft. Use `GET /api/v1/projects/{project}/config/revisions` for the list and
-  `GET /api/v1/projects/{project}/config/revisions/{revisionId}` for one document.
+  `GET /api/v1/projects/{project}/config/revisions/{revisionId}` for one document, and
+  `GET /api/v1/projects/{project}/config/diff` for what publishing the draft would change.
   If your configuration permissions come only from a project role, use the HTTP API to edit or manage drafts
   and to export.
   Importing an export as a new project requires organization-level configuration permission.

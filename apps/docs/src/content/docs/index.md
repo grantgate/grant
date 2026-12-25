@@ -17,6 +17,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not
   overwritten. The project keeps its current slug, and the answer says so in `slugKept` when the old document
   had another.
+- See what publishing the draft would change with `GET /api/v1/projects/{project}/config/diff`. `from` and `to`
+  take `published`, `draft` or the revisionId of a published or superseded revision. Each change names its
+  field by path, such as `actions[ship].label`. It needs the permission to configure the project.
 - Publishing or approving a configuration change that can affect a protected environment needs a
   [passkey confirmation](/passkeys/) from the last 5 minutes. Otherwise Grant answers `403` and changes nothing:
   `auth.step_up_required` (confirm and send the same request), `auth.passkey_required` (add a passkey first) or

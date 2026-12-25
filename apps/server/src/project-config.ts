@@ -7,15 +7,18 @@
 
 import { type AuthSession, isFresh } from '@grantgate/auth'
 import {
+    type Change,
     type ChangeSummary,
     canonicalJson,
     configIssue,
+    diffConfig,
     documentHash,
     headerNameHider,
     LIMITS,
     migrate,
     type OrgConnection,
     type Permission,
+    parseConfig,
     projectConfig,
     SCHEMA_VERSION,
     walkJson
@@ -35,6 +38,7 @@ import { describe } from './api-docs.ts'
 import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
 import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
+import { errorFields } from './error-text.ts'
 import {
     forbidden,
     inProject,
@@ -241,6 +245,22 @@ export const draftView = (revision: RevisionRow) => ({
     rejection: revision.rejection && { ...revision.rejection, at: revision.rejection.at.toISOString() },
     document: revision.document
 })
+
+/** A change as 03 §19.4 writes it: without what only applying it needs. */
+function listedChange(change: Change): z.infer<typeof api.change> {
+    const { path } = change
+
+    switch (change.op) {
+        case 'add':
+            return { op: 'add', path, value: change.value }
+        case 'remove':
+            return { op: 'remove', path }
+        case 'replace':
+            return { op: 'replace', path, from: change.from, to: change.to }
+        case 'reorder':
+            return { op: 'reorder', path, from: change.from, to: change.to }
+    }
+}
 
 /** What the draft says it is written in, when the column can hold it; checked properly at publish. */
 export const schemaVersionOf = ({ schemaVersion }: Record<string, unknown>) =>
@@ -669,6 +689,147 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             publishedAt: published.publishedAt?.toISOString() ?? null,
             document: published.document
         } satisfies z.infer<typeof api.publishedConfig>)
+    })
+
+    /**
+     * The revisions the two sides of a comparison name, as stored: the open draft, what is published, or a
+     * revision of this project's history. Null where nothing is published.
+     */
+    async function storedSides(
+        c: Context,
+        orgId: string,
+        project: ProjectRow,
+        refs: readonly string[]
+    ): Promise<{ response: Response } | { rows: Array<RevisionRow | null> }> {
+        // Read once, so that two sides asking for the draft see the same one.
+        let draft: RevisionRow | undefined
+        const rows: Array<RevisionRow | null> = []
+
+        for (const ref of refs) {
+            if (ref === 'draft') {
+                draft ??= await store.getOpenRevision(project.id)
+                if (!draft) return { response: noDraft(c, project) }
+                rows.push(draft)
+                continue
+            }
+            const id = ref === 'published' ? project.publishedRevisionId : ref
+            const revision = id === null ? null : await historyRevision(orgId, project.id, id)
+            if (revision === undefined) return { response: revisionMissing(c) }
+            rows.push(revision)
+        }
+
+        return { rows }
+    }
+
+    /** Whether the draft was opened from another revision than the one it is compared with as published. */
+    function openedFromAnother(refs: readonly string[], rows: ReadonlyArray<RevisionRow | null>) {
+        const draft = rows[refs.indexOf('draft')]
+        const published = rows[refs.indexOf('published')]
+
+        return !!draft && published !== undefined && draft.baseRevisionId !== (published?.id ?? null)
+    }
+
+    /**
+     * One side of a comparison, read as publishing reads it (migrated, every default filled in). Nothing
+     * published is an empty document.
+     */
+    function comparedSide(
+        c: Context,
+        ref: string,
+        row: RevisionRow | null
+    ): { response: Response } | { side: z.infer<typeof api.comparedSide>; document: unknown } {
+        if (!row) return { side: null, document: {} }
+
+        const { id, status, number, draftVersion } = row
+        const { config, issues } = parseConfig(row.document)
+
+        if (config) {
+            const open = ref === 'draft' && { draftVersion }
+            return { side: { revisionId: id, status, number, ...open }, document: config }
+        }
+
+        if (ref === 'draft') {
+            return {
+                response: problem(c, {
+                    status: 422,
+                    code: 'config.invalid',
+                    title: 'The configuration has errors',
+                    detail: 'The draft cannot be read as a configuration, so it cannot be compared. Fix these errors first.',
+                    errors: issues
+                })
+            }
+        }
+
+        const newer = issues.find(({ code }) => code === 'CFG-107')
+
+        return {
+            response: problem(c, {
+                status: 409,
+                code: 'config.unreadable',
+                title: 'The revision cannot be read',
+                detail:
+                    newer?.message ??
+                    'This server cannot read what is stored for this revision as a project configuration, so it cannot be compared.',
+                // A newer Grant adds fields without a new schemaVersion (03 §20), which looks like damage here.
+                hint: newer
+                    ? 'Upgrade Grant, or compare other revisions.'
+                    : 'A newer Grant may have written it: upgrade Grant. If not, ask a Grant administrator to check the stored revision.'
+            })
+        }
+    }
+
+    // What changes from one configuration to another, field by field (03 §19.4): by default, what publishing
+    // the draft would change. It shows parts of whole documents, so it asks for what reading those asks for.
+    app.use('/:project/config/diff', async (c, next) => {
+        await next()
+        c.res.headers.set('cache-control', 'no-store')
+    })
+
+    app.get('/:project/config/diff', describe(api.diff))
+    app.get('/:project/config/diff', async (c) => {
+        const refs = [c.req.query('from') ?? 'published', c.req.query('to') ?? 'draft'] as const
+        let found: Awaited<ReturnType<typeof projectFor>> | undefined
+        let stored: Awaited<ReturnType<typeof storedSides>>
+
+        // Only the reads: a fault in comparing what was read is not one to try again.
+        try {
+            found = await projectFor(c, 'project.configure')
+            if (!found.ok) return found.response
+            const { orgId } = found.access
+            stored = await storedSides(c, orgId, found.project, refs)
+
+            // A publish between reading the project and the draft pairs the draft with what was published
+            // before the revision it was opened from. Read again, once: a draft that really is older than
+            // what is published is compared as it is.
+            if ('rows' in stored && openedFromAnother(refs, stored.rows)) {
+                const project = await store.findProject(orgId, found.project.id)
+                if (project) stored = await storedSides(c, orgId, project, refs)
+            }
+        } catch (error) {
+            const ids = found?.ok && { orgId: found.access.orgId, projectId: found.project.id }
+            const fields = { ...ids, ...errorFields(error) }
+            ;(options.log ?? consoleLog).error(fields, 'what to compare could not be read')
+            // Either side may be the draft, so this does not say which read failed.
+            return problem(c, {
+                status: 503,
+                code: 'config.revision_unavailable',
+                title: 'Could not load what to compare',
+                detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
+            })
+        }
+
+        if ('response' in stored) return stored.response
+        const [fromRow = null, toRow = null] = stored.rows
+        const from = comparedSide(c, refs[0], fromRow)
+        if ('response' in from) return from.response
+        const to = comparedSide(c, refs[1], toRow)
+        if ('response' in to) return to.response
+
+        return c.json({
+            from: from.side,
+            to: to.side,
+            changes: diffConfig(from.document, to.document).map(listedChange)
+        } satisfies z.infer<typeof api.compared>)
     })
 
     app.get('/:project/config/revisions', describe(api.revisions))
