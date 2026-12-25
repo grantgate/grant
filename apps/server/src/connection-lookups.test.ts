@@ -53,6 +53,8 @@ describe('a connection’s lists over HTTP', () => {
     let people: Map<string, Person>
     let captured: ReturnType<typeof capturedLog>
     let http: ReturnType<typeof createTestContext>['http']
+    /** What an answer of GitHub’s waits for before Grant has it. */
+    let held: (url: string) => Promise<void> | undefined
     /** Whether the store says that connections are turned off. */
     let off: boolean
     const org = ids.next()
@@ -135,7 +137,11 @@ describe('a connection’s lists over HTTP', () => {
         const runtime = {
             store,
             vault,
-            http,
+            http: async (...[input, init]: Parameters<typeof http>) => {
+                const response = await http(input, init)
+                await held(String(input))
+                return response
+            },
             baseUrl: BASE,
             clock,
             log: connectorLogger(captured.log),
@@ -184,6 +190,7 @@ describe('a connection’s lists over HTTP', () => {
     beforeEach(async () => {
         now = START
         off = false
+        held = () => undefined
         dir = mkdtempSync(join(tmpdir(), 'grant-lookups-'))
         store = openSqlite(join(dir, 'grant.db'))
         people = new Map()
@@ -377,6 +384,73 @@ describe('a connection’s lists over HTTP', () => {
         expect((await list(owner, id, 'tags?repo=acme/shop')).status).toBe(429)
         await call(owner, 'PATCH', `/connections/${id}`, { rowVersion: 1, name: 'renamed' })
         expect((await list(owner, id, 'tags?repo=acme/shop')).status).toBe(200)
+    })
+
+    /** An installation’s own limit, spent: it starts again in two minutes. */
+    const spent = {
+        status: 403,
+        headers: {
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(START.getTime() / 1000 + 120)
+        },
+        body: { message: 'API rate limit exceeded' }
+    }
+
+    it('waits out one installation’s limit for that owner’s repositories alone', async () => {
+        await start({ ...REPOS, 'beta/app': repo({ installationId: 42 }) })
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        fake.failNext('branches', spent)
+        expect((await list(owner, id, 'branches?repo=acme/shop')).status).toBe(429)
+        const before = asked()
+
+        for (const path of ['tags?repo=acme/shop', 'branches?repo=acme/site', 'branches?repo=ACME/shop']) {
+            const paused = await list(owner, id, path)
+            expect([paused.status, paused.headers.get('retry-after')]).toEqual([429, '120'])
+        }
+
+        expect(asked()).toBe(before)
+        expect((await list(owner, id, 'branches?repo=beta/app')).status).toBe(200)
+        expect((await list(owner, id, 'repos')).status).toBe(200)
+        now = new Date(START.getTime() + 120_000)
+        expect((await list(owner, id, 'tags?repo=acme/shop')).status).toBe(200)
+    })
+
+    it('keeps the longer wait when a shorter one is answered after it', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        let release = () => {}
+        const later = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        held = (url) => (url.includes('/tags') ? later : undefined)
+        fake.failNext('tags', { status: 429, headers: { 'retry-after': '10' } })
+        fake.failNext('branches', { status: 429, headers: { 'retry-after': '100' } })
+
+        const short = list(owner, id, 'tags?repo=acme/shop')
+        await list(owner, id, 'branches?repo=acme/shop')
+        release()
+        expect((await short).headers.get('retry-after')).toBe('10')
+
+        now = new Date(START.getTime() + 50_000)
+        const still = await list(owner, id, 'repos')
+        expect([still.status, still.headers.get('retry-after')]).toEqual([429, '50'])
+    })
+
+    it('spends none of the connection’s reads on what was never sent, nor logs it', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        for (let at = 0; at < 20; at++) {
+            expect(await refusal(await list(owner, id, `branches?repo=typing-${at}`))).toMatchObject({
+                status: 422,
+                code: 'lookup.invalid'
+            })
+        }
+
+        expect(asked()).toBe(0)
+        expect(captured.text()).not.toContain('could not be read')
+        expect((await list(owner, id, 'repos')).status).toBe(200)
     })
 
     it('names the lists a kind does offer when asked for another', async () => {
