@@ -90,6 +90,12 @@ function environmentFor(context: ContextId): Environment {
     return env
 }
 
+/** The expression as written, before anything is rewritten; throws on what does not parse. */
+export const parseCel = (source: string): ASTNode => base.parse(source).ast
+
+/** Every variable and function an expression of `context` can use. */
+export const celDefinitions = (context: ContextId) => environmentFor(context).getDefinitions()
+
 export interface CompiledProgram {
     readonly source: string
     readonly context: ContextId
