@@ -15,8 +15,10 @@ import {
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { problem } from './problem.ts'
+import * as api from './runs.docs.ts'
 
 export const MAX_NOTE_LENGTH = 4000
 export const MAX_LINKS = 10
@@ -135,6 +137,7 @@ export function runCallbackRoutes(ports: CallbackPorts): Hono<{ Variables: { run
             errors
         })
 
+    app.post('/:runId/finish', describe(api.finish, finishBody))
     app.post('/:runId/finish', async (c) => {
         const body = await readBody(c, finishBody)
 
@@ -143,6 +146,7 @@ export function runCallbackRoutes(ports: CallbackPorts): Hono<{ Variables: { run
             : invalid(c, body.issues)
     })
 
+    app.post('/:runId/events', describe(api.events, eventBody))
     app.post('/:runId/events', async (c) => {
         const body = await readBody(c, eventBody)
 

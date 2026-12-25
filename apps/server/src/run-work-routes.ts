@@ -9,6 +9,7 @@ import type { RunWorkStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
@@ -25,6 +26,7 @@ import {
     type RunWorkRequest,
     workSessionChanged
 } from './run-work.ts'
+import * as api from './run-work-routes.docs.ts'
 import { BEARER } from './runs.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -213,6 +215,7 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
         return tooLarge ?? (response as Response)
     }
 
+    app.post('/:runId/checklist', describe(api.checklist, tickBody))
     app.post('/:runId/checklist', (c) =>
         asked(c, tickBody, 'Send {"itemId": "…", "checked": true or false}.', (access, runId, tick) =>
             settle(c, access, runId, { kind: 'tick', ...tick }, async (orgId, { evidence }) => {
@@ -222,6 +225,7 @@ export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: 
         )
     )
 
+    app.post('/:runId/finish', describe(api.finish, finishBody))
     app.post('/:runId/finish', async (c, next) => {
         const token = BEARER.exec(c.req.header('authorization') ?? '')?.[1]
         const session = signedIn(c.req.header('cookie'))

@@ -24,11 +24,13 @@ import { type ConfigStore, isSlugClash } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import type { OrgConnections } from './connectors.ts'
 import { forbidden, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
 import { CHECK_CONTEXT, etagOf, schemaVersionOf, unstorable } from './project-config.ts'
+import * as api from './project-import.docs.ts'
 
 export interface ImportRouteOptions {
     auth: OrgAuth
@@ -67,7 +69,12 @@ const importBody = z.strictObject({
             }
         )
         .pipe(z.record(z.string().max(100), binding))
-        .default({}),
+        .default({})
+        // The check above has no shape of its own for the API's document.
+        .meta({
+            type: 'object',
+            description: 'What each placeholder of the export is bound to, by its name.'
+        }),
     /** The person read what the configuration would run (04 §17.2 step 5): the server does not guess it. */
     reviewedRisks: z.literal(true).optional()
 })
@@ -233,6 +240,7 @@ export function importRoutes(options: ImportRouteOptions) {
             errors: atPaths(issues)
         })
 
+    app.post('/import/check', describe(api.checkImport, checkBody))
     app.post('/import/check', authorize, tooLarge, async (c) => {
         const body = await readBody(c, checkBody)
 
@@ -247,6 +255,7 @@ export function importRoutes(options: ImportRouteOptions) {
         )
     })
 
+    app.post('/import', describe(api.importProject, importBody))
     app.post('/import', authorize, tooLarge, async (c) => {
         const body = await readBody(c, importBody)
 

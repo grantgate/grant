@@ -10,10 +10,12 @@ import { type ConfigStore, isSlugClash } from '@grantgate/db'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { forbidden, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorText, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import * as api from './projects.docs.ts'
 
 export interface ProjectRouteOptions {
     auth: OrgAuth
@@ -29,6 +31,7 @@ const createBody = z.strictObject({ slug, name: label })
 export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRouteOptions): Hono {
     const app = new Hono()
 
+    app.post('/', describe(api.createProject, createBody))
     app.post(
         '/',
         bodyLimit({
@@ -102,6 +105,7 @@ export function projectRoutes({ auth, projects, clock, ids, onEvent }: ProjectRo
         }
     )
 
+    app.get('/', describe(api.listProjects))
     app.get('/', async (c) => {
         const allowed = await orgAccess(c, auth)
 

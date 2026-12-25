@@ -25,9 +25,11 @@ import type { ConfigStore, ProjectRow } from '@grantgate/db'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { forbidden, inProject, type OrgAuth, orgAccess, type ProjectRoles } from './org-access.ts'
 import { problem } from './problem.ts'
+import * as api from './project-export.docs.ts'
 import { atPaths, readImport } from './project-import.ts'
 
 export interface ExportRouteOptions {
@@ -173,6 +175,7 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
             })
     })
 
+    app.post('/:project/export', describe(api.exportProject, exportBody))
     app.post('/:project/export', authorize, tooLarge, async (c: Context<Exporting>) => {
         const body = await readBody(c, exportBody)
 

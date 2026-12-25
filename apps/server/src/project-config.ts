@@ -31,6 +31,7 @@ import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
 import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
@@ -45,6 +46,7 @@ import {
 } from './org-access.ts'
 import { cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import * as api from './project-config.docs.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
@@ -124,7 +126,15 @@ const draftBody = z.strictObject({
      * Opening a draft: the published revision the document was built from (`revisionId` of GET …/config),
      * or null when the project has none. A later publish would otherwise undo it unseen (03 §19.2).
      */
-    baseRevisionId: z.string().min(1).max(100).nullable().optional()
+    baseRevisionId: z
+        .string()
+        .min(1)
+        .max(100)
+        .nullable()
+        .optional()
+        .describe(
+            'Needed to open a draft: the revisionId that GET …/config answered, or null when nothing is published. Not read when saving over an open draft.'
+        )
 })
 const restoreBody = z.strictObject({
     /** The published revision the caller read: restoring over a later one would undo that one unseen. */
@@ -141,6 +151,9 @@ const rejectBody = z.strictObject({
         .max(2000)
         .refine((reason) => !UNSTORABLE.test(reason), 'The reason has U+0000 or half of a surrogate pair')
         .optional()
+        .describe(
+            'Required, unless you wrote the revision (you opened, saved or submitted it): you then withdraw it, with or without one.'
+        )
 })
 
 /**
@@ -564,6 +577,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             detail: 'Retry the request. If the problem persists, ask an administrator to check the server.'
         })
 
+    app.get('/:project/config', describe(api.published))
     app.get('/:project/config', async (c) => {
         const found = await projectFor(c)
 
@@ -593,6 +607,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         })
     })
 
+    app.get('/:project/config/revisions', describe(api.revisions))
     app.get('/:project/config/revisions', async (c) => {
         c.header('cache-control', 'no-store')
         const unavailable = () =>
@@ -649,6 +664,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         c.res.headers.set('cache-control', 'no-store')
     })
 
+    app.get('/:project/config/revisions/:revisionId', describe(api.revision))
     app.get('/:project/config/revisions/:revisionId', async (c) => {
         try {
             // Older documents can contain settings since removed from the current public project view.
@@ -674,6 +690,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
     // An older configuration taken back as the draft (03 §19.1, 04 D-04.10). Publishing it is a publish like
     // any other, so there is no second way past the checks and the approval there.
+    app.post('/:project/config/revisions/:revisionId/restore-draft', describe(api.restoreDraft, restoreBody))
     app.post('/:project/config/revisions/:revisionId/restore-draft', async (c) => {
         const found = await projectFor(c, 'project.configure')
         if (!found.ok) return found.response
@@ -807,6 +824,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         )
     })
 
+    app.get('/:project/config/draft', describe(api.draft))
     app.get('/:project/config/draft', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
@@ -819,6 +837,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return draft ? c.json(draftView(draft), 200, { etag: etagOf(draft) }) : noDraft(c, found.project)
     })
 
+    app.put('/:project/config/draft', describe(api.saveDraft, draftBody))
     app.put('/:project/config/draft', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
@@ -958,6 +977,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return rebaseRequired(c)
     })
 
+    app.delete('/:project/config/draft', describe(api.discardDraft))
     app.delete('/:project/config/draft', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
@@ -1001,6 +1021,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return c.body(null, 204)
     })
 
+    app.post('/:project/config/validate', describe(api.validate, validateBody))
     app.post('/:project/config/validate', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
@@ -1159,6 +1180,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return { ok: true, document: published.document }
     }
 
+    app.post('/:project/config/publish', describe(api.publish, publishBody))
     app.post('/:project/config/publish', async (c) => {
         const found = await projectFor(c, 'project.configure')
 
@@ -1297,6 +1319,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         return { ...found, revision }
     }
 
+    app.post('/:project/config/revisions/:revisionId/approve', describe(api.approve, publishBody))
     app.post('/:project/config/revisions/:revisionId/approve', async (c) => {
         const found = await pendingFor(c)
 
@@ -1384,6 +1407,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
     })
 
     // Someone who can publish sends it back with a reason; someone who wrote it may withdraw it instead.
+    app.post('/:project/config/revisions/:revisionId/reject', describe(api.reject, rejectBody))
     app.post('/:project/config/revisions/:revisionId/reject', async (c) => {
         const found = await pendingFor(c, 'project.configure')
 
