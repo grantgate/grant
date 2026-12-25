@@ -785,19 +785,184 @@ describe('release cards', () => {
         await publish()
         const release = await announce()
 
-        failNext = new ConnectorError('rate_limited', 'Chat asked to wait', {
+        failNext = new ConnectorError('unavailable', 'Chat could not be reached', {
             retryable: true,
-            sentToProvider: 'no',
-            retryAfterMs: 30_000
+            sentToProvider: 'no'
         })
         await expect(run(release)).rejects.toMatchObject({
-            code: 'rate_limited',
-            options: { retryable: true, sentToProvider: 'no', retryAfterMs: 30_000 }
+            code: 'unavailable',
+            options: { retryable: true, sentToProvider: 'no' }
         })
         expect(await cards(release)).toMatchObject([{ platformRef: null, seq: 0 }])
 
         await run(release)
         expect(sent).toMatchObject([{ op: 'post', title: 'Release ready' }])
+    })
+
+    /** A 429: with the wait the chat named, or none, as Google Chat answers. */
+    const asksToWait = (retryAfterMs?: number) =>
+        new ConnectorError('rate_limited', 'Chat asked to wait', {
+            retryable: true,
+            sentToProvider: 'no',
+            ...(retryAfterMs !== undefined && { retryAfterMs })
+        })
+
+    const signal = () => ({ signal: new AbortController().signal })
+
+    /** The jobs that channels which asked to wait were moved to. */
+    const movedOut = async () =>
+        (await store.listJobs()).filter((item) => 'limitedSince' in (item.payload as object))
+
+    /** Notifiers whose next post fails with the connection's error. */
+    const failingOnce = (errors: Map<string, Error>) => (connection: { id: string }) => {
+        const card = notifierOf(connection.id)
+        const post = card.notifier.post
+
+        card.notifier.post = async (...args) => {
+            const error = errors.get(connection.id)
+            if (!error) return post(...args)
+            errors.delete(connection.id)
+            throw error
+        }
+
+        return card
+    }
+
+    const twoConnections = (document: Record<string, any>) => {
+        document.channels.push({
+            id: 'oncall',
+            kind: 'google_chat',
+            connection: OTHER_CHAT,
+            target: 'spaces/BBB'
+        })
+        document.routing = [{ id: 'all', when: 'true', channels: ['releases', 'oncall'] }]
+    }
+
+    it('gives a channel that asks to wait a job of its own, which waits and uses up no attempt', async () => {
+        await publish()
+        const release = await announce()
+        const notify = handler()
+        const asked = now
+        const until = new Date(asked.getTime() + 30_000)
+
+        failNext = asksToWait(30_000)
+        await run(release, notify)
+        const [own] = await movedOut()
+
+        expect(own).toMatchObject({
+            payload: { releaseId: release, channels: ['releases'], limitedSince: asked.getTime() },
+            runAt: until,
+            attempts: 0
+        })
+        expect(await cards(release)).toMatchObject([{ platformRef: null, seq: 0, lapsedSend: null }])
+
+        // Run before its time, it waits without asking the chat.
+        now = new Date(asked.getTime() + 10_000)
+        await expect(notify(own as JobRow, signal())).rejects.toMatchObject({ name: 'DeferJob', until })
+        expect(sent).toEqual([])
+
+        now = until
+        await notify(own as JobRow, signal())
+        expect(sent).toMatchObject([{ op: 'post', title: 'Release ready' }])
+    })
+
+    it('counts the hour from the first limit, however long the card’s job had waited to run', async () => {
+        await publish()
+        const release = await announce()
+        const item = job(release)
+        now = new Date(now.getTime() + 2 * 60 * 60_000)
+        failNext = asksToWait(30_000)
+
+        await handler()(item, signal())
+
+        expect(await movedOut()).toMatchObject([{ payload: { limitedSince: now.getTime() } }])
+    })
+
+    it('gives up on a card whose chat still asks to wait an hour after it first did', async () => {
+        await publish()
+        const release = await announce()
+        const limitedSince = now.getTime()
+        const item = {
+            ...job(release),
+            payload: { releaseId: release, channels: ['releases'], limitedSince }
+        }
+        now = new Date(now.getTime() + 59 * 60_000)
+        failNext = asksToWait(2 * 60_000)
+
+        await expect(handler()(item, signal())).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining('over an hour after it first did')
+        })
+        expect(sent).toEqual([])
+    })
+
+    it('ends a card at once where the chat asks to wait for over an hour', async () => {
+        await publish()
+        const release = await announce()
+        failNext = asksToWait(2 * 60 * 60_000)
+
+        await expect(run(release)).rejects.toMatchObject({
+            code: 'card_not_sent',
+            message: expect.stringContaining('over an hour after it first did')
+        })
+        expect(await movedOut()).toEqual([])
+    })
+
+    it('waits longer for each limit in a row that names no time, and starts again after a send', async () => {
+        await publish()
+        const release = await announce()
+        const notify = handler()
+
+        failNext = asksToWait()
+        await run(release, notify)
+        const [own] = (await movedOut()) as [JobRow]
+        const waited = [own.runAt.getTime() - now.getTime()]
+
+        // Refused again each time it comes due.
+        for (let times = 0; times < 7; times++) {
+            now = new Date(now.getTime() + (waited.at(-1) as number))
+            failNext = asksToWait()
+            const until = await notify(own, signal()).catch((error: DeferJob) => error.until)
+            waited.push((until as Date).getTime() - now.getTime())
+        }
+        expect(waited.map((ms) => ms / 1000)).toEqual([5, 10, 20, 40, 80, 160, 300, 300])
+
+        now = new Date(now.getTime() + 300_000)
+        await notify(own, signal())
+        expect(sent).toHaveLength(1)
+
+        await setStatus(release, 'failed')
+        failUpdate = asksToWait()
+        await run(release, notify)
+        const next = (await movedOut()).find(({ id }) => id !== own.id)
+        expect(next?.runAt).toEqual(new Date(now.getTime() + 5000))
+    })
+
+    it('keeps a limited channel’s wait and attempts out of the retry of another', async () => {
+        await publish(twoConnections)
+        const release = await announce()
+        const errors = new Map<string, Error>([
+            [CHAT, asksToWait(30 * 60_000)],
+            [
+                OTHER_CHAT,
+                new ConnectorError('unavailable', 'Chat is down', { retryable: true, sentToProvider: 'no' })
+            ]
+        ])
+        const notify = handler(failingOnce(errors))
+        const item = job(release)
+
+        const failed = await notify(item, signal()).catch((error: ConnectorError) => error)
+
+        expect(failed).toMatchObject({ code: 'unavailable', options: { retryable: true } })
+        expect((failed as ConnectorError).options).not.toHaveProperty('retryAfterMs')
+        expect(await movedOut()).toMatchObject([
+            { payload: { channels: ['releases'] }, runAt: new Date(now.getTime() + 30 * 60_000) }
+        ])
+
+        // The job's next attempt posts the other channel, and queues no second job for the limited one.
+        await notify({ ...item, attempts: 2 }, signal())
+        expect(sent.map(({ connection }) => connection)).toEqual([OTHER_CHAT])
+        expect(await movedOut()).toHaveLength(1)
     })
 
     it('tries every channel, and says which could not get the card', async () => {
@@ -825,6 +990,31 @@ describe('release cards', () => {
         })
         expect(sent.map((item) => item.target?.address)).toEqual(['spaces/AAA'])
         expect(warnings).toContain('a release card could not be sent to a channel')
+    })
+
+    it('gives a channel that asked to wait a job of its own, where another never gets the card', async () => {
+        await publish((document) => {
+            document.channels.push({
+                id: 'elsewhere',
+                kind: 'google_chat',
+                connection: OTHER_CHAT,
+                target: 'spaces/CCC'
+            })
+            document.routing = [{ id: 'all', when: 'true', channels: ['elsewhere', 'releases'] }]
+        })
+        const release = await announce()
+        failNext = asksToWait(30_000)
+        const failing = handler((connection) =>
+            connection.id === OTHER_CHAT ? undefined : notifierOf(connection.id)
+        )
+
+        await expect(run(release, failing)).rejects.toMatchObject({ code: 'card_not_sent' })
+        expect(await movedOut()).toMatchObject([
+            {
+                payload: { releaseId: release, channels: ['releases'], limitedSince: now.getTime() },
+                runAt: new Date(now.getTime() + 30_000)
+            }
+        ])
     })
 
     it('asks for a retry when a channel may get the card later, even if another never will', async () => {
@@ -1197,7 +1387,7 @@ describe('release cards', () => {
                     post: async (target, message, postOptions) => {
                         if (target.address === 'spaces/BBB' && limited) {
                             limited = false
-                            throw new ConnectorError('rate_limited', 'Chat asked to wait', {
+                            throw new ConnectorError('unavailable', 'Chat could not be reached', {
                                 retryable: true,
                                 sentToProvider: 'no'
                             })
@@ -2178,8 +2368,9 @@ describe('release cards', () => {
         })
         /** A job that asks, run again: it is not on the queue here, and writes nothing on itself. */
         const retryOf = (item: JobRow): JobRow => ({ ...item, attempts: item.attempts + 1 })
-        const rateLimited = () =>
-            new ConnectorError('rate_limited', 'Slow down.', { retryable: true, sentToProvider: 'no' })
+        /** A refusal that uses up an attempt: the message never reached the chat. */
+        const turnedAway = () =>
+            new ConnectorError('unavailable', 'Try later.', { retryable: true, sentToProvider: 'no' })
         const queued = async () => (await store.listJobs()).filter((item) => item.type === RELEASE_CARD_JOB)
         /** Takes the card jobs that wait, as a worker does, but for those known. */
         const take = async (but = new Set<string>()) =>
@@ -2200,7 +2391,7 @@ describe('release cards', () => {
         }
         /** The job taken again, with what it noted: its attempt failed, or its process stopped. */
         const again = async (item: JobRow) => {
-            const failure = { code: 'rate_limited', message: 'Slow down.', retryable: true }
+            const failure = { code: 'unavailable', message: 'Try later.', retryable: true }
             const claim = { id: item.id, worker: 'w1', attempts: item.attempts }
             await store.failJob(claim, failure, now, now)
 
@@ -2271,7 +2462,7 @@ describe('release cards', () => {
             )
             const { releases: child } = await fanOut(asking(release))
 
-            failNext = rateLimited()
+            failNext = turnedAway()
             await expect(work(child, offering)).rejects.toThrow('could not be sent')
             // A job that asks for none posts nothing meanwhile.
             await expect(run(release, offering)).rejects.toBeInstanceOf(DeferJob)
@@ -2517,8 +2708,8 @@ describe('release cards', () => {
             const release = await announce()
             await plain(release)
             const { releases } = await fanOut(asking(release))
-            failNext = rateLimited()
-            await expect(work(releases)).rejects.toThrow('Slow down.')
+            failNext = turnedAway()
+            await expect(work(releases)).rejects.toThrow('Try later.')
 
             await work(await again(releases))
 
@@ -2555,15 +2746,38 @@ describe('release cards', () => {
             await publish()
             const release = await announce()
             const { releases } = await fanOut(asking(release))
-            failNext = rateLimited()
+            failNext = turnedAway()
             // As when the process stopped between the refusal and giving the lease back.
             await expect(work(releases, handlerOver({ releaseCardMessage: broken }))).rejects.toThrow(
-                'Slow down.'
+                'Try later.'
             )
             later(10 * 60_000)
 
             await work(await again(releases))
 
+            expect(sent).toHaveLength(1)
+        })
+
+        it('posts once after its chat asked to wait, though the attempt number is the same', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            // What it noted on itself, as its next run reads it from the queue.
+            const read = async () => (await queued()).find(({ id }) => id === releases.id) as JobRow
+            const notify = handler()
+            failNext = new ConnectorError('rate_limited', 'Slow down.', {
+                retryable: true,
+                sentToProvider: 'no'
+            })
+            await expect(work(releases, notify)).rejects.toBeInstanceOf(DeferJob)
+            later(10_000)
+
+            // Posted, and stopped before it was recorded: the refusal before says nothing of this post.
+            const forgetful = handlerOver({ recordCardMessage: () => Promise.reject(driverError()) })
+            await expect(work(await read(), forgetful)).rejects.toMatchObject(unrecorded)
+            later(10 * 60_000)
+
+            await expect(work(await read(), notify)).rejects.toMatchObject(unrecorded)
             expect(sent).toHaveLength(1)
         })
 
@@ -2582,6 +2796,53 @@ describe('release cards', () => {
             }
 
             expect(sent).toHaveLength(2)
+        })
+
+        it('counts a new card’s hour from the first limit its job met', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            later(2 * 60 * 60_000)
+            failNext = asksToWait(30_000)
+
+            await expect(work(releases)).rejects.toMatchObject({ name: 'DeferJob' })
+
+            const noted = (await queued()).find(({ id }) => id === releases.id) as JobRow
+            expect(noted.payload).toMatchObject({ channels: ['releases'], limitedSince: now.getTime() })
+
+            later(60 * 60_000)
+            failNext = asksToWait(30_000)
+            await expect(work(noted)).rejects.toMatchObject({ code: 'card_not_sent' })
+            expect(sent).toEqual([])
+        })
+
+        it('keeps only the limited channel’s other jobs behind its new card', async () => {
+            await publish(twoConnections)
+            const release = await announce()
+            await run(release)
+            const { releases, oncall } = await fanOut(asking(release))
+            const notify = handler(failingOnce(new Map([[CHAT, asksToWait(30_000)]])))
+            await expect(work(releases, notify)).rejects.toBeInstanceOf(DeferJob)
+            await work(oncall, notify)
+            for (const { id, status, attempts } of await queued()) {
+                if (status !== 'running' || id === releases.id) continue
+                await store.completeJob({ id, worker: 'w1', attempts }, now)
+            }
+            sent = []
+            await setStatus(release, 'failed')
+
+            await expect(run(release, notify)).rejects.toBeInstanceOf(DeferJob)
+            expect(sent).toMatchObject([{ op: 'update', connection: OTHER_CHAT }])
+
+            later(30_000)
+            await work(releases, notify)
+            await store.completeJob({ id: releases.id, worker: 'w1', attempts: releases.attempts }, now)
+            await run(release, notify)
+
+            expect(sent.map(({ op, connection, title }) => [op, connection, title])).toEqual([
+                ['update', OTHER_CHAT, 'Release failed'],
+                ['post', CHAT, 'Release failed']
+            ])
         })
 
         it.each([
@@ -2609,9 +2870,9 @@ describe('release cards', () => {
             await publish()
             const release = await announce()
             const { releases } = await fanOut(asking(release))
-            failNext = rateLimited()
+            failNext = turnedAway()
 
-            await expect(work(releases, unnoted('refused', how))).rejects.toThrow('Slow down.')
+            await expect(work(releases, unnoted('refused', how))).rejects.toThrow('Try later.')
 
             expect(warnings).toContain('could not note that a card was refused, so no retry posts it')
             await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
@@ -2784,8 +3045,8 @@ describe('release cards', () => {
                 const { first, second } = await twice(release)
 
                 if (when === 'before its first attempt') await work(first)
-                failNext = rateLimited()
-                await expect(work(second)).rejects.toThrow('Slow down.')
+                failNext = turnedAway()
+                await expect(work(second)).rejects.toThrow('Try later.')
                 if (when === 'between its attempts') await work(first)
                 await work(await again(second))
 
@@ -2797,8 +3058,8 @@ describe('release cards', () => {
             await publish()
             const release = await announce()
             const { releases } = await fanOut(asking(release))
-            failNext = rateLimited()
-            await expect(work(releases)).rejects.toThrow('Slow down.')
+            failNext = turnedAway()
+            await expect(work(releases)).rejects.toThrow('Try later.')
             const second = await again(releases)
             await forget(second)
 

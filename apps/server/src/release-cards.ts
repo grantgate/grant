@@ -6,16 +6,15 @@
 // whose event changed meanwhile leaves the card to the job the change queued. How it is then sent is every
 // card job's (card-delivery.ts).
 //
-// A job's payload may name `channels`: it then sends to those of the routed channels only (see `settle`).
+// A job's payload may name `channels`: it then sends to those of the routed channels only (see `finish` in card-delivery.ts).
 //
 // A job with `newCard` asks for the card to be posted again though one is there. It posts nothing itself: it
 // queues one job that holds the channels routed then (`holdChannels`), which queues one job for each
 // (`fanOut`). So the channels are those of its first run. A channel's job notes on itself that it is about to
 // post, and then what it learnt: run again, it posts only if nothing of its own can be out. One card too few,
 // said as a failure, rather than two. A job that asks for no new card waits while one for its release is
-// still on the way (`newCardJobKey`).
+// still on the way to the channel (`channelCardJobKey`; `newCardJobKey` while the channels are not yet known).
 
-import { createHash } from 'node:crypto'
 import { renderCard } from '@grantgate/card-model'
 import {
     type CardEvent,
@@ -27,6 +26,7 @@ import {
 import { ConnectorError, type MessageRef, type RenderedMessage } from '@grantgate/connector-sdk'
 import {
     type Clock,
+    channelCardJobKey,
     type IdGenerator,
     newCardJobKey,
     projectNamespace,
@@ -45,7 +45,6 @@ import type {
     ConfigStore,
     ConnectionRow,
     ConnectionStore,
-    JobFailure,
     JobRow,
     ProjectRow,
     ReleaseStore,
@@ -56,16 +55,17 @@ import {
     CARD_LEASE_MS,
     CARD_STALE_MS,
     type CardNotifier,
+    type ChannelPace,
     cardDelivery,
+    derivedJobId,
     editing,
     feasibleMode,
     NEW,
     type Outcome,
-    RepeatableUpdate,
     type Sent
 } from './card-delivery.ts'
-import { errorFields, logFields } from './error-text.ts'
-import { DeferJob, failureOf, type JobHandler, PermanentJobError } from './jobs.ts'
+import { logFields } from './error-text.ts'
+import { DeferJob, type JobHandler, PermanentJobError } from './jobs.ts'
 import { releaseRecommendations } from './release-recommendations.ts'
 
 export { type CardNotifier, feasibleMode, mayHaveArrived } from './card-delivery.ts'
@@ -86,21 +86,12 @@ export interface ReleaseCardOptions {
     ids: IdGenerator
     /** Waits between two tries to write what was sent. A timer unless given. */
     wait?: (ms: number) => Promise<void>
+    /** The channels that asked to slow down, shared with the other card jobs. */
+    pace?: ChannelPace
     log: {
         warn(fields: object, message: string): void
         info?(fields: object, message: string): void
     }
-}
-
-/**
- * The id of a job for a new card that another queues, for one channel or for none: the same however often
- * that other runs, so that it is queued once.
- */
-function queuedBy(job: string, channel: string) {
-    const hex = createHash('sha256').update(`${RELEASE_CARD_JOB}\n${job}\n${channel}`).digest('hex')
-
-    // Written as a UUID of version 8 (RFC 9562), for a column that holds UUIDs.
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 const NOT_ROUTED =
@@ -121,7 +112,7 @@ interface Routed {
 
 export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
     const { store, clock, ids, log } = options
-    const { channelCard, cardSender, underLease } = cardDelivery(options)
+    const { channelCard, cardSender, underLease, attempt, finish } = cardDelivery(options)
 
     return async (job, { signal }) => {
         const payload = (job.payload ?? {}) as {
@@ -253,43 +244,20 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 continue
             }
 
-            try {
-                outcomes.push(await deliver(job, channel, context))
-            } catch (error) {
-                outcomes.push(
-                    error instanceof RepeatableUpdate
-                        ? { kind: 'failed', channel: channel.id, error: error.error, repeatable: true }
-                        : { kind: 'failed', channel: channel.id, error }
-                )
-            }
-        }
-
-        // Stopped (shutdown, out of time): what failed was cut short, not refused, so the job is stopped as
-        // told and tried again, not failed for good.
-        const wasCutShort = (outcome: Outcome) =>
-            outcome.kind === 'failed' &&
-            (outcome.error === signal.reason ||
-                (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
-
-        if (signal.aborted && outcomes.some(wasCutShort)) {
-            // Tried again whatever else happened: the retry sends what was cut short. A card that went out
-            // unrecorded keeps its lease, which the retry cannot take; once it lapses, `lapsedSend` says what
-            // was being sent, and it is skipped.
-            // `settle` is not reached: what failed for reasons of its own is said here.
-            for (const outcome of outcomes) {
-                if ((outcome.kind === 'failed' || outcome.kind === 'unrecorded') && !wasCutShort(outcome)) {
-                    logFailure(job, outcome.channel, failureOf(outcome.error), outcome.error)
-                }
-            }
-
-            throw signal.reason
+            outcomes.push(await attempt(channel.id, () => deliver(job, channel, context)))
         }
 
         if (context.anew && outcomes.length === 0) {
             log.warn({ jobId: job.id, releaseId, channel: (only as string[])[0] }, NOT_ROUTED)
         }
 
-        await settle(job, releaseId, outcomes)
+        await finish(job, signal, outcomes, {
+            type: RELEASE_CARD_JOB,
+            payload: (channels) => ({ releaseId, channels }),
+            busy: 'Another card job is posting this release’s card.',
+            moved: 'The release changed while its card was being routed.',
+            anew: newCard === true
+        })
     }
 
     /**
@@ -325,7 +293,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         channel: string,
         payload: { releaseId: string; newCard: true; split?: string[]; channels?: string[] }
     ) {
-        const id = queuedBy(job.id, channel)
+        // For one channel, or for none: the request's own job, and the one that holds the channels.
+        const id = derivedJobId(RELEASE_CARD_JOB, job.id, channel)
+        const { releaseId } = payload
 
         await store.enqueue({
             id,
@@ -333,98 +303,20 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             type: RELEASE_CARD_JOB,
             payload,
             runAt: clock.now(),
-            dedupeKey: newCardJobKey(payload.releaseId, id),
+            // Only that channel's other card jobs wait on a job for one channel.
+            dedupeKey: channel ? channelCardJobKey(releaseId, channel, id) : newCardJobKey(releaseId, id),
             onDuplicate: 'once'
         })
     }
 
-    function logFailure(job: JobRow, channel: string, failure: JobFailure, error: unknown) {
-        log.warn(
-            { jobId: job.id, channel, ...failure, thrown: errorFields(error) },
-            'a release card could not be sent to a channel'
-        )
-    }
-
-    /**
-     * The job's outcome from every channel's (09 D-09.34): each failure is logged; one that may pass is
-     * retried (channels already done skip on the retry); a channel another job holds is waited for without
-     * using up an attempt; one that will not pass fails the job for good once the others are done. With a
-     * channel held and one that will not pass, the held ones go to a job of their own: waiting uses up no
-     * attempt, so a job that waited would ask the channel that refused again on every look. A card that went
-     * out unrecorded is different: its lease is kept, so a job that waits does not send it again.
-     */
-    async function settle(job: JobRow, releaseId: string, outcomes: Outcome[]) {
-        const failed = outcomes.filter(
-            (outcome): outcome is Extract<Outcome, { error: unknown }> =>
-                outcome.kind === 'failed' || outcome.kind === 'unrecorded'
-        )
-        const failures = failed.map((outcome) => ({ ...outcome, failure: failureOf(outcome.error) }))
-
-        for (const { channel, failure, error } of failures) {
-            logFailure(job, channel, failure, error)
-        }
-
-        const said = failures.map(({ channel, failure }) => `${channel}: ${failure.message}`).join('; ')
-
-        const retryable = failures.filter(({ failure, repeatable }) => failure.retryable || repeatable)
-
-        if (retryable.length > 0) {
-            const first = retryable[0]?.error
-            const retryAfterMs = Math.max(
-                0,
-                ...retryable.map(({ error }) =>
-                    error instanceof ConnectorError ? (error.options.retryAfterMs ?? 0) : 0
-                )
-            )
-
-            // None of these reached a platform: a post that may have is recorded as sent (mayHaveArrived),
-            // and failureOf keeps no retry for a connector error that may have been sent. A card that went out
-            // unrecorded is not sent again by the retry: its lease is kept, and once it lapses, what it was
-            // sending is known (`lapsedSend`), so the retry skips it.
-            throw new ConnectorError(
-                first instanceof ConnectorError ? first.code : 'unknown',
-                `The card could not be sent to ${retryable.length} channel(s) yet: ${said}`,
-                { retryable: true, sentToProvider: 'no', ...(retryAfterMs > 0 && { retryAfterMs }) },
-                first
-            )
-        }
-
-        const busy = outcomes.flatMap((outcome) => (outcome.kind === 'busy' ? [outcome.channel] : []))
-        const again = new Date(clock.now().getTime() + CARD_BUSY_RETRY_MS)
-
-        // Only a new card's job ends so, and it has one channel: nothing else of it is kept waiting.
-        if (outcomes.some((outcome) => outcome.kind === 'moved')) {
-            throw new DeferJob(again, 'The release changed while its card was being routed.')
-        }
-
-        if (busy.length > 0 && !failures.some((failure) => failure.kind === 'failed')) {
-            throw new DeferJob(again, 'Another card job is posting this release’s card.')
-        }
-
-        if (failures.length > 0) {
-            if (busy.length > 0) {
-                await store.enqueue({
-                    id: ids.next(),
-                    orgId: job.orgId,
-                    type: RELEASE_CARD_JOB,
-                    payload: { releaseId, channels: busy },
-                    runAt: again
-                })
-            }
-
-            const unrecorded = failures.find((failure) => failure.kind === 'unrecorded')
-
-            // The code and the cause are of one channel: a card out and unrecorded matters most.
-            throw new PermanentJobError(
-                unrecorded ? 'card_not_recorded' : 'card_not_sent',
-                `The card could not be sent or recorded: ${said}`,
-                (unrecorded ?? failures[0])?.error
-            )
-        }
-    }
-
     async function deliver(job: JobRow, channel: Channel, context: Routed): Promise<Outcome> {
         const scope = { orgId: job.orgId as string }
+        const onTheWay = channelCardJobKey(context.releaseId, channel.id)
+
+        // A new card on its way to this channel shows this write too: posted after this job's, it gets two.
+        if (!context.anew && (await store.hasOpenJob(scope, onTheWay))) {
+            return { kind: 'busy', channel: channel.id }
+        }
 
         const { connection, card } = await channelCard(scope, channel, context.signal)
 
@@ -451,7 +343,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             return { kind: 'busy', channel: channel.id }
         }
 
-        return underLease(scope, channel.id, leased.id, holder, context.anew, () =>
+        return underLease(scope, channel.id, leased, holder, context.anew, () =>
             send(scope, channel, connection, card, leased, holder, context)
         )
     }
@@ -590,7 +482,8 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             message,
             updateMode,
             threadKey,
-            record
+            record,
+            reposts: true
         })
 
         if (anew) {
