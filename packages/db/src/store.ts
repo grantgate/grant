@@ -40,6 +40,7 @@ import type { LegacyShimStore } from './legacy-shim-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
 import type { EvaluatedCallbackResult } from './run-callback-result.ts'
+import type { RunCardScanStore } from './run-card-store.ts'
 import type { RunReadStore } from './run-reads.ts'
 import type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 
@@ -625,5 +626,6 @@ export type Store = RunStore &
     ApiTokenRepository &
     ConnectionStore &
     CardMessageStore &
+    RunCardScanStore &
     LegacyShimStore &
     ProjectRoleStore & { authDatabase: AuthDatabase }
