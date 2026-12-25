@@ -369,7 +369,15 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             return 0
         }
 
-        const jobs = await store.claimJobs(worker, free, clock.now(), types)
+        const jobs = await store.claimJobs(worker, free, clock.now(), types, (dead) => {
+            // No handler of theirs comes back to say it: this line is all there is.
+            for (const job of dead) {
+                log.error(
+                    { jobId: job.id, type: job.type, attempts: job.attempts, ...job.lastError },
+                    'a job failed for good: its last attempt never reported back'
+                )
+            }
+        })
 
         for (const job of jobs) {
             const task: Promise<void> = run(job).finally(() => running.delete(task))

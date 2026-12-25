@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { type LockSettings, runLocks } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
-import type { JobRow, NewJob, NewRun, RunStore, Transition } from './store.ts'
+import { type JobRow, LAPSED_JOB, type NewJob, type NewRun, type RunStore, type Transition } from './store.ts'
 
 const org = ids.next()
 const runIdOf = (job: JobRow) => (job.payload as { runId?: string }).runId
@@ -597,6 +597,30 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
             attempts: 2
         })
     })
+
+    scenario(
+        'says why a job whose last attempt never came back is dead, and hands it over once',
+        async () => {
+            const type = `lapsed:${project}`
+            const fragile = job(ids.next(), { type, maxAttempts: 1 })
+            const ended: JobRow[] = []
+            const claim = (worker: string) =>
+                store.claimJobs(worker, 100, clock.now(), [type], (dead) => ended.push(...dead))
+            const dead = { status: 'dead', attempts: 1, lastError: LAPSED_JOB }
+            await store.enqueue(fragile)
+            clock.advance(1000)
+
+            expect(await claim('w1')).toHaveLength(1)
+            expect(ended).toEqual([])
+            clock.advance(61_000) // the worker died; its lock expired
+            expect(await claim('w2')).toEqual([])
+
+            expect(ended).toMatchObject([{ id: fragile.id, type, ...dead }])
+            expect(await rowOf(fragile.id)).toMatchObject(dead)
+            await claim('w3')
+            expect(ended).toHaveLength(1)
+        }
+    )
 
     it('treats run ids that are not UUIDs as not found', async () => {
         expect(await store.getRun('abc')).toBeUndefined()
