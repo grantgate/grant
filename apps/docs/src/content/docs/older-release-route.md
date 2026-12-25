@@ -51,6 +51,8 @@ curl -fsS https://grant.acme.example/internal/release -H 'content-type: applicat
 | `commit_sha`  | the commit                                                                                                                          |
 | `release_url` | the release's link, `https` only                                                                                                    |
 | `authors`     | who wrote the release: `{ name, commits }` for each, `login` besides. No email address is kept                                      |
+| `changes`     | what is in the release: a message for each. The first line of each is kept, with no email address                                   |
+| `run_url`     | the link to the build log, `https` only                                                                                             |
 
 A failed build is recorded even when part of the payload cannot be used. Left out, with a line in the server
 log, are: an `artifact` with no field that can hold it; a `release_url` that is not a usable `https` link; an
@@ -63,16 +65,25 @@ for). It is still not taken, so a ready release stays ready, for:
 
 A good build is refused for any of these.
 
-A field of the release type may also read `tag`, `commit`, `url` and `status`, as from the API. A release
-that waits for a required field is answered `"ok": false`, and its card comes when an announcement sends it.
+A `run_url` that is not a usable `https` link, or that has a user name or password in it, is left out of a
+good build too.
 
-`changes` and `run_url` are accepted and not kept yet: the card does not show them.
+A field of the release type may also read `tag`, `commit`, `url`, `status` and `authors`, as from the API. It
+does not read `changes` or `buildUrl` here, though the release keeps both: the run's link is another on every
+run, so a field of it would make each re-run another build, or have it refused. A release that waits for a
+required field is answered `"ok": false`, naming what it waits for, and its card comes when an announcement
+sends it. Of `changes`, the first 5,000 sent are read.
 
-The card lists `authors`, the most commits first. A list that is empty, or names nobody, changes nothing. A
-different list for the same commit of a release already built is a new build, as another field value is, on a
-release type that takes re-announcements: runs of the release that have not started expire. The first list a
-release is told is added without a new build. Where the type takes no re-announcements, a release keeps the
-authors it has, and the rest of the announcement is taken.
+The card lists `changes` in the order they are sent, and `authors` with the most commits first. A list that is
+empty, or holds nothing that can be kept, changes nothing. A different list for the same commit of a release
+already built is a new build, as another field value is, on a release type that takes re-announcements: runs
+of the release that have not started expire. The first list a release is told is added without a new build.
+Where the type takes no re-announcements, a release keeps the lists it has, and the rest of the announcement
+is taken.
+
+A re-run of a pipeline for the same commit can compute another list of changes: `git log <last tag>..HEAD`
+says something else once the release's own tag exists. Leave `changes` out on a re-run: the release keeps the
+list it has.
 
 As with the older bot, every announcement that is taken posts a new card, one with nothing new included, in
 each channel the release is routed to. A card shows the release as it is when it is posted, so two

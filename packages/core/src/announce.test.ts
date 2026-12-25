@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { type AnnounceInput, announceRelease, MAX_ANNOUNCE_ATTEMPTS, newCardJobKey } from './announce.ts'
 import type { ReleaseRecord, ReleaseWrite } from './ports.ts'
+import { keptChanges } from './release-changes.ts'
 import { memoryReleases, releaseType } from './releases.fixtures.ts'
 
 const ids = () => {
@@ -1400,6 +1401,24 @@ describe('the changes and build link of a release', () => {
                 payload: { fields: { artifact: 'app.aab' }, changes }
             })
         ).toMatchObject({ outcome: 'unchanged' })
+    })
+
+    it('give a field nothing where the body leaves them out, and take a list already read', async () => {
+        const s = setup()
+        const list = { ...artifact, key: 'list', type: 'json', required: false, from: 'changes' } as const
+        const result = await s.announce({
+            releaseTypes: [{ ...mobile, fields: [artifact, list] }],
+            readChanges: keptChanges(['fix: one (ann@acme.test)']),
+            payload: { fields: { artifact: 'app.aab' } }
+        })
+
+        expect(result).toMatchObject({
+            ok: true,
+            release: { changesCount: 1 },
+            warnings: [{ field: 'changes' }]
+        })
+        expect(result.ok && result.release.fields).toEqual({ artifact: 'app.aab' })
+        expect(messages(s)).toEqual(['fix: one ( )'])
     })
 
     it.each(['changes', 'authors'])(

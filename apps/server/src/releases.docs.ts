@@ -27,6 +27,9 @@ export const release = z.strictObject({
     fields: z.record(z.string(), fieldValue),
     /** The most commits first; empty when no announce said. */
     authors: z.array(z.strictObject({ name: z.string(), login: z.string().nullable(), commits: z.int() })),
+    buildUrl: z.string().nullable(),
+    /** How many changes the release was told of, which may be more than it keeps. */
+    changesCount: z.int(),
     readyAt: z.iso.datetime().nullable(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime()

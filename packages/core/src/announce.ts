@@ -65,6 +65,8 @@ export interface AnnounceInput {
      * has. Kept as {@link keptChanges} reads it.
      */
     changes?: readonly unknown[]
+    /** `changes` as read by a caller that may announce more than once, given in its place. */
+    readChanges?: ReturnType<typeof keptChanges>
     /** The CI run that built it, an https URL; left out, the same commit keeps it. */
     buildUrl?: string | null
     /** What the source says: a build in progress, done, or failed. */
@@ -353,15 +355,15 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
     const kept = input.authors && keptAuthors(input.authors)
     // `[]` clears them. A list in which nothing can be kept says nothing: it takes no authors away.
     const announced = kept && (kept.authors.length > 0 || input.authors?.length === 0) ? kept : undefined
-    const listed = input.changes && keptChanges(input.changes)
+    const listed = input.readChanges ?? (input.changes && keptChanges(input.changes))
     // As authors: `[]` clears them, and a list in which nothing can be kept says nothing.
     const sent = listed && (listed.count > 0 || input.changes?.length === 0) ? listed : undefined
     // A field's `from` may read `authors` or `changes` in the body: it reads what is kept, never what else an
-    // entry held.
+    // entry held. A body with no `changes` gives a field none, as the older route's does.
     const payload = {
         ...input.payload,
         ...(kept && { authors: announced?.authors }),
-        ...(listed && { changes: sent?.changes.map(changeEntry) })
+        ...(listed && Object.hasOwn(input.payload, 'changes') && { changes: sent?.changes.map(changeEntry) })
     }
     // Such a field, stored before the list was kept, holds it as it was sent: beside a list it is compared as
     // it would be kept, so the same announcement is not another build. With no list, the field is the body's

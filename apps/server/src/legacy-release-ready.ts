@@ -8,6 +8,8 @@ import {
     type AnnouncePorts,
     announceRelease,
     type FieldIssue,
+    keptBuildUrl,
+    keptChanges,
     matchReleaseType,
     newCardJobKey,
     RELEASE_CARD_JOB,
@@ -25,15 +27,14 @@ import {
 } from './legacy-release-answers.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import { rateLimit } from './rate-limit.ts'
-import { releaseTypeReader } from './releases.ts'
+import { CHANGES_SENT_MAX, releaseTypeReader } from './releases.ts'
 
 /** Announcements of one project a minute (13 §9). */
 const PER_PROJECT_PER_MINUTE = 30
 /** Who a release and its events say announced it. */
 export const LEGACY_ACTOR = 'system:legacy_shim'
 
-/** The old payload's texts, with the most each may be, and its lists. Changes and the build link are checked
- * and not stored: nothing holds them yet. */
+/** The old payload's texts, with the most each may be, and its lists. */
 const TEXTS = { artifact: 2000, commit_sha: 100, release_url: 2000, run_url: 2000 }
 const LISTS = ['changes', 'authors']
 
@@ -185,8 +186,34 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
 
         const commit = text(given.commit_sha)
         let url = text(given.release_url)?.trim() || undefined
-        // An empty list is what a pipeline that found nobody sends: it takes no authors away.
-        let authors = Array.isArray(given.authors) && given.authors.length > 0 ? given.authors : undefined
+        // This route takes any text for the run's link: one that cannot be kept is left out of a good build too.
+        const run = text(given.run_url)?.trim()
+        const buildUrl = keptBuildUrl(run)
+
+        if (run && !buildUrl) {
+            leftOut.push({
+                field: 'run_url',
+                message:
+                    '"run_url" was not kept: a build link is an https URL with no user name or password in it.'
+            })
+        }
+
+        // An empty list is what a pipeline that found nothing sends: it takes nothing away.
+        const told = (value: unknown) => (Array.isArray(value) && value.length > 0 ? value : undefined)
+        const changed = told(given.changes)
+
+        if (changed && changed.length > CHANGES_SENT_MAX) {
+            leftOut.push({
+                field: 'changes',
+                message: `only the first ${CHANGES_SENT_MAX} changes sent were read`
+            })
+        }
+
+        const lists = {
+            authors: told(given.authors),
+            // Read once, however often the announcement is sent.
+            changes: changed && keptChanges(changed.slice(0, CHANGES_SENT_MAX))
+        }
         /** The fields, by key, that the announcement goes without: a failed build's only. */
         const without = new Set<string>()
         const announce = () =>
@@ -199,10 +226,20 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
                 tag,
                 commitSha: commit ?? null,
                 url: url ?? null,
-                ...(authors && { authors }),
+                ...(lists.authors && { authors: lists.authors }),
+                ...(lists.changes && { readChanges: lists.changes }),
+                ...(buildUrl && { buildUrl }),
                 status,
-                // What a field may read by the names the API's announcement has (03 §7.5).
-                payload: { tag, ...(commit && { commit }), ...(url && { url }), status, ...placed },
+                // What a field may read by the names the API's announcement has (03 §7.5). Not the run's link,
+                // which is another on every run, nor the changes: a field of either would make a re-run another
+                // build, or have it refused.
+                payload: {
+                    tag,
+                    ...(commit && { commit }),
+                    ...(url && { url }),
+                    status,
+                    ...placed
+                },
                 actor: LEGACY_ACTOR,
                 newCard: true
             })
@@ -224,29 +261,35 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
         }
 
         const rejected = () => !result.ok && result.error.code === 'release.reannounce_rejected'
-        // Other authors are another build, which a type that takes no re-announcements refuses. This route took
-        // them without keeping them, and still takes the announcement: the release keeps the ones it has. They
-        // are left out only where that makes the difference.
-        const retryWithoutAuthors = async () => {
-            if (!authors || !rejected()) return
+        // Another list is another build, which a type that takes no re-announcements refuses. This route took
+        // these without keeping them, and still takes the announcement: the release keeps the ones it has.
+        // A list is left out only where that makes the difference.
+        const retryWithoutLists = async () => {
+            const sent = { ...lists }
 
-            const sent = authors
-            authors = undefined
-            const retried = await announce()
+            for (const dropped of [['authors'], ['changes'], ['authors', 'changes']] as const) {
+                if (!rejected() || !dropped.every((list) => sent[list])) continue
 
-            if (!retried.ok && retried.error.code === 'release.reannounce_rejected') {
-                authors = sent
-                return
+                Object.assign(lists, sent)
+                for (const list of dropped) lists[list] = undefined
+                const retried = await announce()
+
+                if (!retried.ok && retried.error.code === 'release.reannounce_rejected') {
+                    Object.assign(lists, sent)
+                    continue
+                }
+
+                result = retried
+                leftOut.push(
+                    ...dropped.map((field) => ({
+                        field,
+                        message: `The ${field} were left out: this release type takes no re-announcements.`
+                    }))
+                )
             }
-
-            result = retried
-            leftOut.push({
-                field: 'authors',
-                message: 'The authors were left out: this release type takes no re-announcements.'
-            })
         }
 
-        await retryWithoutAuthors()
+        await retryWithoutLists()
 
         // A type that takes no re-announcements refuses another build. A field that reads the status makes
         // the same commit look like one, so its failure is sent once more with no field at all.
@@ -257,7 +300,7 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
                 message: 'Every field value was left out: this release type takes no re-announcements.'
             })
             result = await announce()
-            await retryWithoutAuthors()
+            await retryWithoutLists()
         }
 
         // Others kept writing the release: nothing was taken, and the same request can be sent again.
@@ -268,7 +311,26 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
         // A build that still waits for a field has no card, whether its release says `building` or, replaced
         // by a newer one, only that its build is pending: the pipeline must hear why.
         if (result.release.status === 'building' || result.release.buildPending) {
-            return refused(result.warnings.map(({ message }) => message).join('; '))
+            const { fields } = result.release
+            const awaited = new Set(
+                (match.ok ? match.type.fields : [])
+                    .filter(({ required, key }) => required && !Object.hasOwn(fields, key))
+                    .map(({ key }) => key)
+            )
+            // The pipeline is told what the release waits for; what else was not taken is for Grant's log.
+            const lacking = result.warnings.filter(({ field }) => awaited.has(field))
+            const others = [...leftOut, ...result.warnings.filter((each) => !lacking.includes(each))]
+
+            if (others.length > 0) {
+                log.warn(
+                    { project: project.slug, tag: tag.slice(0, 200), warnings: others },
+                    'the older release route was sent more than it could take of a release that waits'
+                )
+            }
+
+            return refused(
+                (lacking.length > 0 ? lacking : result.warnings).map((each) => each.message).join('; ')
+            )
         }
 
         // Every announcement gets a new card, as from the older bot. One that changed nothing wrote nothing,

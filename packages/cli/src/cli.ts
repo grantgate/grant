@@ -85,6 +85,8 @@ const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', r
         'attempt',
         'field',
         'author',
+        'change',
+        'build-url',
         'set'
     ]
 }
@@ -93,7 +95,25 @@ const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', r
 const MAX_ATTEMPT = 2_147_483_647
 
 /** The body keys `release announce` has options for: `--set` leaves them to those. */
-const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'fields', 'authors']
+const OWN_KEYS = [
+    'tag',
+    'type',
+    'commit',
+    'ref',
+    'url',
+    'status',
+    'attempt',
+    'fields',
+    'authors',
+    'changes',
+    'buildUrl'
+]
+/** The options that are not named as the body key they set. */
+const OPTION_OF: Record<string, string> = {
+    authors: '--author <name>[=<commits>]',
+    changes: '--change <message>',
+    buildUrl: '--build-url <url>'
+}
 /** Keys that would reach an object's prototype rather than become data. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -172,8 +192,10 @@ Commands:
   release announce --tag <tag> [--project <id|slug>] [--type <id>] [--commit <sha>]
                    [--ref <ref>] [--status building|ready|failed] [--url <url>]
                    [--attempt <n>] [--field <key>=<value>]... [--set <path>=<value>]...
-                   [--author <name>[=<commits>]]...
+                   [--author <name>[=<commits>]]... [--change <message>]... [--build-url <url>]
                      --author names one author of the release, with their number of commits.
+                     --change is one change in the release, by its message, newest first. Leave it out on a
+                     re-run of CI, which can list other changes for the same commit.
                      --set puts a value elsewhere in the body, for a field read from there.
                      Announce a release. Reads GRANT_URL, GRANT_TOKEN (a project CI token)
                      and GRANT_PROJECT. On GitHub Actions, on the push of a tag, the tag,
@@ -189,6 +211,18 @@ API base path: ${API_BASE_PATH}`
 
 function usageError(message: string): never {
     throw new GrantApiError(0, 'usage', message)
+}
+
+/** Each `--change` is one change: of a value of several lines the server would keep only the first. */
+function parseChanges(values: readonly string[] | undefined) {
+    return values?.map((message) => {
+        if (/[\n\r\u2028\u2029]/.test(message.trim()))
+            usageError(
+                '--change takes one change on one line: repeat --change for each, as in --change "Fix the cart" --change "Bump".'
+            )
+
+        return { message }
+    })
 }
 
 /** `key=value` pairs; a key given twice is a mistake, not an override. */
@@ -270,9 +304,7 @@ function parseSets(values: string[] | undefined): Record<string, unknown> {
             usageError(
                 first === 'fields'
                     ? `Set fields with --field <key>=<value>, not --set ${value.slice(0, at)}.`
-                    : first === 'authors'
-                      ? 'Set authors with --author <name>[=<commits>], not --set.'
-                      : `Set ${first} with --${first}, not --set.`
+                    : `Set ${first} with ${OPTION_OF[first] ?? `--${first}`}, not --set.`
             )
         }
 
@@ -348,6 +380,8 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
     const url = option('url') ?? (fromRun ? runUrl : undefined)
     const fields = parseFields(values.field as string[] | undefined)
     const authors = parseAuthors(values.author as string[] | undefined)
+    const changes = parseChanges(values.change as string[] | undefined)
+    const buildUrl = option('build-url')
 
     return {
         ...parseSets(values.set as string[] | undefined),
@@ -359,7 +393,9 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
         ...(status !== undefined && { status: status as AnnounceStatus }),
         ...(attemptText !== undefined && { attempt: Number(attemptText) }),
         ...(fields && { fields }),
-        ...(authors && { authors })
+        ...(authors && { authors }),
+        ...(changes && { changes }),
+        ...(buildUrl && { buildUrl })
     }
 }
 
@@ -465,6 +501,8 @@ export async function runCli(
                 attempt: { type: 'string' },
                 field: { type: 'string', multiple: true },
                 author: { type: 'string', multiple: true },
+                change: { type: 'string', multiple: true },
+                'build-url': { type: 'string' },
                 set: { type: 'string', multiple: true }
             }
         })

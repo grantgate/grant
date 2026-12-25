@@ -142,6 +142,8 @@ describe('reading releases over HTTP', () => {
                     revision: 1,
                     fields: { channel: 'stable' },
                     authors: [],
+                    buildUrl: null,
+                    changesCount: 0,
                     readyAt: '2026-12-10T10:00:01.000Z',
                     createdAt: '2026-12-10T10:00:01.000Z',
                     updatedAt: '2026-12-10T10:00:01.000Z',
@@ -280,6 +282,43 @@ describe('reading releases over HTTP', () => {
         const fresh = await json(await get(`/releases/${await announce('v2.0.0')}`))
         expect(fresh.events.map((event: { type: string }) => event.type)).toEqual(['announced'])
         expect(fresh.olderEvents).toBe(false)
+    })
+
+    it('shows the changes and build link of a release, and no changes in a list', async () => {
+        const change = {
+            sha: 'a1b2c3d',
+            message: 'Fix the cart',
+            authorName: 'Ann',
+            authorLogin: null,
+            prNumber: 12,
+            prUrl: 'https://scm.acme.test/pr/12',
+            issueKeys: ['WEB-1'],
+            committedAt: new Date('2026-12-01T10:00:00Z')
+        }
+        const unnamed = { ...change, authorName: null, prNumber: null, prUrl: null, committedAt: null }
+        const buildUrl = 'https://ci.acme.test/1'
+        const id = await announce('v1.0.0', { changes: [change, unnamed], changesCount: 700, buildUrl })
+        const body = await json(await get(`/releases/${id}`))
+        const shown = {
+            sha: 'a1b2c3d',
+            message: 'Fix the cart',
+            author: { name: 'Ann', login: null },
+            pr: 12,
+            prUrl: 'https://scm.acme.test/pr/12',
+            issues: ['WEB-1'],
+            committedAt: '2026-12-01T10:00:00.000Z'
+        }
+
+        expect(body.changes).toEqual([
+            shown,
+            { ...shown, author: null, pr: null, prUrl: null, committedAt: null }
+        ])
+        expect(body.release).toMatchObject({ buildUrl, changesCount: 700 })
+
+        const page = await json(await get('/projects/shop/releases'))
+
+        expect(page.items[0]).toMatchObject({ buildUrl, changesCount: 700 })
+        expect(page.items[0]).not.toHaveProperty('changes')
     })
 
     it('finds nothing of another organization, and asks who is reading', async () => {

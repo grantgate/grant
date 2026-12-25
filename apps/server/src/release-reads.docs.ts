@@ -22,8 +22,20 @@ export const event = z.strictObject({
 
 export const releasePage = z.strictObject({ items: z.array(shown), nextCursor: z.string().nullable() })
 
+export const change = z.strictObject({
+    sha: z.string(),
+    message: z.string(),
+    author: z.strictObject({ name: z.string(), login: z.string().nullable() }).nullable(),
+    pr: z.int().nullable(),
+    prUrl: z.string().nullable(),
+    issues: z.array(z.string()),
+    committedAt: z.iso.datetime().nullable()
+})
+
 export const releaseDetail = z.strictObject({
     release: shown,
+    /** The first 500 the release was told of, in the order it was told them. */
+    changes: z.array(change),
     project: z.strictObject({ id: z.string(), slug: z.string(), name: z.string() }),
     events: z.array(event),
     olderEvents: z.boolean()

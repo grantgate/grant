@@ -26,7 +26,25 @@ export interface ReleaseAnnouncement {
      * them. Grant keeps no email address.
      */
     authors?: ReleaseAuthor[]
+    /**
+     * What is in the release, newest first. Left out, a release of the same commit keeps the list it has;
+     * `[]` clears it. Grant keeps the first line of each message and no email address. A re-run of CI can
+     * compute another list for the same commit: leave it out then.
+     */
+    changes?: ReleaseChange[]
+    /** The CI run that built it, an https URL. Left out, a release of the same commit keeps it. */
+    buildUrl?: string | null
     [key: string]: unknown
+}
+
+export interface ReleaseChange {
+    message?: string
+    sha?: string
+    author?: { name?: string; login?: string | null } | null
+    pr?: number
+    prUrl?: string
+    issues?: string[]
+    committedAt?: string
 }
 
 export interface ReleaseAuthor {
@@ -53,6 +71,8 @@ export interface AnnouncedRelease {
         fields: Record<string, unknown>
         /** The most commits first. */
         authors: Array<{ name: string; login: string | null; commits: number }>
+        buildUrl: string | null
+        changesCount: number
     }
     warnings: Array<{ field: string; message: string }>
 }

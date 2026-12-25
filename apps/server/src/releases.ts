@@ -39,6 +39,8 @@ export const ANNOUNCE_RATE = { max: 120, windowMs: 60_000 }
 
 /** A release keeps the 100 authors with the most commits; a list longer than this is a mistake. */
 const AUTHORS_SENT_MAX = 1000
+/** A release keeps the first 500 changes; a list longer than this is a mistake. */
+export const CHANGES_SENT_MAX = 5000
 
 /** `GRANT_MAX_BODY_KB` default (09 §16): room for every field a release type can hold. */
 export const ANNOUNCE_BODY_LIMIT = 512 * 1024
@@ -69,6 +71,31 @@ const announceBody = z.looseObject({
         .nullish()
         .describe(
             'Who wrote the release. Grant keeps the name, login and commits of the 100 with the most commits, and no email address. Left out, or with nothing that can be kept, a release of the same commit keeps the authors it has; `[]` clears them. A different list for a release already built is a new build, but the first list a release is told is added in place.'
+        ),
+    changes: z
+        .array(
+            // Text is cut to its limit rather than refused, and other keys are neither kept nor refused.
+            z.looseObject({
+                message: z.string().nullish(),
+                sha: z.string().nullish(),
+                author: z.looseObject({ name: z.string().nullish(), login: z.string().nullish() }).nullish(),
+                pr: z.int().nullish(),
+                prUrl: z.string().nullish(),
+                issues: z.array(z.string()).nullish(),
+                committedAt: z.string().nullish()
+            })
+        )
+        .max(CHANGES_SENT_MAX)
+        .nullish()
+        .describe(
+            'What is in the release, newest first. Grant keeps the first line of each message and no email address in names and messages, of at most 500 changes. Left out, or with nothing that can be kept, a release of the same commit keeps the list it has; `[]` clears it. A different list for a release already built is a new build, but the first list a release is told is added in place. A re-run of CI can compute another list for the same commit, such as `git log <last tag>..HEAD` once the tag exists: leave `changes` out on a re-run, which keeps the stored one.'
+        ),
+    buildUrl: z
+        .string()
+        .max(2000)
+        .nullish()
+        .describe(
+            'The CI run that built the release: an `https` URL with no user name or password. Left out, a release of the same commit keeps it.'
         )
 })
 
@@ -86,6 +113,8 @@ export const releaseView = (release: ReleaseSummary) => ({
     revision: release.revision,
     fields: release.fields,
     authors: release.authors,
+    buildUrl: release.buildUrl,
+    changesCount: release.changesCount,
     readyAt: release.readyAt?.toISOString() ?? null,
     createdAt: release.createdAt.toISOString(),
     updatedAt: release.updatedAt.toISOString()
@@ -231,6 +260,8 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 url: url ?? null,
                 ...(status && { status }),
                 ...(body.value.authors && { authors: body.value.authors }),
+                ...(body.value.changes && { changes: body.value.changes }),
+                buildUrl: body.value.buildUrl ?? null,
                 payload: body.value,
                 actor: `token:${token.id}`
             })

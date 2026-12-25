@@ -16,8 +16,14 @@ export const releaseReady = z.looseObject({
     artifact: said('string', 'What was built, such as an image reference.'),
     commit_sha: said('string', 'The commit that was built.'),
     release_url: said('string', 'A page about the build.'),
-    run_url: said('string', 'The pipeline run. Accepted and not kept yet.'),
-    changes: said('array', 'Accepted and not kept yet.'),
+    run_url: said(
+        'string',
+        'The pipeline run. Kept as `buildUrl` of the release, which no field reads here; one that is not an `https` URL, or that has a user name or password, is left out.'
+    ),
+    changes: said(
+        'array',
+        'What is in the release: a message for each, or entries as `changes` of the announce route. Kept as those, with the first line of a message and no email address; an empty list changes nothing. The first 5,000 are read, and no field reads them here.'
+    ),
     authors: said(
         'array',
         'Who wrote the release: `{ name, commits }` for each, `login` besides. Kept as `authors` of the announce route, with no email address; an empty list changes nothing.'

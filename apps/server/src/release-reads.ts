@@ -4,7 +4,7 @@
 // token; these are read with the session, like the rest of the dashboard.
 
 import { RELEASE_STATUSES, type ReleaseStatus } from '@grantgate/config-model'
-import type { ReleaseSummary } from '@grantgate/core'
+import type { KeptChange, ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ReleaseEventRow, ReleaseStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import type { z } from 'zod'
@@ -34,6 +34,16 @@ export const readView = (release: ReleaseSummary) => ({
     source: release.source,
     announcedBy: release.announcedBy,
     supersededBy: release.supersededBy
+})
+
+const changeView = (change: KeptChange) => ({
+    sha: change.sha,
+    message: change.message,
+    author: change.authorName === null ? null : { name: change.authorName, login: change.authorLogin },
+    pr: change.prNumber,
+    prUrl: change.prUrl,
+    issues: change.issueKeys,
+    committedAt: change.committedAt?.toISOString() ?? null
 })
 
 export const eventView = (event: ReleaseEventRow) => ({
@@ -198,6 +208,7 @@ export function releaseReadRoutes({ auth, projects, releases }: ReleaseReadOptio
 
         return c.json({
             release: readView(release),
+            changes: release.changes.map(changeView),
             project: { id: project.id, slug: project.slug, name: project.name },
             events: events.slice(-RELEASE_EVENTS_SHOWN).map(eventView),
             olderEvents: events.length > RELEASE_EVENTS_SHOWN

@@ -266,6 +266,8 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                     artifact: 'https://cdn.acme.test/web-1.2.3.tgz'
                 },
                 authors: [],
+                buildUrl: null,
+                changesCount: 0,
                 readyAt: now.toISOString(),
                 createdAt: now.toISOString(),
                 updatedAt: now.toISOString()
@@ -401,6 +403,79 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                 code: 'validation.failed',
                 errors: [{ pointer }]
             })
+        }
+
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')).toBeUndefined()
+    })
+
+    it('keeps the changes and build link it is sent, and no email address', async () => {
+        const { token } = await issue()
+        const buildUrl = 'https://ci.acme.test/runs/1'
+        const changes = [
+            {
+                message: 'Fix the cart <jane@acme.test>\n\nbody',
+                sha: 'A1B2C3D',
+                pr: 12,
+                by: 'jane@acme.test'
+            },
+            { sha: 'e4f5a6b', author: { name: 'Ann', login: 'ann' } }
+        ]
+        const response = await announce(token, { tag: 'v3.0.0', buildUrl, changes })
+
+        expect(response.status).toBe(201)
+
+        const answer = (await response.json()) as Record<string, unknown>
+
+        expect(answer).toMatchObject({
+            release: { buildUrl, changesCount: 2 },
+            warnings: [{ field: 'changes' }, { field: 'changes' }]
+        })
+
+        const kept = await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')
+
+        expect(kept?.changes).toMatchObject([
+            { message: 'Fix the cart', sha: 'a1b2c3d', prNumber: 12 },
+            { message: '', sha: 'e4f5a6b', authorLogin: 'ann' }
+        ])
+        expect(JSON.stringify([answer, kept])).not.toContain('jane@acme.test')
+        // Left out, they stay. `[]` clears the list, which is another build; the link stays with its commit.
+        expect(await (await announce(token, { tag: 'v3.0.0' })).json()).toMatchObject({
+            outcome: 'unchanged',
+            release: { buildUrl, changesCount: 2 }
+        })
+        expect(
+            await (await announce(token, { tag: 'v3.0.0', changes: [], buildUrl: null })).json()
+        ).toMatchObject({ outcome: 'reannounced', release: { buildUrl, changesCount: 0 } })
+    })
+
+    it('refuses changes of the wrong shape and a build link it cannot keep', async () => {
+        const { token } = await issue()
+        const cases: Array<[unknown, string]> = [
+            ['fix', '/changes'],
+            [['fix'], '/changes/0'],
+            [[{ message: 7 }], '/changes/0/message'],
+            [[{ author: 'Ann' }], '/changes/0/author'],
+            [[{ pr: '12' }], '/changes/0/pr'],
+            [[{ issues: 'WEB-1' }], '/changes/0/issues'],
+            [Array.from({ length: 5001 }, () => ({})), '/changes']
+        ]
+
+        for (const [changes, pointer] of cases) {
+            const response = await announce(token, { tag: 'v3.0.0', changes })
+
+            expect(response.status, pointer).toBe(422)
+            expect(await response.json()).toMatchObject({
+                code: 'validation.failed',
+                errors: [{ pointer }]
+            })
+        }
+
+        for (const buildUrl of ['http://ci.acme.test/1', 'https://jane:hunter2@ci.acme.test/1']) {
+            const response = await announce(token, { tag: 'v3.0.0', buildUrl })
+            const answer = await response.json()
+
+            expect([response.status, answer]).toMatchObject([422, { code: 'release.invalid_url' }])
+            expect(JSON.stringify(answer)).not.toContain('hunter2')
         }
 
         expect(await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')).toBeUndefined()
