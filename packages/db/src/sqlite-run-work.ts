@@ -21,13 +21,12 @@ const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
 
 /** The run while it runs, its project still as judged, and the person still who they were. */
 const workable = (work: PreparedRunWork) => {
-    const { orgId, runId, projectId, publishedRevisionId, session, access, needsOpenProject } = work
+    const { orgId, runId, projectId, publishedRevisionId, session, access } = work
 
     return sql`id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
         AND status = 'running' AND dispatch_uncertain = 0
         AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId}
-            AND published_revision_id = ${publishedRevisionId}
-            ${needsOpenProject ? sql`AND archived_at IS NULL` : sql``})
+            AND published_revision_id = ${publishedRevisionId})
         AND ${sqliteApprovalSessionCurrent(session)}
         AND ${currentProjectAccess({ orgId, projectId }, access, instant)}`
 }

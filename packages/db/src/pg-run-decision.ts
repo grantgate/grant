@@ -161,6 +161,8 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
         payload
     } = evidence
     const { orgId, approverId } = history
+    // A rejection is taken in an archived project too: a run and its lock can always be ended.
+    const open = decision === 'rejected' ? sql`` : sql`AND archived_at IS NULL`
     // Validate native column limits before binding trusted but potentially stale evidence.
     if (runVersion >= 2_147_483_647 || Math.max(releaseRevision, releaseRowVersion) > 2_147_483_647)
         return 'stale'
@@ -176,7 +178,7 @@ async function commit(db: PgDb, evidence: PreparedDecision | undefined): Promise
                 await lockRunWrites(tx, projectId)
                 const owner = await tx.execute<{ id: string }>(sql`
                         SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
-                            AND archived_at IS NULL AND published_revision_id = ${policyRevisionId}::uuid
+                            ${open} AND published_revision_id = ${policyRevisionId}::uuid
                         FOR SHARE NOWAIT`)
                 if (!owner.rows.length) return 'stale'
                 const target = await tx.execute<{ id: string }>(sql`

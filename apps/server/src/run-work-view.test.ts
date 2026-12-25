@@ -162,7 +162,7 @@ describe('the checklist of a run', () => {
     it('offers nothing when what may be done cannot be judged, and logs it', async () => {
         const runId = await running()
         const broken = {
-            getDispatchState: async () => {
+            listApprovalCandidates: async () => {
                 throw new TypeError('lost')
             }
         }
@@ -213,7 +213,7 @@ const cases: Case[] = [
     ],
     [
         'the requester in an archived project',
-        { tick: false, succeed: true, fail: true },
+        { tick: true, succeed: true, fail: true },
         async () => {
             const runId = await running()
             await tickRequired(runId)

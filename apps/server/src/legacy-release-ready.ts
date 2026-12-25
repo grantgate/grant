@@ -92,6 +92,13 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
 
         const { mapping, project, published, types } = found
 
+        // Only a new release is refused: `deploy-result` still records how a deploy that was sent ended.
+        if (project.archived) {
+            return refused(
+                `Project ${project.slug} is archived, so it takes no new releases. Restore it in Grant, then announce again.`
+            )
+        }
+
         // Stated, so that a failure counts even for another commit than the release's (03 D-03.29).
         const status = body.status === 'success' ? 'ready' : 'failed'
         const wrong = misshapen(body)

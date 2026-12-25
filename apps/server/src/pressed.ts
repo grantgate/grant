@@ -20,7 +20,7 @@ export interface PressedSubject {
 }
 
 /** Why what the button showed is not what there is now. */
-export type Outdated = 'release_changed' | 'action_unavailable' | 'config_invalid'
+export type Outdated = 'release_changed' | 'action_unavailable' | 'config_invalid' | 'project_archived'
 
 export interface Pressed {
     release: ReleaseSummary
@@ -64,13 +64,15 @@ export async function readPressed(
         revisionId,
         action: found ?? null,
         environment: where ?? null,
-        outdated:
-            release.revision !== subject.releaseRevision
-                ? 'release_changed'
-                : revision && !config
-                  ? 'config_invalid'
-                  : offered
-                    ? null
-                    : 'action_unavailable'
+        // First: a newer card or another action would not help while nothing can be run.
+        outdated: project.archived
+            ? 'project_archived'
+            : release.revision !== subject.releaseRevision
+              ? 'release_changed'
+              : revision && !config
+                ? 'config_invalid'
+                : offered
+                  ? null
+                  : 'action_unavailable'
     }
 }

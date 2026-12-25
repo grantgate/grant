@@ -4,7 +4,8 @@
 // publish (09 §13.3), and a member who creates one becomes its project_admin (12 §12.3 P2). Importing an
 // export is in project-import.ts.
 // One project is read by anyone in the organization. Its name can be changed here only until something is
-// published: from then it is the one the configuration gives it (10 §7.1).
+// published: from then it is the one the configuration gives it (10 §7.1). Archiving keeps everything and
+// starts nothing new.
 
 import { label, slug } from '@grantgate/config-model'
 import type { Clock, IdGenerator } from '@grantgate/core'
@@ -21,13 +22,16 @@ import * as api from './projects.docs.ts'
 
 export interface ProjectRouteOptions {
     auth: OrgAuth
-    projects: Pick<ConfigStore, 'listProjects' | 'createProject' | 'findProject' | 'renameProject'>
+    projects: Pick<
+        ConfigStore,
+        'listProjects' | 'createProject' | 'findProject' | 'renameProject' | 'setProjectArchived'
+    >
     /** The caller's roles in a project, which add to what their organization role allows (12 §12.4). */
     roles: ProjectRoles
     clock: Clock
     ids: IdGenerator
     onEvent?: (event: {
-        type: 'project.created' | 'project.renamed'
+        type: 'project.created' | 'project.renamed' | 'project.archived' | 'project.restored'
         projectId: string
         orgId: string
         actor: string
@@ -36,7 +40,8 @@ export interface ProjectRouteOptions {
 
 /** The slug and name a published document can later change (03 §5): the same rules apply here. */
 const createBody = z.strictObject({ slug, name: label })
-const renameBody = z.strictObject({ name: label })
+/** One change at a time. */
+const changeBody = z.union([z.strictObject({ name: label }), z.strictObject({ archived: z.boolean() })])
 
 const smallBody = (detail: string) =>
     bodyLimit({
@@ -45,8 +50,8 @@ const smallBody = (detail: string) =>
             problem(c, { status: 413, code: 'request.too_large', title: 'Body too large', detail })
     })
 
-const detailOf = ({ id, slug, name, publishedRevisionId }: ProjectRow) =>
-    ({ id, slug, name, publishedRevisionId }) satisfies z.infer<typeof api.projectDetail>
+const detailOf = ({ id, slug, name, archived, publishedRevisionId }: ProjectRow) =>
+    ({ id, slug, name, archived, publishedRevisionId }) satisfies z.infer<typeof api.projectDetail>
 
 export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: ProjectRouteOptions): Hono {
     const app = new Hono()
@@ -171,7 +176,7 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
         const last = items.at(-1)
 
         return c.json({
-            items: items.map(({ id, slug, name }) => ({ id, slug, name })),
+            items: items.map(({ id, slug, name, archived }) => ({ id, slug, name, archived })),
             nextCursor: rows.length > page.limit && last ? writeCursor([last.slug]) : null
         } satisfies z.infer<typeof api.projectPage>)
     })
@@ -183,18 +188,18 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
         return read.ok ? c.json(detailOf(read.project)) : read.response
     })
 
-    app.patch('/:project', describe(api.changeProject, renameBody))
-    app.patch('/:project', smallBody('Send only {"name": "…"}.'), async (c) => {
+    app.patch('/:project', describe(api.changeProject, changeBody))
+    app.patch('/:project', smallBody('Send only {"name": "…"} or {"archived": true}.'), async (c) => {
         const before = await configurable(c)
         if (!before.ok) return before.response
-        const body = await readBody(c, renameBody)
+        const body = await readBody(c, changeBody)
 
         if (!body.ok) {
             return problem(c, {
                 status: 422,
                 code: 'validation.failed',
                 title: 'The change is not valid',
-                detail: 'Send {"name": "…"}: 1 to 60 characters on one line. The slug does not change.',
+                detail: 'Send {"name": "…"} (1 to 60 characters on one line), or {"archived": true} or {"archived": false}, one at a time. The slug does not change.',
                 errors: body.issues
             })
         }
@@ -203,6 +208,19 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
         const now = await configurable(c)
         if (!now.ok) return now.response
         const { access, project } = now
+        const actor = `user:${access.session.user.id}`
+        const told = { projectId: project.id, orgId: access.orgId, actor }
+
+        if ('archived' in body.value) {
+            const { archived } = body.value
+            const changed = await projects.setProjectArchived(access.orgId, project.id, archived, clock.now())
+
+            // Already so, or changed by someone else just now: the answer is the same, and nothing to record.
+            if (changed) onEvent?.({ type: archived ? 'project.archived' : 'project.restored', ...told })
+
+            return c.json(detailOf({ ...project, archived }))
+        }
+
         const renamed = await projects.renameProject(access.orgId, project.id, body.value.name, clock.now())
 
         if (!renamed) {
@@ -214,8 +232,7 @@ export function projectRoutes({ auth, projects, roles, clock, ids, onEvent }: Pr
             })
         }
 
-        const actor = `user:${access.session.user.id}`
-        onEvent?.({ type: 'project.renamed', projectId: project.id, orgId: access.orgId, actor })
+        onEvent?.({ type: 'project.renamed', ...told })
 
         return c.json(detailOf({ ...project, name: body.value.name }))
     })

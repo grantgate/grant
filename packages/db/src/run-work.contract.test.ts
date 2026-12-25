@@ -342,12 +342,13 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
         expect(await read(ended)).toMatchObject({ status: 'timed_out' })
     })
 
-    // As a cancellation: a run and its lock can always be ended.
-    it('can still end a run of an archived project, which takes no more ticks', async () => {
+    // What was started may be finished.
+    it('takes ticks and ends a run that was running when its project was archived', async () => {
+        await move('running')
         await execute(sql`UPDATE project SET archived_at = created_at WHERE id = ${projectId}`)
 
-        expect(await tick('login')).toBe('stale')
-        expect(await items()).toEqual({})
+        expect(await tick('login')).toBe('recorded')
+        expect(await tick('login', false)).toBe('recorded')
 
         expect(await finish()).toBe(true)
         expect(await read()).toMatchObject({ status: 'succeeded' })

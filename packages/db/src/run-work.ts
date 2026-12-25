@@ -38,29 +38,29 @@ export type TickOutcome = 'recorded' | 'unchanged' | 'stale'
 
 /**
  * Both writes need the run to be `running` and look at no time limit: what a person says counts past it until
- * something ends the run, and once it has ended, nothing more is taken.
+ * something ends the run, and once it has ended, nothing more is taken. Neither asks whether the project is
+ * archived: what was started may be finished.
  */
 export interface RunWorkStore {
     /**
      * Ticks or unticks one item of a running checklist, merged into what the run keeps in the same write, so
      * that ticks of other items made meanwhile stay. `recorded`: done, with its `checklist_item` event.
      * `unchanged`: the item already was so, and nothing was written. `stale`: the run, the session, the access
-     * or the published revision no longer match, the project is archived, or the input could never be stored;
-     * nothing was written, so read and judge again. Errors as commitRunCancellation.
+     * or the published revision no longer match, or the input could never be stored; nothing was written, so
+     * read and judge again. Errors as commitRunCancellation.
      */
     commitChecklistTick(scope: OrgScope, input: EvaluatedTick): Promise<TickOutcome>
     /**
      * Ends a running run as a person says it went, with its event. The caller must have checked that the run's
      * result mode is `manual`, by the revision it was admitted with: the store does not read it, and would end
-     * a run that a provider or its workflow is to report on. An archived project does not stop this, as it does
-     * not stop a cancellation: a run and its lock can always be ended. False: nothing was written, as `stale`
-     * above, also when anyone wrote the run since `runVersion`. Errors as commitRunCancellation.
+     * a run that a provider or its workflow is to report on. False: nothing was written, as `stale` above,
+     * also when anyone wrote the run since `runVersion`. Errors as commitRunCancellation.
      */
     commitRunFinish(scope: OrgScope, input: EvaluatedFinish): Promise<boolean>
 }
 
 /** Validate and capture what a write was judged from, before the adapter waits for it. */
-function prepareRunWork(scope: OrgScope, input: EvaluatedRunWork, needsOpenProject: boolean) {
+function prepareRunWork(scope: OrgScope, input: EvaluatedRunWork) {
     const { runId, projectId, publishedRevisionId } = input
     refuseUnusableId(input.session?.userId)
     const session = input.session && approvalSessionParameters(scope, input.session)
@@ -82,15 +82,14 @@ function prepareRunWork(scope: OrgScope, input: EvaluatedRunWork, needsOpenProje
         publishedRevisionId,
         session,
         access: held.access,
-        actor: `user:${session.userId}`,
-        needsOpenProject
+        actor: `user:${session.userId}`
     }
 }
 
 export type PreparedRunWork = NonNullable<ReturnType<typeof prepareRunWork>>
 
 export function prepareChecklistTick(scope: OrgScope, input: EvaluatedTick) {
-    const work = prepareRunWork(scope, input, true)
+    const work = prepareRunWork(scope, input)
     const { itemId, checked } = input
     if (
         !work ||
@@ -105,7 +104,7 @@ export function prepareChecklistTick(scope: OrgScope, input: EvaluatedTick) {
 }
 
 export function prepareRunFinish(scope: OrgScope, input: EvaluatedFinish) {
-    const work = prepareRunWork(scope, input, false)
+    const work = prepareRunWork(scope, input)
     const { runVersion, to, note } = input
     if (
         !work ||

@@ -29,13 +29,7 @@ export const checklist: RouteDoc = {
     caller: 'member',
     answers: { 200: work },
     errors: merged(acting, {
-        409: [
-            'project.archived',
-            'run.invalid_config',
-            'run.invalid_transition',
-            'run.not_checklist',
-            'run.unusable_id'
-        ],
+        409: ['run.invalid_config', 'run.invalid_transition', 'run.not_checklist', 'run.unusable_id'],
         503: ['run.work_recorded']
     })
 }

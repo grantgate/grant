@@ -38,6 +38,8 @@ export interface ProjectRow {
     name: string
     publishedRevisionId: string | null
     revisionSeq: number
+    /** An archived project starts nothing new. What was already sent still ends. */
+    archived: boolean
 }
 
 export interface RevisionRow {
@@ -305,12 +307,16 @@ export interface ConfigStore {
     getProject(id: string): Promise<ProjectRow | undefined>
     /**
      * The organization's projects by slug, at most `limit`, after the slug `after`. Slugs compare byte by
-     * byte on every dialect, so pages are the same everywhere.
+     * byte on every dialect, so pages are the same everywhere. Archived ones too, unless `unarchived`.
      */
-    listProjects(orgId: string, page: { limit: number; after?: string }): Promise<ProjectRow[]>
+    listProjects(
+        orgId: string,
+        page: { limit: number; after?: string; unarchived?: boolean }
+    ): Promise<ProjectRow[]>
     /**
-     * The organization's projects with a published channel of this connection to `target`, by slug, at most
-     * `limit`. Which of those channels anything routes to is for the caller, who reads the configuration.
+     * The organization's projects that are not archived and have a published channel of this connection to
+     * `target`, by slug, at most `limit`. Which of those channels anything routes to is for the caller, who
+     * reads the configuration.
      */
     listProjectsByChannel(
         orgId: string,
@@ -324,6 +330,11 @@ export interface ConfigStore {
      * (10 §7.1). False when it has published, or the organization has no such project.
      */
     renameProject(orgId: string, projectId: string, name: string, now: Date): Promise<boolean>
+    /**
+     * Archives a project, or restores it, of this organization. True when this call changed it: false when it was
+     * already so, or the organization has no such project.
+     */
+    setProjectArchived(orgId: string, projectId: string, archived: boolean, now: Date): Promise<boolean>
     /** Opens the project's single draft (D-03.1), based on the published revision. */
     openDraft(draft: OpenDraft): Promise<OpenDraftResult>
     /** Compare-and-set on draftVersion. Undefined when another save won or the revision is not a draft. */

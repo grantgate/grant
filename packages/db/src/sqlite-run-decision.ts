@@ -91,6 +91,8 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
     } = prepared
     const { orgId, approverId } = history
     const change = effect(changedAt)
+    // A rejection is taken in an archived project too: a run and its lock can always be ended.
+    const open = decision === 'rejected' ? sql`` : sql`archived_at IS NULL AND`
     // Carry the winning statement's clock sample to the vote insert, separately from run timestamps.
     const token = `${crypto.randomUUID()}:`
     const won = sql`id = ${runId} AND substr(op_token, 1, ${token.length}) = ${token}`
@@ -105,7 +107,7 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
                     AND created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+0 seconds') AND created_at <= ${instant}
                     AND updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0 seconds')
                     AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId}
-                        AND archived_at IS NULL AND published_revision_id = ${policyRevisionId})
+                        AND ${open} published_revision_id = ${policyRevisionId})
                     AND EXISTS (SELECT 1 FROM config_revision WHERE id = ${admittedRevisionId}
                         AND org_id = ${orgId} AND project_id = ${projectId}
                         AND status IN ('published', 'superseded') AND document_hash = ${admittedHash}

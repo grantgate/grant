@@ -137,7 +137,7 @@ async function report(
     // Of a space, only the projects with a channel to it are read: the limit is on those.
     const projects =
         space === undefined
-            ? await store.listProjects(scope.orgId, { limit: LOOKED_AT + 1 })
+            ? await store.listProjects(scope.orgId, { limit: LOOKED_AT + 1, unarchived: true })
             : await store.listProjectsByChannel(
                   scope.orgId,
                   { connectionId: connection.id, target: space },
@@ -224,8 +224,8 @@ async function report(
     if (shown.length === 0 && !uncertain) {
         notes.push(
             space === undefined
-                ? 'No project has a published configuration yet.'
-                : 'No project posts cards to this space through this connection. To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.'
+                ? 'No project has a published configuration yet (archived projects are left out).'
+                : 'No project posts cards to this space through this connection (archived projects are left out). To see its releases here, add this space as a channel in a project’s configuration, and use it in a route or as the default channel.'
         )
     }
     if (rest.length > 0) {

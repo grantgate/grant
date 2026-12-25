@@ -455,9 +455,10 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const updateMode = feasibleMode(template.updateMode, mode, card)
         const now = clock.now()
         const judged = { release, config: context.config, project: context.project, now }
-        // A release that failed has nothing to run. A webhook cannot send a press back (08 §10.1).
+        // A release that failed has nothing to run, nor has an archived project. A webhook cannot send a press
+        // back (08 §10.1).
         const buttons =
-            options.runActions && event === 'release.ready' && mode !== 'webhook'
+            options.runActions && !context.project.archived && event === 'release.ready' && mode !== 'webhook'
                 ? releaseButtons({ ...judged, revision: context.revision })
                 : undefined
         const input = releaseCardInput({
@@ -466,7 +467,9 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             channel,
             revision: context.revision,
             baseUrl: options.baseUrl,
-            recommendations: event === 'release.ready' ? releaseRecommendations(judged) : [],
+            // An archived project's rules recommend nothing: nothing of it can be run.
+            recommendations:
+                event === 'release.ready' && !context.project.archived ? releaseRecommendations(judged) : [],
             ...(buttons && { buttons })
         })
         if (release.url && !input.urls.releaseNotes) {

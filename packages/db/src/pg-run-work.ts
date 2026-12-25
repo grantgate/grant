@@ -41,7 +41,7 @@ async function guarded<T>(
     nothing: T,
     write: (guard: Guard) => Promise<T>
 ): Promise<T> {
-    const { orgId, runId, projectId, publishedRevisionId, session, access, needsOpenProject } = work
+    const { orgId, runId, projectId, publishedRevisionId, session, access } = work
     const texts = [access.orgRole, access.verifiedEmail]
     if (texts.some((value) => value !== null && !acceptsPgText(value))) return nothing
     try {
@@ -51,7 +51,6 @@ async function guarded<T>(
                 const project = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM project WHERE id = ${projectId}::uuid AND org_id = ${orgId}::uuid
                         AND published_revision_id = ${publishedRevisionId}::uuid
-                        ${needsOpenProject ? sql`AND archived_at IS NULL` : sql``}
                     FOR SHARE NOWAIT`)
                 if (!project.rows.length) return nothing
                 const locked = await lockPgApprovalSession(tx, session)

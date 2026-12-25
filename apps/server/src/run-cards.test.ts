@@ -795,6 +795,19 @@ describe('a finished run’s card', () => {
         expect(sent.at(-1)?.card).not.toContain('"op":')
     })
 
+    it('still says how a run of an archived project ended, with nothing to press', async () => {
+        const runId = await approved()
+        started(runId)
+        await store.setProjectArchived(orgId, projectId, true, new Date())
+        succeeded(runId)
+        sent = []
+
+        await show(runId, { runActions: true })
+
+        expect(sent.at(-1)?.title).toBe('Ship succeeded: v1.2.0')
+        expect(sent.at(-1)?.card).not.toContain('"op":')
+    })
+
     it('goes without buttons where its connection cannot take a press', async () => {
         const runId = await approved()
         started(runId)

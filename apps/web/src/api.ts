@@ -400,7 +400,7 @@ export interface LinkView {
     configRevisionId: string | null
     action: { id: string; label: string; style: string; inputs: LinkInput[] } | null
     environment: { id: string; name: string; protected: boolean } | null
-    outdated: 'release_changed' | 'action_unavailable' | 'config_invalid' | null
+    outdated: 'release_changed' | 'action_unavailable' | 'config_invalid' | 'project_archived' | null
 }
 
 export interface RunRequest {

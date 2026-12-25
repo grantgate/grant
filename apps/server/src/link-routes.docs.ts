@@ -45,7 +45,9 @@ export const pressed = z.strictObject({
         })
         .nullable(),
     environment: z.strictObject({ ...named, protected: z.boolean() }).nullable(),
-    outdated: z.enum(['release_changed', 'action_unavailable', 'config_invalid']).nullable()
+    outdated: z
+        .enum(['release_changed', 'action_unavailable', 'config_invalid', 'project_archived'])
+        .nullable()
 })
 
 export const link: RouteDoc = {

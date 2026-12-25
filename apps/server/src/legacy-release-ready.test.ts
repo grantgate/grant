@@ -162,6 +162,20 @@ describe('release-ready', () => {
         )
     })
 
+    it('takes no release in an archived project', async () => {
+        await store.setProjectArchived(ORG, project, true, now)
+
+        for (const status of ['success', 'failure']) {
+            await expect(send({ ...web, status })).resolves.toEqual(
+                no(
+                    'Project web is archived, so it takes no new releases. Restore it in Grant, then announce again.'
+                )
+            )
+        }
+        await expect(found()).resolves.toBeUndefined()
+        await expect(queued()).resolves.toBe(0)
+    })
+
     it('asks for no card for a tag that a newer release has replaced', async () => {
         await send({ ...web, release_tag: 'v1.0.0' })
         now = new Date(START.getTime() + 1000)

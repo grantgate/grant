@@ -985,6 +985,17 @@ export const runAdmission = (dialect: string, make: () => Harness) => {
             }
         )
 
+        it('takes a rejection in an archived project, and no approval', async () => {
+            await execute(sql`UPDATE project SET archived_at = created_at WHERE id = ${projectId}`)
+            const vetoed = sent === 'rejection'
+
+            expect(await commit()).toBe(vetoed)
+            expect(await store.getRun(pending.id)).toMatchObject({
+                status: vetoed ? 'rejected' : 'awaiting_approval',
+                version: vetoed ? 2 : 1
+            })
+        })
+
         // Only a veto closes the run; approvals racing each other are covered below.
         const veto = it.runIf(sent === 'rejection')
         veto('commits only one veto and one event across concurrent attempts without dispatch', async () => {

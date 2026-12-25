@@ -278,6 +278,15 @@ describe('opening a chat link', () => {
         })
     })
 
+    it('says when the project was archived since, before anything else about the card', async () => {
+        await store.setProjectArchived(orgId, projectId, true, now)
+        await publishConfig(fixture(), revisionId, [{ ...ship, id: 'other' }])
+
+        const answer = await json(await open(link().token, person().headers))
+
+        expect(answer).toMatchObject({ outdated: 'project_archived' })
+    })
+
     it('says when the action is no longer offered for the release', async () => {
         await publishConfig(fixture(), revisionId, [{ ...ship, id: 'other' }])
         const answer = await json(await open(link().token, person().headers))

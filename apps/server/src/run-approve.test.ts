@@ -19,6 +19,7 @@ import {
     people,
     person,
     post,
+    projectId,
     publish,
     releaseId,
     requester,
@@ -168,6 +169,16 @@ describe('POST /api/v1/runs/{runId}/approve', () => {
         ])
         // Their approval stands against a rejection.
         expect(await reject(other, runId)).toMatchObject({ http: 409, code: 'approval.duplicate' })
+    })
+
+    it('approves nothing in an archived project, and still rejects there', async () => {
+        const runId = await waiting()
+        await store.setProjectArchived(scope.orgId, projectId, true, requestTime)
+
+        expect(await send(approver, runId)).toMatchObject({ http: 409, code: 'project.archived' })
+        expect(await votes()).toEqual([])
+        expect(jobs()).toEqual([])
+        expect(await reject(approver, runId)).toMatchObject({ http: 200, run: { status: 'rejected' } })
     })
 
     it('does not count an approver who has left', async () => {

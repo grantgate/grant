@@ -286,6 +286,50 @@ describe('POST /api/v1/projects/{project}/releases', () => {
         })
     })
 
+    it('takes no release in an archived project, until it is restored', async () => {
+        const { token } = await issue()
+        await store.setProjectArchived(org, project, true, now)
+
+        const refused = await announce(token, { tag: 'v1.2.3' })
+
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toMatchObject({
+            code: 'project.archived',
+            detail: 'Project web is archived, so it takes no new releases.',
+            hint: expect.stringContaining('{"archived": false}')
+        })
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v1.2.3')).toBeUndefined()
+
+        await store.setProjectArchived(org, project, false, now)
+        expect((await announce(token, { tag: 'v1.2.3' })).status).toBe(201)
+    })
+
+    it('takes no release whose body arrives after its project was archived', async () => {
+        const { token } = await issue()
+        // Sent once the token and the project of the path have been read.
+        const body = new ReadableStream<Uint8Array>(
+            {
+                async pull(controller) {
+                    await store.setProjectArchived(org, project, true, now)
+                    controller.enqueue(new TextEncoder().encode(JSON.stringify({ tag: 'v1.2.3' })))
+                    controller.close()
+                }
+            },
+            { highWaterMark: 0 }
+        )
+
+        const refused = await app.request(`${BASE}/api/v1/projects/web/releases`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+            body,
+            duplex: 'half'
+        } as RequestInit)
+
+        expect(refused.status).toBe(409)
+        expect(await refused.json()).toMatchObject({ code: 'project.archived' })
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v1.2.3')).toBeUndefined()
+    })
+
     it('moves a building release to ready, and says which fields it ignored', async () => {
         const { token } = await issue()
 

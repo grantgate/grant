@@ -268,14 +268,13 @@ describe('POST /api/v1/runs/{runId}/checklist', () => {
         expect(await tick(requester, runId, 'pay')).toMatchObject({ http: 200 })
     })
 
-    it('refuses a tick in an archived project', async () => {
+    it('takes ticks on a run that was running when its project was archived, which can then succeed', async () => {
         const runId = await running()
         exec('UPDATE project SET archived_at = ?', new Date().toISOString())
 
-        const refused = await tick(requester, runId)
-        expect(refused).toMatchObject({ http: 409, code: 'project.archived' })
-        expect(refused.detail).toContain('finish the run')
-        expect(workEvents()).toEqual([])
+        expect(await tick(requester, runId, 'login')).toMatchObject({ http: 200 })
+        expect(await tick(requester, runId, 'pay')).toMatchObject({ http: 200 })
+        expect(await finish(requester, runId)).toMatchObject({ http: 200, run: { status: 'succeeded' } })
     })
 
     it('refuses a run of another kind, which has no checklist', async () => {

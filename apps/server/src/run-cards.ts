@@ -176,7 +176,7 @@ function saying(template: CardTemplate, text: string): CardTemplate {
 
 /** A run's card drawn for a channel, and what is written down when it is sent. */
 export function drawRunCard(
-    { facts, published }: RunCardRead,
+    { facts, published, archived }: RunCardRead,
     placement: RunCardPlacement,
     {
         channel,
@@ -203,10 +203,10 @@ export function drawRunCard(
     const news = newsOf(placement)
     const mode = (channel.mode ?? 'app') as ChannelMode
     const chosen = selectCardTemplate(config, event, channel, release.releaseTypeId)
-    // How to approve the run is said only while it can be.
+    // How to approve the run is said only while it can be: an archived project takes no approval.
     const how = howToApprove(channel.locale)
     const asked =
-        placement.status === 'awaiting_approval'
+        placement.status === 'awaiting_approval' && !archived
             ? chosen
             : {
                   ...chosen,
@@ -223,6 +223,7 @@ export function drawRunCard(
         placement.card === 'release' &&
         event === 'run.finished' &&
         release.status === 'ready' &&
+        !archived &&
         !replaced &&
         mode !== 'webhook'
     const buttons = offers
