@@ -64,7 +64,7 @@ export const googleChat: ConnectorModule = {
                 {
                     key: 'userTokenAudiences',
                     label: 'User token audiences',
-                    help: 'Audiences of an add-on’s user ID token taken as proof of who pressed a button. Leave empty not to use them.',
+                    help: 'An add-on’s OAuth client ID, as the Google Cloud console shows it, so that a mention is answered with what is ready. Leave empty not to use the user’s token.',
                     type: 'list'
                 }
             ],

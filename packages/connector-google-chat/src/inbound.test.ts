@@ -581,7 +581,8 @@ describe('parse', () => {
         }
 
         expect(actorOf(await parse(s, s.chat.addonEvent('button', { parameters: BUTTON })))).toMatchObject({
-            emailVerified: false
+            emailVerified: false,
+            identityHint: expect.stringContaining('read the user’s email')
         })
 
         for (const [name, userIdToken] of Object.entries(tokens)) {
@@ -592,22 +593,65 @@ describe('parse', () => {
                 actor: expect.objectContaining({ emailVerified: false, identityProven: false })
             })
             expect(JSON.stringify(events)).not.toContain('example.com')
+            // No setting would cure these: Google is not the authority for the address of any of them.
+            expect(actorOf(events)?.identityHint, name).toBeUndefined()
         }
     })
 
-    it('takes no email from a user token until its audience is allowed, and logs the audience to allow', async () => {
+    it('takes no email from a user token until its audience is allowed, and warns of adding it from the log', async () => {
         const s = await setup()
-        const events = await parse(
-            s,
-            s.chat.addonEvent('button', { parameters: BUTTON, userIdToken: await userToken(s) })
-        )
+        const userIdToken = await userToken(s, { hd: 'example.com' })
+        const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
 
-        expect(actorOf(events)).toMatchObject({ emailVerified: false, identityProven: false })
+        expect(actorOf(events)).toMatchObject({
+            emailVerified: false,
+            identityProven: false,
+            identityHint: expect.stringContaining('User token audiences')
+        })
         expect(s.ctx.logs).toEqual([
             expect.objectContaining({
-                fields: expect.objectContaining({ reason: 'audience not allowed', aud: ADDON_CLIENT })
+                fields: expect.objectContaining({
+                    reason: 'audience not allowed',
+                    aud: ADDON_CLIENT,
+                    hint: expect.stringContaining('Never add an aud that differs')
+                })
             })
         ])
+    })
+
+    it.each<[string, Record<string, unknown>, string | undefined]>([
+        ['a token without an address', { email: undefined, email_verified: undefined }, 'no email address'],
+        ['an address Google did not check', { email_verified: false }, undefined],
+        // Allowing the audience would change nothing: Google is not the authority for the address.
+        ['an address of another domain', {}, undefined],
+        ['a gmail.com address', { email: 'alice@gmail.com' }, 'User token audiences'],
+        ['a Workspace address', { hd: 'example.com' }, 'User token audiences']
+    ])('hints at what an admin checks only where that could help: %s', async (_, claims, hinted) => {
+        const s = await setup()
+        const userIdToken = await userToken(s, claims)
+        const events = await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
+
+        expect(actorOf(events)?.identityHint).toEqual(
+            hinted === undefined ? undefined : expect.stringContaining(hinted)
+        )
+    })
+
+    it('logs no advice to allow an audience for an address Google does not vouch for', async () => {
+        const s = await setup()
+        const userIdToken = await userToken(s)
+
+        await parse(s, s.chat.addonEvent('button', { parameters: BUTTON, userIdToken }))
+
+        expect(s.ctx.logs).toEqual([
+            expect.objectContaining({
+                fields: expect.objectContaining({
+                    reason: 'audience not allowed',
+                    hint: expect.stringContaining('does not vouch for')
+                })
+            })
+        ])
+        expect(JSON.stringify(s.ctx.logs)).not.toContain('Never add')
+        expect(JSON.stringify(s.ctx.logs).toLowerCase()).not.toContain('example.com')
     })
 
     it('keeps a press when the user token cannot be checked, from an actor with no email', async () => {

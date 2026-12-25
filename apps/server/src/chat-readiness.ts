@@ -298,7 +298,9 @@ export function readiness(options: ReadinessOptions) {
 
         // The proof could not be looked at: asking again may do, where signing in would not be the answer.
         if (actor.identityUnavailable) return say(COULD_NOT_CHECK)
-        if (!actor.identityProven || !actor.emailAuthoritative || !actor.email) return say(UNKNOWN)
+        if (!actor.identityProven || !actor.emailAuthoritative || !actor.email) {
+            return say(actor.identityHint ? `${UNKNOWN} ${actor.identityHint}` : UNKNOWN)
+        }
         if (!asked.take(`${connection.id}|${actor.externalId}`)) return say('Ask again in a minute.')
 
         const email = actor.email
