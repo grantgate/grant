@@ -44,6 +44,7 @@ describe('readChecklist', () => {
         }))
 
         expect(readChecklist({ items, instructions: 'x'.repeat(5000) })).toMatchObject({ ok: true })
+        expect(readChecklist({ items: [{ ...item, text: 'x'.repeat(5000) }] })).toMatchObject({ ok: true })
     })
 
     it.each<[unknown, string]>([
@@ -66,6 +67,12 @@ describe('readChecklist', () => {
         [{ items: [item, item] }, '`config.items[1].id` is used by an earlier item'],
         [{ items: [{ id: 'a' }] }, '`config.items[0].text` must say what to do'],
         [{ items: [{ id: 'a', text: '  ' }] }, '`config.items[0].text` must say what to do'],
+        [
+            { items: [{ id: 'a', text: 'x'.repeat(5001) }] },
+            '`config.items[0].text` must be a text of at most 5000'
+        ],
+        [{ items: [{ id: 'a', text: 'x\u0000' }] }, '`config.items[0].text` holds a NUL or half of'],
+        [{ instructions: 'x\uDC00' }, '`config.instructions` holds a NUL or half of'],
         [{ items: [{ ...item, required: 'yes' }] }, '`config.items[0].required` must be true or false'],
         [{ completedBy: 'anyone' }, '`config.completedBy` must be'],
         [{ completedBy: [] }, '`config.completedBy` must be'],

@@ -60,6 +60,48 @@ describe('a queued checklist run', () => {
         expect(await job()).toMatchObject({ status: 'succeeded' })
     })
 
+    it('renders its words once, as it starts, and keeps them on the run', async () => {
+        const runId = await checklist({
+            instructions: 'Release **{{ release.tag }}** as [this run]({{ run.url }})',
+            // Every other setting is read as written.
+            items: [{ id: '{{ release.tag }}', text: 'Smoke test {{ release.tag }}' }]
+        })
+
+        await deliver()
+
+        expect((await run(runId)).executorState).toEqual({
+            items: {},
+            renderedText: {
+                instructions: expect.stringMatching(
+                    /^Release \*\*v1\.2\.0\*\* as \[this run\]\(https?:\/\/[^ ]+\/runs\/1\)$/
+                ),
+                items: { '{{ release.tag }}': 'Smoke test v1.2.0' }
+            }
+        })
+    })
+
+    it.each([
+        [
+            'reads a value the run does not have',
+            '{{ release.fields.ticket }}',
+            'reads a value this run does not have'
+        ],
+        ['comes to nothing', '{{ release.url | default("") }}', 'renders to nothing']
+    ])('ends one whose item %s, without starting it', async (_case, text, why) => {
+        const runId = await checklist({ items: [{ id: 'a', text }] })
+
+        await deliver()
+
+        const ended = await run(runId)
+        expect(ended).toMatchObject({ status: 'dispatch_failed', startedAt: null, executorState: null })
+        expect(ended.result?.error).toMatchObject({
+            code: 'dispatch_template_failed',
+            message: expect.stringContaining(why)
+        })
+        expect(ended.result?.error?.message).toContain('`executor.config.items[0].text`')
+        expect(ended.result?.error?.message).toContain('so this run was not started')
+    })
+
     it('is started once, however often its job is delivered', async () => {
         const runId = await checklist()
 

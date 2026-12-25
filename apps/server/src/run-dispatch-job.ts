@@ -46,7 +46,12 @@ import {
 } from './run-dispatch-preflight.ts'
 import { recording } from './run-dispatch-record.ts'
 import { endRefusedRun, type RunRefusalOptions } from './run-dispatch-refusal.ts'
-import { type BuiltDispatch, buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
+import {
+    type BuiltDispatch,
+    buildDispatchRequest,
+    type DispatchFacts,
+    renderChecklist
+} from './run-dispatch-request.ts'
 import { acceptedOf, failureOf, type Watch, watch, watched } from './run-dispatch-withholding.ts'
 import { projectRolesOf } from './run-shared.ts'
 
@@ -312,12 +317,19 @@ export function runDispatchHandler({
         /** Nothing is sent for a checklist, so there is no executor to make, nor a claim or token to take. */
         async function startChecklist(verdict: Verdict): Promise<Step> {
             const { id, executor, result } = verdict.snapshot.action
+            const refuse = refusing(verdict)
             const read = readChecklist(executor.config)
             if (!read.ok)
-                return refusing(verdict)(
+                return refuse(
                     'dispatch_checklist_invalid',
                     `The checklist of the action \`${id}\` cannot be used, so this run was not started: ${read.problem}. Ask a project builder to fix it and publish, then start a new run.`
                 )
+
+            const facts = await factsOf(verdict)
+            unlessStopped()
+            if (!facts) return 'again'
+            const built = renderChecklist(facts, read.checklist)
+            if (!built.ok) return refuse('dispatch_template_failed', built.message)
 
             const outcome = await startLocalRun(
                 { runs: store, clock: { now: () => store.databaseTime() } },
@@ -325,7 +337,8 @@ export function runDispatchHandler({
                     runId,
                     ...verdict.claim,
                     timeoutMs: parseDuration(result.timeout) ?? DEFAULT_RUN_TIMEOUT_MS,
-                    executorState: { items: {} }
+                    // `items` holds what people tick. The words are rendered once, so all read the same.
+                    executorState: { items: {}, renderedText: built.text }
                 }
             )
 

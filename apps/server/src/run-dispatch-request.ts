@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The request a run is sent with (.plan/11 §7), made from what the dispatch preflight judged: the settings
 // selected at admission with their `{{ }}` templates rendered (07 §11). Secrets stay references by name: the
-// executor reads them last. Pure; reading and sending are the caller's.
+// executor reads them last. A checklist sends nothing: only its words are rendered, for people to read. Pure;
+// reading and sending are the caller's.
 
 import type { OrgRole } from '@grantgate/auth'
 import {
@@ -10,12 +11,14 @@ import {
     parseDuration,
     type ResultMode
 } from '@grantgate/config-model'
+import { type Checklist, MAX_INSTRUCTIONS_LENGTH, MAX_ITEM_TEXT_LENGTH } from '@grantgate/connector-manual'
 import type { DispatchRequest, JsonValue, RenderedMapping } from '@grantgate/connector-sdk'
 import {
     type CalendarState,
     DEFAULT_RUN_TIMEOUT_MS,
     executorFieldPolicy,
     inputsActivation,
+    isStorableText,
     type ReleaseRecord
 } from '@grantgate/core'
 import type { NewRun, ProjectRow } from '@grantgate/db'
@@ -71,7 +74,9 @@ const FAILURES: Record<string, string> = {
     'TPL-130': 'would put a line break or a control character into a header',
     'TPL-131': 'does not make a usable URL path',
     'TPL-132': 'renders to more than is allowed',
-    'TPL-133': 'gives a kind of value that cannot be used there'
+    'TPL-133': 'gives a kind of value that cannot be used there',
+    blank: 'renders to nothing',
+    unstorable: 'renders to text that cannot be stored'
 }
 
 const MAX_NAME = 60
@@ -173,10 +178,25 @@ function mappingOf({ action }: RunDispatchSnapshot, activation: Activation): Ren
         : { kind: 'inputs', values: value as Record<string, string> }
 }
 
+const baseOf = ({ baseUrl }: DispatchFacts) => baseUrl.replace(/\/+$/, '')
+
+const runUrlOf = (facts: DispatchFacts) =>
+    `${baseOf(facts)}/projects/${encodeURIComponent(facts.project.slug)}/runs/${facts.run.number}`
+
+/** What to say of a template that stopped the run; any other error is not this one's to explain. */
+function templateMessage(error: unknown, actionId: string, not: 'sent' | 'started'): string {
+    if (!(error instanceof TemplateFailure)) throw error
+
+    const why = FAILURES[error.code] ?? 'cannot be rendered'
+
+    return `The template in \`${error.field}\` of the action \`${actionId}\` ${why}, so this run was not ${not}. Correct the action, publish, then start a new run.`
+}
+
 /** What templates read (07 §4): the same release, project and environment names rules read. */
-function activationOf(facts: DispatchFacts, url: string): Activation {
+function activationOf(facts: DispatchFacts): Activation {
     const { run, snapshot, project, release, calendar, now, actor, source } = facts
     const { admission, config, action, environment } = snapshot
+    const url = runUrlOf(facts)
     const { unavailableReleaseFacts: _, ...context } = runRuleContext({
         release,
         config,
@@ -215,12 +235,63 @@ function activationOf(facts: DispatchFacts, url: string): Activation {
     }
 }
 
+/** The words of a checklist, as everyone who works through one run is to read them. */
+export interface ChecklistText {
+    instructions: string
+    /** By item id. */
+    items: Record<string, string>
+}
+
+export type RenderedChecklist = { ok: true; text: ChecklistText } | { ok: false; message: string }
+
+/**
+ * The templates of a checklist's `instructions` and item texts, rendered as a request's settings are: its ids
+ * and other settings are read as written. A text that comes out empty, too long or unstorable is refused too.
+ */
+export function renderChecklist(facts: DispatchFacts, { instructions, items }: Checklist): RenderedChecklist {
+    const { action } = facts.snapshot
+    const activation = activationOf(facts)
+    const words = (source: string, path: (string | number)[], limit: number) => {
+        const field = path.reduce(within, 'executor.config')
+        const { target, secrets } = executorFieldPolicy(action.executor.kind, path)
+        const text = rendered(source, field, activation, {
+            context: 'executor.config',
+            target,
+            field: { secrets }
+        }) as string
+
+        // Instructions may be left out, so only an item has to say something.
+        if (path.length > 1 && !text.trim()) throw new TemplateFailure(field, 'blank')
+        if (text.length > limit) throw new TemplateFailure(field, 'TPL-132')
+        if (!isStorableText(text)) throw new TemplateFailure(field, 'unstorable')
+
+        return text
+    }
+
+    try {
+        return {
+            ok: true,
+            text: {
+                instructions: words(instructions, ['instructions'], MAX_INSTRUCTIONS_LENGTH),
+                items: Object.fromEntries(
+                    items.map(({ id, text }, index) => [
+                        id,
+                        words(text, ['items', index, 'text'], MAX_ITEM_TEXT_LENGTH)
+                    ])
+                )
+            }
+        }
+    } catch (error) {
+        return { ok: false, message: templateMessage(error, action.id, 'started') }
+    }
+}
+
 export function buildDispatchRequest(facts: DispatchFacts): BuiltDispatch {
-    const { run, snapshot, project, release, actor, source } = facts
+    const { run, snapshot, release, actor, source } = facts
     const { action, environment } = snapshot
-    const base = facts.baseUrl.replace(/\/+$/, '')
-    const url = `${base}/projects/${encodeURIComponent(project.slug)}/runs/${run.number}`
-    const activation = activationOf(facts, url)
+    const base = baseOf(facts)
+    const url = runUrlOf(facts)
+    const activation = activationOf(facts)
     const { kind } = action.executor
     let config: Record<string, unknown>
     let mapping: RenderedMapping
@@ -229,14 +300,7 @@ export function buildDispatchRequest(facts: DispatchFacts): BuiltDispatch {
         config = configOf(snapshot, activation)
         mapping = mappingOf(snapshot, activation)
     } catch (error) {
-        if (!(error instanceof TemplateFailure)) throw error
-
-        const why = FAILURES[error.code] ?? 'cannot be rendered'
-
-        return {
-            ok: false,
-            message: `The template in \`${error.field}\` of the action \`${action.id}\` ${why}, so this run was not sent. Correct the action, publish, then start a new run.`
-        }
+        return { ok: false, message: templateMessage(error, action.id, 'sent') }
     }
 
     if (kind === 'github.workflow_dispatch') config = withSourceDefaults(config, snapshot)
