@@ -9,6 +9,7 @@ import {
     fakeGitHub
 } from '@grantgate/connector-sdk/testing'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { GitHubClient } from './client.ts'
 import { github } from './index.ts'
 
 const now = new Date('2026-12-11T08:00:00Z')
@@ -27,16 +28,123 @@ const contextWith = (
 
 const test = (ctx: ReturnType<typeof contextWith>) => (github.test as NonNullable<typeof github.test>)(ctx)
 
+/** What GitHub says of an installation that may run workflows, and the check that reads it. */
+const GRANTED = { actions: 'write', metadata: 'read' }
+const MAY_RUN = {
+    id: 'permissions',
+    status: 'ok',
+    message: 'The App may run workflows where it is installed (Actions: Read and write).'
+}
+
+/** A repository under its own installation, whose owner has approved `granted`. */
+const installed = (installationId: number, granted?: Record<string, string>) => ({
+    installationId,
+    workflows: {},
+    ...(granted && { granted })
+})
+
 describe('testing a GitHub connection', () => {
     beforeEach(async () => {
         fake = await fakeGitHub({ now: () => now })
     })
 
-    it('signs in as the App with the stored key and says where it is installed', async () => {
-        expect(await test(contextWith())).toEqual([
+    it('signs in as the App with the stored key, says where it is installed and that it may run workflows', async () => {
+        const ctx = contextWith()
+
+        expect(await test(ctx)).toEqual([
             { id: 'sign_in', status: 'ok', message: 'Signs in as the GitHub App Grant (fake).' },
-            { id: 'installed', status: 'ok', message: 'Installed on account-41.' }
+            { id: 'installed', status: 'ok', message: 'Installed on account-41.' },
+            MAY_RUN
         ])
+        // Read from what GitHub says of the App: nothing is asked for and nothing is started.
+        expect(ctx.http.recorder.requests.map((request) => request.method)).toEqual(['GET', 'GET'])
+    })
+
+    it.each<[string, Record<string, string>, string]>([
+        ['Actions read only', { actions: 'read', metadata: 'read' }, 'Actions: Read and write'],
+        ['no Actions at all', { contents: 'write', metadata: 'read' }, 'Actions: Read and write'],
+        ['nothing', {}, 'Actions: Read and write, Metadata: Read-only']
+    ])('fails an App that asks for %s, and says where to give it', async (_, permissions, lacked) => {
+        fake = await fakeGitHub({ now: () => now, permissions })
+
+        expect((await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).at(2)).toEqual({
+            id: 'permissions',
+            status: 'fail',
+            message: `The App does not ask for ${lacked}, so it cannot run workflows. Give it that in its settings, under Permissions & events > Repository permissions; an owner of each account it is installed on then has to approve the change.`
+        })
+    })
+
+    it('fails an App without the permission before it is installed anywhere', async () => {
+        fake = await fakeGitHub({ now: () => now, repos: {}, permissions: { metadata: 'read' } })
+
+        expect((await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).map((c) => c.id)).toEqual([
+            'sign_in',
+            'installed',
+            'permissions',
+            'webhook_secret'
+        ])
+    })
+
+    it('warns of the accounts that have not approved what the App asks for, where others have', async () => {
+        fake = await fakeGitHub({
+            now: () => now,
+            repos: {
+                'acme/app': installed(41),
+                'beta/app': installed(42, { actions: 'read', metadata: 'read' }),
+                'gamma/app': installed(43, { metadata: 'read' })
+            }
+        })
+
+        expect((await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).slice(2, -1)).toEqual([
+            {
+                id: 'accept_permissions',
+                status: 'warn',
+                message:
+                    'An owner has to approve the App’s new permissions on account-42, account-43, in the request GitHub sent them: until then Actions: Read and write is not given there, and workflows cannot be run.'
+            }
+        ])
+    })
+
+    it('fails when no account has approved them', async () => {
+        fake = await fakeGitHub({
+            now: () => now,
+            repos: { 'acme/app': installed(41, { actions: 'read', metadata: 'read' }) }
+        })
+
+        expect((await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).at(2)).toMatchObject({
+            id: 'accept_permissions',
+            status: 'fail'
+        })
+    })
+
+    it('has a fake that refuses the token a run would ask for, where it was not approved', async () => {
+        fake = await fakeGitHub({
+            now: () => now,
+            repos: { 'acme/app': installed(41, { metadata: 'read' }) }
+        })
+        const ctx = contextWith({}, { PRIVATE_KEY: fake.privateKeyPem })
+
+        await expect(
+            new GitHubClient(ctx).installationToken('acme/app', { actions: 'write' })
+        ).rejects.toThrow('The GitHub App may not use actions=write on acme/app.')
+    })
+
+    it('has a fake with one grant for an installation, said on any of its repositories', async () => {
+        const read = { actions: 'read', metadata: 'read' }
+        fake = await fakeGitHub({
+            now: () => now,
+            repos: { 'acme/app': installed(41), 'acme/other': installed(41, read) }
+        })
+
+        expect((await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).at(2)).toMatchObject({
+            id: 'accept_permissions',
+            status: 'fail'
+        })
+        await expect(
+            fakeGitHub({
+                repos: { 'acme/app': installed(41, GRANTED), 'acme/other': installed(41, read) }
+            })
+        ).rejects.toThrow('installation 41 are granted different permissions')
     })
 
     it('signs a new JWT for every test, so a key replaced since is the one checked', async () => {
@@ -138,7 +246,8 @@ describe('testing a GitHub connection', () => {
                         {
                             id: 7,
                             account: { slug: 'acme-enterprise', name: 'Acme' },
-                            target_type: 'Enterprise'
+                            target_type: 'Enterprise',
+                            permissions: { enterprise_organizations: 'write' }
                         },
                         { id: 8, account: { login: 'acme-old' }, suspended_at: '2026-12-01T00:00:00Z' }
                     ])
@@ -150,8 +259,50 @@ describe('testing a GitHub connection', () => {
                     id: 'suspended',
                     status: 'warn',
                     message: expect.stringContaining('suspended on acme-old')
-                })
+                }),
+                {
+                    id: 'permissions',
+                    status: 'warn',
+                    message:
+                        'Grant could not check that workflows can be run: the App is installed only on an enterprise account, which gives it no repositories. Install it on the organization or account that has them.'
+                }
             ])
+        })
+
+        const enterprise = (permissions: Record<string, string>) => ({
+            account: { slug: 'acme-enterprise' },
+            target_type: 'Enterprise',
+            permissions
+        })
+        const organization = (permissions: Record<string, string>) => ({
+            account: { login: 'acme' },
+            target_type: 'Organization',
+            permissions
+        })
+
+        it.each<[string, unknown[], unknown]>([
+            [
+                'an organization that may run them, beside an enterprise that never can',
+                [enterprise({ enterprise_organizations: 'write' }), organization(GRANTED)],
+                MAY_RUN
+            ],
+            [
+                'an organization that may not, which is then all there is to judge',
+                [enterprise({ enterprise_organizations: 'write' }), organization({ metadata: 'read' })],
+                expect.objectContaining({ id: 'accept_permissions', status: 'fail' })
+            ],
+            [
+                'an enterprise that does carry Actions, judged like any other',
+                [enterprise({ actions: 'read', metadata: 'read' }), organization(GRANTED)],
+                expect.objectContaining({ id: 'accept_permissions', status: 'warn' })
+            ]
+        ])('judges %s', async (_, installations, expected) => {
+            const checks = await run({
+                '/app': json({ name: 'Grant', permissions: GRANTED }),
+                '/app/installations': json(installations)
+            })
+
+            expect(checks.filter(({ id }) => id.includes('permissions'))).toEqual([expected])
         })
 
         it('reads every page of installations before judging', async () => {
@@ -161,7 +312,7 @@ describe('testing a GitHub connection', () => {
                     account: { login: `suspended-${index}` },
                     suspended_at: '2026-12-01T00:00:00Z'
                 }))
-            const pages = [page(100), [{ id: 101, account: { login: 'acme' } }]]
+            const pages = [page(100), [{ id: 101, account: { login: 'acme' }, permissions: GRANTED }]]
             const ctx = createTestContext({
                 now,
                 fakes: [
@@ -193,13 +344,47 @@ describe('testing a GitHub connection', () => {
             )
         })
 
+        it('says it could not check what GitHub does not tell', async () => {
+            expect(
+                (
+                    await run({
+                        '/app': json({ name: 'Grant' }),
+                        '/app/installations': json([{ account: { login: 'acme' } }])
+                    })
+                ).at(2)
+            ).toEqual({
+                id: 'permissions',
+                status: 'warn',
+                message:
+                    'GitHub did not say what the App is given on acme, so Grant could not check that workflows can be run there. Check that the connection’s API URL reaches GitHub directly.'
+            })
+        })
+
+        it('does not guess whose turn it is where GitHub does not say what the App asks for', async () => {
+            expect(
+                (
+                    await run({
+                        '/app': json({ name: 'Grant' }),
+                        '/app/installations': json([
+                            { account: { login: 'acme' }, permissions: { metadata: 'read' } }
+                        ])
+                    })
+                ).at(2)
+            ).toEqual({
+                id: 'accept_permissions',
+                status: 'fail',
+                message:
+                    'The App is not given Actions: Read and write on acme, so workflows cannot be run there. Check that the App asks for it, under Permissions & events in its settings, and that an owner there has approved it.'
+            })
+        })
+
         it('keeps the checks found when the webhook secret cannot be opened', async () => {
             const ctx = createTestContext({
                 now,
                 fakes: [
                     stub({
                         '/app': json({ name: 'Grant' }),
-                        '/app/installations': json([{ account: { login: 'acme' } }])
+                        '/app/installations': json([{ account: { login: 'acme' }, permissions: GRANTED }])
                     })
                 ],
                 connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },
@@ -216,6 +401,7 @@ describe('testing a GitHub connection', () => {
             expect(await test(ctx)).toEqual([
                 expect.objectContaining({ id: 'sign_in', status: 'ok' }),
                 expect.objectContaining({ id: 'installed', status: 'ok' }),
+                MAY_RUN,
                 {
                     id: 'webhook_secret',
                     status: 'fail',
@@ -266,7 +452,7 @@ describe('testing a GitHub connection', () => {
             [
                 'webhook_secret',
                 'fail',
-                ['sign_in', 'installed'],
+                ['sign_in', 'installed', 'permissions'],
                 (ctx) => Object.assign(ctx.secrets, { getOptional: broken })
             ]
         ])('keeps what was found when %s fails unexpectedly', async (id, status, before, breaks) => {
@@ -275,7 +461,7 @@ describe('testing a GitHub connection', () => {
                 fakes: [
                     stub({
                         '/app': json({ name: 'Grant' }),
-                        '/app/installations': json([{ account: { login: 'acme' } }])
+                        '/app/installations': json([{ account: { login: 'acme' }, permissions: GRANTED }])
                     })
                 ],
                 connection: { kind: 'github', config: { apiUrl: STUB, clientId: 'Iv1.x' } },

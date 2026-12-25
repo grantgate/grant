@@ -30,9 +30,17 @@ Each call uses a token limited to the one repository and the permission the call
   listed in `GRANT_EGRESS_ALLOW_PRIVATE` by whoever runs Grant.
 - **Webhook secret**: leave it empty.
 
-**Test** signs in as the App with the key and lists where it is installed, warning when that is nowhere or an
-installation is suspended. It does **not** check the App's permissions, that a particular repository is in an
+**Test** signs in as the App with the key, lists where it is installed, and reads what the App asks for and
+what each account has approved. It starts nothing. It fails when the App does not ask for **Actions: Read and
+write**, or when no installation has approved it, and warns when only some have not, when the App is installed
+nowhere or when an installation is suspended. It does **not** check that a particular repository is in an
 installation, or that the workflow exists and declares its inputs. Those show only when a run is sent.
+
+An installation on an enterprise account is given no repositories, so it is left out of this; where the App is
+installed only there, **Test** warns that it could not check.
+
+A permission the App asks for later is not given until an owner of each account approves the request GitHub
+sends them. Until then the installation keeps what it had.
 
 ## Action settings
 
@@ -137,6 +145,19 @@ The body may also hold a `note`. Grant must be reachable from the runner at the 
 `grant_context` is a workflow input, so **anyone who can read the repository's Actions may be able to see the
 run token**. It works for that one run only, but whoever holds it can say how a `callback` run ended. Use
 that result mode only in repositories where every reader may be trusted with that.
+
+## Which workflow run is which
+
+To follow a run, Grant has to know which run of the workflow is the one it started.
+
+- GitHub.com answers a dispatch with the workflow run's id, and Grant follows that run.
+- When the answer names no run, as on an older GitHub Enterprise Server, or never arrives, Grant searches the
+  runs of that workflow that a `workflow_dispatch` created from one minute before the send to ten minutes
+  after it, for `grant:<run id>` in the run's title. Your `run-name` puts it there.
+
+Finding nothing shows that nothing started only if the search could have found the run. When one of those runs
+has no `grant:` marker at all, as runs of a workflow without this `run-name` do, or when there are more than
+500 to read, Grant cannot tell: it goes on searching and keeps the lock, as after a search that fails.
 
 ## Time limit
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a GitHub connection (.plan/11 §5.2, §17): its settings, that the App signs in with the stored key,
-// where it is installed, and that a stored webhook secret can be opened. Each check says how to fix it. A
-// failure that says nothing about the connection (GitHub down, rate limited, a timeout) is a warning: the
-// connection may be fine, and `error` is kept for what is wrong with it.
+// where it is installed, that it may start workflows there, and that a stored webhook secret can be opened.
+// Each check says how to fix it. A failure that says nothing about the connection (GitHub down, rate limited,
+// a timeout) is a warning: the connection may be fine, and `error` is kept for what is wrong with it. Nothing
+// is started, and no installation token is asked for.
 
 import {
     type ConnectorContext,
@@ -61,6 +62,8 @@ async function answerError(ctx: ConnectorContext, response: Response, operation:
 type Installation = {
     account?: { login?: unknown; slug?: unknown; name?: unknown } | null
     suspended_at?: unknown
+    permissions?: unknown
+    target_type?: unknown
 }
 
 /** Installations read a page at a time, at most this many pages: past that, the first are enough to judge. */
@@ -75,6 +78,100 @@ const listed = (names: string[]) =>
 const accountName = (account: { login?: unknown; slug?: unknown; name?: unknown } | null | undefined) =>
     [account?.login, account?.slug, account?.name].find((each): each is string => typeof each === 'string') ??
     'an account'
+
+/**
+ * What runs ask GitHub for (11 §17.3): Actions is written to start and cancel a workflow and read to follow
+ * one, and a repository's metadata is read for its default branch.
+ */
+const NEEDED = [
+    { name: 'actions', level: 'write', said: 'Actions: Read and write' },
+    { name: 'metadata', level: 'read', said: 'Metadata: Read-only' }
+]
+const LEVELS: Record<string, number> = { read: 1, write: 2, admin: 3 }
+
+/** What of that `permissions` does not give, or undefined where GitHub did not say what they are. */
+function missing(permissions: unknown): string[] | undefined {
+    if (typeof permissions !== 'object' || permissions === null) return undefined
+
+    const given = permissions as Record<string, unknown>
+    const rank = (level: unknown) => LEVELS[String(level)] ?? 0
+
+    return NEEDED.filter(({ name, level }) => !(rank(given[name]) >= rank(level))).map(({ said }) => said)
+}
+
+/**
+ * Whether an installation can be judged on repository permissions. One on an enterprise account is given none,
+ * whatever the App asks for ("Installing a GitHub App on your enterprise": only enterprise permissions are
+ * granted), so it would be warned of for ever. One that does carry Actions is judged like any other.
+ */
+const holdsRepositories = ({ target_type, permissions }: Installation) =>
+    target_type !== 'Enterprise' ||
+    (typeof permissions === 'object' && permissions !== null && 'actions' in permissions)
+
+/**
+ * Whether the App may start workflows: what it asks for, then what each account has given it. An account
+ * keeps what it had until an owner there approves what the App has asked for since.
+ */
+function permissionChecks(app: unknown, installations: Installation[]): HealthCheck[] {
+    const unasked = missing(app)
+
+    if (unasked && unasked.length > 0) {
+        return [
+            {
+                id: 'permissions',
+                status: 'fail',
+                message: `The App does not ask for ${listed(unasked)}, so it cannot run workflows. Give it that in its settings, under Permissions & events > Repository permissions; an owner of each account it is installed on then has to approve the change.`
+            }
+        ]
+    }
+
+    const judged = installations.filter(holdsRepositories).map((each) => ({
+        account: accountName(each.account),
+        lacks: missing(each.permissions)
+    }))
+    const behind = judged.filter((each) => each.lacks && each.lacks.length > 0)
+    const unsaid = judged.filter((each) => !each.lacks).map((each) => each.account)
+    const checks: HealthCheck[] = []
+
+    if (behind.length > 0) {
+        const names = listed(behind.map((each) => each.account))
+        const lacked = listed([...new Set(behind.flatMap((each) => each.lacks ?? []))])
+
+        checks.push({
+            id: 'accept_permissions',
+            // Somewhere else it may still run them: then this is a part of the connection, not all of it.
+            status: behind.length === judged.length ? 'fail' : 'warn',
+            message: unasked
+                ? `An owner has to approve the App’s new permissions on ${names}, in the request GitHub sent them: until then ${lacked} is not given there, and workflows cannot be run.`
+                : `The App is not given ${lacked} on ${names}, so workflows cannot be run there. Check that the App asks for it, under Permissions & events in its settings, and that an owner there has approved it.`
+        })
+    }
+
+    if (unsaid.length > 0) {
+        checks.push({
+            id: 'permissions',
+            status: 'warn',
+            message: `GitHub did not say what the App is given on ${listed(unsaid)}, so Grant could not check that workflows can be run there. Check that the connection’s API URL reaches GitHub directly.`
+        })
+    }
+
+    if (judged.length === 0 && installations.length > 0) {
+        checks.push({
+            id: 'permissions',
+            status: 'warn',
+            message:
+                'Grant could not check that workflows can be run: the App is installed only on an enterprise account, which gives it no repositories. Install it on the organization or account that has them.'
+        })
+    } else if (checks.length === 0 && judged.length > 0) {
+        checks.push({
+            id: 'permissions',
+            status: 'ok',
+            message: 'The App may run workflows where it is installed (Actions: Read and write).'
+        })
+    }
+
+    return checks
+}
 
 export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> {
     let client: GitHubClient
@@ -112,7 +209,11 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     }
 
     // A proxy or a stub may answer 200 with anything: only a name is read from it.
-    const about = ((await app.json().catch(() => null)) ?? {}) as { name?: unknown; slug?: unknown }
+    const about = ((await app.json().catch(() => null)) ?? {}) as {
+        name?: unknown
+        slug?: unknown
+        permissions?: unknown
+    }
     const name = [about.name, about.slug].find((each): each is string => typeof each === 'string')
 
     checks.push({
@@ -122,6 +223,8 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     })
 
     const listing = 'Listing the GitHub App installations'
+    // The accounts where the App works now: what each has given it is judged once they are read.
+    let working: Installation[] = []
 
     try {
         // GitHub answers a page at a time: every page is read (up to a bound), so an App installed on more
@@ -160,9 +263,9 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
                 message: saidOf(await answerError(ctx, refusedWith, listing))
             })
         } else {
-            const active = all
-                .filter((each) => each.suspended_at == null)
-                .map((each) => accountName(each.account))
+            working = all.filter((each) => each.suspended_at == null)
+
+            const active = working.map((each) => accountName(each.account))
             const suspended = all
                 .filter((each) => each.suspended_at != null)
                 .map((each) => accountName(each.account))
@@ -195,6 +298,8 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
     } catch (error) {
         checks.push({ id: 'installed', status: 'warn', message: checkFailure(error, 'installed', ctx.log) })
     }
+
+    checks.push(...permissionChecks(about.permissions, working))
 
     // Read apart: a secret that cannot be opened is one more check, not the end of those found so far.
     let webhookSecret: string | undefined
