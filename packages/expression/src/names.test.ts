@@ -20,7 +20,8 @@ const PRESENCE: Record<string, Presence> = {
     'release.fields.c.sub': 'always',
     'release.fields.n': 'always',
     'release.fields.n.name': 'sometimes',
-    'environment.name': 'sometimes'
+    'environment.name': 'sometimes',
+    'environment.id': 'sometimes'
 }
 /** What `in` cannot look in: it holds null now and then, or it is a text. */
 const NO_MAP: Record<string, Presence> = {
@@ -37,7 +38,7 @@ const NULLABLE = ['environment', 'release.fields.n']
 const presenceOf = (
     path: readonly (string | number)[],
     length: number,
-    by?: 'map' | 'name',
+    by?: 'map' | 'name' | 'range' | 'asked',
     notNull?: boolean
 ): Presence => {
     const name = path.slice(0, length).join('.')
@@ -153,6 +154,9 @@ describe('judgeNames', () => {
         'environment == null ? false : environment.name == "x"',
         '!(environment == null) && "name" in environment',
         'release.fields.n != null && release.fields.n.name == "x"',
+        // A name that is there has a holder that is no null.
+        'has(environment.name) && environment.id == "x"',
+        '!has(environment.name) || environment.id == "x"',
         // The transform of `map` runs only where its filter is true.
         '[1].map(x, has(release.fields.a), release.fields.a).size() > 0',
         // `has()` of what is under a null answers false; under an absent key it fails, as below.
@@ -183,7 +187,7 @@ describe('judgeNames', () => {
         const judgement = walkNames(
             parseCel('"dev" in release.fields && has(release.nope)'),
             (path, length, by) => {
-                if (by) asked.push(`${by} ${path.slice(0, length).join('.')}`)
+                if (by === 'map' || by === 'name') asked.push(`${by} ${path.slice(0, length).join('.')}`)
 
                 return by === 'name' ? 'sometimes' : by === 'map' ? 'always' : presenceOf(path, length)
             }
@@ -238,6 +242,15 @@ describe('judgeNames', () => {
         expect([judged(source).fails, told(judged(source))]).toEqual([fails, reads])
     })
 
+    // `in` that answers has looked in something, which is then no null. The `in` itself may still fail.
+    it.each([
+        '"name" in environment ? environment.id == "x" : false',
+        '[1].map(x, "name" in environment, environment.id).size() > 0',
+        '[1].map(x, release.tag in environment, environment.id).size() > 0'
+    ])('says only of the `in` that it may fail: %s', (source) => {
+        expect(told(judged(source))).toEqual(['sometimes environment'])
+    })
+
     it('keeps what a guard rules out from mattering to the rest', () => {
         const judgement = judged('has(release.fields.nope) || release.nope == 1')
 
@@ -247,7 +260,7 @@ describe('judgeNames', () => {
 
     it('leaves what does not compile to the compiler', () => {
         for (const source of ['release.nope ==', 'actor.nope == 1', 'x'.repeat(3000)]) {
-            expect(judged(source)).toEqual({ fails: false, reads: [] })
+            expect(judged(source)).toEqual({ fails: false, canBeTrue: true, reads: [] })
         }
     })
 
@@ -417,7 +430,8 @@ const VALUES = [
     'release.nope.deeper',
     'release.fields.c.sub',
     'release.fields.n.name',
-    'environment.name'
+    'environment.name',
+    'environment.id'
 ]
 
 function expression(pick: (below: number) => number, depth: number): string {
@@ -488,7 +502,7 @@ const ACTIVATIONS = [undefined, 'a', 'zz']
         )
     )
     .flatMap((fields) =>
-        [null, { name: 'a' }].flatMap((environment) =>
+        [null, { name: 'a', id: 'b' }].flatMap((environment) =>
             [true, false].map((flag) => ({
                 release: { tag: 'a', flag, fields, commit: { sha: 'a' } },
                 environment,

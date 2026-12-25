@@ -109,6 +109,15 @@ refused. One that may fail for some releases is a warning that says how to guard
 name nothing has. `environment != null` and the like vouch for the names under what may be absent; a
 condition is not narrowed by a release's type or status. A rule that reads a fact Grant does not record yet
 is a warning that says what the rule will then do to its actions, and a route's says what else gets nothing
-when it fails. Importing and exporting only warn. `default.expr` is not checked.
+when it fails. Importing and exporting only warn. `default.expr` is not checked, nor is a namespace reached
+other than by its name, as in `dyn(environment).name`. A position in a list, such as `changes[0]`, is checked
+only in a list a release event always has empty: refused where the condition cannot succeed with it, and
+warned of where nothing else in the condition looks at the list.
+
+A route that fails sends nowhere, and the default channel is then not used. The one exception is a route that
+could not have matched anyway, the values that are null being what they are: nothing is under a null, and
+neither `in` nor a comprehension can look in one. So `event.environment.id == "production"` of a release
+event, which has no environment, only does not match. A null given to a function or to `<` and its like is a
+failure like any other: guard it, as in `event.release.url != null && event.release.url.startsWith("https")`.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

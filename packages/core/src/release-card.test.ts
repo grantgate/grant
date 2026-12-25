@@ -9,6 +9,7 @@ import {
     releaseCardInput,
     releaseCardKey,
     releaseEventNamespace,
+    releaseEventNulls,
     releaseNamespace,
     routeEvent,
     selectCardTemplate
@@ -203,12 +204,17 @@ describe('release cards', () => {
         })
     }
 
-    it.each(["event.environment.id == 'x'", 'event.run.number > 1', "event.actor.name.startsWith('a')"])(
-        'passes by a route that reads a part a release event lacks: %s',
-        (when) => {
-            expect(routedBy(when)).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
-        }
-    )
+    it.each([
+        "event.environment.id == 'x'",
+        'event.run.number > 1',
+        "event.actor.name.startsWith('a')",
+        "event.environment['id'] == 'x'",
+        "event['environment'].id == 'x'",
+        "event.action['id'] == 'x'",
+        '(event).run.number > 1'
+    ])('passes by a route that reads a part a release event lacks: %s', (when) => {
+        expect(routedBy(when)).toMatchObject({ channels: [{ id: 'releases' }], failed: [] })
+    })
 
     it('fails closed on a route that only mentions such a part, without reading into it', () => {
         // Nowhere to send, and no falling back to the default channel.
@@ -216,6 +222,110 @@ describe('release cards', () => {
             channels: [],
             failed: [{ routeId: 'one', code: 'EXP-200' }]
         })
+    })
+
+    // Each of these rules the null out before it reads, so what failed is something else.
+    it.each([
+        "(event.environment == null || event.environment.id == 'x') && project.vars.MISSING == 'y'",
+        "has(event.environment.id) || project.vars.MISSING == 'y'",
+        "(event.environment != null ? event.environment.id : project.vars.MISSING) == 'y'",
+        "'event.environment.' == 'x' || project.vars.MISSING == 'y'"
+    ])('fails closed on a route that only seems to read into such a part: %s', (when) => {
+        expect(routedBy(when)).toMatchObject({ channels: [], failed: [{ routeId: 'one', code: 'EXP-200' }] })
+    })
+
+    /**
+     * A release with no url and no commit, whose `targets` holds text, by a `stop` route and one that takes
+     * everything. It has no `hotfix` field.
+     */
+    const routedBare = (when: string) => {
+        const config = configOf((document) => {
+            document.routing = [
+                { id: 'one', when, channels: ['oncall'], stop: true },
+                { id: 'two', when: 'true', channels: ['audit'] }
+            ]
+        })
+        const bare = release({ url: null, commitSha: null, ref: null, fields: { targets: 'web' } })
+
+        return routeEvent(config, {
+            ...activation(config),
+            event: releaseEventNamespace(bare, config, 'release.ready')
+        })
+    }
+    const bothOrders = (left: string, operator: string, right: string) => [
+        `${left} ${operator} ${right}`,
+        `${right} ${operator} ${left}`
+    ]
+    const missing = 'event.release.fields.hotfix == true'
+    const address = "event.release.url.startsWith('https')"
+    const environment = "event.environment.id == 'prod'"
+
+    // Each fails and could have matched, whichever side of it the engine reports.
+    it.each([
+        ...bothOrders(missing, '||', address),
+        ...bothOrders(missing, '||', environment),
+        `!(${bothOrders(missing, '&&', "event.release.url.startsWith('h')")[0]})`,
+        `!(${bothOrders(missing, '&&', "event.release.url.startsWith('h')")[1]})`,
+        'event.release.url in event.release.fields.targets',
+        ...bothOrders('event.release.url', '&&', 'event.release.tag'),
+        // A null given to a function or an operator is a failure: the author guards it.
+        address,
+        "event.release.commit.sha.startsWith('a')",
+        'size(event.environment) > 0',
+        'event.release.tag > 1',
+        'event.release.changes[0].sha == "x"',
+        "(event.release.url == null || event.release.url == 'x') && project.vars.MISSING == 'y'",
+        // A variable of a comprehension is not the namespace it is named for.
+        ...bothOrders("[project].exists(event, event.environment.id == 'x')", '||', missing),
+        ...bothOrders("[event.release].exists(project, project.url.startsWith('x'))", '||', missing)
+    ])('fails closed on a route that fails and could have matched: %s', (when) => {
+        expect(routedBare(when)).toMatchObject({ channels: [], failed: [{ routeId: 'one' }] })
+    })
+
+    it.each([
+        ...bothOrders(environment, '&&', missing),
+        "'id' in event.action && event.action.id == 'x'",
+        "'id' in event.action ? event.action.id == 'x' : false",
+        "event.environment.exists(k, k == 'id')",
+        "event.release.url.host == 'x'",
+        "'x' in event.release.commit.message",
+        'event.release.fields.targets in event.release.url',
+        // The guard: false, so nothing fails.
+        `event.release.url != null && ${address}`
+    ])('passes by a route the values that are null keep from matching: %s', (when) => {
+        expect(routedBare(when)).toMatchObject({ channels: [{ id: 'audit' }], failed: [] })
+    })
+
+    it('fails closed on a route that can match by something else, which fails', () => {
+        const when =
+            "event.type == 'run.failed' && event.environment.id == 'x' || event.release.fields.hotfix == true"
+
+        expect(routedBy(when)).toMatchObject({ channels: [], failed: [{ routeId: 'one', code: 'EXP-200' }] })
+    })
+
+    // A publish judges routes by this list: it must name what a release event always holds as null.
+    it('names every value a release event holds as null, whatever its release has', () => {
+        const nulls = (value: unknown, at = ''): string[] =>
+            value === null
+                ? [at]
+                : typeof value === 'object' && !Array.isArray(value)
+                  ? Object.entries(value).flatMap(([key, each]) => nulls(each, `${at}.${key}`))
+                  : []
+        const config = configOf()
+        const full = release({
+            version: {
+                scheme: 'semver',
+                raw: '1.4.2-rc.1+9',
+                major: 1,
+                minor: 4,
+                patch: 2,
+                prerelease: ['rc', '1'],
+                build: ['9']
+            }
+        })
+        const event = releaseEventNamespace(full, config, 'release.ready')
+
+        expect(nulls(event).sort()).toEqual(nulls(releaseEventNulls(config)).sort())
     })
 
     it('passes by a route about another kind of event, whatever else in it failed', () => {

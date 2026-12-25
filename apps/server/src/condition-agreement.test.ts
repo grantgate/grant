@@ -25,6 +25,7 @@ import {
     validateRunInputs
 } from '@grantgate/core'
 import type { ProjectRow } from '@grantgate/db'
+import { evaluateCondition, judgeNames } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
 import { runRuleContext } from './run-shared.ts'
 
@@ -72,6 +73,8 @@ interface Change {
     stop?: boolean
     /** The project has a default channel. */
     fallback?: boolean
+    /** More fields of the release type `api`. */
+    apiFields?: object[]
 }
 
 function documentOf({
@@ -81,7 +84,8 @@ function documentOf({
     rule,
     route,
     stop,
-    fallback
+    fallback,
+    apiFields = []
 }: Change = {}) {
     const action = (id: string, availability: object, more: object = {}) => ({
         id,
@@ -112,7 +116,7 @@ function documentOf({
                 field('meta', false, 'json'),
                 field('only_web', true)
             ]),
-            releaseType('api', [field('image', true)])
+            releaseType('api', [field('image', true), ...apiFields])
         ],
         actions: [
             action(
@@ -325,18 +329,28 @@ const PLACES: Record<string, Place> = {
         run: (condition) => {
             const config = configOf({ route: condition })
 
-            return RELEASES.flatMap((each) => {
+            return RELEASES.flatMap((each): Array<boolean | 'failed'> => {
                 const event = releaseCardEvent(each.status)
 
                 if (!event) return []
 
-                const routed = routeEvent(config, {
+                const activation = {
                     event: releaseEventNamespace(each, config, event),
                     project: projectNamespace(project, config),
                     now: NOW
-                })
+                }
+                const routed = routeEvent(config, activation)
 
-                return [routed.failed.length > 0 ? ('failed' as const) : routed.channels.length > 0]
+                if (routed.channels.length > 0) return [true]
+                if (routed.failed.length > 0) return ['failed']
+
+                // False, or failed over a null and passed over: publishing speaks of the condition failing.
+                if (readsUnderAPart(condition)) return [false]
+                try {
+                    return [evaluateCondition(condition, activation, 'routing.when')]
+                } catch {
+                    return ['failed']
+                }
             })
         }
     }
@@ -371,6 +385,14 @@ function publishing(change: Change): Said {
 
     return said ? 'never true' : 'nothing'
 }
+
+/** A read under a part a release event lacks: publishing judges nothing there, and it is passed over. */
+const readsUnderAPart = (condition: string) =>
+    judgeNames(condition, 'routing.when', (path, length, in_, notNull) =>
+        !in_ && !notNull && length === 3 && /^(environment|action|run|actor)$/.test(String(path[1]))
+            ? 'never'
+            : 'always'
+    ).reads.length > 0
 
 /** Why what publishing says does not fit what the server's runs came to, or nothing. */
 function disagreement(
@@ -596,51 +618,131 @@ describe('what publishing says of a name, and what the server finds', () => {
             'has(release.nope) || (size(release.changes) > 0 ? release.nope == 1 : release.nope == 2)'
         ],
         ['rule.when', 'release.tag in release.commit.sha'],
-        ['rule.when', '"x" in release.tag || release.type == "web"']
+        ['rule.when', '"x" in release.tag || release.type == "web"'],
+        // A name that is there has a holder that is no null.
+        ['rule.when', 'has(environment.name) && environment.frozen'],
+        ['rule.when', '!has(environment.name) || environment.protected'],
+        // Passed over however the read of a part is written.
+        ['routing.when', 'event.environment["id"] == "x"'],
+        ['routing.when', 'event["action"].id == "x"'],
+        ['routing.when', '(event).run.status == "x"'],
+        ['routing.when', 'event.release.changes[0].sha == "x"'],
+        ['routing.when', 'event.release.succeededEnvironments[0] == "staging"']
     ])('agree in %s on %s', (id, condition) => {
         expect(disagreement(PLACES[id] as Place, condition)).toEqual([])
     })
 
     // What a failed route holds back, run by routeEvent and said by publishing.
-    it.each<[string, boolean, boolean, string[], string]>([
-        ['event.release.nope == 1', false, false, ['rest'], 'the route never sends anything.'],
-        ['event.release.nope == 1', true, false, [], 'and the routes after it are not used for any event'],
-        ['event.release.nope == 1', false, true, ['rest'], 'the default channel is not used for any event'],
+    const held = 'the default channel and the routes after it are not used'
+    const passed = 'may fail, and then the route sends nowhere.'
+
+    it.each<[string, boolean, boolean, string[], string[], string]>([
+        ['event.release.nope == 1', false, false, ['rest'], [], 'the route never sends anything.'],
+        ['event.release.nope == 1', true, false, [], [], 'the routes after it are not used for any event'],
+        ['event.release.nope == 1', false, true, ['rest'], [], 'the default channel is not used'],
+        ['event.release.nope == 1', true, true, [], [], held],
+        // Passed over: without an environment it can never match.
         [
-            'event.release.nope == 1',
-            true,
-            true,
-            [],
-            'the default channel and the routes after it are not used'
-        ],
-        // Passed over, as a route about another kind of event.
-        [
-            'event.environment.id == "x" || event.release.nope == 1',
+            'event.environment.id == "x" && event.release.nope == 1',
             true,
             true,
             ['rest'],
-            'may fail, and then the route sends nowhere.'
+            ['fallback'],
+            passed
+        ],
+        [
+            'event.release.nope == 1 && event["environment"].id == "x"',
+            true,
+            true,
+            ['rest'],
+            ['fallback'],
+            passed
+        ],
+        // Passed over: a release event holds what Grant does not record as null.
+        [
+            'event.release.status == "ready" && "a" in event.release.buildUrl',
+            true,
+            true,
+            ['rest'],
+            ['fallback'],
+            passed
+        ],
+        [
+            '"a" in event.release.commit.message',
+            true,
+            true,
+            ['rest'],
+            ['fallback'],
+            'the route never sends anything.'
+        ],
+        [
+            'event.release.deployments.production.status.startsWith("x") || "a" in event.release.buildUrl',
+            true,
+            true,
+            [],
+            [],
+            held
+        ],
+        // It could match by the other side, which is what fails.
+        ['event.environment.id == "x" || event.release.nope == 1', true, true, [], [], held],
+        // The null is ruled out before the read, so what fails is something else.
+        [
+            '(event.run == null || event.run.status == "x") && event.release.nope == 1',
+            true,
+            true,
+            [],
+            [],
+            held
         ]
-    ])('agree on what `%s` holds back, stop %s, fallback %s', (route, stop, fallback, reached, said) => {
-        const config = configOf({ route, stop, fallback })
-        const [first] = RELEASES.filter(({ status }) => status === 'ready')
-        const routed = routeEvent(config, {
-            event: releaseEventNamespace(first as ReleaseRecord, config, 'release.ready'),
-            project: projectNamespace(project, config),
-            now: NOW
-        })
-        // With no route after it, only the default channel is left to reach.
-        const alone = configOf({ route, fallback })
-
-        expect(routed.channels.map(({ id }) => id)).toEqual(reached)
-        expect(findings({ route, stop, fallback })[0]?.message).toContain(said)
-        expect(
-            routeEvent(alone, {
-                event: releaseEventNamespace(first as ReleaseRecord, alone, 'release.ready'),
-                project: projectNamespace(project, alone),
+    ])(
+        'agree on what `%s` holds back, stop %s, fallback %s',
+        (route, stop, fallback, reached, left, said) => {
+            const config = configOf({ route, stop, fallback })
+            const [first] = RELEASES.filter(({ status }) => status === 'ready')
+            const routed = routeEvent(config, {
+                event: releaseEventNamespace(first as ReleaseRecord, config, 'release.ready'),
+                project: projectNamespace(project, config),
                 now: NOW
-            }).channels.map(({ id }) => id)
-        ).toEqual(fallback && route.startsWith('event.environment') ? ['fallback'] : [])
+            })
+            // With no route after it, only the default channel is left to reach.
+            const alone = configOf({ route, fallback })
+
+            expect(routed.channels.map(({ id }) => id)).toEqual(reached)
+            expect(findings({ route, stop, fallback })[0]?.message).toContain(said)
+            expect(
+                routeEvent(alone, {
+                    event: releaseEventNamespace(first as ReleaseRecord, alone, 'release.ready'),
+                    project: projectNamespace(project, alone),
+                    now: NOW
+                }).channels.map(({ id }) => id)
+            ).toEqual(left)
+        }
+    )
+
+    // A `default` is a template, so what it fills into a JSON field is text.
+    it('agrees on what stands under a JSON field that a `default` filled', () => {
+        const apiFields = [{ ...field('meta', false, 'json'), default: '{{ release.tag }}' }]
+        const defs = configOf({ apiFields }).releaseTypes[1]?.fields ?? []
+        const { fields } = resolveFields(defs, { fields: { image: 'api:1' } }, { tag: 'api-v1.2.0' })
+        const filled = { ...release('api', 'ready', { image: 'api:1' }), fields }
+        const run = (visibleWhen: string) => {
+            const config = configOf({ apiFields, visibleWhen })
+            const [shipped] = config.actions
+            const shown = actionAvailability(shipped as typeof ship, contextOf(config, filled, 'staging'))
+
+            return !shown.visible && shown.expressionError ? 'failed' : shown.visible
+        }
+        const said = (visibleWhen: string) =>
+            findings({ apiFields, visibleWhen }).map(({ message }) => message)
+
+        expect(fields.meta).toBe('api-v1.2.0')
+        for (const read of ['release.fields.meta.a == 1', '"a" in release.fields.meta']) {
+            expect(run(`has(release.fields.meta) && ${read}`)).toBe('failed')
+            expect(said(`has(release.fields.meta) && ${read}`)[0]).toContain('a default is stored as text')
+            expect(said(`has(release.fields.meta) && ${read}`)[0]).toContain('`has(release.fields.meta.a)`')
+        }
+        expect(run('has(release.fields.meta) && has(release.fields.meta.a)')).toBe(false)
+        expect(said('has(release.fields.meta) && has(release.fields.meta.a)')).toEqual([])
     })
 
     // `in` fails on a map that holds null, which `has()` answers with false.

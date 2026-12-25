@@ -24,10 +24,26 @@ export interface Field {
     optional: string[]
     /** Required with no `default` to fill it, which only a `ready` release is sure to have met. */
     required: string[]
-    /** Where it may hold something else than JSON, so that nothing stands under it. */
+    /** Where it is not JSON, so that nothing stands under it. */
     scalar: string[]
+    /** JSON, with a `default`: what that fills in is stored as text, with nothing under it. */
+    defaulted: string[]
     /** Some type takes JSON in it, so a path may stand under it. */
     json: boolean
+    /** Some type takes a number in it. */
+    number: boolean
+}
+
+/** Why a field that some release type takes JSON in may hold text, and on which types. */
+export function textOn({ scalar, defaulted }: Field) {
+    return [
+        ...(scalar.length > 0 ? [`does not always hold JSON on release types ${listed(scalar)}`] : []),
+        ...(defaulted.length > 0
+            ? [
+                  `holds text where its \`default\` fills it on release types ${listed(defaulted)}, as a default is stored as text`
+              ]
+            : [])
+    ].join(', and ')
 }
 
 interface Scope {
@@ -145,10 +161,10 @@ function field(scope: Scope, part: Interpolation): Found | undefined {
             `Field ${name} is not defined on release types ${listed(known.lacking)}, so a run of their releases fails. Add the field to them, or give it a \`default\` filter.`
         )
     }
-    if (rest.length > 0 && known.scalar.length > 0) {
+    if (rest.length > 0 && known.scalar.length + known.defaulted.length > 0) {
         return mayFail(
             'TPL-111',
-            `Field ${name} does not always hold JSON on release types ${listed(known.scalar)}, so nothing stands under it there and a run of such a release fails. Give it a \`default\` filter.`
+            `Field ${name} ${textOn(known)}, so nothing stands under it there and a run of such a release fails. Give it a \`default\` filter.`
         )
     }
     if (known.optional.length > 0) {
@@ -303,13 +319,17 @@ export function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (de
                 optional: [],
                 required: [],
                 scalar: [],
-                json: false
+                defaulted: [],
+                json: false,
+                number: false
             }
 
             if (!fills(def)) (def.required ? known.required : known.optional).push(type.id)
             if (def.type === 'json') known.json = true
+            if (def.type === 'number') known.number = true
+            if (def.type !== 'json') known.scalar.push(type.id)
             // A `default` is a template, so what it fills in is text.
-            if (def.type !== 'json' || def.default !== null) known.scalar.push(type.id)
+            else if (def.default !== null) known.defaulted.push(type.id)
             fields.set(def.key, known)
         }
     }

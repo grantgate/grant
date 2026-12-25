@@ -61,6 +61,7 @@ interface Change {
     /** More fields of the types `web` and `api`. */
     web?: Declared[]
     api?: Declared[]
+    cli?: Declared[]
 }
 
 function documentOf({
@@ -70,7 +71,8 @@ function documentOf({
     releaseTypes = ['web'],
     statuses = ['ready'],
     web = [],
-    api = []
+    api = [],
+    cli = []
 }: Change = {}) {
     return {
         schemaVersion: SCHEMA_VERSION,
@@ -86,7 +88,7 @@ function documentOf({
                 ...web
             ]),
             releaseType('api', [['image', true], ...api]),
-            releaseType('cli', [['image', false]])
+            releaseType('cli', [['image', false], ...cli])
         ],
         actions: [
             {
@@ -267,7 +269,24 @@ describe('the names a run’s template reads', () => {
         expect(mapped("{{ release.fields.meta.sha | default('') }}", change)).toEqual([])
     })
 
+    it('says both where one type takes text and the default of another fills it', () => {
+        const change: Change = {
+            releaseTypes: ['web', 'api', 'cli'],
+            api: [['meta', true]],
+            cli: [['meta', true, 'json', '{}']]
+        }
+
+        expect(said('{{ release.fields.meta.sha }}', change)).toContain(
+            'does not always hold JSON on release types `api`, and holds text where its `default` fills it on release types `cli`'
+        )
+    })
+
     it('warns of a path under a JSON field with a default, which is text', () => {
+        const why = said('{{ release.fields.filled.sha }}', { web: [['filled', true, 'json', '{}']] })
+
+        expect(why).toContain('a default is stored as text')
+        expect(why).not.toContain('does not always hold JSON')
+
         for (const required of [true, false]) {
             const web: Declared[] = [['filled', required, 'json', '{}']]
 

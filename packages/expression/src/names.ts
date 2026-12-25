@@ -17,14 +17,16 @@ export type Presence = 'always' | 'sometimes' | 'never' | 'refused'
  * Whether `path[length - 1]` is there to be read, given that everything before it is. A name that holds null
  * is there, and what is under it is not: `has()` answers false under a null, and fails under an absent key.
  * An `in` asks twice, and says so: `map`, whether what stands at the path is a map or a list, which `in`
- * fails on where it is not; and `name`, of the name looked for, which a list answers by its members.
+ * fails on where it is not; and `name`, of the name looked for, which a list answers by its members. A
+ * comprehension asks `range` of what it goes over, which fails on a null. `asked` is of a name that `has()`
+ * or a comparison with null only asks about, which says nothing of what it holds.
  * `notNull` says that a comparison has ruled out null there: of what holds the name, and for `map` of what
  * is looked in.
  */
 export type PresenceOf = (
     path: readonly Segment[],
     length: number,
-    in_?: 'map' | 'name',
+    in_?: 'map' | 'name' | 'range' | 'asked',
     notNull?: boolean
 ) => Presence
 
@@ -42,6 +44,8 @@ export interface NameRead {
 export interface NameJudgement {
     /** No evaluation of the expression can succeed. */
     fails: boolean
+    /** Some evaluation may answer true: a condition that cannot, never matches. */
+    canBeTrue: boolean
     /** The reads that can make it fail, and what is asked about that nothing has. */
     reads: NameRead[]
 }
@@ -176,11 +180,17 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
         return guard
     }
 
-    /** `x != null` and `x == null`: what is known of the name `x` where the answer is that it is not. */
-    function compared(node: Node): bigint {
+    /** The name `x` of `x != null` and `x == null`. */
+    function againstNull(node: Node): Segment[] | undefined {
         const [left, right] = node.args as [Node, Node]
         const isNull = (side: Node) => side.op === 'value' && side.args === null
-        const path = isNull(right) ? named(left) : isNull(left) ? named(right) : undefined
+
+        return isNull(right) ? named(left) : isNull(left) ? named(right) : undefined
+    }
+
+    /** What is known of that name where the answer is that it is not null. */
+    function compared(node: Node): bigint {
+        const path = againstNull(node)
 
         return path ? guardOf(path).nullBit : 0n
     }
@@ -199,19 +209,27 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
 
             if (!path) return NOTHING
 
-            const { bit } = guardOf(path)
+            // True, it says too that what holds the name is no null; and under a null it answers false.
+            const bit = guardOf(path).bit | guardOf(path.slice(0, -1)).nullBit
 
             return { ...NOTHING, truth: bit, falseWithout: bit }
         }
         if (node.op === 'in') {
             const [key, map] = node.args as [Node, Node]
-            const path = typeof keyOf(key) === 'string' ? named(map) : undefined
+            const path = named(map)
+            const literal = keyOf(key)
 
             if (!path) return NOTHING
 
-            const { bit } = guardOf([...path, keyOf(key) as string])
+            // `in` fails on a null, so whatever it answers, what was looked in is none; and that vouches for
+            // nothing.
+            const there = guardOf(path).nullBit
 
-            return { ...NOTHING, truth: bit, falseWithout: bit }
+            if (typeof literal !== 'string') return { ...NOTHING, truth: there, falsity: there }
+
+            const { bit } = guardOf([...path, literal])
+
+            return { ...NOTHING, truth: bit | there, falsity: there, falseWithout: bit }
         }
         if (node.op === '!=') {
             const bit = compared(node)
@@ -281,7 +299,7 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
     }
 
     /** The name of `path` that nothing has, or else the first that may not be there under these guards. */
-    function missing(path: Segment[], holding: bigint): NameRead | undefined {
+    function missing(path: Segment[], holding: bigint, how?: 'asked'): NameRead | undefined {
         let guard = guards.under.get(path[0] as Segment)
         let found: NameRead | undefined
 
@@ -291,7 +309,7 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
 
             guard = guard?.under.get(path[at] as Segment)
 
-            const presence = presenceOf(path, at + 1, undefined, present)
+            const presence = presenceOf(path, at + 1, at + 1 === path.length ? how : undefined, present)
 
             // A guard vouches for what can be there, never for a name nothing has: two would otherwise
             // vouch for each other.
@@ -306,8 +324,8 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
         return found
     }
 
-    function read(path: Segment[], holding: bigint): Outcome {
-        const found = missing(path, holding)
+    function read(path: Segment[], holding: bigint, how?: 'asked'): Outcome {
+        const found = missing(path, holding, how)
 
         return { can: found?.presence === 'never' ? 0 : EITHER, reads: found }
     }
@@ -345,7 +363,7 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
         const presence = presenceOf(
             path,
             path.length,
-            by === 'in' ? 'name' : undefined,
+            by === 'in' ? 'name' : 'asked',
             notNull(path, length, holding)
         )
 
@@ -415,8 +433,13 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
                 : strict(args.slice(1), holding)
         bound.set(name, (bound.get(name) as number) - 1)
 
+        const path = named(receiver)
+        const over = path && presenceOf(path, path.length, 'range', notNull(path, path.length, holding))
+
         // The list may be empty, so what its body does is never certain.
-        return list.can === 0 ? list : { can: EITHER, reads: join(list.reads, inside.reads) }
+        return list.can === 0 || over === 'never'
+            ? { can: 0, reads: list.reads }
+            : { can: EITHER, reads: join(list.reads, inside.reads) }
     }
 
     function call(node: Node, holding: bigint): Outcome {
@@ -444,6 +467,10 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
             return { can: node.args === true ? TRUE : node.args === false ? FALSE : EITHER, reads: undefined }
         }
         if (op === 'id') return { can: EITHER, reads: undefined }
+
+        const tested = op === '==' || op === '!=' ? againstNull(node) : undefined
+
+        if (tested) return read(tested, holding, 'asked')
         if (op === '.' || op === '[]') {
             const { from } = chainOf(node)
 
@@ -523,12 +550,12 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
         else if (next) reads.push(next)
     }
 
-    return { fails: outcome.can === 0, reads: [...reads, ...asked] }
+    return { fails: outcome.can === 0, canBeTrue: (outcome.can & TRUE) !== 0, reads: [...reads, ...asked] }
 }
 
 /** The names of a condition that compiles; of one that does not, the compiler says what is wrong. */
 export function judgeNames(source: string, context: ContextId, presenceOf: PresenceOf): NameJudgement {
     return compileCel(source, context).program
         ? walkNames(parseCel(source), presenceOf)
-        : { fails: false, reads: [] }
+        : { fails: false, canBeTrue: true, reads: [] }
 }
