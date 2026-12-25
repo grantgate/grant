@@ -210,7 +210,7 @@ async function webApp() {
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             runStart: { store, clock, ids, log },
-            runReads: { store, log },
+            runReads: { store, clock, ids, log },
             runDecisions: { store, clock, ids, log },
             runWork: { store, clock, log },
             tokens: {

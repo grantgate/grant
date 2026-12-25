@@ -2,6 +2,7 @@
 // What the API shows of a run (.plan/09 §13.4). Every view is built field by field, never by spreading a row,
 // and people are given by id and name: no answer carries an address.
 
+import { runApproverPrincipals } from '@grantgate/auth'
 import {
     type Action,
     type ProjectConfig,
@@ -10,7 +11,7 @@ import {
     resultModeOf
 } from '@grantgate/config-model'
 import { type ExternalRunRef, redactSecrets } from '@grantgate/core'
-import type { ConfigStore, ListedRun, RunEventRow, ViewedRun } from '@grantgate/db'
+import type { ConfigStore, ListedRun, RunDecisionRow, RunEventRow, ViewedRun } from '@grantgate/db'
 import { matchesRevisionHash } from './revision-hash.ts'
 
 export interface RunViewPorts {
@@ -43,7 +44,7 @@ export function admittedConfigs({ store, log }: RunViewPorts, orgId: string) {
         }
         log.error(
             { runId, projectId: project.id, revisionId },
-            'the revision a run was admitted with could not be verified, so its names are left out'
+            'a revision a run is read with could not be verified, so nothing is taken from it'
         )
         return undefined
     }
@@ -231,5 +232,60 @@ export function runEventView(event: RunEventRow, names: Names) {
         // A type from a newer Grant says nothing but that it happened.
         payload: pick(event.payload, EVENT_FIELDS[event.type] ?? []),
         createdAt: event.createdAt.toISOString()
+    }
+}
+
+/** Whom a configuration lets approve a run: roles, and how many people it names, never who. */
+export function approversView(run: ListedRun, config: ProjectConfig | undefined) {
+    const action = config?.actions.find(({ id }) => id === run.actionId)
+    const environment = config?.environments.find(({ id }) => id === run.environmentId) ?? null
+    if (!action || (run.environmentId !== null && !environment)) return null
+    const principals = runApproverPrincipals(action, environment)
+
+    if (!principals) return { roles: ['approver'], named: 0, unsupportedGroups: 0 }
+
+    return {
+        roles: principals.roles,
+        // People, however often and in whatever case an address was written.
+        named: new Set(principals.users.map((email) => email.toLowerCase())).size,
+        // Groups that are named cannot approve yet (`isRunApproverEligible`).
+        unsupportedGroups: new Set(principals.groups).size
+    }
+}
+
+/**
+ * What has been decided on a run that asked for approval, and what may still be. `eligible` is who may approve
+ * it now, known only while it waits.
+ */
+export function approvalView(
+    run: ViewedRun,
+    decisions: readonly RunDecisionRow[],
+    names: Names,
+    open: {
+        approvers: ReturnType<typeof approversView>
+        mine: object | null
+        eligible?: ReadonlySet<string>
+    }
+) {
+    const { eligible } = open
+    const counts = ({ approverId, decision, kind }: RunDecisionRow) =>
+        eligible ? kind === 'standard' && decision === 'approved' && eligible.has(approverId) : null
+
+    return {
+        required: run.approvalsRequired,
+        // Of the approvals recorded, those whose approvers may still give them.
+        counting: eligible ? decisions.filter(counts).length : null,
+        expiresAt: time(run.expiresAt),
+        decisions: decisions.map((row) => ({
+            by: personView(row.approverId, names),
+            decision: row.decision,
+            kind: row.kind,
+            counts: counts(row),
+            comment: row.comment === null ? null : redactSecrets(row.comment),
+            at: row.createdAt.toISOString(),
+            source: row.source
+        })),
+        approvers: open.approvers,
+        mine: open.mine
     }
 }
