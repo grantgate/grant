@@ -62,6 +62,25 @@ export interface CallbackResultEvidence {
     expiresAt: Date
     note?: string
     links?: readonly RunLink[]
+    /** Absent for the run's own token. */
+    by?: ReportedBy
+}
+
+/**
+ * Who reported, when not the holder of the run's token. A store writes `system:<source>` as the actor, and
+ * keeps the rest in the event's payload.
+ */
+export interface ReportedBy {
+    /** The older release route (.plan/15 §7.4): an organization's shared secret was checked. */
+    source: 'legacy_shim'
+    /** Tells one report from another: the same report sent again has the same. */
+    report: string
+    /** An event of this report from this time on is this report: `appendCallbackEvent` adds no other. */
+    takenSince: Date
+    status: CallbackStatus
+    title?: string
+    /** Who the caller says asked for the deploy. */
+    requestedBy?: string
 }
 
 /**
@@ -118,7 +137,8 @@ export interface GuardedCallbackResults {
     commitCallbackStart(input: CallbackStartEvidence): Promise<boolean>
     /**
      * Adds one `callback_event` if the credential, scope and deadline still match the current run and, on the
-     * database clock, the run is unfinished or within its grace. With `afterCancel` the run must be cancelled
+     * database clock, the run is unfinished or within its grace. `added` too, with nothing written, when the
+     * run already has the report of `by`. With `afterCancel` the run must be cancelled
      * instead, with no grace to run out, and a reported status makes the event a `late_update`. Writes nothing
      * unless it answers `added`. A thrown error is as for `commitCallbackResult`: `code: 'run.busy'` when it
      * rolled back.
@@ -742,6 +762,54 @@ export async function appendRunEventByCallback(
 ): Promise<CallbackResult> {
     return addReport(ports, run, input)
 }
+
+/** The same ports, writing as `by`. `mayEnd` false: nothing this reports moves a run. */
+function reportingAs(ports: CallbackPorts, by: ReportedBy, mayEnd: boolean): CallbackPorts {
+    const { results } = ports
+
+    return {
+        ...ports,
+        results: {
+            getRunDetail: (id) => results.getRunDetail(id),
+            commitCallbackResult: (input) => results.commitCallbackResult({ ...input, by }),
+            commitCallbackStart: (input) => results.commitCallbackStart({ ...input, by }),
+            appendCallbackEvent: (input) => results.appendCallbackEvent({ ...input, by }),
+            recordCallbackMismatch: (input) => results.recordCallbackMismatch(input)
+        },
+        // Its caller is believed less than a run token's holder: it ends a run only where the action says
+        // that its workflow reports, never one that `finish` would end for lack of another word.
+        async resultMode(run) {
+            // Not asked where it makes no difference: it cannot be said of every run.
+            if (!mayEnd) return 'provider_status'
+            const mode = await ports.resultMode(run)
+
+            return mode === 'callback' || mode === 'manual' ? mode : 'provider_status'
+        }
+    }
+}
+
+/**
+ * `finish` for a report that came with no run token, on the same guarded path: the composition checked who
+ * sent it, and chose the run. The run's token must still be live, as the writers compare it. A report that
+ * ends nothing is noted on the run, as far as `finish` notes one.
+ */
+export const finishRunByReport = (
+    ports: CallbackPorts,
+    run: GuardedRunDetail,
+    input: FinishInput,
+    by: ReportedBy,
+    { mayEnd }: { mayEnd: boolean }
+): Promise<CallbackResult> =>
+    finishRunByCallback(reportingAs(ports, by, mayEnd), run as AuthenticatedRun, input)
+
+/** `events` for such a report. */
+export const noteRunByReport = (
+    ports: CallbackPorts,
+    run: GuardedRunDetail,
+    input: EventInput,
+    by: ReportedBy
+): Promise<CallbackResult> =>
+    appendRunEventByCallback(reportingAs(ports, by, false), run as AuthenticatedRun, input)
 
 /**
  * One `callback_event`. With `finished` it keeps what `finish` reported on a run it does not end, as a

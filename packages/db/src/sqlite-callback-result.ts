@@ -62,7 +62,7 @@ export async function commitSqliteCallbackResult(
 ): Promise<boolean> {
     const evidence = prepareCallbackResult(input)
     if (!evidence) return false
-    const { runId, version, from, to, deadline, type, result, payload } = evidence
+    const { runId, version, from, to, deadline, type, result, payload, actor } = evidence
     const token = `${crypto.randomUUID()}:`
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const finished = sql`MAX(${at}, created_at, updated_at, COALESCE(started_at, ${at}), COALESCE(finished_at, ${at}))`
@@ -111,7 +111,7 @@ export async function commitSqliteCallbackResult(
                 (db) =>
                     db.run(sql`
                     INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                    SELECT org_id, id, ${type}, ${from}, ${to}, ${payload}, 'run_token', ${recordedAt}
+                    SELECT org_id, id, ${type}, ${from}, ${to}, ${payload}, ${actor}, ${recordedAt}
                     FROM run WHERE ${winner}`),
                 (db) =>
                     db.run(sql`SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${winner})
@@ -119,7 +119,7 @@ export async function commitSqliteCallbackResult(
                         SELECT 1 FROM run_event AS audit WHERE audit.id = last_insert_rowid()
                             AND audit.run_id = run.id AND audit.org_id = run.org_id AND audit.type = ${type}
                             AND audit.from_status = ${from} AND audit.to_status = ${to}
-                            AND audit.actor = 'run_token' AND audit.payload = ${payload}
+                            AND audit.actor = ${actor} AND audit.payload = ${payload}
                             AND audit.created_at = ${recordedAt})))
                     THEN json('callback audit event was not recorded') END`)
             ],
@@ -140,7 +140,7 @@ export async function commitSqliteCallbackStart(
 ): Promise<boolean> {
     const evidence = prepareCallbackStart(input)
     if (!evidence) return false
-    const { runId, version, started, links, deadline, payload } = evidence
+    const { runId, version, started, links, deadline, payload, actor } = evidence
     const token = `${crypto.randomUUID()}:`
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const before = sql`${sqliteCallbackScope(evidence)} AND typeof(version) = 'integer' AND version = ${version}
@@ -169,7 +169,7 @@ export async function commitSqliteCallbackStart(
                 (db) =>
                     db.run(sql`
                     INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                    SELECT org_id, id, 'status_changed', 'queued', 'running', ${payload}, 'run_token', ${recordedAt}
+                    SELECT org_id, id, 'status_changed', 'queued', 'running', ${payload}, ${actor}, ${recordedAt}
                     FROM run WHERE ${winner}`),
                 (db) =>
                     db.run(sql`SELECT CASE WHEN changes() <> (SELECT count(*) FROM run WHERE ${winner})

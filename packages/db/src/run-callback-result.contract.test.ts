@@ -369,6 +369,76 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         ])
     })
 
+    const by = {
+        source: 'legacy_shim' as const,
+        report: 'r-1',
+        takenSince: new Date(0),
+        status: 'succeeded' as const,
+        title: 'Deployed',
+        requestedBy: 'sam'
+    }
+
+    it('records a report with no run token as the one who sent it, at each write', async () => {
+        const actor = 'system:legacy_shim'
+        const { takenSince: _since, ...said } = by
+        const ended = await prepare()
+        expect(await store.commitCallbackResult({ ...ended, note: 'done', by })).toBe(true)
+        expect(await store.listRunEvents(ended.runId)).toMatchObject([
+            { type: 'status_changed', actor, payload: { ...said, note: 'done' } }
+        ])
+
+        const noted = await prepare()
+        expect(await store.appendCallbackEvent({ ...noted, reported: 'succeeded', by })).toBe('added')
+        expect((await store.listRunEvents(noted.runId))[0]).toMatchObject({ actor, payload: said })
+
+        const { input } = await uncertain()
+        expect(await store.commitCallbackStart({ ...input, by })).toBe(true)
+        const [started] = await store.listRunEvents(input.runId)
+        // The start says who, and not which report: its note is what takes it.
+        expect(started).toMatchObject({ actor })
+        expect(started?.payload).toEqual({ source: 'legacy_shim' })
+    })
+
+    it('adds a report it has since the time named once, of writers at once too', async () => {
+        const input = await prepare()
+        const append = (takenSince: Date, report = 'r-1') =>
+            store.appendCallbackEvent({ ...input, by: { ...by, takenSince, report } })
+
+        const both = await Promise.allSettled([append(new Date(0)), append(new Date(0))])
+        for (const outcome of both) {
+            // On PostgreSQL the second can give up waiting for the first, and is sent again.
+            if (outcome.status === 'rejected') expect(outcome.reason).toBeInstanceOf(CallbackResultBusyError)
+            else expect(outcome.value).toBe('added')
+        }
+        expect(await append(new Date(0))).toBe('added')
+        expect(await logged(input.runId)).toHaveLength(1)
+        // Another report, or one taken before the time named, is added.
+        expect(await append(new Date(0), 'r-2')).toBe('added')
+        expect(await append(new Date(Date.now() + 1000))).toBe('added')
+        expect(await logged(input.runId)).toHaveLength(3)
+    })
+
+    it('keeps which report it was when the rest is too long for the audit event', async () => {
+        const input = await prepare()
+        expect(await store.commitCallbackResult({ ...input, note: 'โพสต์'.repeat(1500), by })).toBe(true)
+        expect((await store.listRunEvents(input.runId))[0]?.payload).toEqual({
+            source: 'legacy_shim',
+            report: 'r-1',
+            status: 'succeeded',
+            detailsOmitted: true
+        })
+    })
+
+    it('refuses a reporter whose words cannot be stored', async () => {
+        const input = await prepare()
+        for (const bad of [{ title: 'a\u0000b' }, { requestedBy: '\ud800' }, { source: 'other' }]) {
+            const said = { ...input, by: { ...by, ...bad } as typeof by }
+            await expect(store.commitCallbackResult(said)).rejects.toThrow(/reported/)
+            await expect(store.appendCallbackEvent(said)).rejects.toThrow(/reported/)
+        }
+        await unchanged(input)
+    })
+
     it('refuses callback details that cannot be stored consistently', async () => {
         const input = await prepare()
         for (const note of ['\u0000', '\uD800']) {
