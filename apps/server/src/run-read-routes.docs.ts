@@ -164,21 +164,24 @@ export const listRuns: RouteDoc = {
         { name: 'actionId', description: 'The id of an action of the project. Needs projectId.' },
         { name: 'environmentId', description: 'The id of an environment of the project. Needs projectId.' },
         ...paging
-    ]
+    ],
+    errors: { 404: ['not_found'] }
 }
 
 export const getRun: RouteDoc = {
     id: 'getRun',
     summary: 'One run, with its approval and its latest events.',
     caller: 'member',
-    answers: { 200: oneRun }
+    answers: { 200: oneRun },
+    errors: { 404: ['not_found'] }
 }
 
 export const getProjectRun: RouteDoc = {
     id: 'getProjectRun',
     summary: 'One run by its number in its project, with its approval and its latest events.',
     caller: 'member',
-    answers: { 200: oneRun }
+    answers: { 200: oneRun },
+    errors: { 404: ['not_found'] }
 }
 
 export const listRunEvents: RouteDoc = {
@@ -197,5 +200,6 @@ export const listRunEvents: RouteDoc = {
             description: 'How many events to answer with; 50 when not given.',
             schema: { type: 'integer', minimum: 1, maximum: MAX_LIMIT }
         }
-    ]
+    ],
+    errors: { 404: ['not_found'], 422: ['validation.failed'] }
 }

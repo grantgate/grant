@@ -166,7 +166,7 @@ export const atPaths = (issues: Array<{ pointer: string; code: string; message: 
     issues.map((issue) => ({ ...issue, path: issue.pointer.slice(1).replaceAll('/', '.') }))
 
 /** What the check shows, and what the import repeats when it refuses. */
-function summary(read: ReadExport) {
+export function summary(read: ReadExport) {
     const config = read.parsed?.config as ProjectConfig | undefined
 
     return {
@@ -415,7 +415,7 @@ export function importRoutes(options: ImportRouteOptions) {
                 secrets: read.envelope.secrets.map((secret) => secret.name),
                 errors: publishing.errors,
                 warnings: publishing.warnings
-            },
+            } satisfies z.infer<typeof api.imported>,
             201,
             { etag: etagOf(draft) }
         )

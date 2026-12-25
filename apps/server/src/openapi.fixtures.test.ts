@@ -13,7 +13,8 @@ const doc: RouteDoc = {
     id: 'rename',
     summary: 'Rename.',
     caller: 'anyone',
-    answers: { 200: z.strictObject({ name: z.string(), tags: z.array(z.string()).default([]) }), 204: null }
+    answers: { 200: z.strictObject({ name: z.string(), tags: z.array(z.string()).default([]) }), 204: null },
+    errors: { 409: ['name.taken'] }
 }
 const takes = z.strictObject({ name: z.string() })
 const named = () => Response.json({ name: 'a', tags: [] })
@@ -40,8 +41,12 @@ function app(
 
 const send = (to: Hono, body: string | null = '{"name":"a"}') =>
     to.request('/things/1', { method: 'POST', body })
-const problem = () =>
-    new Response('{}', { status: 409, headers: { 'content-type': 'application/problem+json' } })
+const problem = (status = 409, code: string | undefined = 'name.taken') =>
+    new Response(JSON.stringify({ code }), {
+        status,
+        headers: { 'content-type': 'application/problem+json' }
+    })
+const refused = () => problem()
 const answeredWith = (headers: Record<string, string>) => () =>
     Response.json({ name: 'a', tags: [] }, { headers })
 
@@ -49,7 +54,10 @@ describe('the answer checker', () => {
     it('lets through what the description says', async () => {
         expect((await send(app(named))).status).toBe(200)
         expect((await send(app(() => new Response(null, { status: 204 })))).status).toBe(204)
-        expect((await send(app(problem), 'not even JSON')).status).toBe(409)
+        expect((await send(app(refused), 'not even JSON')).status).toBe(409)
+        // What its body brings, and a failure of the server, need no listing.
+        expect((await send(app(() => problem(422, 'validation.failed')))).status).toBe(422)
+        expect((await send(app(() => problem(500, 'internal')))).status).toBe(500)
         const optional = app(named, { route: { ...doc, bodyOptional: true } })
         expect((await send(optional, null)).status).toBe(200)
         const headed = app(answeredWith({ etag: '"1"' }), { route: { ...doc, answerHeaders: ['ETag'] } })
@@ -72,6 +80,36 @@ describe('the answer checker', () => {
         ]
     ])('refuses %s', async (_, answer, why) => {
         await expect(send(app(answer))).rejects.toThrow(why)
+    })
+
+    it.each<[string, number, string | undefined]>([
+        ['a code it does not list', 409, 'name.gone'],
+        ['a listed code under another status', 404, 'name.taken'],
+        ['no code at all', 409, ''],
+        ['a server error of its own', 500, 'name.taken'],
+        ['what only a signed-in caller can be refused with', 401, 'auth.unauthenticated']
+    ])('refuses %s', async (_, status, code) => {
+        await expect(send(app(() => problem(status, code)))).rejects.toThrow('does not list')
+    })
+
+    it('holds the headers of a refusal to what its description names', async () => {
+        const tagged = (headers: Record<string, string>) => () =>
+            new Response('{"code":"name.taken"}', {
+                status: 409,
+                headers: { 'content-type': 'application/problem+json', ...headers }
+            })
+        const named = (sometimes?: boolean): RouteDoc => ({
+            ...doc,
+            refusalHeaders: [{ status: 409, code: 'name.taken', name: 'ETag', sometimes }]
+        })
+
+        expect((await send(app(tagged({ etag: '"1"' }), { route: named() }))).status).toBe(409)
+        expect((await send(app(tagged({}), { route: named(true) }))).status).toBe(409)
+        await expect(send(app(tagged({}), { route: named() }))).rejects.toThrow('no etag header')
+        await expect(send(app(tagged({ etag: '"1"' })))).rejects.toThrow('an etag header')
+        await expect(send(app(tagged({ 'x-grant-revision': '1' }), { route: named() }))).rejects.toThrow(
+            'no etag header'
+        )
     })
 
     it('refuses an answer without a header it names', async () => {
@@ -124,7 +162,7 @@ describe('the answer checker', () => {
         )
 
         const init = { method: 'POST', body, duplex: 'half' } as RequestInit
-        await app(problem, { read: false }).request('/things/1', init)
+        await app(refused, { read: false }).request('/things/1', init)
 
         expect(pulled).toBe(false)
     })

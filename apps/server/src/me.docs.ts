@@ -32,5 +32,6 @@ export const chooseOrganization: RouteDoc = {
     id: 'chooseOrganization',
     summary: 'Choose the organization to work in.',
     caller: 'session',
-    answers: { 200: chosen }
+    answers: { 200: chosen },
+    errors: { 404: ['not_found'] }
 }

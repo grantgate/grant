@@ -40,5 +40,31 @@ export const announce: RouteDoc = {
     id: 'announceRelease',
     summary: 'Announce a release from CI. Sending it again changes nothing.',
     caller: 'ciToken',
-    answers: { 200: announced, 201: announced }
+    answers: { 200: announced, 201: announced },
+    errors: {
+        409: [
+            'config.unreadable',
+            'project.not_published',
+            'release.reannounce_rejected',
+            'release.withdrawn'
+        ],
+        422: [
+            'release.ambiguous_type',
+            'release.branch_not_allowed',
+            'release.invalid_attempt',
+            'release.invalid_commit',
+            'release.invalid_fields',
+            'release.invalid_pattern',
+            'release.invalid_ref',
+            'release.invalid_tag',
+            'release.invalid_url',
+            'release.missing_fields',
+            'release.no_matching_type',
+            'release.source_not_accepted',
+            'release.unknown_type',
+            'release.version_unreadable'
+        ],
+        429: ['rate_limited'],
+        503: ['release.contended']
+    }
 }

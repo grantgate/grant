@@ -39,12 +39,14 @@ export const listReleases: RouteDoc = {
         { name: 'status', description: 'One or more release statuses, separated by commas.' },
         { name: 'q', description: 'Text to search for.' },
         ...paging
-    ]
+    ],
+    errors: { 404: ['not_found'] }
 }
 
 export const release: RouteDoc = {
     id: 'getRelease',
     summary: 'One release and what happened to it.',
     caller: 'member',
-    answers: { 200: releaseDetail }
+    answers: { 200: releaseDetail },
+    errors: { 404: ['not_found'] }
 }

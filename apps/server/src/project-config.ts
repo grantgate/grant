@@ -526,7 +526,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 number: result.number,
                 summary: prepared.summary
             })
-            return c.json({ status: 'published', revisionId: revision.id, number: result.number })
+            return c.json({
+                status: 'published',
+                revisionId: revision.id,
+                number: result.number
+            } satisfies z.infer<typeof api.nowPublished>)
         }
 
         switch (result.reason) {
@@ -558,7 +562,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
         if (!cursorUuid(id)) return undefined
         const revision = await store.getRevision(id, { orgId, projectId, exactId: true })
         if (revision?.status !== 'published' && revision?.status !== 'superseded') return undefined
-        return revision.number === null ? undefined : { ...revision, number: revision.number }
+        return revision.number === null
+            ? undefined
+            : { ...revision, status: revision.status, number: revision.number }
     }
 
     const revisionMissing = (c: Context) =>
@@ -600,11 +606,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         return c.json({
             revisionId: published.id,
-            number: published.number,
+            // A published revision has its number.
+            number: published.number as number,
             publishedBy: published.publishedBy,
             publishedAt: published.publishedAt?.toISOString() ?? null,
             document: published.document
-        })
+        } satisfies z.infer<typeof api.publishedConfig>)
     })
 
     app.get('/:project/config/revisions', describe(api.revisions))
@@ -653,7 +660,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 })),
                 nextCursor:
                     last && rows.length > page.limit ? writeCursor([found.project.id, last.number]) : null
-            })
+            } satisfies z.infer<typeof api.history>)
         } catch {
             return unavailable()
         }
@@ -682,7 +689,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                 status: revision.status,
                 publishedAt: revision.publishedAt?.toISOString() ?? null,
                 document: revision.document
-            })
+            } satisfies z.infer<typeof api.oneRevision>)
         } catch {
             return revisionUnavailable(c)
         }
@@ -759,9 +766,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         // The slug is the project's address, so it stays as it is now.
         const document = { ...migrated.document, project: { ...old, slug: project.slug } }
-        const slugKept = old.slug === project.slug ? undefined : { slug: project.slug, inRevision: old.slug }
+        // What was published has a slug of its own.
+        const slugKept =
+            old.slug === project.slug ? undefined : { slug: project.slug, inRevision: old.slug as string }
         const userId = access.session.user.id
-        const view = (draft: RevisionRow) => ({ ...draftView(draft), ...(slugKept && { slugKept }) })
+        const view = (draft: RevisionRow) =>
+            ({ ...draftView(draft), ...(slugKept && { slugKept }) }) satisfies z.infer<typeof api.restored>
         const restored = (draft: Pick<RevisionRow, 'id'>) =>
             options.onEvent?.({
                 type: 'config.revision.restored',
@@ -1119,12 +1129,12 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                         headerNameHider(document)(issue)
                     ],
                     warnings: prepared.warnings.filter(safe).map(({ params: _params, ...item }) => item)
-                })
+                } satisfies z.infer<typeof api.checked>)
             }
         }
 
         return c.json(
-            prepared.ok
+            (prepared.ok
                 ? {
                       valid: true,
                       errors: [],
@@ -1132,7 +1142,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                       summary: prepared.summary,
                       requiresApproval: prepared.requiresApproval
                   }
-                : { valid: false, errors: prepared.errors, warnings: prepared.warnings }
+                : { valid: false, errors: prepared.errors, warnings: prepared.warnings }) satisfies z.infer<
+                typeof api.checked
+            >
         )
     })
 
@@ -1285,7 +1297,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                     detail: prepared.requiresApproval
                         ? 'It can affect a protected environment, so someone else who can publish must approve it.'
                         : 'Someone who can publish must approve it.'
-                },
+                } satisfies z.infer<typeof api.awaiting>,
                 202
             )
         }
@@ -1479,7 +1491,11 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             actor: `user:${access.session.user.id}`,
             ...(reason !== undefined && { reason })
         })
-        return c.json({ status: 'draft', revisionId: revision.id, withdrawn })
+        return c.json({
+            status: 'draft',
+            revisionId: revision.id,
+            withdrawn
+        } satisfies z.infer<typeof api.sentBack>)
     })
 
     return app

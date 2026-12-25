@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import type { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
-import { z } from 'zod'
 import { describedBy, type RouteDoc } from './api-docs.ts'
 import { type AppOptions, createApp } from './app.ts'
 import { fakeAuth } from './auth.fixtures.ts'
+import { described } from './openapi.fixtures.ts'
+import { errorsOf } from './openapi.ts'
 
 type Identity = NonNullable<AppOptions['identity']>
 /** Every optional part given: a new one fails typecheck here until it is, so its routes are looked at. */
@@ -109,8 +110,8 @@ describe('route descriptions', () => {
             const docs = await import(`./${file.slice(0, -'.docs.ts'.length)}.docs.ts`)
 
             for (const [name, doc] of Object.entries(docs)) {
-                // A docs file also exports the shapes of its answers.
-                if (doc instanceof z.ZodType) continue
+                // A docs file also exports the shapes of its answers, and what several of them share.
+                if (!(typeof doc === 'object' && doc && 'caller' in doc)) continue
                 expect(carried.has(doc as RouteDoc), `${file} exports ${name}`).toBe(true)
             }
         }
@@ -131,14 +132,17 @@ const CREDENTIALS: Record<string, Record<string, string>> = {
     'setupToken session': { cookie: COOKIE, authorization: `Bearer ${SETUP_TOKEN}` }
 }
 
-/** Every route, with ports that know each credential. What a route asks for after it is let in fails. */
+/**
+ * Every route, with ports that know each credential. What a route asks for after it is let in fails. Each
+ * refusal is held to the route's description.
+ */
 function verifyingApp() {
     const clock = { now: () => new Date() }
     const later = new Date(Date.now() + 3_600_000)
     const person = { id: 'p1', active: 'o1', roles: { o1: 'owner' } }
     const ciToken = { id: 't1', kind: 'ci', projectId: 'x', revokedAt: null, expiresAt: later, scopes: [] }
 
-    return createApp({
+    const app = createApp({
         ...all,
         log: { error: nothing },
         requestIds: { next: () => 'r' },
@@ -184,6 +188,8 @@ function verifyingApp() {
             }
         }
     })
+
+    return described(app)
 }
 
 describe('who the document says may call', () => {
@@ -219,6 +225,16 @@ describe('who the document says may call', () => {
         expect(wrong).toEqual([])
     })
 
+    it('refuses a change sent with a session cookie from another site, on every route that changes', async () => {
+        const changes = operationsOf(await documentOf(app)).filter(({ at }) => !at.startsWith('GET '))
+        const headers = { cookie: COOKIE, origin: 'https://elsewhere.example' }
+
+        expect(changes.length).toBeGreaterThan(0)
+
+        // The app holds each refusal to its route's description, so an unlisted one throws.
+        for (const { at } of changes) expect((await send(at, headers)).status, at).toBe(403)
+    })
+
     it('checks X-Grant-Organization on exactly the routes that say they take it', async () => {
         const wrong: string[] = []
 
@@ -232,6 +248,88 @@ describe('who the document says may call', () => {
             if (takes !== checks) wrong.push(`${at} answered ${response.status}`)
         }
 
+        expect(wrong).toEqual([])
+    })
+})
+
+describe('the codes the document lists', () => {
+    const listed = new Set(
+        [...routesOf(everything)].flatMap(([at, handlers]) => {
+            const [method = ''] = at.split(' ')
+            const docs = handlers.flatMap((handler) => describedBy(handler) ?? [])
+
+            return Object.values(errorsOf(method, docs)).flat()
+        })
+    )
+    const here = new URL('.', import.meta.url)
+    /** The text of each file the server answers from, by its path. */
+    const written = new Map(
+        [here, new URL('../../../packages/core/src/', import.meta.url)].flatMap((folder) =>
+            readdirSync(folder)
+                .filter(
+                    (file) =>
+                        /\.ts$/.test(file) && !/(^openapi|^api-docs|\.(test|fixtures|docs))\.ts$/.test(file)
+                )
+                .map((file) => {
+                    const url = new URL(file, folder)
+
+                    return [url.pathname, readFileSync(url, 'utf8')] as const
+                })
+        )
+    )
+    const sources = [...written.values()].join('\n')
+
+    it('are all written somewhere the server answers from', () => {
+        expect([...listed].filter((code) => !sources.includes(`'${code}'`))).toEqual([])
+    })
+
+    it('leave out none that the server writes as a refusal', () => {
+        // `code: '…'`, and the helpers that take the code in place. A code of a field has no dot.
+        const refusals = [
+            ...sources.matchAll(/(?:\bcode: |\bretry\(\s*c,\s*|\brefusal\(\s*(?:\d{3},\s*)?)'([a-z_.]+)'/g)
+        ]
+            .map(([, code = '']) => code)
+            .filter((code) => code.includes('.') || code === 'not_found' || code === 'rate_limited')
+
+        expect(refusals.length).toBeGreaterThan(100)
+        expect([...new Set(refusals)].filter((code) => !listed.has(code))).toEqual([])
+    })
+
+    // A code that shared code writes can be listed anywhere: who reaches it is not read from the text.
+    it('keep a code that only route modules write to the routes of one that writes it', async () => {
+        const moduleOf = new Map<unknown, string>()
+
+        for (const [path, text] of written) {
+            if (!text.includes('describe(api.')) continue
+            const docs = await import(`./${path.slice(here.pathname.length, -'.ts'.length)}.docs.ts`)
+
+            for (const doc of Object.values(docs)) moduleOf.set(doc, path)
+        }
+
+        const modules = new Set(moduleOf.values())
+        const wrong = [...routesOf(everything)].flatMap(([at, handlers]) => {
+            const [method = ''] = at.split(' ')
+
+            return handlers.flatMap((handler) => {
+                const described = describedBy(handler)
+
+                if (!described) return []
+
+                return Object.values(errorsOf(method, [described]))
+                    .flat()
+                    .filter((code) => {
+                        const writers = [...written].filter(([, text]) => text.includes(`'${code}'`))
+
+                        return (
+                            writers.every(([path]) => modules.has(path)) &&
+                            !writers.some(([path]) => path === moduleOf.get(described.doc))
+                        )
+                    })
+                    .map((code) => `${at} lists ${code}`)
+            })
+        })
+
+        expect(modules.size).toBeGreaterThan(10)
         expect(wrong).toEqual([])
     })
 })
@@ -334,7 +432,14 @@ describe('GET /api/v1/openapi.json', () => {
 
         const draft = operation(document, 'PUT /api/v1/projects/{project}/config/draft')
 
-        expect(Object.keys(draft.responses)).toEqual(['200', '201', 'default'])
+        expect(Object.keys(draft.responses).join(' ')).toBe(
+            '200 201 400 401 403 404 409 412 413 422 428 503 default'
+        )
+        expect(draft.responses['428']).toEqual({
+            description: 'Refused. `code`: `config.draft_conflict`.',
+            headers: { ETag: { schema: { type: 'string' } } },
+            content: { 'application/problem+json': { schema: { $ref: '#/components/schemas/Problem' } } }
+        })
         expect(draft.responses['201'].headers).toHaveProperty('ETag')
         expect(draft.requestBody).toMatchObject({
             required: true,
