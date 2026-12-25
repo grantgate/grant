@@ -1263,6 +1263,32 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         }
     )
 
+    scenario('says when a release came to have its status and revision, past other writes', async () => {
+        const input = release('web-v1.0.0')
+        await create(input)
+        const announcedAt = clock.now()
+        const write = async (type: 'enriched' | 'fields_updated' | 'reannounced' | 'failed' | 'restored') => {
+            clock.advance(1000)
+            await store.updateRelease(
+                scope,
+                { id: input.id, expected: await readNow(input.id), set: {}, now: clock.now() },
+                { events: [{ type, actor: 'token:ci' }], jobs: [] }
+            )
+            return clock.now()
+        }
+
+        await write('enriched')
+        await write('fields_updated')
+        expect(await store.getReleaseNewsAt(scope, input.id)).toEqual(announcedAt)
+        for (const type of ['reannounced', 'failed', 'restored'] as const) {
+            const at = await write(type)
+            await write('enriched')
+            expect(await store.getReleaseNewsAt(scope, input.id)).toEqual(at)
+        }
+        expect(await store.getReleaseNewsAt({ orgId: ids.next() }, input.id)).toBeUndefined()
+        expect(await store.getReleaseNewsAt(scope, 'nope')).toBeUndefined()
+    })
+
     scenario('lists only the latest events of a release when asked, oldest first', async () => {
         const input = release('web-v1.0.0')
 

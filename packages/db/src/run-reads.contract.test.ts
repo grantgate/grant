@@ -332,6 +332,26 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
         expect(await textsOf({ after: 1.5, limit: 50 })).toEqual([])
     })
 
+    it('reads the change that last brought a run to a status, however many events came after', async () => {
+        const id = await run()
+        const changed = (toStatus: 'running' | 'cancelled', actor: string) =>
+            store.appendRunEvent(id, { type: 'status_changed', toStatus, actor }, clock.now())
+
+        await changed('cancelled', 'user:first')
+        await changed('running', 'run_token')
+        await changed('cancelled', 'user:last')
+        for (let at = 0; at < 60; at++)
+            await store.appendRunEvent(id, { type: 'note', actor: 'system', payload: {} }, clock.now())
+
+        expect(await store.readStatusChange(scope(), id, 'cancelled')).toMatchObject({
+            actor: 'user:last',
+            toStatus: 'cancelled'
+        })
+        expect(await store.readStatusChange(scope(), id, 'succeeded')).toBeUndefined()
+        expect(await store.readStatusChange({ orgId: ids.next() }, id, 'cancelled')).toBeUndefined()
+        expect(await store.readStatusChange(scope(), 'nope', 'cancelled')).toBeUndefined()
+    })
+
     it('names accounts, however many, and gives no address', async () => {
         const known: string[] = []
         for (let i = 0; i < 101; i++) known.push(await account(`Person ${i}`))
@@ -342,5 +362,22 @@ describe.each(harnesses)('reading runs on %s', (_dialect, make) => {
             known.map((id, i) => ({ id, name: `Person ${i}` })).toSorted((a, b) => a.id.localeCompare(b.id))
         )
         expect(await store.listUserNames([])).toEqual([])
+    })
+
+    it('gives an account’s address only where it has proved it', async () => {
+        const proved = await account('Proved')
+        const unproved = ids.next()
+        await execute(sql`INSERT INTO auth_user (id, name, email, email_verified, created_at, updated_at)
+            VALUES (${unproved}, '', ${`${unproved}@acme.test`}, FALSE, ${now()}, ${now()})`)
+
+        const found = await store.listUserIdentities([proved, unproved, proved, ids.next(), 'token:abc'])
+
+        expect(found.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(
+            [
+                { id: proved, name: 'Proved', email: `${proved}@acme.test` },
+                { id: unproved, name: '', email: null }
+            ].toSorted((a, b) => a.id.localeCompare(b.id))
+        )
+        expect(await store.listUserIdentities([])).toEqual([])
     })
 })

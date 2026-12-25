@@ -100,11 +100,18 @@ export interface RunReadStore {
     listRunDecisions(scope: OrgScope, runId: string): Promise<RunDecisionRow[]>
     /** Oldest first. */
     readRunEvents(scope: OrgScope, runId: string, page: RunEventPage): Promise<RunEventRow[]>
+    /** The event that last brought the run to `status`, however many came after; undefined when none did. */
+    readStatusChange(scope: OrgScope, runId: string, status: RunStatus): Promise<RunEventRow | undefined>
     /**
      * The names of these accounts, in no order; an id without one is left out. No organization scopes it, so
      * that whoever has left one is still named: pass only ids read from its own rows.
      */
     listUserNames(ids: readonly string[]): Promise<{ id: string; name: string }[]>
+    /**
+     * As `listUserNames`, with each account's address where it has proved it, and null where it has not: for a
+     * card, which names by a verified address an account that has no name.
+     */
+    listUserIdentities(ids: readonly string[]): Promise<{ id: string; name: string; email: string | null }[]>
 }
 
 /** Postgres cannot compare text with U+0000, so no run is asked for by it, on any dialect. */

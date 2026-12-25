@@ -527,6 +527,14 @@ export interface ReleaseEventRow {
     createdAt: Date
 }
 
+/** The events that give a release the status or the revision it has: what its card has to tell. */
+export const RELEASE_NEWS_EVENTS = [
+    'announced',
+    'reannounced',
+    'failed',
+    'restored'
+] as const satisfies readonly ReleaseEventType[]
+
 /**
  * Releases and their events (.plan/10 §8). Each write is one atomic group: the release row, then its events,
  * superseded releases, expired runs and jobs, which are written only when the row write itself won.
@@ -535,6 +543,11 @@ export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
     /** As {@link getRelease} without the change list, for a read that has no use for up to 500 changes. */
     getReleaseSummary(scope: OrgScope, id: string): Promise<ReleaseSummary | undefined>
+    /**
+     * When the release came to have the status and revision it has: the latest event that gave it one, as a
+     * write of anything else moves `updatedAt`, and `readyAt` stays from the first time.
+     */
+    getReleaseNewsAt(scope: OrgScope, id: string): Promise<Date | undefined>
     /** A project's releases, newest first (09 §13.4, 05 §5). */
     listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]>
     /** Oldest first; with `last`, only the latest that many, still oldest first. */
