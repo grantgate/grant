@@ -24,7 +24,8 @@ Then an owner of that organization (admins cannot) saves what the route needs, u
   least 32 characters, and it may be the one your pipelines already hold. It needs a recent sign-in, and no
   answer, log or export shows it again.
 - **Which project each repository belongs to**, and which field of each release type takes the artifact, with
-  `PUT /api/v1/legacy-release`:
+  `PUT /api/v1/legacy-release`, sending as `If-Match` the `ETag` that `GET` answered. A save over a version
+  that another owner has changed since is refused with 412:
 
     ```json
     { "repositories": { "acme/web": { "project": "web", "artifactField": { "web": "image" } } } }

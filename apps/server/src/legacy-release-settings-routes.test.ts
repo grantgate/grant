@@ -115,12 +115,27 @@ async function call(
     })
     const text = await response.text()
 
-    return { status: response.status, text, body: text ? JSON.parse(text) : undefined }
+    return {
+        status: response.status,
+        etag: response.headers.get('etag'),
+        text,
+        body: text ? JSON.parse(text) : undefined
+    }
 }
 
 const mapping = { 'acme/web': { project: 'web', artifactField: { web: 'image', mobile: 'runtime' } } }
-const save = (headers: Record<string, string>, repositories: unknown, server = app()) =>
-    call(headers, 'PUT', '', { repositories }, server)
+/** A save over what is there now, as the page sends one. */
+const save = async (headers: Record<string, string>, repositories: unknown, server = app()) => {
+    const { etag } = await call(headers, 'GET', '', undefined, server)
+
+    return saveOver(etag, headers, repositories, server)
+}
+const saveOver = (
+    etag: string | null,
+    headers: Record<string, string>,
+    repositories: unknown,
+    server = app()
+) => call({ ...headers, 'if-match': etag as string }, 'PUT', '', { repositories }, server)
 const setSecret = (headers: Record<string, string>, value: unknown, server = app()) =>
     call(headers, 'PUT', '/secret', { value }, server)
 
@@ -150,8 +165,13 @@ describe('who may use the older release route’s settings', () => {
     it.each(requests)(
         '%s %s: an owner of the organization the variable names',
         async (method, path, body) => {
-            expect((await call(person('owner'), method, path, body)).status).toBe(200)
-            expect((await call(person('admin,owner'), method, path, body)).status).toBe(200)
+            for (const role of ['owner', 'admin,owner']) {
+                const owner = person(role)
+                const { etag } = await call(owner, 'GET')
+                const headers = { ...owner, 'if-match': etag as string }
+
+                expect((await call(headers, method, path, body)).status).toBe(200)
+            }
         }
     )
 
@@ -204,7 +224,7 @@ describe('saving the mapping', () => {
             type: 'legacy_shim.settings_saved',
             orgId: org,
             actor: expect.stringMatching(/^user:/),
-            repositories: ['acme/web']
+            repositories: [{ repository: 'acme/web', before: null, after: mapping['acme/web'] }]
         })
     })
 
@@ -265,6 +285,100 @@ describe('saving the mapping', () => {
         })
     })
 
+    it('logs for each repository what it was mapped to and what it is now', async () => {
+        const owner = person('owner')
+        await save(owner, { ...mapping, 'acme/old': { project: 'web', artifactField: {} } })
+        events = []
+
+        await save(owner, {
+            'acme/web': { project: 'web', artifactField: { web: 'link' } },
+            'acme/new': { project: 'web', artifactField: {} }
+        })
+
+        expect(events).toEqual([
+            expect.objectContaining({
+                repositories: [
+                    {
+                        repository: 'acme/web',
+                        before: mapping['acme/web'],
+                        after: { project: 'web', artifactField: { web: 'link' } }
+                    },
+                    { repository: 'acme/old', before: { project: 'web', artifactField: {} }, after: null },
+                    { repository: 'acme/new', before: null, after: { project: 'web', artifactField: {} } }
+                ]
+            })
+        ])
+    })
+
+    it('saves over a row written by hand, with spaces and escapes of its own', async () => {
+        const owner = person('owner')
+        expect((await save(owner, mapping)).status).toBe(200)
+        const written = `{ "secretName": "LEGACY_SHARED_SECRET",
+              "repositories": { "acme\\/web": { "project": "web", "artifactField": { } } } }`
+        const database = (store.authDatabase.db as any).$client
+        database
+            .prepare('UPDATE instance_setting SET value = ? WHERE key = ?')
+            .run(written, `legacy_shim:${org}`)
+        await expect(call(owner, 'GET')).resolves.toMatchObject({
+            body: { repositories: { 'acme/web': { project: 'web', artifactField: {} } }, readable: true }
+        })
+
+        expect((await save(owner, mapping)).status).toBe(200)
+        await expect(call(owner, 'GET')).resolves.toMatchObject({ body: { repositories: mapping } })
+    })
+
+    it('takes a save only over the version that was read', async () => {
+        const owner = person('owner')
+        const first = await call(owner, 'GET')
+
+        const saved = await saveOver(first.etag, owner, mapping)
+        expect([saved.status, saved.etag]).toEqual([200, expect.any(String)])
+        expect(saved.etag).not.toBe(first.etag)
+        await expect(call(owner, 'GET')).resolves.toMatchObject({ etag: saved.etag })
+
+        // Somebody who read before that save would undo it unseen.
+        const late = await saveOver(first.etag, owner, {})
+        expect([late.status, late.body.code, late.etag]).toEqual([412, 'legacy_shim.changed', saved.etag])
+        await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toMatchObject({
+            repositories: mapping
+        })
+        expect((await saveOver(saved.etag, owner, {})).status).toBe(200)
+    })
+
+    it.each([
+        [undefined, 428],
+        ['*', 400],
+        ['W/"none"', 400],
+        ['none', 400]
+    ])('asks for the version read: If-Match %s answers %d', async (tag, status) => {
+        const owner = person('owner')
+        const headers: Record<string, string> = tag ? { ...owner, 'if-match': tag } : owner
+
+        expect((await call(headers, 'PUT', '', { repositories: {} })).status).toBe(status)
+        await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toBeUndefined()
+    })
+
+    it.each([
+        ['nothing saved', false],
+        ['a mapping saved', true]
+    ])('refuses a save that another one overtook, with %s before', async (_, before) => {
+        const owner = person('owner')
+        if (before) await save(owner, mapping)
+        const theirs = { secretName: 'LEGACY_SHARED_SECRET', repositories: {} }
+        const overtaken = app(undefined, {
+            saveLegacyShimSetting: async (scope, setting, at, over) => {
+                await store.saveLegacyShimSetting(scope, theirs, at)
+
+                return store.saveLegacyShimSetting(scope, setting, at, over)
+            }
+        })
+
+        const late = await save(owner, { 'acme/api': mapping['acme/web'] }, overtaken)
+
+        expect([late.status, late.body.code]).toEqual([412, 'legacy_shim.changed'])
+        await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toEqual(theirs)
+    })
+
     it('refuses a project by its id: the setting holds slugs', async () => {
         const refused = await save(person('owner'), { 'acme/web': { project, artifactField: {} } })
 
@@ -292,12 +406,18 @@ describe('saving the mapping', () => {
     it('says that a saved setting cannot be read, and lets it be saved again', async () => {
         const owner = person('owner')
         await store.saveLegacyShimSetting({ orgId: org }, { repositories: 5 }, now)
+        events = []
 
         await expect(call(owner, 'GET')).resolves.toMatchObject({
             body: { repositories: {}, readable: false }
         })
         expect((await save(owner, mapping)).status).toBe(200)
         await expect(call(owner, 'GET')).resolves.toMatchObject({ body: { readable: true } })
+        expect(events).toEqual([
+            expect.objectContaining({
+                repositories: [{ repository: 'acme/web', before: 'unreadable', after: mapping['acme/web'] }]
+            })
+        ])
     })
 })
 
