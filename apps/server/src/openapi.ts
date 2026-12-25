@@ -59,11 +59,34 @@ const PROBLEM = {
     }
 }
 
-function jsonSchema(schema: z.ZodType) {
-    // As sent: what a default fills in may be left out. A custom check has no shape of its own to show.
-    const { $schema: _, ...shape } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })
+/** Definitions a schema brings are kept by the document in one place, so what refers to them says so. */
+const referred = <T>(node: T): T =>
+    JSON.parse(JSON.stringify(node).replaceAll('"$ref":"#/$defs/', '"$ref":"#/components/schemas/'))
 
-    return shape
+function jsonSchema(schema: z.ZodType, shared: Record<string, unknown>) {
+    // As sent: what a default fills in may be left out. A custom check has no shape of its own to show.
+    const {
+        $schema: _,
+        $defs = {},
+        ...shape
+    } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })
+
+    // A schema that holds itself, such as a field's value, comes as a definition with its own name.
+    for (const [name, definition] of Object.entries($defs)) shared[name] = referred(definition)
+
+    return referred(shape)
+}
+
+/** An answer's shape is strict so that the tests see a field added; a client reads on past one. */
+function open(node: unknown): unknown {
+    if (Array.isArray(node)) return node.map(open)
+    if (!node || typeof node !== 'object') return node
+
+    return Object.fromEntries(
+        Object.entries(node).flatMap(([key, value]) =>
+            key === 'additionalProperties' && value === false ? [] : [[key, open(value)]]
+        )
+    )
 }
 
 const unique = <T>(items: T[]) => [...new Map(items.map((item) => [JSON.stringify(item), item])).values()]
@@ -77,10 +100,10 @@ const parameter = (place: 'path' | 'query' | 'header', { schema = TEXT, ...named
 })
 
 /** A method of a path. A path two apps answer, a run's finish, has a description from each. */
-function operation(path: string, all: Described[]) {
+function operation(path: string, all: Described[], shared: Record<string, unknown>) {
     const [{ doc }] = all as [Described]
     const docs = all.map((each) => each.doc)
-    const bodies = unique(all.flatMap(({ body }) => (body ? [jsonSchema(body)] : [])))
+    const bodies = unique(all.flatMap(({ body }) => (body ? [jsonSchema(body, shared)] : [])))
     const statuses = unique(docs.flatMap((each) => Object.keys(each.answers))).sort()
 
     const answer = (status: string) => {
@@ -89,7 +112,7 @@ function operation(path: string, all: Described[]) {
             giving.flatMap((each) => {
                 const schema = each.answers[Number(status) as keyof typeof each.answers]
 
-                return schema ? [jsonSchema(schema)] : []
+                return schema ? [open(jsonSchema(schema, shared)) as object] : []
             })
         )
         const headers = unique(giving.flatMap((each) => each.answerHeaders ?? []))
@@ -147,6 +170,9 @@ export function openapiDocument(routes: Hono['routes'], version: string, session
         }
     }
 
+    // Filled as the operations are read, which the paths below do before the components are.
+    const shared: Record<string, unknown> = { Problem: PROBLEM }
+
     return {
         openapi: '3.1.0',
         info: {
@@ -160,12 +186,12 @@ export function openapiDocument(routes: Hono['routes'], version: string, session
             Object.entries(found).map(([path, methods]) => [
                 path.replace(/:(\w+)/g, '{$1}'),
                 Object.fromEntries(
-                    Object.entries(methods).map(([method, all]) => [method, operation(path, all)])
+                    Object.entries(methods).map(([method, all]) => [method, operation(path, all, shared)])
                 )
             ])
         ),
         components: {
-            schemas: { Problem: PROBLEM },
+            schemas: shared,
             responses: {
                 Problem: {
                     description: 'The request was not carried out.',

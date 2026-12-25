@@ -117,7 +117,7 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
             items: items.map(tokenView),
             nextCursor:
                 tokens.length > limit && last ? writeCursor([last.createdAt.toISOString(), last.id]) : null
-        })
+        } satisfies z.infer<typeof api.tokenPage>)
     })
 
     app.post('/', describe(api.create, createBody))
@@ -194,7 +194,12 @@ export function tokenRoutes(options: TokenRouteOptions): Hono {
                 actor: `user:${session.user.id}`
             })
             // The only time the token itself leaves the server.
-            return c.json({ token: issued.token, apiToken: tokenView(issued.record) }, 201, {
+            const answer: z.infer<typeof api.created> = {
+                token: issued.token,
+                apiToken: tokenView(issued.record)
+            }
+
+            return c.json(answer, 201, {
                 'cache-control': 'no-store'
             })
         }

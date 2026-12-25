@@ -2,7 +2,7 @@
 // The signed-in person (09 §13.1): who they are and which organizations they belong to.
 
 import type { Auth } from '@grantgate/auth'
-import { permissionsOfOrgRole } from '@grantgate/auth'
+import { type Permission, permissionsOfOrgRole } from '@grantgate/auth'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -83,7 +83,7 @@ export function meRoutes(
             }
 
             passHeaders(c, changed)
-            return c.json({ activeOrganizationId: organizationId })
+            return c.json({ activeOrganizationId: organizationId } satisfies z.infer<typeof api.chosen>)
         }
     )
 
@@ -108,7 +108,7 @@ export function meRoutes(
         const working = workingOrganization(session.session.activeOrganizationId, organizations)
         const permissions = working
             ? permissionsOfOrgRole(await auth.memberRole(user.id, working))
-            : new Set()
+            : new Set<Permission>()
 
         return c.json(
             {
@@ -123,7 +123,7 @@ export function meRoutes(
                 workingOrganizationId: working,
                 permissions: [...permissions],
                 activeOrganizationId: session.session.activeOrganizationId
-            },
+            } satisfies z.infer<typeof api.signedIn>,
             200
         )
     })

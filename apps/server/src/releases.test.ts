@@ -19,7 +19,7 @@ import {
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { rateLimit } from './rate-limit.ts'
 import { ANNOUNCE_BODY_LIMIT } from './releases.ts'
 

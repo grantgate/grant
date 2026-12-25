@@ -6,6 +6,7 @@
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
 import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
+import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, MAX_LIMIT, readPage, writeCursor } from './paging.ts'
@@ -308,7 +309,7 @@ export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions):
             items: views,
             nextCursor:
                 rows.length > page.limit && last ? writeCursor([last.createdAt.toISOString(), last.id]) : null
-        })
+        } satisfies z.infer<typeof api.runPage>)
     })
 
     return app

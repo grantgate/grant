@@ -13,6 +13,7 @@ import type {
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
+import type { z } from 'zod'
 import { describe } from './api-docs.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, type ErrorLog } from './app-error.ts'
@@ -146,7 +147,7 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
                     passkey: identity.passkey
                 }
             })
-        })
+        } satisfies z.infer<typeof api.runtime>)
     )
 
     // For editors and other tools (03 §18): the same for everyone, so it needs no sign-in.

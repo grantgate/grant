@@ -28,7 +28,7 @@ import {
 import { type NewRun, openSqlite, type Store } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 
 const BASE_URL = 'https://grant.example.com'

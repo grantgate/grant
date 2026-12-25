@@ -4,7 +4,7 @@ import type { CallbackResultIssue } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createApp } from './app.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
 import { readResultMode } from './run-dispatch-snapshot.ts'
 import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH } from './runs.ts'
 

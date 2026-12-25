@@ -187,7 +187,15 @@ function inputsView(action: Action, stored: unknown) {
     return action.inputs.flatMap(({ key, label, type }) => {
         if (type === 'secret' || !Object.hasOwn(values, key)) return []
         const value = values[key]
-        return [{ key, label, value: Array.isArray(value) ? value.map(scalar) : (scalar(value) ?? null) }]
+        return [
+            {
+                key,
+                label,
+                value: Array.isArray(value)
+                    ? value.map((item) => scalar(item) ?? null)
+                    : (scalar(value) ?? null)
+            }
+        ]
     })
 }
 
@@ -215,7 +223,7 @@ export function runDetail(run: ViewedRun, config: ProjectConfig | undefined, nam
         // Approving is then refused.
         releaseChanged: run.releaseRevision !== null && run.releaseRevision !== run.currentReleaseRevision,
         executor: action?.executor.kind ?? null,
-        resultMode: action ? resultModeOf(action) : null,
+        resultMode: (action && resultModeOf(action)) ?? null,
         timeoutAt: time(run.timeoutAt),
         external: externalView(run.externalRef),
         result: run.result && pick(run.result, RESULT_FIELDS)

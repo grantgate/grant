@@ -53,7 +53,7 @@ export function progressOf({ items }: Checklist, run: Pick<StoredRunDetail, 'exe
         total: items.length,
         items: items.map(({ id, required }) => ({
             id,
-            text: Object.hasOwn(texts, id) ? texts[id] : '',
+            text: Object.hasOwn(texts, id) ? (texts[id] as string) : '',
             required,
             checked: ticks.has(id),
             ...ticks.get(id)

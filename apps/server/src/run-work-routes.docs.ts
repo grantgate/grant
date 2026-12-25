@@ -1,17 +1,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { anyObject, type RouteDoc } from './api-docs.ts'
+import { z } from 'zod'
+import type { RouteDoc } from './api-docs.ts'
+import { run } from './run-shared.docs.ts'
+
+export const progress = z.strictObject({
+    done: z.int(),
+    total: z.int(),
+    items: z.array(
+        z.strictObject({
+            id: z.string(),
+            text: z.string(),
+            required: z.boolean(),
+            checked: z.boolean(),
+            // Who ticked it and when, of a ticked item.
+            by: z.string().optional(),
+            at: z.string().optional()
+        })
+    )
+})
+
+/** `checklist` comes with a run of a checklist action only. */
+export const work = z.strictObject({ run, checklist: progress.optional() })
 
 export const checklist: RouteDoc = {
     id: 'tickRunChecklist',
     summary: 'Tick or untick an item of a running manual checklist.',
     caller: 'member',
-    answers: { 200: anyObject }
+    answers: { 200: work }
 }
 
 export const finish: RouteDoc = {
     id: 'finishRun',
     summary: 'End a running run whose result a person or its workflow gives.',
     caller: 'member',
-    answers: { 200: anyObject }
+    answers: { 200: work }
 }

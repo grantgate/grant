@@ -66,7 +66,7 @@ function answer(c: Context, result: CallbackResult) {
     if (result.ok) {
         const { id, number, status } = result.run
 
-        return c.json({ run: { id, number, status } })
+        return c.json({ run: { id, number, status } } satisfies z.infer<typeof api.reported>)
     }
 
     switch (result.status) {
