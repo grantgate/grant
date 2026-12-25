@@ -285,8 +285,10 @@ describe('a refused run', () => {
             timeoutAt: null,
             nextReconcileAt: null,
             externalRef: null,
-            result: { error: { code: 'dispatch_frozen', message: verdict.message } }
+            result: { error: { code: 'dispatch_frozen', message: verdict.message, instant: verdict.instant } }
         })
+        // The time the words name is kept apart too, for a card to say it in its own zone.
+        expect(verdict.message).toContain(`frozen until ${verdict.instant}`)
         expect(run?.finishedAt).toBeInstanceOf(Date)
         expect((await store.listRunEvents(runId)).at(-1)).toMatchObject({
             type: 'status_changed',

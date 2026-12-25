@@ -77,12 +77,13 @@ const databaseAt = (instant: string | number): Partial<Store> => ({
         return admission && { ...admission, dispatchAt: new Date(instant) }
     }
 })
-const refused = (runId: string, code: string, message: string) => ({
+const refused = (runId: string, code: string, message: string, instant?: string) => ({
     kind: 'refused',
     runId,
     expectedVersion: 1,
     code,
-    message
+    message,
+    ...(instant && { instant })
 })
 const sends = expect.objectContaining({ kind: 'send' })
 const refusedAs = (code: string) => expect.objectContaining({ kind: 'refused', code })
@@ -278,7 +279,8 @@ describe('a run that has been due for a long time', () => {
         refused(
             runId,
             'dispatch_expired',
-            `This run has been waiting to be sent since ${iso(since)}, longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again if it is still wanted.`
+            `This run has been waiting to be sent since ${iso(since)}, longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again if it is still wanted.`,
+            iso(since)
         )
     const putOffTo = (instant: number) =>
         exec('UPDATE run SET executor_state = ?', JSON.stringify({ retryNotBeforeMs: instant }))
@@ -329,7 +331,8 @@ describe('a run that has been due for a long time', () => {
                 : refused(
                       runId,
                       'dispatch_expired',
-                      `The provider asked Grant to wait until ${iso(until)} before trying this run again, which is longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again after that time.`
+                      `The provider asked Grant to wait until ${iso(until)} before trying this run again, which is longer than the 60 minutes Grant keeps a run, so it was not sent. Request the run again after that time.`,
+                      iso(until)
                   )
         )
     })
@@ -581,7 +584,8 @@ describe('the calendar of the environment now', () => {
         refused(
             runId,
             'dispatch_frozen',
-            `The environment \`staging\` is frozen until ${until} (${reason}), so this run was not sent. Start a new run after the freeze ends.`
+            `The environment \`staging\` is frozen until ${until} (${reason}), so this run was not sent. Start a new run after the freeze ends.`,
+            until
         )
     const closed = (runId: string) =>
         refused(

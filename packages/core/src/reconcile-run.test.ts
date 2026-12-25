@@ -324,6 +324,8 @@ describe('a running run past its time limit', () => {
             providerStatus: 'completed/succeeded',
             error: { message: expect.stringContaining('its result did not reach Grant') }
         })
+        // The provider's own word is kept there, and not quoted in what a card says.
+        expect(run().result?.error?.message).not.toContain('completed/succeeded')
     })
 
     it('keeps a result the provider has for it, however late it is read', async () => {

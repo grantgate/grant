@@ -6,6 +6,7 @@ import { type CardInput, type CardIssue, strings } from '@grantgate/card-model'
 import type { Channel } from '@grantgate/config-model'
 import { parseTemplate, render, stringify } from '@grantgate/expression'
 import { cardText } from './card-values.ts'
+import type { RunResult } from './ports.ts'
 import { storedText } from './redact.ts'
 import { listedAuthor, listedChange, projectNamespace, shownFields } from './release-card.ts'
 import { CANCELLED_UNCONFIRMED } from './run-callback.ts'
@@ -35,6 +36,7 @@ const TITLE_KEYS = {
 /** 03 §8.8: a title is at most this long once rendered, a note this long. */
 const MAX_TITLE = 150
 const MAX_NOTE = 500
+const MAX_ERROR = 1000
 
 /** The values a template reads, each by its path. */
 const reads = (source: string) =>
@@ -124,8 +126,58 @@ function resultOf(
             // 03 §8.8's default, in the channel's language: "Deploy succeeded".
             `${scope.action.label} ${word.toLocaleLowerCase(channel.locale)}`,
         note: reported(facts.reported?.note, MAX_NOTE) || text(result?.note, 'result.note', MAX_NOTE) || null,
-        duration: finishedRunCardTiming(scope.run, channel.locale).result.duration
+        duration: finishedRunCardTiming(scope.run, channel.locale).result.duration,
+        // A template that reads it on a success gets nothing, whatever an earlier attempt left behind.
+        error: run.status === 'succeeded' ? null : errorText(run.result?.error, timezone)
     }
+}
+
+/** A time a sentence names: in the zone given, or in UTC where that is none, and saying which it is. */
+function cardTime(instant: string, timezone = 'UTC') {
+    const written = (zone: string) =>
+        render(
+            "{{ now | date('datetime') }}",
+            { now: new Date(instant) },
+            { context: 'card', target: 'text', timezone: zone }
+        )
+    const local = written(timezone)
+    const [time, zone] = local.error ? [written('UTC'), 'UTC'] : [local, timezone]
+
+    return `${stringify(time.value as never)} ${zone}`
+}
+
+/**
+ * Why a run did not succeed and what to do next. A stored error holds sentences of Grant's or of its
+ * connector's (`ConnectorError.message`): they may name a repository, a branch or the HTTP status the provider
+ * answered with, and do not quote a provider's own words. They are cleaned here as any text on a card is, lose
+ * the code marks they have for an API, and have a time they name written for people.
+ */
+function errorText(error: RunResult['error'], timezone: string | undefined) {
+    const written = [error?.message, error?.hint].filter(Boolean).join(' ')
+    const timed = error?.instant
+        ? written.replaceAll(error.instant, cardTime(error.instant, timezone))
+        : written
+    const said = timed.replaceAll('`', '').replace(/\s+/g, ' ').trim()
+
+    return storedText(cardText(said), MAX_ERROR) || null
+}
+
+/**
+ * What the approval card of a request says once it ended with nothing sent: why, where Grant knows it. Such a
+ * run has no card of its end.
+ */
+function unsentResult({ run, placement, expiredBy, config }: RunCardFacts, channel: Channel) {
+    const reasons: Record<string, string> = strings(channel.locale).expired
+    const error =
+        placement.status === 'expired'
+            ? expiredBy && Object.hasOwn(reasons, expiredBy)
+                ? reasons[expiredBy]
+                : null
+            : placement.status === 'dispatch_failed'
+              ? errorText(run.result?.error, channel.timezone ?? config.project.timezone)
+              : null
+
+    return error ? { error } : null
 }
 
 /** Says which link was left off the card, and not its address. */
@@ -206,7 +258,10 @@ export function runCardInput(
                           expiresAt: placement.status === 'awaiting_approval' ? run.expiresAt : null
                       }
                     : null,
-            result: placement.event === 'run.finished' ? resultOf(facts, scope, channel, warnings) : null,
+            result:
+                placement.event === 'run.finished'
+                    ? resultOf(facts, scope, channel, warnings)
+                    : unsentResult(facts, channel),
             freeze: null
         },
         lists: {

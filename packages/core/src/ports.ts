@@ -56,7 +56,14 @@ export interface RunResult {
     providerStatus?: string
     note?: string
     links?: RunLink[]
-    error?: { code: string; message: string; hint?: string; providerStatus?: number }
+    error?: {
+        code: string
+        message: string
+        hint?: string
+        providerStatus?: number
+        /** A time the message names, written as it is there, so that a card can say it in its own zone. */
+        instant?: string
+    }
 }
 
 /** Columns a transition may set along with the status. Undefined leaves a column as it is. */

@@ -68,6 +68,8 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
                 subtitle: '{{ project.name }} · {{ release.tag }} · {{ environment.name }}'
             },
             { type: 'status', text: `{{ approval.received }} ${t.of} {{ approval.required }}` },
+            // Why a request ended with nothing run; empty, and so left out, while it is not so.
+            { type: 'text', text: '{{ result.error }}' },
             {
                 type: 'facts',
                 items: [
@@ -109,6 +111,8 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
                 subtitle: '{{ project.name }} · {{ environment.name }}'
             },
             { type: 'status' },
+            // Why it did not succeed and what to do next; left out of a success.
+            { type: 'text', text: '{{ result.error }}' },
             {
                 type: 'facts',
                 items: [

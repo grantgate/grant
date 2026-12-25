@@ -164,6 +164,8 @@ export interface RunCardFacts {
     now: Date
     /** What a deploy result of the older release route said of this end of the run (.plan/15 PV-25). */
     reported?: ReportedWords
+    /** Why the run expired, as its status change records it. */
+    expiredBy?: string
 }
 
 /** A person as a card names them: by name, or by a verified address where there is none. */

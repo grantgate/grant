@@ -100,6 +100,8 @@ export interface DispatchRefusal {
     expectedVersion: number
     code: DispatchRefusalCode
     message: string
+    /** The time the message names, as it is written there. */
+    instant?: string
 }
 
 export type DispatchPreflight =
@@ -132,16 +134,29 @@ export function putOffUntil({ executorState }: Pick<StoredRunDetail, 'executorSt
 }
 
 /** What to say of a run that is not to be sent any more because of how long it has waited. */
-function expiryOf(run: StoredRunDetail, dispatchAt: Date | null, now: Date): string | undefined {
+function expiryOf(
+    run: StoredRunDetail,
+    dispatchAt: Date | null,
+    now: Date
+): { message: string; instant: string } | undefined {
     const limit = `longer than the ${SEND_WITHIN_MS / 60_000} minutes Grant keeps a run`
     const until = putOffUntil(run)
-    if (until !== undefined && until - now.getTime() > LONGEST_PUT_OFF_MS)
-        return `The provider asked Grant to wait until ${new Date(until).toISOString()} before trying this run again, which is ${limit}, so it was not sent. Request the run again after that time.`
+    if (until !== undefined && until - now.getTime() > LONGEST_PUT_OFF_MS) {
+        const instant = new Date(until).toISOString()
+        return {
+            message: `The provider asked Grant to wait until ${instant} before trying this run again, which is ${limit}, so it was not sent. Request the run again after that time.`,
+            instant
+        }
+    }
     // Admission or the last approval made it due, and a retry put off since moves that. A run with no such
     // time stored is counted from when it was asked for, the earliest it can have been due.
     const due = Math.max((dispatchAt ?? run.createdAt).getTime(), until ?? 0)
     if (now.getTime() - due <= SEND_WITHIN_MS) return undefined
-    return `This run has been waiting to be sent since ${new Date(due).toISOString()}, ${limit}, so it was not sent. Request the run again if it is still wanted.`
+    const instant = new Date(due).toISOString()
+    return {
+        message: `This run has been waiting to be sent since ${instant}, ${limit}, so it was not sent. Request the run again if it is still wanted.`,
+        instant
+    }
 }
 
 /** Whether the person who asked may still run the action: membership, `action.run` and the run list. */
@@ -172,12 +187,13 @@ async function judge(
     if (run?.orgId !== scope.orgId) return { kind: 'gone', status: 'missing' }
     if (run.status !== 'queued') return { kind: 'gone', status: run.status }
     if (run.dispatchUncertain) return { kind: 'gone', status: 'uncertain' }
-    const refuse = (code: DispatchRefusalCode, message: string): DispatchPreflight => ({
+    const refuse = (code: DispatchRefusalCode, message: string, instant?: string): DispatchPreflight => ({
         kind: 'refused',
         runId: run.id,
         expectedVersion: run.version,
         code,
-        message
+        message,
+        ...(instant && { instant })
     })
     const projectGone = () =>
         refuse(
@@ -196,7 +212,7 @@ async function judge(
     const { admission } = snapshot
     // Ahead of the checks against live state: a run this old is not sent, whatever has changed since.
     const expired = expiryOf(run, admission.dispatchAt, await store.databaseTime())
-    if (expired) return refuse('dispatch_expired', expired)
+    if (expired) return refuse('dispatch_expired', expired.message, expired.instant)
     const state = await store.getDispatchState(scope, {
         runId: run.id,
         projectId: project.id,
@@ -216,11 +232,12 @@ async function judge(
     // A refusal is final, so it must not rest on what has been replaced meanwhile.
     const refuseUnlessMoved = async (
         code: DispatchRefusalCode,
-        message: string
+        message: string,
+        instant?: string
     ): Promise<DispatchPreflight> => {
         for (const current of stillCurrent)
             if (!(await current())) return { kind: 'retry', reason: 'changed' }
-        return refuse(code, message)
+        return refuse(code, message, instant)
     }
     const published = policyId
         ? await store.getRevision(policyId, { orgId: scope.orgId, projectId: project.id, exactId: true })
@@ -297,7 +314,8 @@ async function judge(
         return hold.ends
             ? refuseUnlessMoved(
                   'dispatch_frozen',
-                  `The environment \`${environment?.id}\` is frozen until ${hold.ends.toISOString()} (${hold.freezeReason}), so this run was not sent. Start a new run after the freeze ends.`
+                  `The environment \`${environment?.id}\` is frozen until ${hold.ends.toISOString()} (${hold.freezeReason}), so this run was not sent. Start a new run after the freeze ends.`,
+                  hold.ends.toISOString()
               )
             : refuseUnlessMoved(
                   'dispatch_outside_business_hours',

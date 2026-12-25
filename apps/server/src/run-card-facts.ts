@@ -82,6 +82,9 @@ export async function readRunCard(
     // Only to draw with: what was reported changes neither where a card goes nor whether one does.
     const ended = draw && CALLBACK_STATUSES.some((status) => status === run.status)
     const reported = ended ? await reportedWords(store, run.id, run.status) : undefined
+    const expiry =
+        draw && run.status === 'expired' ? await store.readStatusChange(scope, run.id, 'expired') : undefined
+    const expiredBy = expiry?.payload.reason
 
     return {
         facts: {
@@ -112,7 +115,8 @@ export async function readRunCard(
             project: { id: project.id, slug: project.slug, name: project.name },
             config,
             admitted: admitted ?? config,
-            ...(reported && { reported })
+            ...(reported && { reported }),
+            ...(typeof expiredBy === 'string' && { expiredBy })
         },
         published: { id: published.id, number: published.number },
         newsAt: runNewsAt(run, admission?.queuedAt ?? null)
