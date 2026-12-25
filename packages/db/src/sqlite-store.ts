@@ -25,7 +25,7 @@ import { jobOpenPredicate, lockHoldingList, reconcilePredicate } from './schema/
 import { approval, configRevision, project, release, roleBinding, run, runEvent } from './schema/sqlite.ts'
 import { authUser } from './schema/sqlite-auth.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
-import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
+import { commitSqliteCallbackResult, commitSqliteCallbackStart } from './sqlite-callback-result.ts'
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import {
     commitSqliteRunApproval,
@@ -502,6 +502,7 @@ export function createSqliteStore(
             return databaseDate(clock?.now)
         },
         commitCallbackResult: (input) => commitSqliteCallbackResult(driver, input),
+        commitCallbackStart: (input) => commitSqliteCallbackStart(driver, input),
         appendCallbackEvent: (input) => appendSqliteCallbackEvent(driver, input),
         async getRunDecisionRevision({ orgId, projectId }, revisionId) {
             if (![orgId, projectId, revisionId].every(isUuid)) return undefined
@@ -871,6 +872,7 @@ export function createSqliteStore(
                     orgId: row.orgId,
                     projectId: row.projectId,
                     releaseId: row.releaseId,
+                    configRevisionId: row.configRevisionId,
                     number: row.number,
                     status: row.status as RunDetail['status'],
                     actorId: row.actorId,

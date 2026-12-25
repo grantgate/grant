@@ -14,6 +14,7 @@ import type {
     ApiTokenRepository,
     CallbackEventEvidence,
     CallbackEventOutcome,
+    CallbackStartEvidence,
     Clock,
     DispatchEvidence,
     NewJob,
@@ -267,6 +268,8 @@ export type { NewJob, NewRunEvent, RunDetail }
 export type StoredRunDetail = RunDetail & {
     projectId: string
     releaseId: string
+    /** The revision the run was admitted with; null for a run that was never admitted. */
+    configRevisionId: string | null
     createdAt: Date
     /** Null when the exact deadline cannot be represented in the guarded writer's storage format. */
     guardedCallbackDeadline: Date | null
@@ -302,6 +305,13 @@ export interface GuardedCallbackResultStore {
      */
     commitCallbackResult(input: EvaluatedCallbackResult): Promise<boolean>
     /**
+     * Move a queued run whose dispatch is uncertain to running, for a report that proved it started, checking
+     * what {@link commitCallbackResult} checks. It sets `startedAt`, makes the run next due at its time limit,
+     * drops what was kept of looking for it, keeps any links as `executorState.reportedLinks`, and writes
+     * the `status_changed` event. False, and errors, as there.
+     */
+    commitCallbackStart(input: CallbackStartEvidence): Promise<boolean>
+    /**
      * Add one `callback_event` in a single guarded write against the current run, project/release ownership
      * and database clock, which is also its `createdAt`. An unfinished run takes it, and a finished one until
      * EVENTS_GRACE_MS after the earlier of its finish time and the audit event of its current status.
@@ -310,6 +320,8 @@ export interface GuardedCallbackResultStore {
      * caller's skew otherwise.
      * With `afterCancel`, for a run cancelled while it might still have been working, only a cancelled run takes
      * it, however long ago it ended: as `late_update` when it carries the status `finish` reported.
+     * With `reported`, the status a `finish` gave on a run it does not end, the payload of the `callback_event`
+     * carries it. Where `afterCancel.status` is set too, that one is kept and `reported` is ignored.
      * `late` and `refused` write nothing. PostgreSQL lock contention or cancellation, and SQLITE_BUSY on
      * embedded SQLite (better-sqlite3), throw CallbackResultBusyError; after any other error the event may
      * or may not be stored. That includes D1 contention, as D1 errors carry no code. Use

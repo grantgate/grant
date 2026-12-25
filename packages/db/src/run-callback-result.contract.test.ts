@@ -203,6 +203,115 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         expect(await store.listJobs()).toEqual([])
     })
 
+    /** A queued run that was sent and may or may not have started, with what a lookup left on it. */
+    async function uncertain(expiresAt = new Date(Date.now() + 60_000)) {
+        const { from, to, ...evidence } = await prepare(expiresAt, 'queued')
+        const timeoutAt = new Date(expiresAt.getTime() - 1000)
+        const executorState = {
+            dispatchedAt: clock.now().toISOString(),
+            lateLookups: 2,
+            correlationError: {}
+        }
+        expect(
+            await store.transition({
+                id: evidence.runId,
+                from: ['queued'],
+                to: 'queued',
+                now: clock.now(),
+                patch: { executorState, timeoutAt }
+            })
+        ).toBe(true)
+        const input = { ...evidence, version: evidence.version + 1, startedAt: clock.now() }
+        return { input, timeoutAt, executorState }
+    }
+
+    const links = [{ label: 'Logs', url: 'https://example.test/1' }]
+
+    it('moves a run that a report proved started, once, with its event', async () => {
+        const { input, timeoutAt, executorState } = await uncertain()
+
+        const outcomes = await Promise.allSettled([
+            store.commitCallbackStart({ ...input, links }),
+            store.commitCallbackStart({ ...input, links })
+        ])
+
+        expect(outcomes.filter((outcome) => outcome.status === 'fulfilled' && outcome.value)).toHaveLength(1)
+        expect(await store.getRunDetail(input.runId)).toMatchObject({
+            status: 'running',
+            version: input.version + 1,
+            dispatchUncertain: false,
+            startedAt: input.startedAt,
+            nextReconcileAt: timeoutAt,
+            finishedAt: null,
+            callbackTokenHash: hash
+        })
+        expect((await store.getRunDetail(input.runId))?.executorState).toEqual({
+            dispatchedAt: executorState.dispatchedAt,
+            reportedLinks: links
+        })
+        expect(await store.listRunEvents(input.runId)).toMatchObject([
+            {
+                type: 'status_changed',
+                actor: 'run_token',
+                fromStatus: 'queued',
+                toStatus: 'running',
+                payload: { source: 'callback' }
+            }
+        ])
+        expect(await store.listJobs()).toEqual([])
+    })
+
+    it('starts one with no links, keeping the rest of its state', async () => {
+        const { input, executorState } = await uncertain()
+
+        expect(await store.commitCallbackStart({ ...input, links: [] })).toBe(true)
+
+        expect((await store.getRunDetail(input.runId))?.executorState).toEqual({
+            dispatchedAt: executorState.dispatchedAt
+        })
+    })
+
+    it('starts nothing that a result write would refuse, or that is not uncertain', async () => {
+        const { input } = await uncertain()
+        for (const mismatch of [
+            { orgId: ids.next() },
+            { projectId: ids.next() },
+            { releaseId: ids.next() },
+            { runId: ids.next() },
+            { version: input.version - 1 },
+            { hash: 'b'.repeat(64) },
+            { expiresAt: new Date(input.expiresAt.getTime() + 1) },
+            { startedAt: new Date(NaN) }
+        ])
+            expect(await store.commitCallbackStart({ ...input, ...mismatch })).toBe(false)
+        const lapsed = await uncertain(new Date(Date.now() - 1000))
+        expect(await store.commitCallbackStart(lapsed.input)).toBe(false)
+        const sure = await uncertain()
+        await write(sql`UPDATE run SET dispatch_uncertain = ${dialect === 'postgres' ? false : 0}
+            WHERE id = ${sure.input.runId}`)
+        expect(await store.commitCallbackStart(sure.input)).toBe(false)
+        const moved = await uncertain()
+        await write(sql`UPDATE run SET status = 'running' WHERE id = ${moved.input.runId}`)
+        expect(await store.commitCallbackStart(moved.input)).toBe(false)
+        const given = await uncertain()
+        await write(sql`UPDATE release SET project_id = ${ids.next()} WHERE id = ${given.input.releaseId}`)
+        expect(await store.commitCallbackStart(given.input)).toBe(false)
+
+        for (const { runId } of [input, lapsed.input, sure.input, given.input]) {
+            expect(await store.listRunEvents(runId)).toEqual([])
+            expect(await store.getRun(runId)).toMatchObject({ status: 'queued' })
+        }
+        expect(await store.listRunEvents(moved.input.runId)).toEqual([])
+    })
+
+    it('reads the revision a run was admitted with, and none for one never admitted', async () => {
+        const { input } = await uncertain()
+        expect((await store.getRunDetail(input.runId))?.configRevisionId).toBeNull()
+        const revision = ids.next()
+        await write(sql`UPDATE run SET config_revision_id = ${revision} WHERE id = ${input.runId}`)
+        expect((await store.getRunDetail(input.runId))?.configRevisionId).toBe(revision)
+    })
+
     it('does not count a historical matching audit as a duplicate write', async () => {
         const input = await prepare()
         await store.appendRunEvent(
@@ -710,6 +819,16 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
             expect(await store.getRunDetail(input.runId)).toEqual(before)
         }
     )
+
+    it('keeps what finish reported on a run it does not end', async () => {
+        const input = await prepare()
+
+        expect(await store.appendCallbackEvent({ ...input, note: 'Done', reported: 'failed' })).toBe('added')
+        expect(await store.appendCallbackEvent({ ...input, reported: 'timed_out' as never })).toBe('refused')
+
+        expect(await reported(input.runId)).toMatchObject([{ type: 'callback_event', actor: 'run_token' }])
+        expect((await reported(input.runId))[0]?.payload).toEqual({ status: 'failed', note: 'Done' })
+    })
 
     it('adds nothing as after a cancellation to another run, credential or time', async () => {
         const afterCancel = { status: 'succeeded' as const }

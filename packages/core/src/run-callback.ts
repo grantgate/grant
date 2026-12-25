@@ -70,6 +70,20 @@ export type CallbackEventEvidence = Omit<CallbackResultEvidence, 'version' | 'fr
      * however long ago it ended. With `status`, what `finish` reported, kept as `late_update`.
      */
     afterCancel?: { status?: CallbackStatus }
+    /**
+     * What a `finish` reported on a run it does not end: kept in the payload of the `callback_event`. With an
+     * `afterCancel.status` that one is kept, and this ignored.
+     */
+    reported?: CallbackStatus
+}
+
+/**
+ * Trusted evidence that a report proved a run started which was not known to have: as for a result, with no
+ * result in it.
+ */
+export type CallbackStartEvidence = Omit<CallbackResultEvidence, 'from' | 'to' | 'note'> & {
+    /** When it was sent. */
+    startedAt: Date
 }
 
 /** `late`: the credential still matches, but the run finished longer ago than {@link EVENTS_GRACE_MS}. */
@@ -91,6 +105,13 @@ export interface GuardedCallbackResults {
      * full note and links stay in the run's result.
      */
     commitCallbackResult(input: CallbackResultEvidence): Promise<boolean>
+    /**
+     * Moves a queued run whose dispatch is uncertain to running, with its `status_changed` event, checking as
+     * it writes what {@link commitCallbackResult} checks. Nothing looks for such a run again, so it is next
+     * due at its time limit, and any links are kept in `executorState.reportedLinks`, apart from the
+     * connector's `links`, which a dispatch answer can write later. False, and errors, as there.
+     */
+    commitCallbackStart(input: CallbackStartEvidence): Promise<boolean>
     /**
      * Adds one `callback_event` if the credential, scope and deadline still match the current run and, on the
      * database clock, the run is unfinished or within its grace. With `afterCancel` the run must be cancelled

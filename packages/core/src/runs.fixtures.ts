@@ -171,18 +171,47 @@ export function memoryRuns(clock: Clock): MemoryRuns {
             })
             return true
         },
+        async commitCallbackStart(input) {
+            const run = current(input)
+            const now = clock.now()
+            if (!run || run.version !== input.version || run.status !== 'queued' || !run.dispatchUncertain) {
+                return false
+            }
+
+            const { correlationError, lateLookups, ...state } = run.executorState ?? {}
+            Object.assign(run, {
+                status: 'running',
+                version: run.version + 1,
+                dispatchUncertain: false,
+                executorState: { ...state, ...(input.links?.length && { reportedLinks: input.links }) },
+                startedAt: input.startedAt,
+                nextReconcileAt: run.timeoutAt,
+                updatedAt: now
+            })
+            events.push({
+                runId: run.id,
+                type: 'status_changed',
+                fromStatus: 'queued',
+                toStatus: 'running',
+                actor: 'run_token',
+                payload: { source: 'callback' },
+                at: now
+            })
+            return true
+        },
         async appendCallbackEvent(input) {
             const run = current(input)
             if (!run) return 'refused'
 
             const finishedAt = (run.finishedAt ?? run.updatedAt).getTime()
             const active = run.status === 'queued' || run.status === 'running'
-            const { note, links, afterCancel } = input
+            const { note, links, afterCancel, reported } = input
+            const status = afterCancel?.status ?? reported
             if (afterCancel && run.status !== 'cancelled') return 'refused'
             if (!afterCancel && !active && clock.now().getTime() > finishedAt + EVENTS_GRACE_MS) return 'late'
 
             const payload = {
-                ...(afterCancel?.status && { status: afterCancel.status }),
+                ...(status && { status }),
                 ...(note !== undefined && { note }),
                 ...(links !== undefined && { links })
             }
