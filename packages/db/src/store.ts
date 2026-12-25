@@ -34,6 +34,7 @@ import type {
 import type { CardMessageStore } from './card-message-store.ts'
 import { type ConfigStore, isUuid } from './config-store.ts'
 import type { ConnectionStore } from './connection-store.ts'
+import type { LegacyShimStore } from './legacy-shim-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
 import type { EvaluatedCallbackResult } from './run-callback-result.ts'
@@ -583,4 +584,5 @@ export type Store = RunStore &
     ApiTokenRepository &
     ConnectionStore &
     CardMessageStore &
+    LegacyShimStore &
     ProjectRoleStore & { authDatabase: AuthDatabase }

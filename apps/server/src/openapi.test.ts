@@ -229,7 +229,10 @@ describe('who the document says may call', () => {
     })
 
     it('refuses a change sent with a session cookie from another site, on every route that changes', async () => {
-        const changes = operationsOf(await documentOf(app)).filter(({ at }) => !at.startsWith('GET '))
+        // Of the API: the check is mounted on /api/v1, and a route outside it reads no cookie.
+        const changes = operationsOf(await documentOf(app)).filter(
+            ({ at, path }) => !at.startsWith('GET ') && path.startsWith('/api/v1/')
+        )
         const headers = { cookie: COOKIE, origin: 'https://elsewhere.example' }
 
         expect(changes.length).toBeGreaterThan(0)

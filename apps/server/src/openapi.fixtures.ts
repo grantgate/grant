@@ -4,7 +4,7 @@
 
 import type { Env, Hono } from 'hono'
 import { z } from 'zod'
-import { type Described, describedBy, type Errors } from './api-docs.ts'
+import { type Described, describedBy, type Errors, type OwnRefusals } from './api-docs.ts'
 import { type AppOptions, createApp } from './app.ts'
 import { errorsOf } from './openapi.ts'
 
@@ -170,8 +170,25 @@ async function wrongWith(all: Described[], response: Response) {
     if (why) return `a body its description does not fit:\n${why}\n${text}`
 }
 
+/** What is wrong with a refusal of a route that words its own. */
+async function wrongOwnRefusal({ body, statuses, retryAfter = [] }: OwnRefusals, response: Response) {
+    if (!(response.status in statuses)) return 'a status its description does not list'
+
+    if (retryAfter.includes(response.status) !== response.headers.has('retry-after')) {
+        return 'a Retry-After header where its description says otherwise, or none where it says one'
+    }
+
+    const why = misfit([body], await response.json())
+
+    if (why) return `a body its description does not fit:\n${why}`
+}
+
 /** What is wrong with a refusal. */
 async function wrongRefusal(method: string, all: Described[], response: Response) {
+    const own = all[0]?.doc.ownRefusals
+
+    if (own) return wrongOwnRefusal(own, response)
+
     const type = response.headers.get('content-type')
 
     if (!type?.startsWith('application/problem+json')) return `an error that is not problem details: ${type}`
@@ -226,10 +243,16 @@ export function described<E extends Env>(app: Hono<E>): Hono<E> {
         const all = answering(operation.all, request)
         const sent = recorded(request)
         const response = await answer(sent.request, ...rest)
+        // A route that words its own refusals may refuse with 200: what was sent for one need not fit.
+        const declined =
+            all[0]?.doc.ownRefusals &&
+            response.status === 200 &&
+            ((await response.clone().json()) as { ok?: unknown }).ok === false
         const wrong =
             response.status >= 400
                 ? await wrongRefusal(request.method, all, response.clone())
-                : ((await wrongSent(all, sent)) ?? (await wrongWith(all, response.clone())))
+                : ((declined ? undefined : await wrongSent(all, sent)) ??
+                  (await wrongWith(all, response.clone())))
 
         if (wrong) throw new Error(`${request.method} ${pathname} answered ${response.status} with ${wrong}`)
 

@@ -9,6 +9,7 @@ import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
 import { createSqliteCardMessageStore } from './sqlite-card-message-store.ts'
 import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
+import { createSqliteLegacyShimStore } from './sqlite-legacy-shim-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
 import { createSqliteRunReadStore } from './sqlite-run-reads.ts'
@@ -26,6 +27,7 @@ const changesOf = (result: unknown) =>
 
 export type { ConfigStore } from './config-store.ts'
 export type { ConnectionStore } from './connection-store.ts'
+export type { LegacyShimStore, OrgSecretRow } from './legacy-shim-store.ts'
 export type { RunWriteSession } from './run-approval-session.ts'
 export { CallbackResultBusyError, type EvaluatedCallbackResult } from './run-callback-result.ts'
 export type {
@@ -101,6 +103,7 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
         ...createSqliteSetupStore(driver),
         ...createSqliteApiTokenStore(driver),
         ...createSqliteConnectionStore(driver),
+        ...createSqliteLegacyShimStore(driver),
         ...createSqliteCardMessageStore(driver),
         ...createSqliteProjectRoleStore(driver),
         authDatabase: { db, provider: 'sqlite', schema: sqliteAuthSchema }
