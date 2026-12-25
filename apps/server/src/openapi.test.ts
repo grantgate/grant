@@ -42,6 +42,7 @@ const identity: Everything = {
     runReads: stores,
     runDecisions: stores,
     runWork: stores,
+    hooks: unused,
     links: { store: unused, tokens: unused },
     tokens: {
         ports: unused,
@@ -58,8 +59,9 @@ const production = createApp(options)
 const all: Required<AppOptions> = { ...options, log: unused, requestIds: unused, runs: unused }
 const everything = createApp(all)
 
-/** Left out on purpose: the probes, and Better Auth's own routes. */
+/** Left out on purpose: the probes, Better Auth's own routes, and `/hooks`, which only a chat platform calls. */
 const LEFT_OUT = new Set(['GET /healthz', 'GET /readyz', 'GET /api/auth/*', 'POST /api/auth/*'])
+LEFT_OUT.add('POST /hooks/:connectionId')
 
 /** The handlers of each method and path the app answers, middleware for whole prefixes aside. */
 function routesOf(app: Hono) {
@@ -269,7 +271,9 @@ describe('the codes the document lists', () => {
             readdirSync(folder)
                 .filter(
                     (file) =>
-                        /\.ts$/.test(file) && !/(^openapi|^api-docs|\.(test|fixtures|docs))\.ts$/.test(file)
+                        /\.ts$/.test(file) &&
+                        // `hooks.ts` answers a route that is left out above.
+                        !/(^openapi|^api-docs|^hooks|\.(test|fixtures|docs))\.ts$/.test(file)
                 )
                 .map((file) => {
                     const url = new URL(file, folder)
