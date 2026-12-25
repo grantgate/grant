@@ -1218,6 +1218,170 @@ describe('a superseded release announced again', () => {
     })
 })
 
+describe('a release a person creates (03 §7.2 `manual`)', () => {
+    const optional = { ...artifact, key: 'note', label: 'Note', required: false } as const
+    const both = { kind: 'manual' as const, conclusion: ['success' as const] }
+    const types = (changes: Partial<typeof mobile.lifecycle> = {}, fields = [optional]) => [
+        {
+            ...lifecycle(changes),
+            detection: { sources: [both, { ...both, kind: 'api' as const }] },
+            // Where CI puts it in an announce; a person fills it in under its key.
+            fields: [{ ...artifact, from: 'build.output' }, ...fields]
+        }
+    ]
+    const byHand = (changes: Partial<typeof mobile.lifecycle> = {}) => ({
+        source: { kind: 'manual' as const },
+        actor: 'user:u1',
+        releaseTypes: types(changes)
+    })
+    const ci = (changes: Partial<typeof mobile.lifecycle> = {}) => ({
+        releaseTypes: types(changes),
+        payload: { build: { output: 'app.aab' } }
+    })
+    const exists = { ok: false, error: { code: 'release.exists', status: 409 } }
+
+    it('reads each field by its key, and is ready', async () => {
+        const s = setup()
+
+        expect(await s.announce(byHand())).toMatchObject({
+            ok: true,
+            outcome: 'created',
+            release: { status: 'ready', source: 'manual', fields: { artifact: 'app.aab' } }
+        })
+    })
+
+    it.each(['update', 'reject'] as const)(
+        'refuses another build of it, whatever the type does with a re-announce (%s)',
+        async (reannounce) => {
+            const s = setup()
+            await s.announce(byHand({ reannounce }))
+
+            expect(await s.announce({ ...byHand({ reannounce }), commitSha: 'b'.repeat(40) })).toMatchObject(
+                exists
+            )
+            expect(s.releases.writes).toHaveLength(1)
+        }
+    )
+
+    it('takes a shorter SHA of the commit as the same send', async () => {
+        const s = setup()
+        await s.announce(byHand())
+
+        expect(await s.announce({ ...byHand(), commitSha: '9F2C1AB' })).toMatchObject({
+            outcome: 'unchanged'
+        })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it.each<[string, Partial<AnnounceInput>]>([
+        ['a ref that was not there', { ref: 'refs/heads/main' }],
+        ['a link that was not there', { url: 'https://acme.test/releases/1' }],
+        ['another field value', { payload: { fields: { artifact: 'other.aab' } } }],
+        ['one field more', { payload: { fields: { artifact: 'app.aab', note: 'late' } } }]
+    ])('refuses a later send with %s', async (_what, changed) => {
+        const s = setup()
+        await s.announce(byHand())
+
+        expect(await s.announce({ ...byHand(), ...changed })).toMatchObject(exists)
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it.each<[string, Partial<AnnounceInput>]>([
+        ['no commit', { commitSha: null }],
+        ['no field', { payload: {} }],
+        ['an emptied field', { payload: { fields: { artifact: '' } } }]
+    ])('takes what a later send leaves out as agreeing: %s', async (_what, changed) => {
+        const s = setup()
+        await s.announce(byHand())
+
+        expect(await s.announce({ ...byHand(), ...changed })).toMatchObject({ outcome: 'unchanged' })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('refuses a later send with a value that a field the release lacks cannot take', async () => {
+        const s = setup()
+        const releaseTypes = types({}, [{ ...optional, type: 'number' } as never])
+        await s.announce({ ...byHand(), releaseTypes })
+        const payload = { fields: { artifact: 'app.aab', note: 'many' } }
+
+        expect(await s.announce({ ...byHand(), releaseTypes, payload })).toMatchObject(exists)
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('answers the first send again the same, whatever the configuration has become since', async () => {
+        const s = setup()
+        const note = (value: string) => ({ ...optional, default: value }) as never
+        await s.announce({ ...byHand(), releaseTypes: types({}, [note('a')]) })
+        const since = { ...optional, key: 'since', default: 'x' } as const
+        const region = { ...optional, key: 'region', required: true } as const
+        const [type] = types({}, [note('b'), since as never, region as never])
+        // The field no longer takes the value it holds, and that value sent again is still the same one.
+        const fields = type?.fields.map((def) => (def.key === 'artifact' ? { ...def, type: 'number' } : def))
+        const releaseTypes = [{ ...type, fields }] as never
+
+        expect(await s.announce({ ...byHand(), releaseTypes })).toMatchObject({ outcome: 'unchanged' })
+        expect(s.releases.writes).toHaveLength(1)
+    })
+
+    it('fills in a building release without replacing what it holds', async () => {
+        const s = setup()
+        const first = { ...byHand({ readyOn: 'fields_complete' }), payload: { fields: { note: 'one' } } }
+        await s.announce(first)
+        const second = (fields: Record<string, string>) =>
+            s.announce({ ...first, actor: 'user:u2', payload: { fields } })
+
+        expect(await second({ artifact: 'app.aab', note: 'two' })).toMatchObject(exists)
+        expect(s.releases.writes).toHaveLength(1)
+        expect(await second({ artifact: 'app.aab' })).toMatchObject({
+            release: { status: 'ready', fields: { note: 'one', artifact: 'app.aab' } }
+        })
+        // The send that completed it, once more.
+        expect(await second({ artifact: 'app.aab' })).toMatchObject({ outcome: 'unchanged' })
+        expect(s.releases.writes).toHaveLength(2)
+    })
+
+    it('leaves to CI a ready release that CI builds again', async () => {
+        const s = setup()
+        await s.announce(byHand())
+        await s.announce({ ...ci(), status: 'failed' })
+        await s.announce({ ...ci(), status: 'building' })
+
+        expect(s.stored()).toMatchObject({ status: 'building', source: 'api', announcedBy: 'token:ci' })
+        expect(await s.announce(byHand())).toMatchObject(exists)
+        expect(s.releases.writes).toHaveLength(3)
+    })
+
+    it('leaves to CI what CI has announced since, also where that brought nothing new', async () => {
+        const s = setup()
+        const incomplete = { ...byHand({ readyOn: 'fields_complete' }), payload: {} }
+        await s.announce(incomplete)
+        const told = await s.announce({
+            releaseTypes: types({ readyOn: 'fields_complete' }),
+            payload: {},
+            status: 'building'
+        })
+
+        expect(told).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            release: { status: 'building', source: 'api' }
+        })
+        expect(s.write(1)).toMatchObject({
+            events: [{ type: 'fields_updated', payload: { changed: ['source'] }, actor: 'token:ci' }],
+            jobs: []
+        })
+        expect(await s.announce(byHand({ readyOn: 'fields_complete' }))).toMatchObject(exists)
+        expect(s.releases.writes).toHaveLength(2)
+    })
+
+    it('leaves a release that CI is building to CI', async () => {
+        const s = setup()
+        await s.announce({ ...ci(), status: 'building' })
+
+        expect(await s.announce(byHand())).toMatchObject(exists)
+    })
+})
+
 describe('a re-announce of another build (10 §14)', () => {
     it('makes a new revision for a new commit, expiring runs that had not started', async () => {
         const s = setup()

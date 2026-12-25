@@ -6,6 +6,7 @@
 import { ANNOUNCE_STATUSES, parseConfig, type ReleaseType } from '@grantgate/config-model'
 import {
     type AnnouncePorts,
+    type AnnounceResult,
     type ApiTokenPorts,
     announceRelease,
     MAX_AUTHOR_COMMITS,
@@ -13,8 +14,8 @@ import {
     MAX_AUTHOR_NAME,
     type ReleaseSummary
 } from '@grantgate/core'
-import type { ConfigStore, RevisionRow } from '@grantgate/db'
-import { Hono } from 'hono'
+import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -154,8 +155,95 @@ export function releaseTypeReader() {
     }
 }
 
+/**
+ * The published release types a project's new release is read against, or why it takes none now. `again` ends
+ * the hint: "…, then announce again."
+ */
+export async function takingReleases(
+    c: Context,
+    projects: Pick<ConfigStore, 'getPublished'>,
+    releaseTypesOf: ReturnType<typeof releaseTypeReader>,
+    project: ProjectRow,
+    again: string
+) {
+    const no = (response: Response) => ({ ok: false as const, response })
+
+    if (project.archived) {
+        return no(
+            problem(c, {
+                status: 409,
+                code: 'project.archived',
+                title: 'Project archived',
+                detail: `Project ${project.slug} is archived, so it takes no new releases.`,
+                hint: `Restore it with PATCH /api/v1/projects/${project.slug} and {"archived": false}, then ${again}.`
+            })
+        )
+    }
+
+    const published = project.publishedRevisionId ? await projects.getPublished(project.id) : undefined
+
+    if (!published) {
+        return no(
+            problem(c, {
+                status: 409,
+                code: 'project.not_published',
+                title: 'Project not published',
+                detail: `Project ${project.slug} has no published configuration, so it has no release types yet.`,
+                hint: `Publish the project configuration in Grant, then ${again}.`
+            })
+        )
+    }
+
+    const releaseTypes = releaseTypesOf(published)
+
+    if (!releaseTypes.ok) {
+        return no(
+            problem(c, {
+                status: 409,
+                code: 'config.unreadable',
+                title: 'Published configuration unreadable',
+                detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${releaseTypes.message}`,
+                hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
+            })
+        )
+    }
+
+    return { ok: true as const, revisionId: published.id, releaseTypes: releaseTypes.types }
+}
+
+/** What core made of a release that was sent, as both ways of sending one answer it. */
+export function answered(c: Context, result: AnnounceResult, refused: string) {
+    if (!result.ok) {
+        const { error } = result
+
+        return problem(
+            c,
+            {
+                status: error.status,
+                code: error.code,
+                title: refused,
+                detail: error.message,
+                ...(error.hint && { hint: error.hint }),
+                ...(error.details !== undefined && { details: error.details })
+            },
+            error.status === 503 ? { 'retry-after': '2' } : {}
+        )
+    }
+
+    // A new release is created; sending one again, changed or not, answers what it is now. The same send
+    // twice is safe: the second changes nothing (03 D-03.20, 09 D-09.25).
+    return c.json(
+        {
+            outcome: result.outcome,
+            release: releaseView(result.release),
+            warnings: result.warnings
+        } satisfies z.infer<typeof api.announced>,
+        result.outcome === 'created' ? 201 : 200
+    )
+}
+
 /** `a minute`, `10 minutes`, `30 seconds`. */
-function windowText(ms: number) {
+export function windowText(ms: number) {
     const minutes = ms / 60_000
 
     if (Number.isInteger(minutes)) {
@@ -222,48 +310,24 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
             // Read again: a slow body leaves time for the project to be archived, or published anew.
             const named = c.get('project')
             const project = (await options.projects.findProject(token.orgId, named.id)) ?? named
+            const taking = await takingReleases(
+                c,
+                options.projects,
+                releaseTypesOf,
+                project,
+                'announce again'
+            )
 
-            if (project.archived) {
-                return problem(c, {
-                    status: 409,
-                    code: 'project.archived',
-                    title: 'Project archived',
-                    detail: `Project ${project.slug} is archived, so it takes no new releases.`,
-                    hint: `Restore it with PATCH /api/v1/projects/${project.slug} and {"archived": false}, then announce again.`
-                })
-            }
-            const published = project.publishedRevisionId
-                ? await options.projects.getPublished(project.id)
-                : undefined
-
-            if (!published) {
-                return problem(c, {
-                    status: 409,
-                    code: 'project.not_published',
-                    title: 'Project not published',
-                    detail: `Project ${project.slug} has no published configuration, so it has no release types yet.`,
-                    hint: 'Publish the project configuration in Grant, then announce again.'
-                })
-            }
-
-            const releaseTypes = releaseTypesOf(published)
-
-            if (!releaseTypes.ok) {
-                return problem(c, {
-                    status: 409,
-                    code: 'config.unreadable',
-                    title: 'Published configuration unreadable',
-                    detail: `This Grant cannot read the published configuration of project ${project.slug} (schemaVersion ${published.schemaVersion}): ${releaseTypes.message}`,
-                    hint: 'Upgrade Grant if the configuration is newer than it, or publish the configuration again.'
-                })
+            if (!taking.ok) {
+                return taking.response
             }
 
             const { tag, type, commit, ref, url, status, attempt } = body.value
             const result = await announceRelease(options.releases, {
                 orgId: token.orgId,
                 projectId: project.id,
-                configRevisionId: published.id,
-                releaseTypes: releaseTypes.types,
+                configRevisionId: taking.revisionId,
+                releaseTypes: taking.releaseTypes,
                 source: { kind: 'api', ...(attempt !== undefined && { attempt }) },
                 tag,
                 ...(type !== undefined && { typeId: type }),
@@ -278,33 +342,7 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
                 actor: `token:${token.id}`
             })
 
-            if (!result.ok) {
-                const { error } = result
-
-                return problem(
-                    c,
-                    {
-                        status: error.status,
-                        code: error.code,
-                        title: 'Release not announced',
-                        detail: error.message,
-                        ...(error.hint && { hint: error.hint }),
-                        ...(error.details !== undefined && { details: error.details })
-                    },
-                    error.status === 503 ? { 'retry-after': '2' } : {}
-                )
-            }
-
-            // A new release is created; announcing one again, changed or not, answers what it is now. The
-            // same announce sent twice is safe: the second changes nothing (03 D-03.20, 09 D-09.25).
-            return c.json(
-                {
-                    outcome: result.outcome,
-                    release: releaseView(result.release),
-                    warnings: result.warnings
-                } satisfies z.infer<typeof api.announced>,
-                result.outcome === 'created' ? 201 : 200
-            )
+            return answered(c, result, 'Release not announced')
         }
     )
 
