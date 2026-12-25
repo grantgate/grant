@@ -480,9 +480,16 @@ export interface RunStore extends RunRepository {
     hasOpenJob(scope: OrgScope, prefix: string): Promise<boolean>
     /**
      * Claims up to `limit` ready jobs for one worker. Concurrent workers never get the same job, and a
-     * job that has used up max_attempts is marked `dead` instead of being claimed again.
+     * job that has used up max_attempts is marked `dead` instead of being claimed again. Those this call
+     * marked go to `ended`, once: one whose last attempt never came back says so in `lastError`.
      */
-    claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]): Promise<JobRow[]>
+    claimJobs(
+        worker: string,
+        limit: number,
+        now: Date,
+        types?: readonly string[],
+        ended?: (dead: JobRow[]) => void
+    ): Promise<JobRow[]>
     /** Marks the claimed job done. False when the claim is no longer this worker's. */
     completeJob(claim: JobClaim, now: Date): Promise<boolean>
     /**
@@ -571,6 +578,14 @@ export const MAX_CREATE_ATTEMPTS = 5
 
 /** How long a claim holds a job: a worker that has not finished it by then may lose it to another. */
 export const LOCK_SECONDS = 60
+
+/** Of a job whose last attempt never came back: nothing else says why it is dead. */
+export const LAPSED_JOB: JobFailure = {
+    code: 'claim_lapsed',
+    message:
+        'The process running the job stopped, or stalled past its claim, during its last attempt. It is not run again.',
+    retryable: false
+}
 
 /**
  * What @grantgate/auth needs to run Better Auth on this database: the Drizzle instance, its dialect and

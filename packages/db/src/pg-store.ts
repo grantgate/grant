@@ -43,6 +43,7 @@ import {
     type JobClaim,
     type JobFailure,
     type JobRow,
+    LAPSED_JOB,
     LOCK_SECONDS,
     MAX_CREATE_ATTEMPTS,
     type NewJob,
@@ -1038,14 +1039,23 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
             return result.rows.length === 1
         },
 
-        async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
+        async claimJobs(
+            worker: string,
+            limit: number,
+            now: Date,
+            types?: readonly string[],
+            ended?: (dead: JobRow[]) => void
+        ) {
             const ofType = typeFilter(types)
 
-            return db.transaction(async (tx) => {
-                await tx.execute(sql`
-                    UPDATE job SET status = 'dead', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz
+            const { dead, claimed } = await db.transaction(async (tx) => {
+                const dead = await tx.execute<RawJob>(sql`
+                    UPDATE job SET status = 'dead', finished_at = ${now}::timestamptz, updated_at = ${now}::timestamptz,
+                        last_error = CASE WHEN status = 'running' THEN ${JSON.stringify(LAPSED_JOB)}::jsonb
+                                          ELSE last_error END
                     WHERE attempts >= max_attempts AND ${ofType}
-                      AND (status = 'pending' OR (status = 'running' AND locked_until < ${now}::timestamptz))`)
+                      AND (status = 'pending' OR (status = 'running' AND locked_until < ${now}::timestamptz))
+                    RETURNING ${jobColumns}`)
 
                 const result = await tx.execute<RawJob>(sql`
                     UPDATE job SET status = 'running', locked_by = ${worker},
@@ -1062,8 +1072,13 @@ export function createPgStore(db: PgDb): GuardedCallbackResultStore & RunStore {
                     )
                     RETURNING ${jobColumns}`)
 
-                return result.rows.map(toJobRow)
+                return { dead: dead.rows.map(toJobRow), claimed: result.rows.map(toJobRow) }
             })
+
+            // Once it is committed: they are dead.
+            if (dead.length > 0) ended?.(dead)
+
+            return claimed
         },
 
         async completeJob(claim: JobClaim, now: Date) {

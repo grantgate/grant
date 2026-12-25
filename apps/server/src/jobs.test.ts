@@ -573,6 +573,27 @@ describe('job runner', () => {
         expect(await rowOf(job.id)).toMatchObject({ status: 'running', attempts: 2 })
     })
 
+    it('logs a job whose last attempt never came back', async () => {
+        const job = await enqueue('lapsed', { maxAttempts: 1 })
+        await store.claimJobs('gone', 1, now, ['lapsed'])
+        now = new Date(now.getTime() + 61_000)
+
+        await runner({ lapsed: async () => {} }).poll()
+
+        expect(errors).toEqual([
+            {
+                fields: expect.objectContaining({
+                    jobId: job.id,
+                    type: 'lapsed',
+                    attempts: 1,
+                    code: 'claim_lapsed'
+                }),
+                message: 'a job failed for good: its last attempt never reported back'
+            }
+        ])
+        expect(await rowOf(job.id)).toMatchObject({ status: 'dead' })
+    })
+
     it('keeps polling until stopped, and lets running jobs finish', async () => {
         const done: string[] = []
         const jobs = runner({

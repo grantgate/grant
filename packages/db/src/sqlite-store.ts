@@ -50,6 +50,7 @@ import {
     type JobClaim,
     type JobFailure,
     type JobRow,
+    LAPSED_JOB,
     LOCK_SECONDS,
     MAX_CREATE_ATTEMPTS,
     type NewJob,
@@ -947,16 +948,28 @@ export function createSqliteStore(
             return rows.length === 1
         },
 
-        async claimJobs(worker: string, limit: number, now: Date, types?: readonly string[]) {
+        async claimJobs(
+            worker: string,
+            limit: number,
+            now: Date,
+            types?: readonly string[],
+            ended?: (dead: JobRow[]) => void
+        ) {
             // SQLite has one writer, so a single UPDATE … RETURNING is already exclusive.
             const at = iso(now)
             const lockedUntil = iso(new Date(now.getTime() + LOCK_SECONDS * 1000))
             const ofType = typeFilter(types)
 
-            await db.run(sql`
-                UPDATE job SET status = 'dead', finished_at = ${at}, updated_at = ${at}
+            const dead = await db.all<RawJob>(sql`
+                UPDATE job SET status = 'dead', finished_at = ${at}, updated_at = ${at},
+                    last_error = CASE WHEN status = 'running' THEN ${JSON.stringify(LAPSED_JOB)}
+                                      ELSE last_error END
                 WHERE attempts >= max_attempts AND ${ofType}
-                  AND (status = 'pending' OR (status = 'running' AND locked_until < ${at}))`)
+                  AND (status = 'pending' OR (status = 'running' AND locked_until < ${at}))
+                RETURNING ${jobColumns}`)
+
+            // Said before the claim, which may fail: these are dead either way.
+            if (dead.length > 0) ended?.(dead.map(toJobRow))
 
             const rows = await db.all<RawJob>(sql`
                 UPDATE job SET status = 'running', locked_by = ${worker}, locked_until = ${lockedUntil},
