@@ -74,3 +74,17 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - run: docker build -f deploy/docker/Dockerfile -t grant:ci .
+            - name: Start it on an empty /data and ask it for /healthz
+              run: |
+                  name="grant-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+                  trap 'docker rm -f "$name"; docker volume rm "$name"' EXIT
+                  docker run -d --name "$name" -p 127.0.0.1::8080 -v "$name:/data" \
+                      -e GRANT_BASE_URL=http://localhost:8080 \
+                      -e GRANT_MASTER_KEY="$(openssl rand -base64 32)" \
+                      grant:ci
+                  curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors \
+                      "http://$(docker port "$name" 8080)/healthz" || { docker logs "$name"; exit 1; }
+                  # The server itself is not root, and it made its database on the volume.
+                  uid="$(docker exec "$name" stat -c %u /proc/1)"
+                  [[ $uid =~ ^[1-9][0-9]*$ ]]
+                  docker exec "$name" test -s /data/grant.db
