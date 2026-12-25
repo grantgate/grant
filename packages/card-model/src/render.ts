@@ -104,6 +104,10 @@ export interface CardInput {
     /** Release custom fields with `showOnCard`, in release-type order (08 §4.5). */
     releaseFields?: Array<{ label: string; value: string; mono?: boolean }>
     status?: RunStatus | null
+    /** Who the status is owed to: "Rejected by …". A name, shown as plain text. */
+    statusBy?: string
+    /** A run cancelled though it may have been sent: said beside its status. */
+    mayStillBeRunning?: boolean
     /** Buttons computed by core: availability, rules and guards are decided there (08 §4.9). */
     buttons?: {
         auto?: RenderedButton[]
@@ -128,6 +132,19 @@ interface State {
     /** A link or image was omitted because its template could not be evaluated. */
     failedUrl?: true
     warnings: CardIssue[]
+}
+
+/** The status word (08 §4.3), with who it is owed to and what is still to be said of it. */
+function statusLabel(status: RunStatus, state: State): string {
+    const catalog = strings(state.locale)
+    // A name is one line: it must not add lines of its own under the status.
+    const by = sanitizeValue(state.input.statusBy ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    const word = by ? catalog.statusBy(catalog.status[status], by) : catalog.status[status]
+    const label = state.input.mayStillBeRunning ? `${word} (${catalog.mayStillBeRunning})` : word
+
+    return truncate(label, VALUE_LIMITS.status).text
 }
 
 const unrenderable = (state: State, path: string, cause?: { code: string; message: string }) =>
@@ -695,7 +712,7 @@ export function renderCard(template: CardTemplate, input: CardInput): CardDocume
                     blocks.push({
                         type: 'status',
                         status: input.status,
-                        label: strings(state.locale).status[input.status],
+                        label: statusLabel(input.status, state),
                         ...(extra && { text: extra })
                     })
                 }

@@ -9,6 +9,11 @@ interface Catalog {
     /** A card's title when its template's title renders empty (08 §4.2). */
     events: Record<CardEvent, string>
     status: Record<RunStatus, string>
+    /** A status word with the person it is owed to. */
+    statusBy: (status: string, name: string) => string
+    mayStillBeRunning: string
+    /** As the approvals list says each decision. */
+    decisions: Record<'approved' | 'rejected', string>
     more: (count: number) => string
     moreActions: string
     moreFacts: string
@@ -72,6 +77,9 @@ const CATALOGS: Record<Locale, Catalog> = {
             failed: 'Failed',
             timed_out: 'Timed out'
         },
+        statusBy: (status, name) => `${status} by ${name}`,
+        mayStillBeRunning: 'may still be running',
+        decisions: { approved: 'approved', rejected: 'rejected' },
         more: (count) => `… and ${count} more`,
         moreActions: 'More actions',
         moreFacts: 'More',
@@ -127,6 +135,9 @@ const CATALOGS: Record<Locale, Catalog> = {
             failed: 'ล้มเหลว',
             timed_out: 'หมดเวลา'
         },
+        statusBy: (status, name) => `${status}โดย ${name}`,
+        mayStillBeRunning: 'อาจยังทำงานอยู่',
+        decisions: { approved: 'อนุมัติ', rejected: 'ปฏิเสธ' },
         more: (count) => `… และอีก ${count} รายการ`,
         moreActions: 'การทำงานอื่น',
         moreFacts: 'เพิ่มเติม',
