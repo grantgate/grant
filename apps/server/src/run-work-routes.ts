@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Tick an item of a running checklist, as a signed-in person (09 §13.4, .plan/11 §19).
+// Tick an item of a running checklist, or say how a run of result mode `manual` went, as a signed-in person
+// (09 §13.4, .plan/11 §19). `finish` shares its path with the run callbacks: a run token is theirs, a session
+// is answered here, and a request with both is refused.
 
-import type { Clock } from '@grantgate/core'
+import { RUN_TOKEN_PREFIX } from '@grantgate/auth'
+import { type Clock, storedText } from '@grantgate/core'
 import type { RunWorkStore } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -9,7 +12,7 @@ import { z } from 'zod'
 import { readBody } from './body.ts'
 import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorUuid } from './paging.ts'
-import { problem } from './problem.ts'
+import { type Problem, problem } from './problem.ts'
 import { rateLimit } from './rate-limit.ts'
 import { runNotFound } from './run-decision.ts'
 import { commitCode } from './run-decision-routes.ts'
@@ -22,17 +25,24 @@ import {
     type RunWorkRequest,
     workSessionChanged
 } from './run-work.ts'
+import { BEARER } from './runs.ts'
 import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunWorkRouteOptions {
     auth: OrgAuth
-    store: RunWorkReads & Pick<RunWorkStore, 'commitChecklistTick'>
+    store: RunWorkReads & RunWorkStore
     clock: Clock
+    /** Whether a request's cookies carry Grant's session. */
+    signedIn(cookie: string | undefined): boolean
+    /** Whether the run callbacks are mounted behind these routes. */
+    callbacks: boolean
     log?: { error(fields: object, message: string): void }
 }
 
 /** Writes tried for one request, whether each lost to contention or found stale evidence. */
 const MAX_ATTEMPTS = 3
+/** Characters of a note, both as sent and as kept. */
+const MAX_NOTE_LENGTH = 2000
 
 const text = (max: number) =>
     z
@@ -41,6 +51,17 @@ const text = (max: number) =>
         .max(max)
         .refine((value) => !UNSTORABLE.test(value), 'Send valid text.')
 const tickBody = z.strictObject({ itemId: text(100), checked: z.boolean() })
+const finishBody = z.strictObject({
+    status: z.enum(['succeeded', 'failed']),
+    note: text(MAX_NOTE_LENGTH).trim().min(1).optional()
+})
+
+const bothCredentials: Problem = {
+    status: 400,
+    code: 'auth.ambiguous',
+    title: 'Two kinds of credentials',
+    detail: 'Send either the session cookie, to finish the run yourself, or the run token, to report for its workflow. Not both.'
+}
 
 const className = (error: unknown) => (error instanceof Error ? error.constructor.name : typeof error)
 
@@ -48,7 +69,7 @@ type Ready = Extract<RunWorkEvaluation, { kind: 'ready' }>
 /** One write of what was judged: false when the evidence no longer matched, so judge again. */
 type Commit = (orgId: string, ready: Ready) => Promise<boolean>
 
-export function runWorkRoutes({ auth, store, clock, log }: RunWorkRouteOptions) {
+export function runWorkRoutes({ auth, store, clock, signedIn, callbacks, log }: RunWorkRouteOptions) {
     const app = new Hono()
     // A checklist has up to 30 items, ticked one by one.
     const rate = rateLimit({ max: 120, windowMs: 60_000, clock })
@@ -109,12 +130,13 @@ export function runWorkRoutes({ auth, store, clock, log }: RunWorkRouteOptions) 
                 )
             }
             if (judged.kind === 'refused') return problem(c, judged.problem)
+            if (judged.kind === 'done') return answer(c, judged)
             if (judged.kind === 'moved') continue
             try {
                 if (await commit(access.orgId, judged)) return recorded(c, judged)
             } catch (error) {
                 // run.busy rolled back completely. Anything else may have been written; sending it again is
-                // safe, as a tick that is stored changes nothing.
+                // safe, as a tick that is stored changes nothing and a finished run is answered as it is.
                 if ((error as { code?: unknown }).code !== 'run.busy') {
                     log?.error(
                         { runId, code: commitCode(error), errorName: className(error) },
@@ -199,6 +221,31 @@ export function runWorkRoutes({ auth, store, clock, log }: RunWorkRouteOptions) 
             })
         )
     )
+
+    app.post('/:runId/finish', async (c, next) => {
+        const token = BEARER.exec(c.req.header('authorization') ?? '')?.[1]
+        const session = signedIn(c.req.header('cookie'))
+        if (session && token?.startsWith(RUN_TOKEN_PREFIX)) return problem(c, bothCredentials)
+        // The run callbacks answer a token. A request with no credential at all is one that is not signed in.
+        if (!session && callbacks && c.req.header('authorization') !== undefined) return next()
+
+        const send = `Send {"status": "succeeded" or "failed"}, with an optional "note" of 1 to ${MAX_NOTE_LENGTH} characters.`
+        return asked(c, finishBody, send, (access, runId, { status, note }) =>
+            settle(c, access, runId, { kind: 'finish', to: status }, (orgId, { run, evidence }) =>
+                store.commitRunFinish(
+                    { orgId },
+                    {
+                        ...evidence,
+                        runVersion: run.version,
+                        to: status,
+                        // Hiding a credential can lengthen a note past what the store takes, which it
+                        // would refuse for ever. So it is cut again once they are hidden.
+                        note: note === undefined ? null : storedText(note, MAX_NOTE_LENGTH)
+                    }
+                )
+            )
+        )
+    })
 
     return app
 }

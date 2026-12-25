@@ -19,7 +19,7 @@ import {
     evaluateRunCancellation,
     evaluateRunDecision,
     findRunInOrg,
-    nextStep,
+    nextStepOf,
     notWaiting,
     type RunDecisionEvaluation,
     type RunDecisionReads,
@@ -158,7 +158,7 @@ export function runDecisionRoutes({ auth, store, clock, ids, log }: RunDecisionR
             const found = await findRunInOrg(store, orgId, runId)
             if (found) {
                 const { status } = found.run
-                const since = `Your ${other.noun} was recorded. The run is ${status}. ${nextStep[status]}`
+                const since = `Your ${other.noun} was recorded. The run is ${status}. ${nextStepOf(found.run)}`
                 return problem(c, {
                     ...stands,
                     detail: status === 'awaiting_approval' ? detail : since,

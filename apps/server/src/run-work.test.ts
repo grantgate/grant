@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Working through a run's checklist: POST /api/v1/runs/{runId}/checklist.
+// Ticking and finishing a run by hand: POST /api/v1/runs/{runId}/checklist and /finish.
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
@@ -18,7 +18,16 @@ import {
     store,
     tearDown
 } from './run-decision.fixtures.ts'
-import { deliver, log, logs, queuedFor, queuedRun, run, startProviders } from './run-dispatch-job.fixtures.ts'
+import {
+    deliver,
+    log,
+    logs,
+    queuedFor,
+    queuedRun,
+    run,
+    startProviders,
+    tokens
+} from './run-dispatch-job.fixtures.ts'
 import type { RunWorkRouteOptions } from './run-work-routes.ts'
 
 beforeEach(async () => {
@@ -49,10 +58,21 @@ async function running(config: object = {}, more: object = {}) {
 
 interface Options {
     work?: Partial<RunWorkRouteOptions['store']>
+    /** Whether the run callbacks are mounted too, as in a composition. */
+    callbacks?: boolean
 }
 
-function app({ work = {} }: Options = {}) {
-    return appFor({ runWork: { store: { ...store, ...work }, clock, log } })
+function app({ work = {}, callbacks = false }: Options = {}) {
+    const runs = {
+        results: store,
+        tokens,
+        clock: { now: () => store.databaseTime() },
+        onResultIssue: () => {}
+    }
+    return appFor(
+        { runWork: { store: { ...store, ...work }, clock, log }, runDecisions: { store, clock, ids, log } },
+        callbacks ? { runs } : {}
+    )
 }
 
 interface Answer {
@@ -61,6 +81,7 @@ interface Answer {
     detail?: string
     run?: { status: string }
     checklist?: { done: number; total: number; items: { id: string; checked: boolean }[] }
+    missing?: unknown
 }
 const read = async (response: Response | Promise<Response>): Promise<Answer> => {
     const got = await response
@@ -68,10 +89,16 @@ const read = async (response: Response | Promise<Response>): Promise<Answer> => 
 }
 const tick = (user: string, runId: string, itemId = 'login', checked = true, options?: Options) =>
     read(post(app(options), user, `/${runId}/checklist`, { itemId, checked }))
+const finish = (user: string, runId: string, body: object = { status: 'succeeded' }, options?: Options) =>
+    read(post(app(options), user, `/${runId}/finish`, body))
 
-/** What ticks left in the run's history. */
+const tickAll = async (runId: string, ...which: string[]) => {
+    for (const itemId of which) expect(await tick(requester, runId, itemId)).toMatchObject({ http: 200 })
+}
+/** What ticks and finishes left in the run's history. */
 const workEvents = () =>
-    rows("SELECT type, actor FROM run_event WHERE type = 'checklist_item' ORDER BY rowid")
+    rows(`SELECT type, actor FROM run_event
+        WHERE type = 'checklist_item' OR to_status IN ('succeeded', 'failed') ORDER BY rowid`)
 
 /** A member of the organization with the given role on the project. */
 async function member(...roles: Parameters<typeof grant>[1]) {
@@ -245,7 +272,7 @@ describe('POST /api/v1/runs/{runId}/checklist', () => {
 
         const refused = await tick(requester, runId)
         expect(refused).toMatchObject({ http: 409, code: 'project.archived' })
-        expect(refused.detail).toContain('archived project')
+        expect(refused.detail).toContain('finish the run')
         expect(workEvents()).toEqual([])
     })
 
@@ -373,5 +400,284 @@ describe('a write that cannot be judged or confirmed', () => {
         for (let n = 0; n < 119; n++) expect((await ask('not json')).http).toBe(422)
         expect((await ask(tickIt)).http).toBe(200)
         expect(await ask(tickIt)).toMatchObject({ http: 429, code: 'rate_limited' })
+    })
+})
+
+describe('POST /api/v1/runs/{runId}/finish with a session', () => {
+    it('refuses success while required items are not ticked, naming them', async () => {
+        const runId = await running()
+        await tickAll(runId, 'login', 'note')
+
+        const refused = await finish(requester, runId)
+
+        expect(refused).toMatchObject({
+            http: 409,
+            code: 'run.checklist_incomplete',
+            missing: [{ id: 'pay', text: 'Make a test payment' }]
+        })
+        expect(refused.detail).toContain('`pay`')
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    it('succeeds once every required item is ticked, and ends the run once', async () => {
+        const runId = await running()
+        await tickAll(runId, 'login', 'pay')
+
+        const finished = await finish(approver, runId, { status: 'succeeded', note: '  All good  ' })
+
+        expect(finished).toMatchObject({
+            http: 200,
+            run: { status: 'succeeded' },
+            checklist: { done: 2, total: 3 }
+        })
+        expect(rows("SELECT actor, payload FROM run_event WHERE to_status = 'succeeded'")).toMatchObject([
+            { actor: `user:${approver}`, payload: expect.stringContaining('"All good"') }
+        ])
+        // The same answer again, for one whose first answer was lost.
+        expect(await finish(approver, runId)).toMatchObject({ http: 200, run: { status: 'succeeded' } })
+        expect(await finish(approver, runId, { status: 'failed' })).toMatchObject({
+            http: 409,
+            code: 'run.invalid_transition'
+        })
+        expect(rows("SELECT id FROM run_event WHERE to_status IN ('succeeded','failed')")).toHaveLength(1)
+    })
+
+    it('needs no ticks to fail, or to succeed where the action does not require them all', async () => {
+        const failing = await running()
+        expect(await finish(requester, failing, { status: 'failed' })).toMatchObject({
+            http: 200,
+            run: { status: 'failed' }
+        })
+
+        const lenient = await running({ requireAllRequired: false })
+        expect(await finish(requester, lenient)).toMatchObject({
+            http: 200,
+            run: { status: 'succeeded' }
+        })
+    })
+
+    it('lets a project admin end it as failed for a requester who is away, but not tick it or succeed', async () => {
+        const runId = await running({ completedBy: 'requester' })
+        const admin = await member('project_admin')
+
+        for (const who of [admin, approver]) {
+            const refused = await finish(who, runId)
+            expect(refused).toMatchObject({ http: 403, code: 'auth.forbidden' })
+            expect(refused.detail).toContain('A project admin can always finish it as failed.')
+            expect(await tick(who, runId)).toMatchObject({ http: 403 })
+        }
+        expect(await finish(admin, runId, { status: 'failed' })).toMatchObject({
+            http: 200,
+            run: { status: 'failed' }
+        })
+        expect(workEvents()).toEqual([{ type: 'status_changed', actor: `user:${admin}` }])
+        // The same answer again.
+        expect(await finish(admin, runId, { status: 'failed' })).toMatchObject({ http: 200 })
+    })
+
+    it('counts an organization admin as a project admin for that', async () => {
+        const runId = await running({ completedBy: 'requester' })
+
+        expect(await finish(approver, runId, { status: 'failed' })).toMatchObject({ http: 200 })
+    })
+
+    it('gives a role the list does not name no way to end it', async () => {
+        const runId = await running({ completedBy: ['approver'] })
+        const deployer = await member('deployer')
+
+        for (const status of ['succeeded', 'failed'])
+            expect(await finish(deployer, runId, { status })).toMatchObject({
+                http: 403,
+                code: 'auth.forbidden'
+            })
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    it('lets a project admin end it as failed once its action is no longer published', async () => {
+        const runId = await running()
+        const [admin, deployer] = [await member('project_admin'), await member('deployer')]
+        await publish({ action: { id: 'other', label: 'Other' } })
+
+        expect(await finish(deployer, runId, { status: 'failed' })).toMatchObject({ http: 403 })
+        expect(await finish(admin, runId)).toMatchObject({ http: 403 })
+        expect(await finish(admin, runId, { status: 'failed' })).toMatchObject({
+            http: 200,
+            run: { status: 'failed' }
+        })
+    })
+
+    it('cuts a note that hiding a credential made longer than a note may be', async () => {
+        const runId = await running()
+        const credential = 'xoxb-0123456789'
+        const note = `${'x'.repeat(2000 - credential.length - 1)} ${credential}`
+
+        expect(await finish(requester, runId, { status: 'failed', note })).toMatchObject({ http: 200 })
+
+        const [kept] = rows("SELECT payload FROM run_event WHERE to_status = 'failed'")
+        const said = (JSON.parse(kept?.payload as string) as { note: string }).note
+        expect(said).toHaveLength(2000)
+        expect(said).toContain('[REDACTED:')
+        expect(said).not.toContain(credential)
+    })
+
+    it('takes a note of 2,000 characters that are each two UTF-16 units', async () => {
+        const runId = await running()
+        const note = '😀'.repeat(2000)
+
+        expect(await finish(requester, runId, { status: 'failed', note })).toMatchObject({ http: 200 })
+
+        expect(rows("SELECT payload FROM run_event WHERE to_status = 'failed'")).toMatchObject([
+            { payload: JSON.stringify({ note }) }
+        ])
+    })
+
+    it('keeps no secret that a note carries', async () => {
+        const runId = await running()
+        const token = `ghp_${'a1B2'.repeat(9)}`
+
+        await finish(requester, runId, { status: 'failed', note: `used ${token} by mistake` })
+
+        const kept = JSON.stringify(rows('SELECT * FROM run_event'))
+        expect(kept).toContain('by mistake')
+        expect(kept).not.toContain(token)
+    })
+
+    it('refuses a body that is not a result', async () => {
+        const runId = await running()
+
+        for (const body of [
+            {},
+            { status: 'cancelled' },
+            { status: 'failed', note: '' },
+            { status: 'failed', note: 'x'.repeat(2001) },
+            { status: 'failed', note: 'a\u0000b' },
+            { status: 'failed', links: [] }
+        ])
+            expect(await finish(requester, runId, body)).toMatchObject({
+                http: 422,
+                code: 'validation.failed'
+            })
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    it('finishes a run of another kind whose result mode is manual, by whoever may run it', async () => {
+        const runId = await queuedFor('http', { result: { mode: 'manual', timeout: '45m' } })
+        expect(await finish(requester, runId)).toMatchObject({
+            http: 409,
+            code: 'run.invalid_transition',
+            run: { status: 'queued' }
+        })
+        await deliver()
+
+        expect(await tick(requester, runId)).toMatchObject({ http: 409, code: 'run.not_checklist' })
+        expect(await finish(await member('viewer'), runId)).toMatchObject({ http: 403 })
+        const finished = await finish(await member('deployer'), runId)
+        expect(finished).toMatchObject({ http: 200, run: { status: 'succeeded' } })
+        expect(finished.checklist).toBeUndefined()
+    })
+
+    it.each([
+        ['github', 'provider_status'],
+        ['github', 'callback'],
+        ['http', 'callback']
+    ] as const)(
+        'refuses a %s run of result mode %s, which only its sender reports',
+        async (provider, mode) => {
+            const runId = await queuedFor(provider, { result: { mode } })
+            await deliver()
+            expect(await run(runId)).toMatchObject({ status: 'running' })
+
+            expect(await finish(requester, runId)).toMatchObject({ http: 409, code: 'run.not_manual' })
+            expect(await finish(requester, runId, { status: 'failed' })).toMatchObject({ http: 409 })
+            expect(await run(runId)).toMatchObject({ status: 'running' })
+        }
+    )
+
+    it('refuses a run that may or may not have been sent', async () => {
+        const runId = await running()
+        exec('UPDATE run SET dispatch_uncertain = 1')
+
+        expect(await finish(requester, runId, { status: 'failed' })).toMatchObject({
+            http: 409,
+            code: 'run.invalid_transition'
+        })
+    })
+
+    it('is taken past the time limit', async () => {
+        const runId = await running({ items: [items[1]] })
+        exec("UPDATE run SET timeout_at = '2000-01-01T00:00:00.000Z'")
+        await tickAll(runId, 'pay')
+
+        expect(await finish(requester, runId)).toMatchObject({ http: 200, run: { status: 'succeeded' } })
+    })
+
+    it('is taken in an archived project, so that the run and its lock can end', async () => {
+        const runId = await running()
+        exec('UPDATE project SET archived_at = ?', new Date().toISOString())
+
+        expect(await finish(requester, runId, { status: 'failed' })).toMatchObject({
+            http: 200,
+            run: { status: 'failed' }
+        })
+    })
+})
+
+describe('the two credentials of a finish', () => {
+    const runToken = { authorization: 'Bearer grant_run_1111111111111111111111111111111111111111111' }
+
+    it('refuses a request that brings both, and ends nothing', async () => {
+        const runId = await running()
+
+        const both = await read(
+            post(app({ callbacks: true }), requester, `/${runId}/finish`, { status: 'failed' }, runToken)
+        )
+
+        expect(both).toMatchObject({ http: 400, code: 'auth.ambiguous' })
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    it('leaves a request without a session to the run callbacks', async () => {
+        const runId = await running()
+        const path = `/${runId}/finish`
+        const ask = (headers: Record<string, string>) =>
+            post(app({ callbacks: true }), undefined, path, { status: 'failed' }, headers)
+
+        const byToken = await ask(runToken)
+        expect(byToken.status).toBe(401)
+        expect(byToken.headers.get('www-authenticate')).toBe('Bearer')
+        // Someone whose session is gone is not told to send a run token.
+        const unsigned = await ask({})
+        expect(unsigned.headers.get('www-authenticate')).toBeNull()
+        expect(await read(unsigned)).toMatchObject({ http: 401, detail: 'Sign in to continue.' })
+        // Where the callbacks are not mounted, it is a request that is not signed in.
+        const alone = await post(app(), undefined, path, { status: 'failed' }, runToken)
+        expect(alone.status).toBe(401)
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    it('takes another bearer beside a session as no credential of this path', async () => {
+        const runId = await running()
+        const other = { authorization: 'Bearer something-else' }
+
+        const answered = await read(
+            post(app({ callbacks: true }), requester, `/${runId}/finish`, { status: 'failed' }, other)
+        )
+
+        expect(answered).toMatchObject({ http: 200, run: { status: 'failed' } })
+    })
+})
+
+describe('the wording for a running checklist', () => {
+    it.each(['approve', 'reject', 'cancel'])('says who can end one that is asked to %s', async (verb) => {
+        const runId = await running({}, { guards: {} })
+
+        const answered = await read(
+            post(app(), approver, `/${runId}/${verb}`, verb === 'reject' ? { comment: 'no' } : {})
+        )
+
+        expect(answered).toMatchObject({ http: 409 })
+        expect(answered.detail).toContain(
+            'someone who may work on this checklist, or a project admin, can finish it as failed'
+        )
     })
 })

@@ -85,7 +85,7 @@ export interface AppOptions {
         /** Deciding on runs that await approval (12 §14). */
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
-        runWork?: Omit<RunWorkRouteOptions, 'auth'>
+        runWork?: Omit<RunWorkRouteOptions, 'auth' | 'signedIn' | 'callbacks'>
         /** API tokens and the projects they belong to (12 §7, D-12.27). */
         tokens?: {
             ports: ApiTokenPorts & { ids: IdGenerator }
@@ -258,8 +258,15 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
             app.route('/api/v1/runs', runDecisionRoutes({ auth: identity.auth, ...identity.runDecisions }))
         }
 
+        // Before the run callbacks too: a session's `finish` shares their path.
         if (identity.runWork) {
-            app.route('/api/v1/runs', runWorkRoutes({ auth: identity.auth, ...identity.runWork }))
+            const routes = {
+                auth: identity.auth,
+                signedIn,
+                callbacks: runs !== undefined,
+                ...identity.runWork
+            }
+            app.route('/api/v1/runs', runWorkRoutes(routes))
         }
 
         if (identity.tokens) {

@@ -128,7 +128,7 @@ export {
     reconcileRun
 } from './reconcile-run.ts'
 export { type RecurringFreezeOutcome, recurringFreezeAt } from './recurring-freeze.ts'
-export { redactSecrets } from './redact.ts'
+export { redactSecrets, storedText } from './redact.ts'
 export {
     type CardProject,
     projectNamespace,
