@@ -67,7 +67,7 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
             {
                 type: 'facts',
                 items: [
-                    { label: t.requestedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.requestedBy, value: '{{ run.requestedBy.name }}' },
                     { label: t.reason, value: '{{ run.reason }}' },
                     { label: t.expires, value: "{{ approval.expiresAt | date('datetime') }}" }
                 ]
@@ -86,7 +86,7 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
             {
                 type: 'facts',
                 items: [
-                    { label: t.startedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.startedBy, value: '{{ run.requestedBy.name }}' },
                     { label: t.approvedBy, value: '{{ run.approvedBy | join }}' }
                 ]
             },
@@ -104,7 +104,7 @@ export function defaultCards(locale: Locale): Record<CardEvent, CardTemplate> {
             {
                 type: 'facts',
                 items: [
-                    { label: t.requestedBy, value: '{{ run.requestedBy.email }}' },
+                    { label: t.requestedBy, value: '{{ run.requestedBy.name }}' },
                     { label: t.duration, value: '{{ result.duration }}' },
                     { label: t.next, value: '{{ result.note }}' }
                 ]
