@@ -16,6 +16,7 @@ import { Hono } from 'hono'
 import type { z } from 'zod'
 import { snippetRoutes } from './action-snippet.ts'
 import { describe } from './api-docs.ts'
+import { referenceRoutes } from './api-reference.ts'
 import * as api from './app.docs.ts'
 import { appErrorHandler, type ErrorLog } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
@@ -192,12 +193,12 @@ export function createApp(options: AppOptions): Hono {
 
     // Of the routes mounted here, so it names what this server answers and nothing else. Open to anyone (09).
     let openapi: string | undefined
+    const openapiJson = () =>
+        (openapi ??= JSON.stringify(openapiDocument(app.routes, version, sessionCookieName(baseUrl))))
     app.get('/api/v1/openapi.json', describe(api.openapi))
-    app.get('/api/v1/openapi.json', (c) => {
-        openapi ??= JSON.stringify(openapiDocument(app.routes, version, sessionCookieName(baseUrl)))
-
-        return c.body(openapi, 200, { 'content-type': 'application/json' })
-    })
+    app.get('/api/v1/openapi.json', (c) => c.body(openapiJson(), 200, { 'content-type': 'application/json' }))
+    // The same document as a page to read.
+    referenceRoutes(app, openapiJson)
 
     // The dashboard's confirm page (08 §10.2) holds a chat link in its address, and so does sign-in when it
     // is to return there. A page's `fetch` still says its origin under `no-referrer`, for the check below.

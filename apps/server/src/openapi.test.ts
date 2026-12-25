@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import type { Hono } from 'hono'
 import { describe, expect, it } from 'vitest'
 import { describedBy, type RouteDoc } from './api-docs.ts'
+import { type ApiDocument, KEYWORDS } from './api-reference.ts'
 import { type AppOptions, createApp } from './app.ts'
 import { fakeAuth } from './auth.fixtures.ts'
 import { described } from './openapi.fixtures.ts'
@@ -74,9 +75,13 @@ const all: Required<AppOptions> = {
 }
 const everything = createApp(all)
 
-/** Left out on purpose: the probes, Better Auth's own routes, and `/hooks`, which only a chat platform calls. */
+/**
+ * Left out on purpose: the probes, Better Auth's own routes, `/hooks`, which only a chat platform calls, and
+ * the page that shows the document, which is for people to read.
+ */
 const LEFT_OUT = new Set(['GET /healthz', 'GET /readyz', 'GET /api/auth/*', 'POST /api/auth/*'])
 LEFT_OUT.add('POST /hooks/:connectionId')
+LEFT_OUT.add('GET /api/docs').add('GET /api/docs/').add('GET /api/docs/style.css')
 
 /** The handlers of each method and path the app answers, middleware for whole prefixes aside. */
 function routesOf(app: Hono) {
@@ -533,5 +538,65 @@ describe('GET /api/v1/openapi.json', () => {
         two.info.version = one.info.version
         two.components.securitySchemes.session.name = cookie(one)
         expect(two).toEqual(one)
+    })
+})
+
+describe('the API page of every route', () => {
+    type Shape = ApiDocument['components']['schemas'][string]
+
+    /** Every schema the document holds, those within another included. */
+    const schemasOf = ({ paths, components }: ApiDocument) => {
+        const all = (shape: Shape | boolean | undefined): Shape[] =>
+            typeof shape === 'object'
+                ? [
+                      shape,
+                      ...[
+                          ...Object.values(shape.properties ?? {}),
+                          shape.items,
+                          shape.additionalProperties,
+                          shape.propertyNames,
+                          ...(shape.anyOf ?? []),
+                          ...(shape.oneOf ?? [])
+                      ].flatMap(all)
+                  ]
+                : []
+        const bodies = (content: Record<string, { schema: Shape }> = {}) =>
+            Object.values(content).map((each) => each.schema)
+        const operations = Object.values(paths).flatMap((methods) => Object.values(methods))
+
+        return [
+            ...Object.values(components.schemas),
+            ...operations.flatMap(({ parameters, requestBody, responses }) => [
+                ...parameters.map((each) => each.schema),
+                ...bodies(requestBody?.content),
+                ...Object.values(responses).flatMap((each) => bodies(each.content))
+            ])
+        ].flatMap(all)
+    }
+
+    it('reads every keyword the document puts in a schema', async () => {
+        const used = new Set(schemasOf(await documentOf(everything)).flatMap(Object.keys))
+
+        expect(used.size).toBeGreaterThan(15)
+        expect([...used].filter((keyword) => !(keyword in KEYWORDS))).toEqual([])
+    })
+
+    it('shows every description of a value, the limits with a default, and whose each body is', async () => {
+        const page = await (await everything.request('/api/docs')).text()
+        const words = page
+            .replace(/<[^>]+>/g, '')
+            .replaceAll('&quot;', '"')
+            .replaceAll('&#39;', "'")
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&')
+        const described = schemasOf(await documentOf(everything)).flatMap((each) => each.description ?? [])
+
+        expect(described.length).toBeGreaterThan(20)
+        for (const description of described) expect(words).toContain(description.replaceAll('`', ''))
+        expect(words).toContain('integer, 1 to 200, 50 by default')
+        expect(words).toContain('object, other fields allowed. With a CI token.')
+        expect(words).toContain('object, no other fields. Signed in, by hand.')
+        expect(page).not.toContain('<ul></ul>')
     })
 })

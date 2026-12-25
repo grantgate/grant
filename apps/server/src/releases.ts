@@ -266,7 +266,9 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
     const limit = options.limit ?? rateLimit({ ...ANNOUNCE_RATE, clock: options.releases.clock })
     const releaseTypesOf = releaseTypeReader()
 
-    app.post('/:project/releases', describe(api.announce, announceBody))
+    // The path takes two bodies, so each says in the document whose it is.
+    const whose = 'With a CI token. A release field may read other keys of this body, by its `from` path.'
+    app.post('/:project/releases', describe(api.announce, announceBody.describe(whose)))
     if (options.byHand) {
         app.post('/:project/releases', describe(api.createByHand, options.byHand.body))
         app.post('/:project/releases', options.byHand.handler)
