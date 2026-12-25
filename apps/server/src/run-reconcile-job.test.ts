@@ -180,6 +180,23 @@ describe('a running run on GitHub', () => {
         await startsAgain()
     })
 
+    it('ends when GitHub says it did, not when Grant noticed', async () => {
+        const runId = await sent('github')
+        conclude('success')
+        const { startedAt } = await run(runId)
+        // GitHub's answer, with the finish put back to the moment the run started.
+        const http: typeof runtime.http = async (input, init) => {
+            const response = await runtime.http(input, init)
+            if (!STATUS_REQUEST.test(String(input))) return response
+            const read = (await response.json()) as object
+            return Response.json({ ...read, updated_at: startedAt?.toISOString() })
+        }
+
+        await reconcile({ runtime: { ...runtime, http } })
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded', finishedAt: startedAt })
+    })
+
     it('is looked at again later while GitHub still runs it', async () => {
         const runId = await sent('github')
 
