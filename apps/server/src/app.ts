@@ -2,7 +2,7 @@
 // HTTP routes. Composition of adapters into core ports happens in main.ts (09 §5.1).
 
 import { type Auth, sessionCookieName } from '@grantgate/auth'
-import { SCHEMA_VERSION } from '@grantgate/config-model'
+import { projectConfigJsonSchema, SCHEMA_VERSION } from '@grantgate/config-model'
 import type {
     AnnouncePorts,
     ApiTokenPorts,
@@ -103,6 +103,8 @@ export interface AppOptions {
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+let configSchema: string | undefined
+
 /** The probes alone: all a worker (GRANT_ROLE=worker) answers over HTTP (09 §4.2). */
 export function probeApp(): Hono {
     const app = new Hono()
@@ -142,6 +144,13 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
             })
         })
     )
+
+    // For editors and other tools (03 §18): the same for everyone, so it needs no sign-in.
+    app.get('/api/v1/schema/project-config.json', (c) => {
+        configSchema ??= JSON.stringify(projectConfigJsonSchema())
+
+        return c.body(configSchema, 200, { 'content-type': 'application/schema+json' })
+    })
 
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).
     // Better Auth checks its own routes; this covers Grant's.
