@@ -50,9 +50,12 @@ export function parseConnectionConfig(config: unknown): GitHubConfig {
     }
 }
 
-/** `owner/name`, both in GitHub's allowed characters. */
+/**
+ * `owner/name`, both in GitHub's allowed characters. An owner holds `_` where it is a managed user of an
+ * enterprise, such as `mona-cat_octo`.
+ */
 export function splitRepo(repo: string): { owner: string; name: string } | undefined {
-    const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/.exec(repo)
+    const match = /^([A-Za-z0-9](?:[A-Za-z0-9_-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/.exec(repo)
 
     return match && match[2] !== '.' && match[2] !== '..'
         ? { owner: match[1] as string, name: match[2] as string }

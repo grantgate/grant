@@ -4,6 +4,7 @@
 import { type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
 import { validateWorkflowDispatch, workflowDispatchExecutor } from './executor.ts'
 import { githubInbound } from './inbound.ts'
+import { GITHUB_LOOKUPS, githubLookup } from './lookups.ts'
 import { snippet } from './snippet.ts'
 import { testGitHub } from './test.ts'
 
@@ -83,11 +84,13 @@ export const github: ConnectorModule = {
                 correlation: 'run_details',
                 snippet: true
             }
-        ]
+        ],
+        lookups: GITHUB_LOOKUPS
     },
     create: (ctx) => ({
         executors: { 'github.workflow_dispatch': workflowDispatchExecutor(ctx) },
-        inbound: githubInbound(ctx)
+        inbound: githubInbound(ctx),
+        lookup: (resource, params) => githubLookup(ctx, resource, params)
     }),
     validators: { 'github.workflow_dispatch': validateWorkflowDispatch },
     snippets: { 'github.workflow_dispatch': snippet },

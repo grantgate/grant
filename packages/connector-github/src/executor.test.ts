@@ -51,7 +51,8 @@ async function setup(
                     'strict.yml': { inputs: ['release_tag', 'grant_context', 'env'], required: ['env'] }
                 }
             },
-            'acme/other': { installationId: 77, workflows: { 'deploy.yml': {} } }
+            'acme/other': { installationId: 77, workflows: { 'deploy.yml': {} } },
+            'mona-cat_octo/app': { installationId: 88, workflows: { 'deploy.yml': {} } }
         }
     })
     ctx = createTestContext({
@@ -104,6 +105,12 @@ const dispatchError = async (promise: Promise<unknown>) => {
 beforeEach(() => setup())
 
 describe('dispatch', () => {
+    it('starts a workflow of a managed user’s repository, whose owner holds _', async () => {
+        await executor.dispatch(request({ repo: 'mona-cat_octo/app' }))
+
+        expect(fake.runs.map((run) => run.repo)).toEqual(['mona-cat_octo/app'])
+    })
+
     it('starts the workflow with grant_context and returns the run GitHub reports', async () => {
         const result = await executor.dispatch(request())
         const [run] = fake.runs
