@@ -110,6 +110,37 @@ describe('checkConfig', () => {
         ).toMatchObject({ ok: false, errors: [issue] })
     })
 
+    it('warns during transfer of a condition that no longer compiles, and blocks publishing it', () => {
+        // Accepted while expressions were written out again without their parentheses.
+        const document = documentOf((doc) => {
+            doc.rules[0].when = '1 == (1 == true)'
+        })
+        const issue = { code: 'EXP-121', path: 'rules[hotfix].when' }
+        const transfer = checkConfig(document, { ...context, transfer: true })
+
+        expect(transfer.errors).toEqual([])
+        expect(transfer.warnings).toContainEqual(expect.objectContaining(issue))
+        expect(checkConfig(document, context).errors).toMatchObject([issue])
+
+        // One that does not parse is refused in a transfer too.
+        const broken = documentOf((doc) => {
+            doc.rules[0].when = 'release.('
+        })
+
+        expect(checkConfig(broken, { ...context, transfer: true }).errors).toMatchObject([
+            { code: 'EXP-101', path: 'rules[hotfix].when' }
+        ])
+
+        // So is what was never taken for publishing.
+        const never = documentOf((doc) => {
+            doc.rules[0].when = 'type(release) == null'
+        })
+
+        expect(checkConfig(never, { ...context, transfer: true }).errors).toMatchObject([
+            { code: 'EXP-130', path: 'rules[hotfix].when' }
+        ])
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

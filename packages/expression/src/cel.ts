@@ -5,12 +5,11 @@
 // - the subset: no cel.bind, type(), reserved names or optional syntax, comprehensions nested ≤ 2;
 // - per-context namespaces, so rules can never read actor, inputs or run (D-07.3);
 // - RE2 for every regex: the library's matches() uses the backtracking JS engine (ReDoS), so calls to
-//   matches() and pathsChanged() are rewritten to RE2-backed functions before compiling;
+//   matches() and pathsChanged() are renamed to RE2-backed functions before compiling;
 // - a static cost bound. The library cannot count cost or stop mid-evaluation, so a program is only
 //   accepted if its worst case, over the largest lists Grant ever passes in, fits the budget.
 
 import { type ASTNode, Environment } from '@marcbachmann/cel-js'
-import { serialize } from '@marcbachmann/cel-js/serialize'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globMatches,
@@ -56,17 +55,35 @@ const BOOLEAN_CONTEXTS: readonly ContextId[] = [
     'routing.when'
 ]
 const RESERVED_PREFIX = 'grant_'
+/** Room for what renaming adds, so that LIMITS are on what was written. */
+const COMPILED_LIMITS = { maxAstNodes: LIMITS.astNodes * 3, maxDepth: 500 }
+
+const ONE_GLOB = '`pathsChanged()` takes one glob, as a string'
+const NO_PATHS = '`release.changedPaths` is not a list'
+/** Which argument of these calls is text. */
+const TEXT_ARGUMENT = new Map([
+    ['matches', 1],
+    ['join', 1],
+    ['pathsChanged', 0]
+])
+
+/** The methods that Grant runs itself, and what they are compiled as (D-07.19). */
+const METHODS = new Map([
+    ['matches', 'grant_re2_matches'],
+    ['join', 'grant_join']
+])
+
+/** What a user wrote, by what it is compiled as: for the messages about what was compiled. */
+const WRITTEN = new Map([...METHODS, ['pathsChanged', 'grant_paths_changed']].map(([as, own]) => [own, as]))
 
 const base = new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })
-    .registerFunction('grant_re2_matches(string, string): bool', (value: string, pattern: string) =>
-        re2Matches(value, pattern)
-    )
+    .registerFunction('string.grant_re2_matches(string): bool', re2Matches)
     .registerFunction('grant_paths_changed(list, string): bool', (paths: unknown[], glob: string) =>
         paths.some((path) => typeof path === 'string' && globMatches(path, glob))
     )
     .registerFunction('string.replace(string, string): string', replaceAll)
-    .registerFunction('grant_join(list): string', (list: unknown[]) => joinStrings(list))
-    .registerFunction('grant_join(list, string): string', joinStrings)
+    .registerFunction('list.grant_join(): string', (list: unknown[]) => joinStrings(list))
+    .registerFunction('list.grant_join(string): string', joinStrings)
     .registerFunction('string.glob(string): bool', (value: string, glob: string) => globMatches(value, glob))
     .registerFunction('semver(string): map', (value: string) => new Map(Object.entries(semver(value))))
     .registerFunction('semverCompare(string, string): int', semverCompare)
@@ -79,7 +96,7 @@ function environmentFor(context: ContextId): Environment {
     let env = environments.get(context)
 
     if (!env) {
-        env = base.clone()
+        env = base.clone({ limits: COMPILED_LIMITS })
 
         for (const namespace of CONTEXTS[context]) {
             if (namespace !== 'secrets') {
@@ -93,7 +110,7 @@ function environmentFor(context: ContextId): Environment {
     return env
 }
 
-/** The expression as written, before anything is rewritten; throws on what does not parse. */
+/** The expression as written, before anything is renamed; throws on what does not parse. */
 export const parseCel = (source: string): ASTNode => base.parse(source).ast
 
 /** Every variable and function an expression of `context` can use. */
@@ -190,6 +207,10 @@ function inspect(node: Node, walk: Walk): number {
             checkLiteralArguments(name, args)
 
             if (name === 'pathsChanged') {
+                if (args.length !== 1) {
+                    throw Object.assign(new ExpressionError('EXP-121', ONE_GLOB), { node })
+                }
+
                 if (!allows(walk.context, 'release')) {
                     throw Object.assign(
                         new ExpressionError(
@@ -249,8 +270,20 @@ function inspect(node: Node, walk: Walk): number {
 const literal = (node: Node | undefined) =>
     node?.op === 'value' && typeof node.args === 'string' ? (node.args as string) : undefined
 
+/** A literal that is certainly no text. */
+const noText = (node: Node | undefined) =>
+    node?.op === 'list' || node?.op === 'map' || (node?.op === 'value' && typeof node.args !== 'string')
+
 /** Patterns, globs, ranges and time zones written as literals are checked when the expression is saved. */
 function checkLiteralArguments(name: string, args: Node[]): void {
+    const textAt = TEXT_ARGUMENT.get(name)
+
+    if (textAt !== undefined && noText(args[textAt])) {
+        const said = name === 'pathsChanged' ? ONE_GLOB : `\`${name}()\` takes a string`
+
+        throw Object.assign(new ExpressionError('EXP-121', said), { node: args[textAt] })
+    }
+
     const check: Record<string, [number, (value: string) => unknown]> = {
         matches: [1, re2],
         glob: [1, globToRe2],
@@ -270,55 +303,124 @@ function checkLiteralArguments(name: string, args: Node[]): void {
     }
 }
 
+/** What the library's lexer passes over: whitespace and `//` comments, and here `also` as well. */
+function skip(source: string, from: number, also: string): number {
+    let at = from
+
+    while (at < source.length) {
+        if (source.startsWith('//', at)) {
+            const end = source.indexOf('\n', at)
+            at = end === -1 ? source.length : end
+        } else if (' \t\r\n'.includes(source[at] as string) || also.includes(source[at] as string)) {
+            at += 1
+        } else {
+            break
+        }
+    }
+
+    return at
+}
+
 /**
- * Routes regex work to RE2 (x.matches(p) → grant_re2_matches(x, p), pathsChanged(g) → over
- * release.changedPaths) and list joins to a size-capped join (D-07.19).
+ * The offset just past `token`, which has to be the next thing written from `from`. Anything else means the
+ * syntax tree does not say where a call stands, and the expression is refused rather than guessed at.
  */
-function rewrite(node: unknown, changedPaths: Node): unknown {
-    if (Array.isArray(node)) {
-        return node.map((item) => rewrite(item, changedPaths))
+function past(source: string, from: number, token: string, also = ''): number {
+    const at = skip(source, from, also)
+
+    if (!source.startsWith(token, at)) {
+        throw new ExpressionError('EXP-100', 'The expression cannot be read; write it more simply')
     }
 
-    if (!isNode(node)) {
-        return node
-    }
+    return at + token.length
+}
 
-    if (node.op === 'rcall' && (node.args as unknown[])[0] === 'matches') {
-        const [, receiver, args] = node.args as [string, Node, Node[]]
+/**
+ * The expression as it is compiled: as written, with matches(), join() and pathsChanged() renamed where
+ * they stand, so that they run on RE2 and cap their results (D-07.19). It is never written out again from
+ * the syntax tree: the library's serializer drops parentheses that carry meaning.
+ */
+function renamed(source: string, root: Node): string {
+    const edits: { start: number; end: number; text: string }[] = []
 
-        return {
-            ...node,
-            op: 'call',
-            args: [
-                'grant_re2_matches',
-                [rewrite(receiver, changedPaths), ...args.map((arg) => rewrite(arg, changedPaths))]
-            ]
+    const replace = (end: number, name: string, text: string) =>
+        edits.push({ start: end - name.length, end, text })
+
+    const visit = (value: unknown): void => {
+        if (Array.isArray(value)) {
+            value.forEach(visit)
         }
-    }
 
-    if (node.op === 'rcall' && (node.args as unknown[])[0] === 'join') {
-        const [, receiver, args] = node.args as [string, Node, Node[]]
-
-        return {
-            ...node,
-            op: 'call',
-            args: [
-                'grant_join',
-                [rewrite(receiver, changedPaths), ...args.map((arg) => rewrite(arg, changedPaths))]
-            ]
+        if (!isNode(value)) {
+            return
         }
-    }
 
-    if (node.op === 'call' && (node.args as unknown[])[0] === 'pathsChanged') {
-        const [, args] = node.args as [string, Node[]]
+        if (value.op === 'rcall') {
+            const [name, receiver] = value.args as [string, Node, Node[]]
+            const own = METHODS.get(name)
 
-        return {
-            ...node,
-            args: ['grant_paths_changed', [changedPaths, ...args.map((arg) => rewrite(arg, changedPaths))]]
+            if (own) {
+                // Between a receiver and its method there may be only the parentheses that close it.
+                replace(past(source, past(source, receiver.end, '.', ')'), name), name, own)
+            }
+        } else if (value.op === 'call') {
+            const [name] = value.args as [string, Node[]]
+
+            if (name === 'pathsChanged') {
+                const end = past(source, value.start, name)
+                const open = past(source, end, '(')
+
+                replace(end, name, 'grant_paths_changed')
+                edits.push({ start: open, end: open, text: 'release.changedPaths, ' })
+            }
         }
+
+        visit(value.args)
     }
 
-    return { ...node, args: rewrite(node.args, changedPaths) }
+    visit(root)
+
+    // From the left. What is inserted where a name starts goes ahead of what replaces the name.
+    edits.sort((a, b) => a.start - b.start || a.end - b.end)
+
+    let out = ''
+    let copied = 0
+
+    for (const edit of edits) {
+        out += source.slice(copied, edit.start) + edit.text
+        copied = edit.end
+    }
+
+    return out + source.slice(copied)
+}
+
+/**
+ * The first renamed method given what is certainly not a string, by the types the checker put on the calls.
+ * The library checks no argument of a method of a value whose type it does not know.
+ */
+function givenNoText(value: unknown): string | undefined {
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            const found = givenNoText(item)
+
+            if (found) return found
+        }
+
+        return undefined
+    }
+
+    if (!isNode(value)) {
+        return undefined
+    }
+
+    const { argTypes } = value as Node & { argTypes?: { kind: string; name: string }[] }
+    const written = value.op === 'rcall' ? WRITTEN.get((value.args as [string, Node, Node[]])[0]) : undefined
+
+    // A parameter is a type that was never settled, as of an item of an empty list: it may be text.
+    return written &&
+        argTypes?.some(({ kind, name }) => kind !== 'param' && name !== 'string' && name !== 'dyn')
+        ? written
+        : givenNoText(value.args)
 }
 
 const LIBRARY_CODES: Record<string, string> = {
@@ -335,8 +437,8 @@ const LIBRARY_CODES: Record<string, string> = {
 }
 
 /**
- * Library errors become EXP issues. Ranges are kept only for errors in the source as written: after the
- * RE2 rewrite, library positions point into the rewritten source instead.
+ * Library errors become EXP issues. Ranges are kept only for errors in the source as written: after
+ * functions are renamed, library positions point into the renamed source instead.
  */
 function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     const found = [error, (error as { cause?: unknown })?.cause].find(
@@ -354,7 +456,15 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
         range: where
     } = error as { code?: string; message?: string; summary?: string; range?: Issue['range'] }
     const mapped = /maxAstNodes|maxDepth/.test(message) ? 'EXP-141' : (LIBRARY_CODES[code] ?? fallback)
-    const text = summary ?? message.split('\n')[0] ?? message
+    const said = summary ?? message.split('\n')[0] ?? message
+    // The library names the argument that was inserted as well, which nobody wrote: where the glob is text,
+    // that one is wrong.
+    const paths = said.startsWith("found no matching overload for 'grant_paths_changed(")
+    const text = paths
+        ? said.endsWith(", string)'")
+            ? NO_PATHS
+            : ONE_GLOB
+        : said.replace(/grant_(re2_matches|join)/g, (compiled) => WRITTEN.get(compiled) ?? compiled)
 
     return issue(mapped, text, original && where ? { start: where.start, end: where.end } : undefined)
 }
@@ -401,13 +511,25 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
             }
         }
 
-        const env = environmentFor(context)
-        const changedPaths = base.parse('release.changedPaths').ast as Node
-        const compiled = env.parse(serialize(rewrite(parsed, changedPaths) as ASTNode))
+        let compiled: ReturnType<Environment['parse']>
+
+        try {
+            compiled = environmentFor(context).parse(renamed(source, parsed))
+        } catch (error) {
+            // A place in the renamed source is not a place in the one written.
+            return { issues: [toIssue(error, 'EXP-100', false)] }
+        }
+
         const checked = compiled.check()
 
         if (!checked.valid) {
             return { issues: [toIssue(checked.error, 'EXP-120', false)] }
+        }
+
+        const wrong = givenNoText(compiled.ast)
+
+        if (wrong) {
+            return { issues: [issue('EXP-121', `\`${wrong}()\` takes a string`)] }
         }
 
         if (BOOLEAN_CONTEXTS.includes(context) && checked.type !== 'bool' && checked.type !== 'dyn') {
