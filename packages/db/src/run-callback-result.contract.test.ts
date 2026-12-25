@@ -418,15 +418,49 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         expect(await logged(input.runId)).toHaveLength(3)
     })
 
-    it('keeps which report it was when the rest is too long for the audit event', async () => {
+    it('queues the job of a report it notes on a run that has ended, with that write and no other', async () => {
         const input = await prepare()
-        expect(await store.commitCallbackResult({ ...input, note: 'โพสต์'.repeat(1500), by })).toBe(true)
-        expect((await store.listRunEvents(input.runId))[0]?.payload).toEqual({
+        const redraw = () => ({
+            id: ids.next(),
+            orgId: input.orgId,
+            type: 'notify.run_card',
+            payload: { runId: input.runId, redraw: true },
+            runAt: new Date()
+        })
+        const append = (report: string) =>
+            store.appendCallbackEvent({ ...input, by: { ...by, report, redraw: redraw() } })
+
+        expect(await append('r-1')).toBe('added')
+        expect(await store.listJobs()).toEqual([])
+        expect(await store.commitCallbackResult(input)).toBe(true)
+        // A report it has already is not written, so nothing is queued for it.
+        expect(await append('r-1')).toBe('added')
+        expect(await store.listJobs()).toEqual([])
+        expect(await append('r-2')).toBe('added')
+        expect(await store.listJobs()).toMatchObject([
+            { type: 'notify.run_card', status: 'pending', payload: { runId: input.runId, redraw: true } }
+        ])
+    })
+
+    it('keeps which report it was and its words when the rest is too long for the audit event', async () => {
+        const input = await prepare()
+        // As the older release route writes it: the title first.
+        const note = `Deployed\n${'🚀'.repeat(3991)}`
+        expect(await store.commitCallbackResult({ ...input, note, by })).toBe(true)
+        const [audit] = await store.listRunEvents(input.runId)
+
+        expect(audit?.payload).toEqual({
             source: 'legacy_shim',
             report: 'r-1',
             status: 'succeeded',
+            title: 'Deployed',
+            note: [...note].slice(0, 2000).join(''),
             detailsOmitted: true
         })
+        expect(encodeURIComponent(JSON.stringify(audit?.payload)).replace(/%../g, '.').length).toBeLessThan(
+            16_000
+        )
+        expect((await store.getRunDetail(input.runId))?.result?.note).toBe(note)
     })
 
     it('refuses a reporter whose words cannot be stored', async () => {

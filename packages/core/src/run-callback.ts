@@ -4,7 +4,7 @@
 // only, until it expires.
 
 import type { ResultMode, RunStatus } from '@grantgate/config-model'
-import type { RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
+import type { NewJob, RunDetail, RunLink, RunTokens, StoreClock } from './ports.ts'
 import { redactSecrets } from './redact.ts'
 
 /** Statuses a workflow may report with `finish`. */
@@ -81,6 +81,27 @@ export interface ReportedBy {
     title?: string
     /** Who the caller says asked for the deploy. */
     requestedBy?: string
+    /**
+     * Queued, in the same write, where the report is noted on a run that has ended: a note changes nothing that
+     * the scan of the run cards sees.
+     */
+    redraw?: NewJob
+}
+
+/** What a report said of how a run went. It is kept as one note, the title first. */
+export interface ReportedWords {
+    title?: string
+    note?: string
+}
+
+export const joinReportedWords = ({ title, note }: ReportedWords) => [title, note].filter(Boolean).join('\n')
+
+/** The words of a note that `joinReportedWords` made, told apart by its title. */
+export function splitReportedWords(title: string | undefined, kept: string | undefined): ReportedWords {
+    const titled = title !== undefined && (kept === title || kept?.startsWith(`${title}\n`))
+    const note = titled ? kept?.slice(title.length + 1) : kept
+
+    return { ...(title && { title }), ...(note && { note }) }
 }
 
 /**

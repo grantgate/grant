@@ -42,7 +42,7 @@ const reads = (source: string) =>
         part.kind === 'interpolation' ? [part.path] : []
     )
 
-/** The `result` namespace (08 §6.2), from the action's own texts. */
+/** The `result` namespace (08 §6.2): what a deploy reported, else the action's own texts. */
 function resultOf(
     facts: RunCardFacts,
     scope: ReturnType<typeof runScope>,
@@ -111,14 +111,19 @@ function resultOf(
     }
     const key = TITLE_KEYS[run.status as keyof typeof TITLE_KEYS]
     const word = strings(channel.locale).status[run.status]
+    // Text from outside, so never a template. A title is one line.
+    const reported = (value: string | undefined, max: number) =>
+        storedText(cardText(value?.trim() ?? ''), max)
+    const title = facts.reported?.title?.replace(/\s+/g, ' ')
 
     return {
         status: run.status,
         title:
+            reported(title, MAX_TITLE) ||
             text(key && result?.titles[key], `result.titles.${key}`, MAX_TITLE) ||
             // 03 §8.8's default, in the channel's language: "Deploy succeeded".
             `${scope.action.label} ${word.toLocaleLowerCase(channel.locale)}`,
-        note: text(result?.note, 'result.note', MAX_NOTE) || null,
+        note: reported(facts.reported?.note, MAX_NOTE) || text(result?.note, 'result.note', MAX_NOTE) || null,
         duration: finishedRunCardTiming(scope.run, channel.locale).result.duration
     }
 }

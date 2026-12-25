@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { appendPgCallbackEvent } from './pg-callback-event.ts'
 import { commitPgCallbackResult } from './pg-callback-result.ts'
-import { createPgStore, type PgDb } from './pg-store.ts'
+import { createPgStore, insertJob, type PgDb } from './pg-store.ts'
 import {
     CallbackResultBusyError,
     type EvaluatedCallbackResult,
@@ -12,7 +12,7 @@ import {
 } from './run-callback-result.ts'
 import { appendSqliteCallbackEvent } from './sqlite-callback-event.ts'
 import { commitSqliteCallbackResult } from './sqlite-callback-result.ts'
-import { createSqliteStore, type SqliteDriver } from './sqlite-store.ts'
+import { createSqliteStore, jobIf, type SqliteDriver } from './sqlite-store.ts'
 
 const failure = (code: unknown) => Object.assign(new Error('driver failure'), { code })
 const wrapped = (cause: unknown) => new Error('query failed', { cause })
@@ -97,15 +97,9 @@ describe('appendPgCallbackEvent when the driver fails', () => {
         const db = { transaction: () => Promise.reject(error) } as unknown as PgDb
         const hash = 'a'.repeat(64)
         const expiresAt = new Date('2026-12-07T11:00:00Z')
-        return appendPgCallbackEvent(db, {
-            runId: id,
-            orgId: id,
-            projectId: id,
-            releaseId: id,
-            hash,
-            expiresAt,
-            ...unusable
-        }).catch((thrown: Error) => thrown)
+        const event = { runId: id, orgId: id, projectId: id, releaseId: id, hash, expiresAt, ...unusable }
+
+        return appendPgCallbackEvent(db, event, insertJob).catch((thrown: Error) => thrown)
     }
 
     it.each([
@@ -195,7 +189,7 @@ describe('the SQLite callback writers when the driver fails', () => {
         },
         {
             writer: 'event',
-            write: (driver: SqliteDriver) => appendSqliteCallbackEvent(driver, event),
+            write: (driver: SqliteDriver) => appendSqliteCallbackEvent(driver, event, jobIf),
             message: (code: string) =>
                 `Could not add the callback event${code}. Retry or contact an administrator.`
         }

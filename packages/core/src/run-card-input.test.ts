@@ -559,3 +559,49 @@ describe('a run’s card', () => {
         expect(since.warnings).toEqual([])
     })
 })
+
+describe('a run that a deploy result of the older release route spoke of', () => {
+    const config = configOf((document) => {
+        document.actions[0].result = {
+            titles: { succeeded: 'Live' },
+            note: "Watch {{ inputs.ticket | default('the dashboard') }}"
+        }
+    })
+
+    it('shows the report’s title and note in place of the action’s, with no word on those', () => {
+        const reported = { title: 'Deployed', note: 'Smoke test passed' }
+        const card = cardOf({ run: finished(), config, reported })
+
+        expect(card.lines).toEqual(expect.arrayContaining(['Deployed: v1.4.2', 'Next: Smoke test passed']))
+        expect(card.text).not.toContain('Watch')
+        expect(card.warnings).toEqual([])
+    })
+
+    it('keeps the action’s own where the report’s is absent or blank', () => {
+        const noNote = cardOf({ run: finished(), config, reported: { title: 'Deployed', note: ' \n ' } })
+        const noTitle = cardOf({ run: finished(), config, reported: { note: 'Smoke test passed' } })
+
+        expect(noNote.lines).toEqual(
+            expect.arrayContaining(['Deployed: v1.4.2', 'Next: Watch the dashboard'])
+        )
+        expect(noTitle.lines).toEqual(expect.arrayContaining(['Live: v1.4.2', 'Next: Smoke test passed']))
+    })
+
+    it('takes them as text: never a template, cut, the title on one line, and no user in a link', () => {
+        const card = cardOf({
+            run: finished(),
+            config,
+            reported: {
+                title: `{{ project.name }}\n is   live ${'x'.repeat(200)}`,
+                note: `{{ release.tag }} https://sam:hunter2@ci.acme.test/1 ${'n'.repeat(600)}`
+            }
+        })
+        const { title, note } = card.input.context.result as { title: string; note: string }
+
+        expect(title).toMatch(/^\{\{ project\.name \}\} is live x+…?$/)
+        expect([...title].length).toBeLessThanOrEqual(150)
+        expect(note.startsWith('{{ release.tag }} ')).toBe(true)
+        expect([...note].length).toBeLessThanOrEqual(500)
+        expect(card.text).not.toContain('hunter2')
+    })
+})
