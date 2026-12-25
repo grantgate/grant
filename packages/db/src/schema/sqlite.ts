@@ -37,6 +37,7 @@ import {
     releaseSourceCheck,
     releaseStatusCheck,
     revisionStatusCheck,
+    runCardDuePredicate,
     runEventTypeCheck,
     runSourceCheck,
     runStatusCheck,
@@ -100,7 +101,13 @@ export const run = sqliteTable(
         nextReconcileAt: text('next_reconcile_at'),
         createdAt: text('created_at').notNull(),
         updatedAt: text('updated_at').notNull(),
-        version: integer('version').notNull().default(1)
+        version: integer('version').notNull().default(1),
+        // The `version` a card job was last queued for.
+        cardVersion: integer('card_version').notNull().default(0),
+        // What the run's card shows of its release, as it was at admission: a rebuild overwrites the release's
+        // row. Null for a run it was not kept for. Never a secret. No json_valid check, as adding one rebuilds
+        // `run`, so the store has to validate what it writes and reads.
+        releaseSnapshot: text('release_snapshot')
     },
     (t) => [
         check('run_status_check', runStatusCheck),
@@ -126,7 +133,8 @@ export const run = sqliteTable(
         ),
         index('run_release').on(t.releaseId, t.createdAt),
         index('run_project_recent').on(t.projectId, t.createdAt),
-        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate)
+        index('run_reconcile').on(t.nextReconcileAt).where(reconcilePredicate),
+        index('run_card_due').on(t.id).where(runCardDuePredicate)
     ]
 )
 
@@ -379,6 +387,7 @@ export const release = sqliteTable(
         commitSha: text('commit_sha'),
         ref: text('ref'),
         url: text('url'),
+        buildUrl: text('build_url'),
         status: text('status').notNull(),
         source: text('source').notNull(),
         fields: text('fields').notNull().default('{}'),
@@ -434,6 +443,34 @@ export const releaseEvent = sqliteTable(
         check('release_event_type_check', releaseEventTypeCheck),
         check('release_event_payload_json', sql`json_valid(payload)`),
         index('release_event_release').on(t.releaseId, t.id)
+    ]
+)
+
+// The commits a release holds, newest first (.plan/10 §8.3). A later build replaces them all.
+export const change = sqliteTable(
+    'change',
+    {
+        id: text('id').primaryKey(),
+        orgId: text('org_id').notNull(),
+        releaseId: text('release_id')
+            .notNull()
+            .references(() => release.id, { onDelete: 'cascade' }),
+        position: integer('position').notNull(),
+        // Empty when the caller sent none.
+        sha: text('sha').notNull(),
+        // No address is kept: nothing reads one.
+        authorName: text('author_name'),
+        authorLogin: text('author_login'),
+        // The first line.
+        message: text('message').notNull(),
+        prNumber: integer('pr_number'),
+        prUrl: text('pr_url'),
+        issueKeys: text('issue_keys').notNull().default('[]'),
+        committedAt: text('committed_at')
+    },
+    (t) => [
+        check('change_issue_keys_json', sql`json_valid(issue_keys)`),
+        uniqueIndex('change_release_position').on(t.releaseId, t.position)
     ]
 )
 
@@ -557,6 +594,11 @@ export const cardMessage = sqliteTable(
         cardKey: text('card_key').notNull(),
         updateMode: text('update_mode').notNull(),
         releaseId: text('release_id'),
+        // The run the card shows.
+        runId: text('run_id'),
+        // SHA-256, as hex, of what was last sent and of what the channel last refused for good.
+        renderHash: text('render_hash'),
+        refusedHash: text('refused_hash'),
         threadKey: text('thread_key'),
         // Where it was posted, and how: a card moved elsewhere is posted anew, not edited where it was.
         target: text('target'),

@@ -17,7 +17,16 @@ import { iso, type SqliteDriver } from './sqlite-store.ts'
 
 type Row = typeof cardMessage.$inferSelect
 
-const toRow = ({ leaseBy: _by, leaseUntil: _until, leaseSend: _send, ...row }: Row): CardMessageRow => ({
+// A column a `CardMessageRow` does not hold is left out here, or it would reach callers with the rest.
+const toRow = ({
+    leaseBy: _by,
+    leaseUntil: _until,
+    leaseSend: _send,
+    runId: _run,
+    renderHash: _render,
+    refusedHash: _refused,
+    ...row
+}: Row): CardMessageRow => ({
     ...row,
     updateMode: row.updateMode as CardUpdateMode,
     channelMode: row.channelMode as CardMessageRow['channelMode'],

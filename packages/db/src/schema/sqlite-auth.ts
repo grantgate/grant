@@ -43,7 +43,9 @@ export const authSession = sqliteTable(
         activeOrganizationId: text('active_organization_id'),
         activeTeamId: text('active_team_id'),
         createdAt: timestamp('created_at').notNull(),
-        updatedAt: timestamp('updated_at').notNull()
+        updatedAt: timestamp('updated_at').notNull(),
+        // Grant's own, not a Better Auth field: when this session was last proved with a passkey (12 §6).
+        passkeyAt: timestamp('passkey_at')
     },
     (t) => [uniqueIndex('auth_session_token').on(t.token), index('auth_session_user').on(t.userId)]
 )
