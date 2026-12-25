@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The settings of a `manual.checklist` action, as a run of it reads them. They are free-form in the config
-// document, so what a run could not be worked through with is refused here, not found halfway.
+// document, so what a run could not be worked through with is refused here, not found halfway. The templates
+// of `instructions` and of each item's `text` are rendered by the server when a run starts, and those two
+// limits hold for what comes out as well. Every other setting is read as written.
 
 import { PROJECT_ROLES, type ProjectRole } from '@grantgate/connector-sdk'
 
 export const MAX_INSTRUCTIONS_LENGTH = 5000
+export const MAX_ITEM_TEXT_LENGTH = 5000
 export const MAX_CHECKLIST_ITEMS = 30
 export const MAX_ITEM_ID_LENGTH = 100
 
@@ -16,7 +19,7 @@ export interface ChecklistItem {
 }
 
 export interface Checklist {
-    /** Markdown, as written: whatever shows it makes it safe to show. */
+    /** Markdown: whatever shows it makes it safe to show. */
     instructions: string
     items: ChecklistItem[]
     /** Who may tick and finish: who asked for the run, who may run the action, or who holds one of these. */
@@ -37,6 +40,7 @@ const unusable = (problem: string): never => {
 /** What no database stores in JSON: NUL, and half of a surrogate pair. */
 const HALF_CHARACTER = /[\uD800-\uDFFF]/gu
 const storable = (text: string) => !text.includes('\u0000') && text.search(HALF_CHARACTER) < 0
+const HOLDS_UNSTORABLE = 'holds a NUL or half of a character (an unpaired surrogate): write it without'
 
 /** The start of a key, fit to be kept in a message: cut between characters, never through one. */
 const quotable = (key: string) =>
@@ -52,12 +56,17 @@ function settings(value: unknown, at: string, known: readonly string[]): Record<
     return value as Record<string, unknown>
 }
 
+/** A text that a run can keep. */
+function keptText(value: unknown, at: string, limit: number): string {
+    if (typeof value !== 'string' || value.length > limit)
+        return unusable(`\`${at}\` must be a text of at most ${limit} characters`)
+    return storable(value) ? value : unusable(`\`${at}\` ${HOLDS_UNSTORABLE}`)
+}
+
 const flag = (value: unknown, at: string): boolean => {
     if (value === undefined) return true
     return typeof value === 'boolean' ? value : unusable(`\`${at}\` must be true or false`)
 }
-
-const HOLDS_UNSTORABLE = 'holds a NUL or half of a character (an unpaired surrogate): write it without'
 
 function itemId(id: unknown, at: string): string {
     if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ITEM_ID_LENGTH)
@@ -82,7 +91,11 @@ function itemsOf(value: unknown): ChecklistItem[] {
         seen.add(id)
         if (typeof text !== 'string' || !text.trim()) return unusable(`\`${at}.text\` must say what to do`)
 
-        return { id, text, required: flag(required, `${at}.required`) }
+        return {
+            id,
+            text: keptText(text, `${at}.text`, MAX_ITEM_TEXT_LENGTH),
+            required: flag(required, `${at}.required`)
+        }
     })
 }
 
@@ -106,15 +119,10 @@ export function readChecklist(config: unknown): ChecklistRead {
             'completedBy',
             'requireAllRequired'
         ])
-        if (typeof instructions !== 'string' || instructions.length > MAX_INSTRUCTIONS_LENGTH)
-            return unusable(
-                `\`config.instructions\` must be a text of at most ${MAX_INSTRUCTIONS_LENGTH} characters`
-            )
-
         return {
             ok: true,
             checklist: {
-                instructions,
+                instructions: keptText(instructions, 'config.instructions', MAX_INSTRUCTIONS_LENGTH),
                 items: itemsOf(rest.items),
                 completedBy: completersOf(rest.completedBy),
                 requireAllRequired: flag(rest.requireAllRequired, 'config.requireAllRequired')

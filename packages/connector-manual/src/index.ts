@@ -11,6 +11,7 @@ export {
     MAX_CHECKLIST_ITEMS,
     MAX_INSTRUCTIONS_LENGTH,
     MAX_ITEM_ID_LENGTH,
+    MAX_ITEM_TEXT_LENGTH,
     readChecklist
 } from './checklist.ts'
 

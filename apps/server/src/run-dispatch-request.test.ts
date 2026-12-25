@@ -3,7 +3,7 @@ import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { checkConfig, DEFAULT_GUARDRAILS, type ReleaseRecord } from '@grantgate/core'
 import { SecretRef, SecretString } from '@grantgate/expression'
 import { describe, expect, it } from 'vitest'
-import { buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
+import { buildDispatchRequest, type DispatchFacts, renderChecklist } from './run-dispatch-request.ts'
 
 const CONNECTION = '0193f2c4-0000-7000-8000-00000000c0de'
 const TOKEN = 'grant_run_sentinel-token'
@@ -321,6 +321,43 @@ describe('the request of an HTTP call', () => {
                 fixed: { list: [1, true, 'x'] }
             }
         })
+    })
+})
+
+describe('the words of a checklist', () => {
+    const action = { executor: { kind: 'manual.checklist' }, result: { mode: 'manual' } }
+    const wordsOf = (instructions: string, text: string, fields: Record<string, string> = {}) =>
+        renderChecklist(factsOf({ action, fields }), {
+            instructions,
+            items: [{ id: 'a', text, required: true }],
+            completedBy: 'runners',
+            requireAllRequired: true
+        })
+
+    it('may leave the instructions empty, and takes texts of up to 5000 characters', () => {
+        const note = 'x'.repeat(5000)
+
+        expect(
+            wordsOf('{{ release.fields.none | default("") }}', '{{ release.fields.note }}', { note })
+        ).toEqual({ ok: true, text: { instructions: '', items: { a: note } } })
+    })
+
+    it.each([
+        ['names a secret', '{{ secrets.TOKEN }}', '', 'refers to a secret where none may be used'],
+        ['comes out too long', '{{ release.fields.note }}', 'sentinel'.repeat(626), 'more than is allowed'],
+        ['cannot be stored', '{{ release.fields.note }}', 'sentinel\uD800', 'cannot be stored']
+    ])('are refused when one %s, quoting no value', (_case, template, note, why) => {
+        for (const [outcome, field] of [
+            [wordsOf(template, 'Check', { note }), 'executor.config.instructions'],
+            [wordsOf('', template, { note }), 'executor.config.items[0].text']
+        ] as const) {
+            const message = outcome.ok ? '' : outcome.message
+
+            expect(message).toContain(`\`${field}\` of the action \`ship\``)
+            expect(message).toContain(why)
+            expect(message).toContain('so this run was not started')
+            expect(message).not.toContain('sentinel')
+        }
     })
 })
 
