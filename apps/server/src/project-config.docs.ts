@@ -95,13 +95,15 @@ export const sentBack = z.strictObject({
     withdrawn: z.boolean()
 })
 
-/** The ETag of the revision as it is now, when another was named: none once that one is gone. */
-const changedTag: RefusalHeader = {
+/** Of a write naming a revision that is not open as it was read. */
+const conflicts = ['config.draft_conflict', 'config.draft_discarded', 'config.draft_published']
+/** The ETag of the revision open now: none once no revision is. */
+const changedTags: RefusalHeader[] = conflicts.map((code) => ({
     status: 412,
-    code: 'config.draft_conflict',
+    code,
     name: 'ETag',
     sometimes: true
-}
+}))
 /** The ETag to send, when the request named none. */
 const neededTag: RefusalHeader = { status: 428, code: 'config.draft_conflict', name: 'ETag' }
 
@@ -109,7 +111,7 @@ const neededTag: RefusalHeader = { status: 428, code: 'config.draft_conflict', n
 const ifMatched: Errors = {
     400: ['validation.failed'],
     403: ['auth.forbidden'],
-    412: ['config.draft_conflict'],
+    412: conflicts,
     428: ['config.draft_conflict']
 }
 
@@ -188,7 +190,7 @@ export const saveDraft: RouteDoc = {
         409: ['config.pending_approval', 'config.rebase_required'],
         503: ['config.access_unavailable']
     }),
-    refusalHeaders: [changedTag, neededTag]
+    refusalHeaders: [...changedTags, neededTag]
 }
 
 export const discardDraft: RouteDoc = {
@@ -201,7 +203,7 @@ export const discardDraft: RouteDoc = {
         404: ['config.no_draft', 'not_found'],
         409: ['config.pending_approval']
     }),
-    refusalHeaders: [changedTag, neededTag]
+    refusalHeaders: [...changedTags, neededTag]
 }
 
 export const validate: RouteDoc = {
@@ -216,10 +218,10 @@ export const validate: RouteDoc = {
         403: ['auth.forbidden'],
         404: ['config.no_draft', 'not_found'],
         409: ['config.base_unavailable', 'config.rebase_required'],
-        412: ['config.draft_conflict'],
+        412: conflicts,
         503: ['config.access_unavailable', 'config.base_read_unavailable']
     },
-    refusalHeaders: [changedTag]
+    refusalHeaders: changedTags
 }
 
 export const publish: RouteDoc = {
@@ -233,7 +235,7 @@ export const publish: RouteDoc = {
         404: ['config.no_draft'],
         409: ['config.pending_approval']
     }),
-    refusalHeaders: [changedTag, neededTag]
+    refusalHeaders: [...changedTags, neededTag]
 }
 
 export const approve: RouteDoc = {
@@ -244,7 +246,7 @@ export const approve: RouteDoc = {
     headers: [{ ...ifMatch, required: true }],
     bodyOptional: true,
     errors: merged(publishing, { 403: ['approval.self_approval'] }),
-    refusalHeaders: [changedTag, neededTag]
+    refusalHeaders: [...changedTags, neededTag]
 }
 
 export const reject: RouteDoc = {
@@ -255,5 +257,5 @@ export const reject: RouteDoc = {
     headers: [{ ...ifMatch, required: true }],
     bodyOptional: true,
     errors: merged(ifMatched, { 404: ['not_found'] }),
-    refusalHeaders: [changedTag, neededTag]
+    refusalHeaders: [...changedTags, neededTag]
 }

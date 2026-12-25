@@ -76,7 +76,14 @@ const slugOf = (document: unknown) =>
     (document as { project?: { slug?: unknown } } | null)?.project?.slug as string | undefined
 
 /** Answers that mean the page shows an older state than the server's: loading the latest helps. */
-const STALE = ['config.draft_conflict', 'config.pending_approval', 'config.no_draft', 'not_found']
+const STALE = [
+    'config.draft_conflict',
+    'config.draft_discarded',
+    'config.draft_published',
+    'config.pending_approval',
+    'config.no_draft',
+    'not_found'
+]
 /** The longest reason the server keeps for sending a revision back (UTF-16 units, as `maxLength` counts). */
 const REASON_LIMIT = 2000
 
@@ -95,19 +102,48 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
     const say = (message: string, hint?: string) =>
         new ApiError(caught.status, caught.code, message, hint, caught.body)
 
-    const draftGone = () =>
-        say(
-            'The draft was published or discarded by someone else meanwhile.',
-            'Load the latest configuration to see what is published now.'
-        )
+    const reload = dirty
+        ? 'Load the latest configuration; your edits are kept beside it to copy.'
+        : 'Load the latest configuration.'
+
+    // The draft read was closed. With a version, another has been opened since, which may lack the change.
+    const closed = (how: 'discarded' | 'published') => {
+        if (caught.body.draftVersion === undefined) {
+            return say(`The draft was ${how} meanwhile, so nothing was done.`, reload)
+        }
+
+        const said = `The draft was ${how} meanwhile and another has been opened since, so nothing was done.`
+
+        if (standing === 'approving') {
+            return say(said, reload)
+        }
+
+        if (how === 'discarded') {
+            return say(
+                said,
+                dirty
+                    ? `${reload} Check all of your change in the new draft, not only your last edit.`
+                    : 'Copy what you still want from this draft first. Then load the latest configuration, and check all of your change in the new draft.'
+            )
+        }
+
+        return say(said, `${reload} Add only what the published configuration still lacks.`)
+    }
 
     switch (caught.code) {
         case 'config.no_draft':
-            return draftGone()
+            return say(
+                'The draft was published or discarded by someone else meanwhile.',
+                'Load the latest configuration to see what is published now.'
+            )
+        case 'config.draft_discarded':
+            return closed('discarded')
+        case 'config.draft_published':
+            return closed('published')
         case 'config.draft_conflict':
             // With no version, the draft read is gone; with one, it moved on (or was opened meanwhile).
             if (caught.body.draftVersion === undefined) {
-                return draftGone()
+                return say('The draft is no longer open, so nothing was done.', reload)
             }
 
             return standing === 'starting'
@@ -115,12 +151,7 @@ function forPeople(caught: unknown, standing: Standing, dirty: boolean): unknown
                       'Someone else opened a draft meanwhile, so another cannot start.',
                       'Load the latest configuration to edit theirs.'
                   )
-                : say(
-                      'Someone else changed the draft since you loaded it.',
-                      dirty
-                          ? 'Load the latest configuration; your edits are kept beside it to copy.'
-                          : 'Load the latest configuration.'
-                  )
+                : say('Someone else changed the draft since you loaded it.', reload)
         case 'config.pending_approval':
             return say(
                 'The draft was sent for approval meanwhile, so it cannot change now.',
