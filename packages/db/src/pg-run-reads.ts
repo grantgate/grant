@@ -125,6 +125,14 @@ function matching(orgId: string, query: RunListQuery): SQL | undefined {
 const referred = (ref: RunRef) =>
     'id' in ref ? eq(run.id, ref.id) : and(eq(run.projectId, ref.projectId), eq(run.number, ref.number))
 
+const toRunEvent = ({ orgId: _org, ...row }: typeof runEvent.$inferSelect): RunEventRow => ({
+    ...row,
+    type: row.type as RunEventRow['type'],
+    fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+    toStatus: row.toStatus as RunEventRow['toStatus'],
+    payload: row.payload as Record<string, unknown>
+})
+
 export function createPgRunReadStore(db: PgDb): RunReadStore {
     return {
         async listRuns({ orgId }, query) {
@@ -210,13 +218,26 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
                 .limit('last' in page ? page.last : page.limit)
             if ('last' in page) rows.reverse()
 
-            return rows.map(({ orgId: _org, ...row }) => ({
-                ...row,
-                type: row.type as RunEventRow['type'],
-                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
-                toStatus: row.toStatus as RunEventRow['toStatus'],
-                payload: row.payload as Record<string, unknown>
-            }))
+            return rows.map(toRunEvent)
+        },
+
+        async readStatusChange({ orgId }, runId, status) {
+            if (!isUuid(orgId) || !isUuid(runId)) return undefined
+            const [row] = await db
+                .select()
+                .from(runEvent)
+                .where(
+                    and(
+                        eq(runEvent.orgId, orgId),
+                        eq(runEvent.runId, runId),
+                        eq(runEvent.type, 'status_changed'),
+                        eq(runEvent.toStatus, status)
+                    )
+                )
+                .orderBy(desc(runEvent.id))
+                .limit(1)
+
+            return row && toRunEvent(row)
         },
 
         async listUserNames(ids) {
@@ -225,6 +246,17 @@ export function createPgRunReadStore(db: PgDb): RunReadStore {
 
             return db
                 .select({ id: authUser.id, name: authUser.name })
+                .from(authUser)
+                .where(inArray(authUser.id, wanted))
+        },
+
+        async listUserIdentities(ids) {
+            const wanted = [...new Set(ids.filter(isUuid))]
+            if (!wanted.length) return []
+            const email = sql<string | null>`CASE WHEN ${authUser.emailVerified} THEN ${authUser.email} END`
+
+            return db
+                .select({ id: authUser.id, name: authUser.name, email })
                 .from(authUser)
                 .where(inArray(authUser.id, wanted))
         }

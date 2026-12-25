@@ -4,8 +4,9 @@
 // button that they would refuse.
 
 import { isRunApproverEligible } from '@grantgate/auth'
+import type { ProjectConfig } from '@grantgate/config-model'
 import { redactSecrets } from '@grantgate/core'
-import type { ViewedRun } from '@grantgate/db'
+import type { GuardedCallbackResultStore, ProjectRoleStore, ViewedRun } from '@grantgate/db'
 import { type OrgAccess, type OrgAuth, stepUpRefusal } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { evaluateRunDecision, STEP_UP_DECISION } from './run-decision.ts'
@@ -16,6 +17,9 @@ export type DecisionPorts = Parameters<typeof evaluateRunDecision>[0]
 /** What says whether the reader could meet a step-up, too. */
 type ApprovalPorts = DecisionPorts & { auth: Pick<OrgAuth, 'stepUpLacks'> }
 type ConfigOf = ReturnType<typeof admittedConfigs>
+
+type EligibilityReads = Pick<GuardedCallbackResultStore, 'databaseTime'> &
+    Pick<ProjectRoleStore, 'listApprovalCandidates'>
 
 /** As often as the routes judge a run that moves under them. */
 export const ATTEMPTS = 3
@@ -115,8 +119,18 @@ async function mayApproveNow({ store }: DecisionPorts, configOf: ConfigOf, orgId
     const revisionId = (await store.getProject(run.project.id))?.publishedRevisionId
     if (!revisionId) return undefined
     const config = await configOf({ ...run, configRevisionId: revisionId })
-    const action = config?.actions.find(({ id }) => id === run.actionId)
-    const environment = config?.environments.find(({ id }) => id === run.environmentId) ?? null
+    return config && eligibleApprovers(store, config, orgId, run)
+}
+
+/** Which members may approve the run now by this configuration; undefined when it has no such run's action. */
+export async function eligibleApprovers(
+    store: EligibilityReads,
+    config: ProjectConfig,
+    orgId: string,
+    run: Pick<ViewedRun, 'actorId' | 'actionId' | 'environmentId' | 'project'>
+) {
+    const action = config.actions.find(({ id }) => id === run.actionId)
+    const environment = config.environments.find(({ id }) => id === run.environmentId) ?? null
     if (!action || (run.environmentId !== null && !environment)) return undefined
     const now = await store.databaseTime()
     const members = await store.listApprovalCandidates({ orgId }, run.project.id, now)

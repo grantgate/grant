@@ -26,6 +26,7 @@ import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from '
 import {
     assertReleaseIds,
     cardSeedOf,
+    RELEASE_NEWS_EVENTS,
     type ReleaseEventRow,
     type ReleaseListQuery,
     type ReleaseStore
@@ -450,6 +451,27 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 .limit(query.limit)
 
             return rows.map(toSummary)
+        },
+
+        async getReleaseNewsAt(scope: OrgScope, id: string) {
+            if (!isUuid(scope.orgId) || !isUuid(id)) {
+                return undefined
+            }
+
+            const [row] = await db
+                .select({ createdAt: releaseEvent.createdAt })
+                .from(releaseEvent)
+                .where(
+                    and(
+                        eq(releaseEvent.orgId, scope.orgId),
+                        eq(releaseEvent.releaseId, id),
+                        inArray(releaseEvent.type, [...RELEASE_NEWS_EVENTS])
+                    )
+                )
+                .orderBy(desc(releaseEvent.id))
+                .limit(1)
+
+            return row?.createdAt
         },
 
         async listReleaseEvents(

@@ -148,6 +148,15 @@ const referred = (ref: RunRef) =>
         ? eq(run.id, sameId(ref.id))
         : and(eq(run.projectId, sameId(ref.projectId)), eq(run.number, ref.number))
 
+const toRunEvent = ({ orgId: _org, ...row }: typeof runEvent.$inferSelect): RunEventRow => ({
+    ...row,
+    type: row.type as RunEventRow['type'],
+    fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+    toStatus: row.toStatus as RunEventRow['toStatus'],
+    payload: JSON.parse(row.payload) as Record<string, unknown>,
+    createdAt: new Date(row.createdAt)
+})
+
 export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
     return {
         async listRuns({ orgId }, query) {
@@ -234,14 +243,25 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
                 .limit('last' in page ? page.last : page.limit)
             if ('last' in page) rows.reverse()
 
-            return rows.map(({ orgId: _org, ...row }) => ({
-                ...row,
-                type: row.type as RunEventRow['type'],
-                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
-                toStatus: row.toStatus as RunEventRow['toStatus'],
-                payload: JSON.parse(row.payload) as Record<string, unknown>,
-                createdAt: new Date(row.createdAt)
-            }))
+            return rows.map(toRunEvent)
+        },
+
+        async readStatusChange({ orgId }, runId, status) {
+            const [row] = await db
+                .select()
+                .from(runEvent)
+                .where(
+                    and(
+                        eq(runEvent.orgId, orgId),
+                        eq(runEvent.runId, sameId(runId)),
+                        eq(runEvent.type, 'status_changed'),
+                        eq(runEvent.toStatus, status)
+                    )
+                )
+                .orderBy(desc(runEvent.id))
+                .limit(1)
+
+            return row && toRunEvent(row)
         },
 
         async listUserNames(ids) {
@@ -257,6 +277,24 @@ export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
             }
 
             return names
+        },
+
+        async listUserIdentities(ids) {
+            const wanted = [...new Set(ids.filter(isUuid).map(sameId))]
+            const email = sql<
+                string | null
+            >`CASE WHEN ${authUser.emailVerified} = 1 THEN ${authUser.email} END`
+            const identities: { id: string; name: string; email: string | null }[] = []
+            for (let start = 0; start < wanted.length; start += MAX_BOUND_IDS) {
+                identities.push(
+                    ...(await db
+                        .select({ id: authUser.id, name: authUser.name, email })
+                        .from(authUser)
+                        .where(inArray(authUser.id, wanted.slice(start, start + MAX_BOUND_IDS))))
+                )
+            }
+
+            return identities
         }
     }
 }
