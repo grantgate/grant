@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest'
-import { compileCel, evaluateCel, evaluateCondition, LIMITS } from './cel.ts'
+import { compileCel, conditionsOn, evaluateCel, evaluateCondition, LIMITS } from './cel.ts'
 import type { ContextId } from './contexts.ts'
 
 const must = <T>(value: T | undefined): T => {
@@ -145,6 +145,49 @@ describe('limits', () => {
             release: { ...release, authors: Array.from({ length: 101 }, () => 'x') }
         }
         expect(code('release.authors.size() > 0', 'rule.when', many)).toBe('EXP-203')
+    })
+
+    const long = 'x'.repeat(64 * 1024 + 1)
+    const many = (length: number) => Array.from({ length }, () => 'x')
+
+    it.each<[Record<string, unknown>, string]>([
+        [{ tag: long }, '`release.tag` has 65537 characters'],
+        [{ changes: [{ sha: 'a' }, { message: long }] }, '`release.changes.message` has 65537 characters'],
+        [{ changes: many(251) }, '`release.changes` has 251 items'],
+        [{ changes: [{ issues: many(1001) }] }, '`release.changes.issues` has 1001 items'],
+        [{ fields: new Map([['notes', [long]]]) }, '`release.fields.notes` has 65537 characters']
+    ])('says where the activation is past its bounds, however deep: %#', (held, said) => {
+        const { program } = compileCel('release.tag == ""', 'rule.when')
+
+        if (!program) throw new Error('did not compile')
+        expect(evaluateCel(program, { release: held }).error).toMatchObject({
+            code: 'EXP-203',
+            message: expect.stringContaining(said)
+        })
+    })
+
+    it('checks the bounds once for the conditions asked of one activation', () => {
+        let walks = 0
+        const held = new Proxy(
+            { tag: 'v1' },
+            {
+                ownKeys: (target) => {
+                    walks += 1
+                    return Reflect.ownKeys(target)
+                }
+            }
+        )
+        const holds = conditionsOn({ release: held })
+
+        expect([holds('release.tag == "v1"'), holds('release.tag == "v2"')]).toEqual([true, false])
+        expect(walks).toBe(1)
+        expect(() => holds('actor.login == "x"')).toThrowError(expect.objectContaining({ code: 'EXP-111' }))
+
+        // Each of them is told what is past a bound.
+        const past = conditionsOn({ release: { tag: long } })
+
+        expect(() => past('release.tag == ""')).toThrow(/65537 characters/)
+        expect(() => past('true')).toThrow(/65537 characters/)
     })
 
     it('records evaluation time', () => {

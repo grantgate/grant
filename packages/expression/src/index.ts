@@ -6,6 +6,7 @@ export { type BareUse, bareUses, type Held, type OrSide, orSides } from './bare-
 export {
     type CompiledProgram,
     compileCel,
+    conditionsOn,
     type Evaluation,
     evaluateCel,
     evaluateCondition,
