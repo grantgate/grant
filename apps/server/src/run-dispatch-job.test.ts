@@ -191,7 +191,7 @@ describe('a job with nothing to send', () => {
     })
 
     it('ends a run of a kind this Grant cannot run', async () => {
-        const runId = await queuedRun({ executor: { kind: 'manual.checklist' } })
+        const runId = await queuedRun({ executor: { kind: 'grant.internal' } })
 
         await deliver()
 

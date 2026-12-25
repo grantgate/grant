@@ -244,6 +244,9 @@ importers:
       '@grantgate/connector-http':
         specifier: workspace:*
         version: link:../../packages/connector-http
+      '@grantgate/connector-manual':
+        specifier: workspace:*
+        version: link:../../packages/connector-manual
       '@grantgate/connector-sdk':
         specifier: workspace:*
         version: link:../../packages/connector-sdk
@@ -272,9 +275,6 @@ importers:
       '@grantgate/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      '@grantgate/connector-manual':
-        specifier: workspace:*
-        version: link:../../packages/connector-manual
 
   apps/web:
     dependencies:

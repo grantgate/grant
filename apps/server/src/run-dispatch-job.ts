@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The `run.dispatch` job (09 §8.3–§8.4): judge a queued run again, build its request and give it to its
-// executor through dispatchRun. No server registers it yet, so those jobs stay queued (D-09.32).
+// executor through dispatchRun. A checklist has nothing to send: it starts running for people to work through
+// (11 §19). No server registers the job yet, so those jobs stay queued (D-09.32).
 //
 // At most one send, whatever dies when: only dispatchRun calls the executor, after a claim that marks the
 // run as possibly sent, and the claim is let go only when nothing left. So nothing here has to know how far
@@ -11,6 +12,8 @@
 // given back because Grant was stopping.
 
 import { ORG_ROLES, permissionsOfOrgRole } from '@grantgate/auth'
+import { parseDuration } from '@grantgate/config-model'
+import { readChecklist } from '@grantgate/connector-manual'
 import {
     base64UrlEncode,
     ConnectorError,
@@ -19,11 +22,13 @@ import {
 } from '@grantgate/connector-sdk'
 import {
     type Clock,
+    DEFAULT_RUN_TIMEOUT_MS,
     type DispatchTarget,
     dispatchRun,
     type OrgScope,
     type RunTokens,
-    spentDispatchAttempts
+    spentDispatchAttempts,
+    startLocalRun
 } from '@grantgate/core'
 import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
@@ -301,11 +306,39 @@ export function runDispatchHandler({
             }
         }
 
+        const refusing = (verdict: Verdict) => (code: DispatchRefusal['code'], message: string) =>
+            end({ runId, expectedVersion: verdict.claim.expectedVersion, code, message })
+
+        /** Nothing is sent for a checklist, so there is no executor to make, nor a claim or token to take. */
+        async function startChecklist(verdict: Verdict): Promise<Step> {
+            const { id, executor, result } = verdict.snapshot.action
+            const read = readChecklist(executor.config)
+            if (!read.ok)
+                return refusing(verdict)(
+                    'dispatch_checklist_invalid',
+                    `The checklist of the action \`${id}\` cannot be used, so this run was not started: ${read.problem}. Ask a project builder to fix it and publish, then start a new run.`
+                )
+
+            const outcome = await startLocalRun(
+                { runs: store, clock: { now: () => store.databaseTime() } },
+                {
+                    runId,
+                    ...verdict.claim,
+                    timeoutMs: parseDuration(result.timeout) ?? DEFAULT_RUN_TIMEOUT_MS,
+                    executorState: { items: {} }
+                }
+            )
+
+            return outcome.kind === 'rejudge' || (outcome.kind === 'skipped' && outcome.status === 'changed')
+                ? 'again'
+                : 'done'
+        }
+
         async function send(verdict: Verdict): Promise<Step> {
             const { kind } = verdict.snapshot.action.executor
+            if (kind === 'manual.checklist') return startChecklist(verdict)
             const seen = watch()
-            const refuse = (code: DispatchRefusal['code'], message: string) =>
-                end({ runId, expectedVersion: verdict.claim.expectedVersion, code, message })
+            const refuse = refusing(verdict)
             const executor = executorOf(verdict, seen)
 
             if (!executor)
