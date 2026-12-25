@@ -23,6 +23,7 @@ import {
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
+    storedText,
     validateRunInputs
 } from '@grantgate/core'
 import type {
@@ -99,6 +100,8 @@ const bodySchema = z.strictObject({
 
 const UNDO_MS = 5000
 const MIN_REASON = 10
+/** Room for what redaction adds to a reason of 1,000 characters, so that nothing is cut. */
+const MAX_STORED_REASON = 2000
 /** How often one request is judged, in all, while its calendar window closes before the write. */
 const MAX_ADMISSIONS = 3
 /** A judgement whose calendar window closed before its write, so that nothing was stored. */
@@ -859,7 +862,9 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         },
                         clock,
                         inputs: inputs.inputs,
-                        reason: request.reason || null,
+                        // Free text is where a token gets pasted by mistake, and the reason reaches the
+                        // workflow and chat cards. Replays still match: their hash is of the request.
+                        reason: request.reason ? storedText(request.reason, MAX_STORED_REASON) : null,
                         approvalsRequired,
                         expiresAt,
                         queuedAt: runAt ? now : null,
