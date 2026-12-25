@@ -173,7 +173,8 @@ describe('snippet', () => {
         })
 
         expect(status.content).not.toContain('run finish')
-        expect(status.notes.join(' ')).toContain('webhooks')
+        expect(status.notes.join(' ')).toContain('asks GitHub for the run’s status')
+        expect(status.notes.join(' ')).not.toContain('webhook')
         expect(noContext.content).not.toContain('grant_context')
         expect(noContext.content).not.toContain('run-name')
         expect(noContext.notes.join(' ')).toContain('needs grant_context')

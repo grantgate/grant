@@ -64,7 +64,7 @@ export const github: ConnectorModule = {
                 {
                     name: 'WEBHOOK_SECRET',
                     label: 'Webhook secret',
-                    help: 'The secret set under Webhook on the GitHub App’s settings page, so Grant can check what GitHub sends.'
+                    help: 'Not needed yet: Grant receives no webhooks from GitHub. It asks GitHub for a run’s status.'
                 }
             ],
             setup: { kind: 'form' }

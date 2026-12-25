@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Webhooks at /hooks/{connectionId} (.plan/11 §17.6). The signature is checked over the raw bytes before
-// anything reads the body.
+// Webhooks at /hooks/{connectionId} (.plan/11 §17.6), a route the server does not have yet. The signature
+// is checked over the raw bytes before anything reads the body.
 
 import {
     type ConnectorContext,

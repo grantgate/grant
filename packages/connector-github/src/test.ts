@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Testing a GitHub connection (.plan/11 §5.2, §17): its settings, that the App signs in with the stored key,
-// where it is installed, and whether GitHub's events can be checked. Each check says how to fix it. A
+// where it is installed, and that a stored webhook secret can be opened. Each check says how to fix it. A
 // failure that says nothing about the connection (GitHub down, rate limited, a timeout) is a warning: the
 // connection may be fine, and `error` is kept for what is wrong with it.
 
@@ -210,12 +210,13 @@ export async function testGitHub(ctx: ConnectorContext): Promise<HealthCheck[]> 
         return checks
     }
 
+    // Nothing to warn of while no server route takes GitHub's webhooks: a missing secret changes nothing.
     if (webhookSecret === undefined) {
         checks.push({
             id: 'webhook_secret',
-            status: 'warn',
+            status: 'ok',
             message:
-                'Without the webhook secret Grant cannot check what GitHub sends, so it ignores it. Set it to the secret under Webhook on the App’s settings page.'
+                'No webhook secret is set, and none is needed yet: Grant receives no webhooks from GitHub and asks it for a run’s status.'
         })
     }
 

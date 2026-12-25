@@ -71,7 +71,7 @@ export function snippet(input: SnippetInput): Snippet {
         'Inputs are passed to steps through env. Do not write ${{ inputs.* }} inside run: commands.',
         ...(withContext ? ['Keep run-name: Grant uses the grant:<run id> marker to find the run.'] : []),
         ...(input.resultMode === 'provider_status'
-            ? ['Grant follows the run through GitHub webhooks, so no report step is needed.']
+            ? ['Grant asks GitHub for the run’s status, so no report step is needed.']
             : []),
         ...(input.resultMode === 'callback' && !withContext
             ? ['The callback result mode needs grant_context. Turn includeGrantContext on.']

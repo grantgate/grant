@@ -74,7 +74,7 @@ describe('testing a GitHub connection', () => {
         ])
     })
 
-    it('warns when the App is installed nowhere, or events cannot be checked', async () => {
+    it('warns when the App is installed nowhere, and asks for no webhook secret', async () => {
         fake = await fakeGitHub({ now: () => now, repos: {} })
 
         expect(await test(contextWith({}, { PRIVATE_KEY: fake.privateKeyPem }))).toEqual([
@@ -86,8 +86,8 @@ describe('testing a GitHub connection', () => {
             }),
             expect.objectContaining({
                 id: 'webhook_secret',
-                status: 'warn',
-                message: expect.stringContaining('Without the webhook secret')
+                status: 'ok',
+                message: expect.stringContaining('none is needed yet')
             })
         ])
     })
