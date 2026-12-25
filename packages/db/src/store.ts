@@ -476,6 +476,8 @@ export interface RunStore extends RunRepository {
     listRunEvents(runId: string): Promise<RunEventRow[]>
     /** Enqueue with dedupe: false when an open job with the same dedupe key exists. */
     enqueue(job: NewJob): Promise<boolean>
+    /** Whether a job of the organization, waiting or running, has a dedupe key that starts with `prefix`. */
+    hasOpenJob(scope: OrgScope, prefix: string): Promise<boolean>
     /**
      * Claims up to `limit` ready jobs for one worker. Concurrent workers never get the same job, and a
      * job that has used up max_attempts is marked `dead` instead of being claimed again.
@@ -493,6 +495,11 @@ export interface RunStore extends RunRepository {
      * card another job holds), not failed. False when the claim is no longer this worker's.
      */
     deferJob(claim: JobClaim, runAt: Date, now: Date): Promise<boolean>
+    /**
+     * Replaces the payload of a job while it runs that attempt: what it has to know when it runs again. False
+     * when it is not running it.
+     */
+    amendJob(id: string, attempts: number, payload: unknown, now: Date): Promise<boolean>
     /** Deletes jobs finished before these times (.plan/10 §19): how many. */
     pruneJobs(before: { succeeded: Date; dead: Date }): Promise<number>
     getRun(id: string): Promise<RunRow | undefined>

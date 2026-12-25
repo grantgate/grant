@@ -178,9 +178,10 @@ export interface NewJob {
     /**
      * What to do when an open job already has this dedupe key. `fail` (the default) aborts the whole
      * atomic group, so a dispatch can never vanish silently; `skip` is for jobs where one pending copy is
-     * enough, such as refreshing a card.
+     * enough, such as refreshing a card. `once` skips a job whose id is there already, open or finished: for
+     * a job queued by another that may run again, under an id made from that one.
      */
-    onDuplicate?: 'fail' | 'skip'
+    onDuplicate?: 'fail' | 'skip' | 'once'
 }
 
 // ── Releases ──────────────────────────────────────────────────────────────────────────────────────────

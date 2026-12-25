@@ -21,6 +21,7 @@ export {
     type AnnounceResult,
     announceRelease,
     MAX_ANNOUNCE_ATTEMPTS,
+    newCardJobKey,
     RELEASE_CARD_JOB
 } from './announce.ts'
 export {
