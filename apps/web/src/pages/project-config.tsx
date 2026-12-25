@@ -13,7 +13,7 @@ import {
     useParams,
     useRouterState
 } from '@tanstack/react-router'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
     ApiError,
     api,
@@ -27,6 +27,7 @@ import {
 import { requireFiniteConfigNumbers } from '../config-json.ts'
 import { OrgGate, type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
 import { Button, ErrorNote, Issues } from '../ui.tsx'
+import { ArchiveProject } from './project-archive.tsx'
 import { ProjectNav } from './releases.tsx'
 import { RevisionHistory } from './revision-history.tsx'
 
@@ -215,12 +216,56 @@ export function ProjectConfig() {
             {/* One editor per URL: a rename moves to another, and carries what must survive (notice, kept).
                 The gate keeps the organization across it. */}
             {(me, organization) => (
-                <>
-                    <ProjectNav project={project} current="configuration" />
-                    <ConfigEditor key={project} project={project} me={me} organization={organization} />
-                </>
+                <ProjectPage key={project} project={project} me={me} organization={organization} />
             )}
         </OrgGate>
+    )
+}
+
+/**
+ * The configuration page of one project, with the button that archives it. One per URL: a rename moves to
+ * another, and carries what must survive (notice, kept). The gate keeps the organization across it.
+ */
+function ProjectPage({
+    project,
+    me,
+    organization
+}: {
+    project: string
+    me: Me
+    organization: PinnedOrganization
+}) {
+    const [archivedHere, setArchivedHere] = useState(false)
+    const noteFocused = useCallback(() => setArchivedHere(false), [])
+    const projects = useQuery({
+        queryKey: ['projects', organization.id],
+        queryFn: organization.client.projects,
+        enabled: !organization.stopped
+    })
+    // Ids compare without case, as the server's do.
+    const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
+
+    return (
+        <>
+            <ProjectNav
+                project={project}
+                current="configuration"
+                organization={organization}
+                focusNote={archivedHere}
+                onNoteFocused={noteFocused}
+            />
+            <ConfigEditor project={project} me={me} organization={organization} />
+            {found && !found.archived && (
+                // Another project under this address starts over: no question stays open for it.
+                <ArchiveProject
+                    key={found.id}
+                    project={found.id}
+                    name={found.name}
+                    organization={organization}
+                    onArchived={() => setArchivedHere(true)}
+                />
+            )}
+        </>
     )
 }
 
@@ -611,7 +656,7 @@ function ConfigEditor({
                 </Link>
             </p>
             <ErrorNote error={published.error ?? open.error} />
-            <ErrorNote error={meta.error ?? projects.error} />
+            <ErrorNote error={meta.error} />
             {published.data && (
                 <p>
                     Published revision {published.data.number}, {when(published.data.publishedAt)}.

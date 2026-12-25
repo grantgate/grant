@@ -59,6 +59,8 @@ const server = {
     user: { id: 'u-1', email: 'owner@acme.test' },
     passkey: false,
     permissions: ['org.manage'] as string[],
+    /** Whether project draft is archived. */
+    draftArchived: false,
     settings: { status: 200, body: {} } as Answer,
     config: { status: 200, body: published } as Answer,
     put: null as Answer | null,
@@ -153,7 +155,7 @@ function respond(url: string, init: RequestInit = {}): Answer {
             body: {
                 items: [
                     { id: 'p-1', slug: 'web', name: 'Web' },
-                    { id: 'p-2', slug: 'draft', name: 'Draft' }
+                    { id: 'p-2', slug: 'draft', name: 'Draft', archived: server.draftArchived }
                 ],
                 nextCursor: null
             }
@@ -180,6 +182,7 @@ beforeEach(() => {
     Object.assign(server, {
         user: { id: 'u-1', email: 'owner@acme.test' },
         permissions: ['org.manage'],
+        draftArchived: false,
         settings: saved(),
         config: { status: 200, body: published },
         put: null,
@@ -524,6 +527,17 @@ const sent = () => puts().map(({ body }) => (body as { repositories: unknown }).
 const newer = 'Someone else saved the repositories since you began changing these.'
 
 describe('the repositories of the older release route', () => {
+    it('says in the picker which projects are archived', async () => {
+        server.draftArchived = true
+        await render()
+
+        expect([...control(1, 'Project').options].map((option) => option.textContent)).toEqual([
+            'Choose a project',
+            'Web',
+            'Draft (archived)'
+        ])
+    })
+
     it('shows what is saved, with the fields that can take an artifact', async () => {
         await render()
 

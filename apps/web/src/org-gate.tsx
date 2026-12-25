@@ -36,6 +36,8 @@ export function useAskAgainWhenRefused() {
 export interface PinnedOrganization {
     id: string
     name: string
+    /** Who the page is for, to send what they press as theirs. */
+    viewer: string
     /** The API for it: the server refuses these requests once the session works in another. */
     client: ReturnType<typeof apiFor>
     /**
@@ -139,7 +141,8 @@ export function OrgGate({
             organization: {
                 id,
                 name: shown.organizations.find((each) => each.id === id)?.name ?? 'its organization',
-                client: apiFor(id)
+                client: apiFor(id),
+                viewer: shown.user.id
             },
             me: shown
         }

@@ -6,7 +6,7 @@
 import { RELEASE_STATUSES, type ReleaseEventType, type ReleaseStatus } from '@grantgate/config-model'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { type FormEvent, Fragment, useEffect, useState } from 'react'
+import { type FormEvent, Fragment, useEffect, useRef, useState } from 'react'
 import type {
     PublishedConfig,
     ReleaseChangeView,
@@ -16,6 +16,7 @@ import type {
 } from '../api.ts'
 import { OrgGate, type PinnedOrganization } from '../org-gate.tsx'
 import { ErrorNote } from '../ui.tsx'
+import { ArchivedNote } from './project-archive.tsx'
 
 /** The list's filters as the URL holds them (05 §2.2). */
 export interface ReleaseSearch {
@@ -187,17 +188,56 @@ function FieldValue({ value, type }: { value: unknown; type: string }) {
     return <>{typeof value === 'string' || typeof value === 'number' ? value : JSON.stringify(value)}</>
 }
 
-/** Where to go within a project. */
+/** The project the URL names, as the organization's list has it, or why the list could not be read. */
+function useListedProject(project: string, organization: PinnedOrganization) {
+    const projects = useQuery({
+        queryKey: ['projects', organization.id],
+        queryFn: organization.client.projects,
+        enabled: !organization.stopped
+    })
+
+    return {
+        // The URL may hold the project's id, and ids compare without case.
+        found: projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase()),
+        unread: projects.data === undefined,
+        error: projects.error
+    }
+}
+
+/** Where to go within a project, and what is to be known of it on each of its pages. */
 export function ProjectNav({
     project,
-    current
+    current,
+    organization,
+    focusNote = false,
+    onNoteFocused,
+    onRestored
 }: {
     project: string
     current: 'releases' | 'configuration' | 'export'
+    organization: PinnedOrganization
+    /** This page has just archived the project. */
+    focusNote?: boolean
+    onNoteFocused?: () => void
+    onRestored?: () => void
 }) {
     const item = (here: boolean) => (here ? 'font-semibold' : 'underline')
+    const { found, unread, error } = useListedProject(project, organization)
+    const [restored, setRestored] = useState(false)
+    const toFocus = useRef(false)
+    const said = useRef<HTMLParagraphElement>(null)
+    const archived = found?.archived === true
 
-    return (
+    // The note and its button are gone: what says so takes the focus they held, that once.
+    useEffect(() => {
+        if (archived) setRestored(false)
+        else if (restored && toFocus.current) {
+            toFocus.current = false
+            said.current?.focus()
+        }
+    }, [restored, archived])
+
+    const links = (
         <nav aria-label="Project" className="flex gap-4 text-sm">
             {/* The router marks the link of the page shown as current: exactly, but for a release's page,
                 which is among the releases. */}
@@ -223,6 +263,34 @@ export function ProjectNav({
                 Export
             </Link>
         </nav>
+    )
+
+    return (
+        <>
+            {links}
+            <ErrorNote error={error}>
+                {unread && <p className="mt-1">So this page cannot say whether the project is archived.</p>}
+            </ErrorNote>
+            {found?.archived && (
+                <ArchivedNote
+                    key={found.id}
+                    project={found.id}
+                    organization={organization}
+                    focus={focusNote}
+                    onFocused={onNoteFocused}
+                    onRestored={() => {
+                        toFocus.current = true
+                        setRestored(true)
+                        onRestored?.()
+                    }}
+                />
+            )}
+            {restored && !archived && (
+                <p ref={said} role="status" tabIndex={-1} className="text-sm">
+                    The project is restored.
+                </p>
+            )}
+        </>
     )
 }
 
@@ -279,6 +347,7 @@ function ReleaseList({
         enabled: !stopped
     })
     const [typed, setTyped] = useState(search.q ?? '')
+    const archived = useListedProject(project, organization).found?.archived === true
 
     // The box shows the search applied: the URL can change under it (a link without one, back, forward).
     useEffect(() => {
@@ -309,7 +378,7 @@ function ReleaseList({
 
     return (
         <>
-            <ProjectNav project={project} current="releases" />
+            <ProjectNav project={project} current="releases" organization={organization} />
             <form onSubmit={find} className="flex flex-wrap items-end gap-3" aria-label="Filter releases">
                 <label className="block">
                     <span className="text-sm font-medium">Tag</span>
@@ -375,8 +444,9 @@ function ReleaseList({
                     {search.q || search.type || (search.status && search.status !== 'all')
                         ? 'No release matches these filters.'
                         : search.status === 'all'
-                          ? 'This project has no release yet. Announce one from CI: it appears here.'
-                          : 'No release is ready or building. Announce one from CI, or show releases of any status.'}
+                          ? // An archived project takes no announcement, so none is suggested.
+                            `This project has no release${archived ? '.' : ' yet. Announce one from CI: it appears here.'}`
+                          : `No release is ready or building. ${archived ? 'Show' : 'Announce one from CI, or show'} releases of any status.`}
                 </p>
             )}
             {items.length > 0 && (
@@ -502,7 +572,7 @@ function ReleaseDetail({
     if (detail.isPending) {
         return (
             <>
-                <ProjectNav project={project} current="releases" />
+                <ProjectNav project={project} current="releases" organization={organization} />
                 <p>Loading the release…</p>
             </>
         )
@@ -511,7 +581,7 @@ function ReleaseDetail({
     if (!detail.data) {
         return (
             <>
-                <ProjectNav project={project} current="releases" />
+                <ProjectNav project={project} current="releases" organization={organization} />
                 <ErrorNote error={detail.error} />
             </>
         )
@@ -543,7 +613,7 @@ function ReleaseDetail({
 
     return (
         <>
-            <ProjectNav project={project} current="releases" />
+            <ProjectNav project={project} current="releases" organization={organization} />
             <h2 className="font-mono text-2xl font-semibold">{release.tag}</h2>
             <p>
                 <span className="font-medium">{STATUS_TEXT[release.status]}</span> ·{' '}

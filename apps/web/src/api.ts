@@ -347,6 +347,8 @@ export interface Project {
     id: string
     slug: string
     name: string
+    /** The list says it; the answer to a new project does not. An archived one starts nothing new. */
+    archived?: boolean
 }
 
 export interface ApiTokenView {
@@ -725,6 +727,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
         /** The published configuration, or null before the first publish. */
         config: (project: string) =>
             orNull('project.not_published', () => call<PublishedConfig>(configPath(project))),
+        setProjectArchived: (project: string, archived: boolean) =>
+            call<Project>(`${API_BASE_PATH}/projects/${encodeURIComponent(project)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ archived })
+            }),
         projectPermissions: (project: string) =>
             call<{ permissions: Permission[] }>(
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/me`

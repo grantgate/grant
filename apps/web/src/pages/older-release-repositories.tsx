@@ -247,6 +247,7 @@ export function Repositories({
                                 {projects.map((project) => (
                                     <option key={project.id} value={project.slug}>
                                         {project.name}
+                                        {project.archived && ' (archived)'}
                                     </option>
                                 ))}
                                 {row.project && !projects.some((project) => project.slug === row.project) && (
