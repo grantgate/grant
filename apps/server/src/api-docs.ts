@@ -22,7 +22,7 @@ export interface Parameter {
 
 /** Statuses a route refuses with, and under each the `code`s it answers. */
 export type Errors = Partial<
-    Record<400 | 401 | 403 | 404 | 409 | 412 | 413 | 422 | 423 | 428 | 429 | 503, readonly string[]>
+    Record<400 | 401 | 403 | 404 | 409 | 410 | 412 | 413 | 422 | 423 | 428 | 429 | 503, readonly string[]>
 >
 
 /** The groups put together, each code once under its status. */

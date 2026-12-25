@@ -37,6 +37,7 @@ import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
+import { createLinkTokens } from './link-token.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
 import { releaseCardHandler } from './release-cards.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
@@ -211,6 +212,7 @@ async function webApp() {
             },
             runStart: { store, clock, ids, log },
             runReads: { store, clock, ids, log },
+            links: { store, tokens: createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids }) },
             runDecisions: { store, clock, ids, log },
             runWork: { store, clock, log },
             tokens: {
