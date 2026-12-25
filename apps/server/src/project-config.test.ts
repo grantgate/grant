@@ -1336,6 +1336,53 @@ describe('projects and their configuration over HTTP', () => {
             expect(main).toMatchObject({ type: 'built', refusal: null })
         })
 
+        it.each([
+            [
+                { kind: 'ci_run', source: 'app', workflow: 'build.yml' },
+                'does not detect releases from `ci_run`'
+            ],
+            [{ kind: 'scm_tag', source: 'app' }, 'does not detect releases from `scm_tag`'],
+            [{ kind: 'api', source: 'app' }, 'An announcement names no `source`'],
+            [{ kind: 'manual', workflow: 'build.yml' }, 'A release made by hand names no `workflow`']
+        ])('says that no release comes from %o, though a type takes the tag', async (source, said) => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*', { detection: { sources: [source] } }))
+
+            const answer = (await (await test(owner, { tags: ['v1.0.0'], source })).json()) as {
+                warning?: string
+                results: Result[]
+            }
+
+            expect(answer.results[0]).toMatchObject({ type: 'web', refusal: null })
+            expect(answer.warning).toContain(said)
+        })
+
+        it.each(['api', 'manual'])(
+            'leaves out a `conclusion` of `%s`, which no sender says',
+            async (kind) => {
+                const owner = person('owner')
+                await drafted(owner, type('web', 'v*', { detection: { sources: [{ kind }] } }))
+
+                const answer = (await (
+                    await test(owner, { tags: ['v1.0.0'], source: { kind, conclusion: 'failure' } })
+                ).json()) as { warning?: string; results: Result[] }
+
+                expect(answer.results[0]).toMatchObject({ type: 'web', refusal: null })
+                expect(answer.warning).toContain('says no `conclusion`, so it was left out')
+            }
+        )
+
+        it('warns of nothing for what announcing or creating by hand sends', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'))
+
+            for (const source of [undefined, { kind: 'manual' }]) {
+                const answer = await (await test(owner, { tags: ['v1.0.0'], source })).json()
+
+                expect(answer).not.toHaveProperty('warning')
+            }
+        })
+
         it('names what the groups of a regex version pattern captured', async () => {
             const owner = person('owner')
             await drafted(

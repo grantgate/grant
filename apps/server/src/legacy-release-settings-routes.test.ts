@@ -262,6 +262,41 @@ describe('saving the mapping', () => {
         await expect(store.getLegacyShimSetting({ orgId: org })).resolves.toBeUndefined()
     })
 
+    it('does not count an `api` source that no announcement can come in by', async () => {
+        const typeFrom = (id: string, source: object) => ({
+            id,
+            name: id,
+            detection: { sources: [source] },
+            matching: { tagPattern: { value: `${id}-*` } },
+            fields: [{ key: 'image', label: 'Image', type: 'image_ref' }]
+        })
+        const publish = async (slug: string, types: object[]) => {
+            const projectId = ids.next()
+            await store.createProject({ id: projectId, orgId: org, slug, name: slug, now })
+            await publishConfig({ store, ids, now, orgId: org, projectId }, { slug, types })
+        }
+        const narrowed = typeFrom('narrowed', { kind: 'api', source: 'app' })
+        await publish('mixed', [typeFrom('plain', { kind: 'api' }), narrowed])
+        await publish('none', [narrowed])
+        const owner = person('owner')
+
+        const type = await save(owner, {
+            'acme/web': { project: 'mixed', artifactField: { narrowed: 'image' } }
+        })
+        const project = await save(owner, { 'acme/web': { project: 'none', artifactField: {} } })
+
+        expect([type.body.errors, project.body.errors]).toEqual([
+            [
+                expect.objectContaining({
+                    code: 'type_without_api',
+                    message:
+                        'narrowed does not accept releases from the API: its `api` source names `source`, which no announcement does. Remove `source` from that source and publish, or choose no field for it.'
+                })
+            ],
+            [expect.objectContaining({ code: 'no_api_type' })]
+        ])
+    })
+
     it('tells a configuration it cannot read from one never published', async () => {
         const owner = person('owner')
         const never = await save(owner, { 'acme/web': { project: 'draft', artifactField: {} } })

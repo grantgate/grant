@@ -11,6 +11,14 @@ export {
 } from './calver.ts'
 export { canonicalJson, documentHash } from './canonical.ts'
 export {
+    isSentKind,
+    narrowedFields,
+    type SentKind,
+    takesSent,
+    unsentFields,
+    type WrittenSource
+} from './detection.ts'
+export {
     ApplyError,
     applyChanges,
     type Change,

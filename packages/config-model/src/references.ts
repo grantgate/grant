@@ -3,6 +3,7 @@
 // Checks that need CEL or templates (CFG-209, CFG-210, CFG-3xx, secret use) or members (CFG-700, CFG-713)
 // run in core's publish pipeline, which has @grantgate/expression and the database.
 
+import { isSentKind, narrowedFields, type SentKind, takesSent, unsentFields } from './detection.ts'
 import type { ExecutorKind, ResultMode } from './enums.ts'
 import { type ConfigIssue, configIssue, type Segment } from './issues.ts'
 import { analyzeCron, PLACEHOLDER } from './primitives.ts'
@@ -73,6 +74,34 @@ export interface ReferenceContext {
 }
 
 const KEY = (pointer: Segment[]) => pointer
+
+type DetectionSource = ProjectConfig['releaseTypes'][number]['detection']['sources'][number]
+
+/** What lets releases of `kind` in: taking from its source what nothing sends, or adding one. */
+function opening(sources: readonly DetectionSource[], kind: SentKind): string {
+    const fields = narrowedFields(sources, kind)
+        .map((field) => `\`${field}\``)
+        .join(' and ')
+
+    return fields ? `remove ${fields} from its \`${kind}\` source` : `add the source \`${kind}\``
+}
+
+/** What to do about a source that nothing acts on, by what else its release type lists. */
+function instead(type: string, sources: readonly DetectionSource[]): string {
+    const announced = 'from CI with the action or the API'
+    const byHand = sources.some((source) => takesSent(source, 'manual'))
+
+    if (sources.some((source) => takesSent(source, 'api'))) {
+        const also = byHand ? ', or create them by hand' : ''
+
+        return `this source creates nothing: announce releases of \`${type}\` ${announced}${also}`
+    }
+    if (byHand) {
+        return `this source creates nothing: create releases of \`${type}\` by hand, or ${opening(sources, 'api')} to announce them ${announced}`
+    }
+
+    return `nothing can create a release of \`${type}\`: ${opening(sources, 'api')} to announce them ${announced}, or ${opening(sources, 'manual')} to create them by hand`
+}
 
 export function validateReferences(config: ProjectConfig, context: ReferenceContext = {}): ConfigIssue[] {
     const issues: ConfigIssue[] = []
@@ -220,15 +249,38 @@ export function validateReferences(config: ProjectConfig, context: ReferenceCont
             )
         }
         type.detection.sources.forEach((source, sourceIndex) => {
-            ref(sources, 'CFG-202', 'source', source.source, [
-                'releaseTypes',
-                index,
-                'detection',
-                'sources',
-                sourceIndex,
-                'source'
-            ])
+            const at = ['releaseTypes', index, 'detection', 'sources', sourceIndex]
+
+            ref(sources, 'CFG-202', 'source', source.source, [...at, 'source'])
+
+            if (!isSentKind(source.kind)) {
+                add(
+                    'CFG-714',
+                    [...at, 'kind'],
+                    `Grant does not detect releases from \`${source.kind}\` yet, so ${instead(type.id, type.detection.sources)}`,
+                    { type: type.id, kind: source.kind }
+                )
+                return
+            }
+            const sent = source.kind === 'api' ? 'An announcement' : 'A release made by hand'
+
+            for (const field of unsentFields(source)) {
+                add(
+                    'CFG-716',
+                    [...at, field],
+                    `${sent} names no \`${field}\`, so this \`${source.kind}\` source of \`${type.id}\` never matches: remove \`${field}\``,
+                    { type: type.id, kind: source.kind, field }
+                )
+            }
         })
+        if (type.matching.paths.length > 0) {
+            add(
+                'CFG-715',
+                ['releaseTypes', index, 'matching', 'paths'],
+                'Grant does not read `paths` yet: which release types a tag goes to is decided without them. Tell types apart by their tag patterns or `branches`, or name the type in the announcement',
+                { type: type.id }
+            )
+        }
     })
 
     const patterns = new Map<string, string>()

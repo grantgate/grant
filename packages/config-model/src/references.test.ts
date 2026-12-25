@@ -149,7 +149,11 @@ describe('validateReferences', () => {
     })
 
     it('warns about what the document alone can tell', () => {
-        expect(check(minimal)).toEqual(['CFG-711 project.defaultChannel'])
+        // The example takes its releases from a pushed tag, which Grant does not detect yet (CFG-714).
+        expect(check(minimal)).toEqual([
+            'CFG-714 releaseTypes[site].detection.sources[0].kind',
+            'CFG-711 project.defaultChannel'
+        ])
         expect(
             check(minimal, (d) => (d.actions[0].label = 'A label that is clearly longer than thirty'))
         ).toContain('CFG-701 actions[deploy].label')
@@ -221,6 +225,160 @@ describe('validateReferences', () => {
         expect(check(web)).toContain('CFG-709 actions[smoke-check].lock.scope')
     })
 
+    /** The warnings of settings that nothing acts on, for `minimal` with these detection sources and paths. */
+    const unread = (sources: object[], paths: string[] = []) => {
+        const { config } = parseConfig({
+            ...minimal,
+            releaseTypes: [
+                {
+                    ...minimal.releaseTypes[0],
+                    detection: { sources },
+                    matching: { ...minimal.releaseTypes[0]?.matching, paths }
+                }
+            ]
+        })
+
+        return validateReferences(config as NonNullable<typeof config>).filter(({ code }) =>
+            /^CFG-71[456]$/.test(code)
+        )
+    }
+    const tag = { kind: 'scm_tag', source: 'repo' }
+    const published = { kind: 'scm_release', source: 'repo' }
+    const build = { kind: 'ci_run', source: 'repo', workflow: 'build.yml' }
+
+    it('warns of each detection source that nothing acts on, at its kind, and never refuses one', () => {
+        const found = unread([tag, { kind: 'api' }, published, build])
+
+        expect(found.map(({ code, severity, path, params }) => [code, severity, path, params])).toEqual([
+            [
+                'CFG-714',
+                'warning',
+                'releaseTypes[site].detection.sources[0].kind',
+                { type: 'site', kind: 'scm_tag' }
+            ],
+            [
+                'CFG-714',
+                'warning',
+                'releaseTypes[site].detection.sources[2].kind',
+                { type: 'site', kind: 'scm_release' }
+            ],
+            [
+                'CFG-714',
+                'warning',
+                'releaseTypes[site].detection.sources[3].kind',
+                { type: 'site', kind: 'ci_run' }
+            ]
+        ])
+        expect(found[0]?.pointer).toEqual(['releaseTypes', 0, 'detection', 'sources', 0, 'kind'])
+    })
+
+    it.each([
+        [
+            'neither',
+            [],
+            'nothing can create a release of `site`: add the source `api` to announce them from CI with the action or the API, or add the source `manual` to create them by hand'
+        ],
+        [
+            '`api`',
+            [{ kind: 'api' }],
+            'this source creates nothing: announce releases of `site` from CI with the action or the API'
+        ],
+        [
+            '`manual`',
+            [{ kind: 'manual' }],
+            'this source creates nothing: create releases of `site` by hand, or add the source `api` to announce them from CI with the action or the API'
+        ],
+        [
+            '`api` and `manual`',
+            [{ kind: 'api' }, { kind: 'manual' }],
+            'this source creates nothing: announce releases of `site` from CI with the action or the API, or create them by hand'
+        ]
+    ])('says what creates the releases of a type that lists %s besides', (_, others, instead) => {
+        expect(unread([tag, ...others]).map(({ message }) => message)).toEqual([
+            `Grant does not detect releases from \`scm_tag\` yet, so ${instead}`
+        ])
+    })
+
+    it.each(['api', 'manual'])(
+        'warns of what keeps a `%s` source from ever matching, at that field',
+        (kind) => {
+            const found = unread([
+                { kind, source: 'repo' },
+                { kind, workflow: 'build.yml' },
+                { kind, source: 'repo', workflow: 'build.yml' }
+            ])
+            const at = 'releaseTypes[site].detection.sources'
+
+            expect(
+                found.map(({ code, severity, path, params }) => [code, severity, path, params?.field])
+            ).toEqual([
+                ['CFG-716', 'warning', `${at}[0].source`, 'source'],
+                ['CFG-716', 'warning', `${at}[1].workflow`, 'workflow'],
+                ['CFG-716', 'warning', `${at}[2].source`, 'source'],
+                ['CFG-716', 'warning', `${at}[2].workflow`, 'workflow']
+            ])
+            const sent = kind === 'api' ? 'An announcement' : 'A release made by hand'
+            expect(found[0]?.message).toBe(
+                `${sent} names no \`source\`, so this \`${kind}\` source of \`site\` never matches: remove \`source\``
+            )
+        }
+    )
+
+    const announced = 'to announce them from CI with the action or the API'
+
+    it.each([
+        [
+            'an `api` source that names a repository',
+            [{ kind: 'api', source: 'repo' }],
+            `nothing can create a release of \`site\`: remove \`source\` from its \`api\` source ${announced}, or add the source \`manual\` to create them by hand`
+        ],
+        [
+            'a `manual` source that names a workflow',
+            [{ kind: 'manual', workflow: 'build.yml' }],
+            `nothing can create a release of \`site\`: add the source \`api\` ${announced}, or remove \`workflow\` from its \`manual\` source to create them by hand`
+        ],
+        [
+            'both, each with what it names',
+            [
+                { kind: 'api', source: 'repo', workflow: 'build.yml' },
+                { kind: 'manual', source: 'repo' }
+            ],
+            `nothing can create a release of \`site\`: remove \`source\` and \`workflow\` from its \`api\` source ${announced}, or remove \`source\` from its \`manual\` source to create them by hand`
+        ],
+        [
+            'an `api` source that never matches beside `manual`',
+            [{ kind: 'api', workflow: 'build.yml' }, { kind: 'manual' }],
+            `this source creates nothing: create releases of \`site\` by hand, or remove \`workflow\` from its \`api\` source ${announced}`
+        ],
+        [
+            'one `api` source that matches beside one that never does',
+            [{ kind: 'api', source: 'repo' }, { kind: 'api' }],
+            'this source creates nothing: announce releases of `site` from CI with the action or the API'
+        ]
+    ])('does not count among what creates releases: %s', (_, others, instead) => {
+        const [warned] = unread([tag, ...others])
+
+        expect([warned?.code, warned?.message]).toEqual([
+            'CFG-714',
+            `Grant does not detect releases from \`scm_tag\` yet, so ${instead}`
+        ])
+    })
+
+    it('says nothing of `api` and `manual`', () => {
+        expect(unread([{ kind: 'api' }, { kind: 'manual' }])).toEqual([])
+    })
+
+    it('warns once of `paths`, which no release type is told apart by', () => {
+        const found = unread([{ kind: 'api' }], ['apps/web/**', 'packages/**'])
+
+        expect(found.map(({ code, severity, path }) => [code, severity, path])).toEqual([
+            ['CFG-715', 'warning', 'releaseTypes[site].matching.paths']
+        ])
+        expect(found[0]?.message).toBe(
+            'Grant does not read `paths` yet: which release types a tag goes to is decided without them. Tell types apart by their tag patterns or `branches`, or name the type in the announcement'
+        )
+    })
+
     it('checks connections against the organization when it is known', () => {
         const connections = new Map<string, OrgConnection>([
             [
@@ -238,7 +396,10 @@ describe('validateReferences', () => {
             d.actions[0].executor.connection = GITHUB
         }
 
-        expect(check(minimal, bound, { connections })).toEqual(['CFG-711 project.defaultChannel'])
+        expect(check(minimal, bound, { connections })).toEqual([
+            'CFG-714 releaseTypes[site].detection.sources[0].kind',
+            'CFG-711 project.defaultChannel'
+        ])
         expect(
             check(
                 minimal,
@@ -285,7 +446,10 @@ describe('validateReferences', () => {
         expect(check(minimal, remote(missing), { connections })).toContain(
             'CFG-200 actions[deploy].inputs[branch].options.remote.connection'
         )
-        expect(check(minimal, remote(SLACK), { connections })).toEqual(['CFG-711 project.defaultChannel'])
+        expect(check(minimal, remote(SLACK), { connections })).toEqual([
+            'CFG-714 releaseTypes[site].detection.sources[0].kind',
+            'CFG-711 project.defaultChannel'
+        ])
 
         // A connection whose connector this Grant no longer offers serves nothing, a remote list included.
         const gone = new Map([
