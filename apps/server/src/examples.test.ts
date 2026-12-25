@@ -155,7 +155,19 @@ describe('the example projects', () => {
         expect(evaluateActionRules(config.rules, context).recommendedActionId).toBe(recommended)
     })
 
-    it.todo('names the recommended action on the ready card')
+    it.each<[Example, string, string | undefined]>([
+        ['acme-app', 'v1.3.0', 'Build and submit to the stores · Production'],
+        ['acme-app', 'v1.3.1', 'Send an over-the-air update · Production'],
+        ['acme-shop', 'mobile-v2.0.0', 'Build and submit to the stores · Production'],
+        ['acme-shop', 'mobile-v2.0.1', 'Send an over-the-air update · Production'],
+        // No rule speaks of the web: the card says nothing of it.
+        ['acme-shop', 'web-v2.0.0', undefined]
+    ])('names on the ready card of %s %s what its rules recommend: %s', async (name, tag, suggested) => {
+        await released(name, { tag })
+
+        expect(shown(server.messages[0]).facts.Suggested).toBe(suggested)
+    })
+
     it.todo('offers a button for each action on the ready card, the recommended one first')
     it.todo('lists who made a release and what changed')
     it.todo('links the build')

@@ -381,6 +381,16 @@ export function selectCardTemplate(
     }
 }
 
+/** One entry of a card's `recommendations` (08 §6.2). `name` is what `join` reads. */
+export interface CardRecommendation {
+    name: string
+    actionId: string
+    actionLabel: string
+    environmentId: string | null
+    environmentName: string | null
+    reason: string | null
+}
+
 /** What the card of a release event is rendered with (08 §6). No buttons yet: actions come with the run engine. */
 export function releaseCardInput(options: {
     release: ReleaseRecord
@@ -393,6 +403,8 @@ export function releaseCardInput(options: {
     /** GRANT_BASE_URL, for "Open in Grant". */
     baseUrl: string
     now: Date
+    /** What the project's rules recommend for the release; none unless given. */
+    recommendations?: readonly CardRecommendation[]
 }): CardInput {
     const { release, config, project, event, channel } = options
     const releaseValue = cardReleaseNamespace(release, config)
@@ -416,7 +428,11 @@ export function releaseCardInput(options: {
             action: null,
             run: null,
             actor: null,
-            recommendations: [],
+            // A rule's reason may quote what was announced.
+            recommendations: (options.recommendations ?? []).map((each) => ({
+                ...each,
+                reason: each.reason === null ? null : cardText(each.reason)
+            })),
             approval: null,
             result: null,
             freeze: null
