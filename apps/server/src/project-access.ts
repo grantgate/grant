@@ -11,9 +11,11 @@ import type { ConfigStore, ProjectRoleStore, ProjectRow, RoleBindingRow } from '
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { forbidden, inProject, type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { problem } from './problem.ts'
+import * as api from './project-access.docs.ts'
 
 export interface ProjectAccessEvent {
     type: 'project.role.changed'
@@ -129,6 +131,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         return { ok: true, access, project }
     }
 
+    app.get('/:project/me', describe(api.myAccess))
     app.get('/:project/me', async (c) => {
         const found = await projectFor(c, false)
 
@@ -147,6 +150,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         return c.json({ projectId: project.id, roles, permissions: [...access.permissions] })
     })
 
+    app.get('/:project/access', describe(api.listAccess))
     app.get('/:project/access', async (c) => {
         const found = await projectFor(c, true)
 
@@ -163,6 +167,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         return c.json({ items: byUser(rows) })
     })
 
+    app.put('/:project/access/:userId', describe(api.grantAccess, grantBody))
     app.put(
         '/:project/access/:userId',
         bodyLimit({
@@ -262,6 +267,7 @@ export function projectAccessRoutes(options: ProjectAccessOptions): Hono {
         }
     )
 
+    app.delete('/:project/access/:userId', describe(api.revokeAccess))
     app.delete('/:project/access/:userId', async (c) => {
         const found = await projectFor(c, true)
 

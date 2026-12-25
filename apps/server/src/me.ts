@@ -6,8 +6,10 @@ import { permissionsOfOrgRole } from '@grantgate/auth'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import { passHeaders } from './headers.ts'
+import * as api from './me.docs.ts'
 import { workingOrganization } from './org-access.ts'
 import { problem } from './problem.ts'
 
@@ -19,6 +21,7 @@ export function meRoutes(
     const app = new Hono()
 
     // The organization the dashboard works in (09 §13.1, D-09.7): one the person is a member of.
+    app.post('/active-org', describe(api.chooseOrganization, activeBody))
     app.post(
         '/active-org',
         bodyLimit({
@@ -84,6 +87,7 @@ export function meRoutes(
         }
     )
 
+    app.get('/', describe(api.me))
     app.get('/', async (c) => {
         const { session, headers } = await auth.getSession(c.req.raw.headers)
         passHeaders(c, headers)

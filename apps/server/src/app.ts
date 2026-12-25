@@ -13,6 +13,8 @@ import type {
 } from '@grantgate/core'
 import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { Hono } from 'hono'
+import { describe } from './api-docs.ts'
+import * as api from './app.docs.ts'
 import { appErrorHandler, type ErrorLog } from './app-error.ts'
 import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
@@ -20,6 +22,7 @@ import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
+import { openapiDocument } from './openapi.ts'
 import { problem } from './problem.ts'
 import { type ProjectAccessOptions, projectAccessRoutes } from './project-access.ts'
 import { type ConfigRouteOptions, configRoutes } from './project-config.ts'
@@ -129,6 +132,7 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
     app.onError(appErrorHandler(log, requestIds))
 
     // Runtime config for the SPA, so the image never bakes settings in at build time (D-09.9).
+    app.get('/api/v1/meta', describe(api.meta))
     app.get('/api/v1/meta', async (c) =>
         c.json({
             version,
@@ -146,10 +150,20 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
     )
 
     // For editors and other tools (03 §18): the same for everyone, so it needs no sign-in.
+    app.get('/api/v1/schema/project-config.json', describe(api.configSchema))
     app.get('/api/v1/schema/project-config.json', (c) => {
         configSchema ??= JSON.stringify(projectConfigJsonSchema())
 
         return c.body(configSchema, 200, { 'content-type': 'application/schema+json' })
+    })
+
+    // Of the routes mounted here, so it names what this server answers and nothing else. Open to anyone (09).
+    let openapi: string | undefined
+    app.get('/api/v1/openapi.json', describe(api.openapi))
+    app.get('/api/v1/openapi.json', (c) => {
+        openapi ??= JSON.stringify(openapiDocument(app.routes, version, sessionCookieName(baseUrl)))
+
+        return c.body(openapi, 200, { 'content-type': 'application/json' })
     })
 
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).

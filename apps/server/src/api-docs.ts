@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+// What a route says about itself in the OpenAPI document. Its description is registered on the route's own
+// method and path, as a middleware that only passes the request on, and read back from `app.routes`.
+
+import type { MiddlewareHandler } from 'hono'
+import { z } from 'zod'
+import { DEFAULT_LIMIT, MAX_LIMIT } from './paging.ts'
+
+/**
+ * Who a route answers: `session` anyone signed in, `member` someone signed in and working in an organization,
+ * `setup` the holder of the setup token, `setupSignedIn` that holder once signed in.
+ */
+export type Caller = 'anyone' | 'session' | 'member' | 'ciToken' | 'runToken' | 'setup' | 'setupSignedIn'
+
+/** A query parameter or a request header. */
+export interface Parameter {
+    name: string
+    description: string
+    required?: boolean
+    schema?: Record<string, unknown>
+}
+
+export interface RouteDoc {
+    /** Its operationId, unique in the document: generated clients name their functions by it. */
+    id: string
+    summary: string
+    caller: Caller
+    /** The success statuses and what each carries, null for nothing. */
+    answers: Partial<Record<200 | 201 | 202 | 204, z.ZodType | null>>
+    /** The content type of the answers, when it is not application/json. */
+    contentType?: string
+    query?: Parameter[]
+    headers?: Parameter[]
+    /** Headers a success answer carries. */
+    answerHeaders?: string[]
+    /** The body may be left out altogether. */
+    bodyOptional?: boolean
+}
+
+/** A JSON object whose fields are not described. */
+export const anyObject = z.looseObject({})
+
+export const paging: Parameter[] = [
+    {
+        name: 'limit',
+        description: 'How many items to answer with.',
+        schema: { type: 'integer', minimum: 1, maximum: MAX_LIMIT, default: DEFAULT_LIMIT }
+    },
+    { name: 'cursor', description: 'The nextCursor of the page before.' }
+]
+
+export const ifMatch: Parameter = {
+    name: 'If-Match',
+    description: 'The ETag of the revision as you read it, so that nobody acts on an edit they have not seen.'
+}
+
+export interface Described {
+    doc: RouteDoc
+    /** The schema the route reads its body with. */
+    body?: z.ZodType
+}
+
+const DESCRIBED = Symbol('described')
+
+export function describe(doc: RouteDoc, body?: z.ZodType) {
+    // Passes the request on and nothing else: answers and the order of checks are the handlers' alone.
+    const passOn: MiddlewareHandler = (_, next) => next()
+
+    return Object.assign(passOn, { [DESCRIBED]: { doc, body } })
+}
+
+export const describedBy = (handler: unknown) => (handler as { [DESCRIBED]?: Described })[DESCRIBED]

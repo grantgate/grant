@@ -13,12 +13,14 @@ import {
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
+import { describe } from './api-docs.ts'
 import { readBody } from './body.ts'
 import type { ClientIp } from './client-ip.ts'
 import { errorFields } from './error-text.ts'
 import { passHeaders } from './headers.ts'
 import { problem } from './problem.ts'
 import { type RateLimit, rateLimit } from './rate-limit.ts'
+import * as api from './setup.docs.ts'
 
 const BEARER = /^Bearer +(\S+)$/i
 
@@ -102,6 +104,7 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
             hint: 'Open the setup URL from the server log.'
         })
 
+    app.get('/', describe(api.setupState))
     app.get('/', async (c) => {
         const token = tokenOf(c)
 
@@ -114,6 +117,7 @@ export function setupRoutes(options: SetupRouteOptions): Hono {
         return checked.ok ? c.json({ expiresAt: checked.expiresAt.toISOString() }) : fail(c, checked.error)
     })
 
+    app.post('/', describe(api.completeSetup, body))
     app.post(
         '/',
         bodyLimit({

@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+// The OpenAPI 3.1 document of the routes an app mounts (.plan/09 D-09.8). It is made of the routes, their
+// descriptions, the version and the session cookie's name: nothing of a request, a setting or a stored row.
+
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { type Caller, type Described, describedBy, type Parameter } from './api-docs.ts'
+import { ORGANIZATION_HEADER } from './org-access.ts'
+
+const SECURITY: Record<Caller, Record<string, string[]>[]> = {
+    anyone: [],
+    session: [{ session: [] }],
+    member: [{ session: [] }],
+    ciToken: [{ ciToken: [] }],
+    runToken: [{ runToken: [] }],
+    setup: [{ setupToken: [] }],
+    setupSignedIn: [{ setupToken: [], session: [] }]
+}
+
+/** What a signed-in caller may send with any request made in their organization. */
+const MEMBER_HEADERS: Parameter[] = [
+    {
+        name: ORGANIZATION_HEADER,
+        description: 'The id of the organization the request is meant for; refused when it is not that one.'
+    },
+    {
+        name: 'x-grant-viewer',
+        description: 'The id of the person the request is made for; refused when someone else is signed in.'
+    }
+]
+
+const PATH_PARAMETERS: Record<string, string> = {
+    project: 'The id or slug of a project.',
+    revisionId: 'The id of a configuration revision.',
+    userId: 'The id of a person.',
+    releaseId: 'The id of a release.',
+    runId: 'The id of a run.',
+    id: 'The id of what the path names.'
+}
+
+const STATUS: Record<string, string> = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No content' }
+
+const TEXT = { type: 'string' }
+
+const PROBLEM = {
+    type: 'object',
+    description: 'RFC 9457 problem details. code says which error it is; more fields may come with it.',
+    required: ['type', 'title', 'status', 'detail', 'instance', 'code'],
+    properties: {
+        type: { type: 'string', format: 'uri' },
+        title: TEXT,
+        status: { type: 'integer' },
+        detail: TEXT,
+        instance: TEXT,
+        code: TEXT,
+        hint: TEXT,
+        errors: { type: 'array', items: { type: 'object' }, description: 'What is wrong, one by one.' }
+    }
+}
+
+function jsonSchema(schema: z.ZodType) {
+    // As sent: what a default fills in may be left out. A custom check has no shape of its own to show.
+    const { $schema: _, ...shape } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })
+
+    return shape
+}
+
+const unique = <T>(items: T[]) => [...new Map(items.map((item) => [JSON.stringify(item), item])).values()]
+
+const either = (schemas: object[]) => (schemas.length === 1 ? schemas[0] : { anyOf: schemas })
+
+const parameter = (place: 'path' | 'query' | 'header', { schema = TEXT, ...named }: Parameter) => ({
+    in: place,
+    ...named,
+    schema
+})
+
+/** A method of a path. A path two apps answer, a run's finish, has a description from each. */
+function operation(path: string, all: Described[]) {
+    const [{ doc }] = all as [Described]
+    const docs = all.map((each) => each.doc)
+    const bodies = unique(all.flatMap(({ body }) => (body ? [jsonSchema(body)] : [])))
+    const statuses = unique(docs.flatMap((each) => Object.keys(each.answers))).sort()
+
+    const answer = (status: string) => {
+        const giving = docs.filter((each) => status in each.answers)
+        const schemas = unique(
+            giving.flatMap((each) => {
+                const schema = each.answers[Number(status) as keyof typeof each.answers]
+
+                return schema ? [jsonSchema(schema)] : []
+            })
+        )
+        const headers = unique(giving.flatMap((each) => each.answerHeaders ?? []))
+
+        return {
+            description: STATUS[status] as string,
+            ...(headers.length > 0 && {
+                headers: Object.fromEntries(headers.map((name) => [name, { schema: TEXT }]))
+            }),
+            ...(schemas.length > 0 && {
+                content: { [doc.contentType ?? 'application/json']: { schema: either(schemas) } }
+            })
+        }
+    }
+
+    return {
+        operationId: doc.id,
+        summary: unique(docs.map((each) => each.summary)).join(' '),
+        security: unique(docs.flatMap((each) => SECURITY[each.caller])),
+        parameters: unique([
+            ...[...path.matchAll(/:(\w+)/g)].map(([, name = '']) =>
+                parameter('path', { name, description: PATH_PARAMETERS[name] as string, required: true })
+            ),
+            ...docs.flatMap((each) => (each.query ?? []).map((query) => parameter('query', query))),
+            ...docs.flatMap((each) =>
+                [...(each.headers ?? []), ...(each.caller === 'member' ? MEMBER_HEADERS : [])].map((header) =>
+                    parameter('header', header)
+                )
+            )
+        ]),
+        ...(bodies.length > 0 && {
+            requestBody: {
+                required: docs.every((each) => !each.bodyOptional),
+                content: { 'application/json': { schema: either(bodies) } }
+            }
+        }),
+        responses: {
+            ...Object.fromEntries(statuses.map((status) => [status, answer(status)])),
+            default: { $ref: '#/components/responses/Problem' }
+        }
+    }
+}
+
+export function openapiDocument(routes: Hono['routes'], version: string, sessionCookie: string) {
+    const found: Record<string, Record<string, Described[]>> = {}
+
+    for (const { method, path, handler } of routes) {
+        const described = describedBy(handler)
+
+        if (described) {
+            const template = found[path] ?? {}
+            const verb = method.toLowerCase()
+            found[path] = template
+            template[verb] = [...(template[verb] ?? []), described]
+        }
+    }
+
+    return {
+        openapi: '3.1.0',
+        info: {
+            title: 'Grant API',
+            version,
+            license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
+            description: 'Every error is answered as RFC 9457 problem details (application/problem+json).'
+        },
+        servers: [{ url: '/' }],
+        paths: Object.fromEntries(
+            Object.entries(found).map(([path, methods]) => [
+                path.replace(/:(\w+)/g, '{$1}'),
+                Object.fromEntries(
+                    Object.entries(methods).map(([method, all]) => [method, operation(path, all)])
+                )
+            ])
+        ),
+        components: {
+            schemas: { Problem: PROBLEM },
+            responses: {
+                Problem: {
+                    description: 'The request was not carried out.',
+                    content: {
+                        'application/problem+json': { schema: { $ref: '#/components/schemas/Problem' } }
+                    }
+                }
+            },
+            securitySchemes: {
+                session: {
+                    type: 'apiKey',
+                    in: 'cookie',
+                    name: sessionCookie,
+                    description:
+                        'The cookie signing in gives. A request that changes anything must also send an Origin header equal to the address of the instance.'
+                },
+                ciToken: { type: 'http', scheme: 'bearer', description: 'A project CI token, grant_ci_…' },
+                runToken: {
+                    type: 'http',
+                    scheme: 'bearer',
+                    description: 'The token of one run, grant_run_…'
+                },
+                setupToken: {
+                    type: 'http',
+                    scheme: 'bearer',
+                    description: 'The setup token of a new instance.'
+                }
+            }
+        }
+    }
+}
