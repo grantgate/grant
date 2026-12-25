@@ -100,7 +100,8 @@ describe('the run cards of the example projects', () => {
             [SPACE, false]
         ])
         expect(shown(server.messages[0])).toMatchObject(finished)
-        expect(outcome()).toContain('acme/app v1.3.1 ended as succeeded. Asked for by owner@acme.test.')
+        expect(outcome()).toContain('acme/app v1.3.1: Update hand-over done')
+        expect(outcome()).toContain('Asked for by owner@acme.test.')
     })
 })
 
@@ -168,7 +169,21 @@ describe('a deploy result of the older release route, on the run cards', () => {
             title: 'Hotfix shipped: v1.4.2',
             facts: { 'Requested by': 'Owner', Next: 'Ask Sam to look.' }
         })
-        expect(outcome()).toContain('acme/web v1.4.2 ended as succeeded.')
+        expect(outcome()).toContain('acme/web v1.4.2: Hotfix shipped')
+    })
+
+    // A report’s title need not say how the run ended, so each message says it itself.
+    it('says that a run failed where the report’s title does not', async () => {
+        await released('acme-web', 'v1.4.2', 'deploy')
+        const run = await running()
+
+        await report('acme-web', 'v1.4.2', run, { result_title: 'Checkout hotfix' }, 'failure')
+        expect((await server.store.getRun(run.id))?.status).toBe('failed')
+        await server.tellRuns()
+
+        expect(finished().title).toBe('Checkout hotfix: v1.4.2')
+        expect(outcome()).toContain('<b>Failed</b>')
+        expect(outcome()).toContain('acme/web v1.4.2: Checkout hotfix')
     })
 
     // Too long in bytes for the event of the run’s history, which the card reads the words from.
@@ -244,4 +259,47 @@ describe('a deploy result of the older release route, on the run cards', () => {
             expect((body as { fallbackText: string }).fallbackText).not.toContain('users/all')
         }
     })
+})
+
+describe('a tag built again after it was run', () => {
+    it.each(['never_after_success', 'after_failure'])(
+        'can be run again for a new commit, and not for the same one, under %s',
+        async (rerun) => {
+            server = await startServer({ runActions: true })
+            const project = await server.install('acme-web', { rerun })
+            const announce = async (commit: string) => {
+                const answered = await json(await project.announce({ tag: 'v1.4.2', commit }))
+                await server.postCards()
+
+                return answered
+            }
+            await announce('a'.repeat(40))
+            await running()
+            await endAtGitHub()
+
+            // Announced again as it was, it is the same build, which has had its success.
+            expect(await announce('a'.repeat(40))).toMatchObject({
+                outcome: 'unchanged',
+                release: { revision: 1 }
+            })
+            expect(await server.confirm(await pressed())).toMatchObject({ code: 'run.rerun_not_allowed' })
+
+            expect(await announce('b'.repeat(40))).toMatchObject({
+                outcome: 'reannounced',
+                release: { revision: 2 }
+            })
+            // The release’s one card is about the new build, with its button.
+            expect(server.messages).toHaveLength(2)
+            expect(shown(server.messages[0])).toMatchObject({
+                title: 'A web build is ready',
+                buttons: expect.arrayContaining(['Ship to production'])
+            })
+            expect(await server.confirm(await pressed())).toMatchObject({
+                http: 201,
+                run: { status: 'queued' }
+            })
+            await server.work()
+            expect(server.github.runs).toHaveLength(2)
+        }
+    )
 })

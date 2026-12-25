@@ -74,9 +74,10 @@ const reporting = () =>
 /**
  * One server with an organization, its owner, and a GitHub and a Google Chat connection. `runActions` is
  * what main.ts gives its cards and its hooks. `reports`: the action of this id takes its result from its
- * workflow, as a team that moved on from `provider_status` sets it.
+ * workflow, as a team that moved on from `provider_status` sets it. `runners`: the addresses every action's
+ * run list names instead of the example's roles.
  */
-export async function startServer({ runActions = false, reports = '' } = {}) {
+export async function startServer({ runActions = false, reports = '', runners = [] as string[] } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'grant-examples-'))
     const store = openSqlite(join(dir, 'grant.db'))
     const clock = { now: () => new Date() }
@@ -253,13 +254,17 @@ export async function startServer({ runActions = false, reports = '' } = {}) {
      * No action of an example sends `grant_context`, as their workflows take no such input, so each is warned
      * of at publish: only github.com can then tell which run was started. Nothing else may be said.
      */
-    async function install(name: Example) {
+    async function install(name: Example, { rerun }: { rerun?: string } = {}) {
         const envelope = envelopeOf(name)
         const actions = envelope.document.actions as Array<{
             id: string
             result: { mode: string }
             executor: { config: { includeGrantContext: boolean } }
+            guards: { run: { roles: string[]; users: string[] } }
+            rerun?: string
         }>
+        for (const action of rerun ? actions : []) action.rerun = rerun as string
+        for (const action of runners.length ? actions : []) action.guards.run = { roles: [], users: runners }
         for (const action of actions.filter(({ id }) => id === reports)) {
             action.result.mode = 'callback'
             action.executor.config.includeGrantContext = true

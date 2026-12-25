@@ -178,6 +178,10 @@ describe('a run’s card', () => {
             `Open in Grant <${PAGE}>`
         ])
         expect(cardOf({ run: finished({ status: 'timed_out' }) }).lines[0]).toBe('Deploy timed out: v1.4.2')
+        expect(cardOf({ run: finished({ status: 'dispatch_failed' }) }).lines[0]).toBe(
+            'Deploy failed: v1.4.2'
+        )
+        expect(cardOf({ run: finished({ status: 'cancelled' }) }).lines[0]).toBe('Deploy cancelled: v1.4.2')
         expect(cardOf({ run: finished(), channel: 'oncall' }).lines[0]).toBe('Deploy สำเร็จ: v1.4.2')
 
         const written = configOf((document) => {

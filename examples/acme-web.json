@@ -166,9 +166,10 @@
                 "channel": "outcomes",
                 "updateMode": "new",
                 "blocks": [
+                    { "type": "status" },
                     {
                         "type": "text",
-                        "text": "acme/web {{ release.tag }} ended as {{ run.status }}. Asked for by {{ run.requestedBy.email | default('someone unknown') }}."
+                        "text": "acme/web {{ release.tag }}: {{ result.title }}\nAsked for by {{ run.requestedBy.email | default('someone unknown') }}."
                     },
                     { "type": "links", "items": ["run_log"] }
                 ]
