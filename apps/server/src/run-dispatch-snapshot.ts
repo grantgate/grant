@@ -24,6 +24,50 @@ export interface RunDispatchSnapshot {
 }
 
 /**
+ * A revision a run of the project was admitted with, its stored hash checked. Undefined when it cannot be
+ * trusted.
+ */
+export async function readAdmittedRevision(
+    store: Pick<ConfigStore, 'getRevision'>,
+    scope: OrgScope,
+    { configRevisionId, projectId }: Pick<RunAdmissionSnapshot, 'configRevisionId' | 'projectId'>
+): Promise<{ document: unknown; config: ProjectConfig } | undefined> {
+    const revision = await store.getRevision(configRevisionId, {
+        orgId: scope.orgId,
+        projectId,
+        exactId: true
+    })
+    if (
+        !revision ||
+        revision.id !== configRevisionId ||
+        revision.projectId !== projectId ||
+        !revision.documentHash ||
+        (revision.status !== 'published' && revision.status !== 'superseded')
+    ) {
+        return undefined
+    }
+
+    const { config } = parseConfig(revision.document)
+    if (!config) return undefined
+
+    return matchesRevisionHash(revision) ? { document: revision.document, config } : undefined
+}
+
+/** The action and environment a run was admitted for, of that revision; undefined when it has them not. */
+export function admittedTarget(
+    config: ProjectConfig,
+    { actionId, environmentId }: Pick<RunAdmissionSnapshot, 'actionId' | 'environmentId'>
+): { action: Action; environment: Environment | null } | undefined {
+    const action = config.actions.find(({ id }) => id === actionId)
+    if (!action) return undefined
+
+    const environment = config.environments.find(({ id }) => id === environmentId) ?? null
+    if (!environment && environmentId !== null) return undefined
+
+    return { action, environment }
+}
+
+/**
  * Resolves the execution settings selected at admission, even after a later publish. This is not a guard:
  * the worker must still check live state and policy before taking a dispatch claim or calling a provider.
  */
@@ -35,38 +79,19 @@ export async function readRunDispatchSnapshot(
     const admission = await store.getRunAdmission(scope, runId)
     if (!admission) return undefined
 
-    const revision = await store.getRevision(admission.configRevisionId, {
-        orgId: scope.orgId,
-        projectId: admission.projectId,
-        exactId: true
-    })
-    if (
-        !revision ||
-        revision.id !== admission.configRevisionId ||
-        revision.projectId !== admission.projectId ||
-        !revision.documentHash ||
-        (revision.status !== 'published' && revision.status !== 'superseded')
-    ) {
-        return undefined
-    }
+    const revision = await readAdmittedRevision(store, scope, admission)
+    if (!revision) return undefined
 
-    const { config } = parseConfig(revision.document)
-    if (!config) return undefined
-
-    if (!matchesRevisionHash(revision)) return undefined
-
-    const action = config.actions.find(({ id }) => id === admission.actionId)
-    if (!action) return undefined
-
-    const environment = config.environments.find(({ id }) => id === admission.environmentId) ?? null
-    if (!environment && admission.environmentId !== null) return undefined
+    const target = admittedTarget(revision.config, admission)
+    if (!target) return undefined
+    const { action } = target
 
     // Older runs could retain null placeholders for secret inputs. Never pass those keys to a worker.
     const inputs = { ...admission.inputs }
     for (const input of action.inputs) {
         if (input.type === 'secret') delete inputs[input.key]
     }
-    return { admission: { ...admission, inputs }, document: revision.document, config, action, environment }
+    return { admission: { ...admission, inputs }, ...revision, ...target }
 }
 
 /**

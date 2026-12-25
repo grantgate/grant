@@ -15,22 +15,11 @@ import {
     RELEASE_CARD_JOB,
     releaseCardEvent
 } from '@grantgate/core'
-import type { ConfigStore, LegacyShimStore, RunStore } from '@grantgate/db'
-import {
-    type Answer,
-    BUSY,
-    notARelease,
-    notDeployed,
-    posted,
-    refused,
-    TOO_MANY
-} from './legacy-release-answers.ts'
-import { legacyReleaseSetting } from './legacy-release-setting.ts'
-import { rateLimit } from './rate-limit.ts'
-import { CHANGES_SENT_MAX, releaseTypeReader } from './releases.ts'
+import type { RunStore } from '@grantgate/db'
+import { type Answer, BUSY, notARelease, posted, refused } from './legacy-release-answers.ts'
+import { type LegacyProjectStore, legacyProjects } from './legacy-release-project.ts'
+import { CHANGES_SENT_MAX } from './releases.ts'
 
-/** Announcements of one project a minute (13 §9). */
-const PER_PROJECT_PER_MINUTE = 30
 /** Who a release and its events say announced it. */
 export const LEGACY_ACTOR = 'system:legacy_shim'
 
@@ -39,9 +28,7 @@ const TEXTS = { artifact: 2000, commit_sha: 100, release_url: 2000, run_url: 200
 const LISTS = ['changes', 'authors']
 
 export interface LegacyReleaseReadyOptions {
-    store: Pick<LegacyShimStore, 'getLegacyShimSetting'> &
-        Pick<ConfigStore, 'findProject' | 'getPublished'> &
-        Pick<RunStore, 'enqueue'>
+    store: LegacyProjectStore & Pick<RunStore, 'enqueue'>
     releases: AnnouncePorts
     log: { info(fields: object, message: string): void; warn(fields: object, message: string): void }
 }
@@ -95,41 +82,15 @@ const typesWithout = (types: readonly ReleaseType[], id: string | undefined, wit
           )
 
 export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyOptions) {
-    const releaseTypesOf = releaseTypeReader()
-    const limit = rateLimit({ max: PER_PROJECT_PER_MINUTE, windowMs: 60_000, clock: releases.clock })
+    const projectOf = legacyProjects(store, releases.clock)
 
     return async (orgId: string, body: Record<string, unknown>): Promise<Answer> => {
         const repository = typeof body.repository === 'string' ? body.repository : ''
-        const saved = await store.getLegacyShimSetting({ orgId })
-        // A stored setting that cannot be read is the server's fault, not the request's: it throws.
-        const repositories = saved === undefined ? {} : legacyReleaseSetting.parse(saved).repositories
-        const mapping = Object.hasOwn(repositories, repository) ? repositories[repository] : undefined
+        const found = await projectOf(orgId, repository)
 
-        if (!mapping) return notDeployed(repository.slice(0, 200))
+        if (!found.ok) return found.answer
 
-        const project = await store.findProject(orgId, mapping.project)
-
-        if (!project) {
-            return refused(
-                `The project ${mapping.project} that ${repository} is mapped to does not exist. Fix the settings of the older release route.`
-            )
-        }
-
-        if (!limit.take(project.id)) return TOO_MANY
-
-        const published = await store.getPublished(project.id)
-
-        if (!published) {
-            return refused(`Project ${project.slug} has no published configuration. Publish it in Grant.`)
-        }
-
-        const types = releaseTypesOf(published)
-
-        if (!types.ok) {
-            return refused(
-                `This version of Grant cannot read the published configuration of project ${project.slug}. Upgrade Grant, or publish the configuration again.`
-            )
-        }
+        const { mapping, project, published, types } = found
 
         // Stated, so that a failure counts even for another commit than the release's (03 D-03.29).
         const status = body.status === 'success' ? 'ready' : 'failed'
@@ -145,7 +106,7 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
         const given = { ...body, ...Object.fromEntries(wrong.map(({ field }) => [field, null])) }
 
         const tag = typeof body.release_tag === 'string' ? body.release_tag : ''
-        const match = matchReleaseType(types.types, { tag, source: { kind: 'api' }, branch: null })
+        const match = matchReleaseType(types, { tag, source: { kind: 'api' }, branch: null })
 
         if (!match.ok && match.reason === 'no_match') {
             return notARelease(
@@ -221,7 +182,7 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
                 orgId,
                 projectId: project.id,
                 configRevisionId: published.id,
-                releaseTypes: typesWithout(types.types, match.ok ? match.type.id : undefined, without),
+                releaseTypes: typesWithout(types, match.ok ? match.type.id : undefined, without),
                 source: { kind: 'api' },
                 tag,
                 commitSha: commit ?? null,
