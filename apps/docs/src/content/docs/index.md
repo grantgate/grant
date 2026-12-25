@@ -99,4 +99,10 @@ The settings of a `manual.checklist` action are checked when a configuration is 
 approved: one that no run could be started with is refused, naming the setting. Importing and exporting only
 warn, so that the new draft can put it right.
 
+The names a condition reads (`visibleWhen`, and the `when` of a rule or route) are checked at the same times.
+One that can never succeed, such as a misspelt release field, is refused. One that can fail for some
+releases is a warning that says which name to guard with `has()`, as is `has()` of a name nothing has. A rule
+that reads a fact Grant does not record yet is a warning that says what the rule will then do to its actions.
+Importing and exporting only warn. `default.expr` is not checked.
+
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

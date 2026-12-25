@@ -10,7 +10,8 @@ import type { ContextId } from './contexts.ts'
 
 type Segment = string | number
 
-export type Presence = 'always' | 'sometimes' | 'never'
+/** `refused` is a name whose every look fails, `has()` too; `has()` of one that is `never` there is false. */
+export type Presence = 'always' | 'sometimes' | 'never' | 'refused'
 
 /**
  * Whether `path[length - 1]` is there to be read, given that everything before it is. A name that holds null
@@ -202,7 +203,9 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
 
             // A guard vouches for what can be there, never for a name nothing has: two would otherwise
             // vouch for each other.
-            if (presence === 'never') return { path, length: at + 1, presence, asked: false }
+            if (presence === 'never' || presence === 'refused') {
+                return { path, length: at + 1, presence: 'never', asked: false }
+            }
             if (presence === 'sometimes' && (!guard || (holding & guard.bit) === 0n)) {
                 found ??= { path, length: at + 1, presence, asked: false }
             }
@@ -221,7 +224,12 @@ export function walkNames(ast: ASTNode, presenceOf: PresenceOf): NameJudgement {
     function ask(path: Segment[], holding: bigint, member: boolean): Outcome {
         const holder = read(path.slice(0, -1), holding)
 
-        if (holder.can === 0 || presenceOf(path, path.length, member) !== 'never') return holder
+        if (holder.can === 0) return holder
+
+        const presence = presenceOf(path, path.length, member)
+
+        if (presence === 'refused') return read(path, holding)
+        if (presence !== 'never') return holder
 
         asked.push({ path, length: path.length, presence: 'never', asked: true })
 
