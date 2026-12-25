@@ -263,8 +263,13 @@ export interface ConnectionWrite {
 
 export interface Imported {
     project: Project
+    /** The draft the project was given. */
+    draft: Pick<Draft, 'id' | 'draftVersion'>
     unboundConnections: string[]
     secrets: string[]
+    /** What publishing says of the new draft, at its own paths: it refuses errors and asks about warnings. */
+    errors: ConfigIssue[]
+    warnings: ConfigIssue[]
 }
 
 /** What publishing or approving did: published now, or waiting for someone else's approval. */

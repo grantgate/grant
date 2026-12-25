@@ -5,7 +5,14 @@
 // first published configuration until then.
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useBlocker, useNavigate, useParams, useRouterState } from '@tanstack/react-router'
+import {
+    type HistoryState,
+    Link,
+    useBlocker,
+    useNavigate,
+    useParams,
+    useRouterState
+} from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 import {
     ApiError,
@@ -46,6 +53,8 @@ declare module '@tanstack/react-router' {
     interface HistoryState {
         /** What the page just did, carried to the project's new URL after a rename. */
         notice?: string
+        /** What an import found in the draft it made, shown with its notice. */
+        findings?: { draftId: string; draftVersion: number; errors: ConfigIssue[]; warnings: ConfigIssue[] }
         /** Edits set aside and not yet dismissed, carried with it. */
         kept?: string[]
         /** The texts of drafts discarded before, carried with it. */
@@ -233,6 +242,7 @@ function ConfigEditor({
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<unknown>(null)
     const [notice, setNotice] = useState<string | null>(null)
+    const [findings, setFindings] = useState<HistoryState['findings']>()
     const fetched = canConfigure ? open.data : undefined
     // Where the router has arrived, not where it is going: the location moves before the page for it
     // mounts, and this page must not take (and clear) a notice carried to the next one.
@@ -240,6 +250,7 @@ function ConfigEditor({
     const carried = arrived?.state.notice
     const carriedKept = arrived?.state.kept
     const carriedDiscarded = arrived?.state.discarded
+    const carriedFindings = arrived?.state.findings
     // Ids compare without case, as the server's do.
     const found = projects.data?.find((each) => each.slug === project || each.id === project.toLowerCase())
 
@@ -247,6 +258,15 @@ function ConfigEditor({
     const shown = check?.key === key ? check.result : null
     const acknowledged = acknowledgedFor === key
     const setAcknowledged = (value: boolean) => setAcknowledgedFor(value ? key : null)
+    // What an import found belongs, as `check` does, to the text and version it was found in: the draft it
+    // made, as that was written.
+    const ofImport =
+        findings &&
+        base?.draft.id === findings.draftId &&
+        base.draft.draftVersion === findings.draftVersion &&
+        text === pretty(base.draft.document)
+            ? findings
+            : null
     const revision = `${base?.etag ?? ''}|${base?.draft.status ?? ''}`
     const reason = reasonFor?.key === revision ? reasonFor.text : ''
     const setReason = (value: string) => setReasonFor({ key: revision, text: value })
@@ -268,9 +288,10 @@ function ConfigEditor({
             setNotice(carried ?? null)
             setMine(carriedKept ?? [])
             setDiscarded(carriedDiscarded ?? [])
+            setFindings(carriedFindings)
             void navigate({ to: '/projects/$project', params: { project }, replace: true, state: {} })
         }
-    }, [carried, carriedKept, carriedDiscarded, navigate, project])
+    }, [carried, carriedKept, carriedDiscarded, carriedFindings, navigate, project])
 
     /** Shows `next` in the editor, forgetting edits, findings and acknowledgements made for the old text. */
     const adopt = async (next: Loaded | null) => {
@@ -313,6 +334,7 @@ function ConfigEditor({
         setBusy(true)
         setError(null)
         setNotice(null)
+        setFindings(undefined)
         setGone(false)
 
         try {
@@ -752,6 +774,12 @@ function ConfigEditor({
                 <p role="status" className="text-sm">
                     {notice}
                 </p>
+            )}
+            {ofImport && (
+                <>
+                    <Issues title="To fix before publishing" issues={ofImport.errors} />
+                    <Issues title="Warnings" issues={ofImport.warnings} />
+                </>
             )}
             <ErrorNote error={error} />
             {gone && (

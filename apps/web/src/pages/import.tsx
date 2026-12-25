@@ -178,10 +178,20 @@ function Importer({ organization }: { organization: PinnedOrganization }) {
                         imported.secrets.length > 0
                             ? 'Grant cannot store the secrets it names yet, so actions that use them fail when run.'
                             : '',
-                        'Review it, then publish it.'
+                        imported.errors.length > 0
+                            ? 'Fix what publishing would refuse, then publish it.'
+                            : 'Review it, then publish it.'
                     ]
                         .filter((part) => part !== '')
-                        .join(' ')
+                        .join(' '),
+                    ...(imported.errors.length + imported.warnings.length > 0 && {
+                        findings: {
+                            draftId: imported.draft.id,
+                            draftVersion: imported.draft.draftVersion,
+                            errors: imported.errors,
+                            warnings: imported.warnings
+                        }
+                    })
                 }
             })
         } catch (caught) {

@@ -130,6 +130,8 @@ export const server = {
     holdConnectionGet: null as Promise<void> | null,
     /** What importing answers when it does not create the project. */
     importProblem: null as Problem | null,
+    /** What the import answers of the draft it made: nothing, unless a test says. */
+    importFindings: null as { errors: unknown[]; warnings: unknown[] } | null,
     projectsStatus: 200,
     /** The project was renamed away: its old URL answers not found. */
     gone: false,
@@ -478,8 +480,10 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         server.projects.push(created)
         return json(201, {
             project: created,
+            draft: { id: 'r-1', draftVersion: 1 },
             unboundConnections: ['CONNECTION_GITHUB'],
-            secrets: ['DEPLOY_TOKEN']
+            secrets: ['DEPLOY_TOKEN'],
+            ...(server.importFindings ?? { errors: [], warnings: [] })
         })
     }
 
@@ -916,6 +920,7 @@ export function scriptedPages() {
             holdConnectionGet: null,
             connectionTest: testedOk,
             importProblem: null,
+            importFindings: null,
             projectsStatus: 200,
             gone: false,
             renamedTo: null,

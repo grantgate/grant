@@ -9,6 +9,8 @@ import {
     button,
     connectionAt,
     container,
+    draftAt,
+    editor,
     press,
     queries,
     render,
@@ -527,5 +529,96 @@ describe('importing a project', () => {
         await settle()
         expect(alert()).toContain('export.json could not be read: The file was moved')
         expect(alert()).toContain('Choose the file again')
+    })
+
+    /** Imports the export above under its own name, and arrives at the new project's draft. */
+    async function imported() {
+        server.importCheck = checked()
+        server.renamedTo = 'template'
+        // The draft the import made, unless someone has saved over it already.
+        server.draft ??= draftAt(1, { project: { slug: 'template', name: 'Template' } })
+        const router = await render('/import')
+
+        await type(source(), JSON.stringify(envelope))
+        await press('Check')
+        await act(async () =>
+            (container.querySelector('form > label input[type="checkbox"]') as HTMLInputElement).click()
+        )
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(router.state.location.pathname).toBe('/projects/template')
+
+        return router
+    }
+
+    const unfit = {
+        code: 'TPL-120',
+        path: 'actions[deploy].executor.config.ref',
+        message: 'Secrets cannot be used here.',
+        severity: 'error'
+    }
+    const unsure = {
+        code: 'executor.github.correlation_needs_context',
+        path: 'actions[deploy].executor.config.includeGrantContext',
+        message: 'Turn includeGrantContext on.',
+        severity: 'warning'
+    }
+
+    it('shows beside its notice what the import found wrong with the draft', async () => {
+        server.importFindings = { errors: [unfit], warnings: [unsure] }
+        const router = await imported()
+        const lists = [...container.querySelectorAll('h3')].map(
+            (title) => `${title.textContent}: ${title.nextElementSibling?.textContent}`
+        )
+
+        expect(lists).toEqual([
+            `To fix before publishing: ${unfit.path} ${unfit.message} (${unfit.code})`,
+            `Warnings: ${unsure.path} ${unsure.message} (${unsure.code})`
+        ])
+        expect(container.textContent).toContain('Fix what publishing would refuse, then publish it.')
+        expect(container.textContent).not.toContain('Review it, then publish it.')
+        // Shown once, as the notice is.
+        expect(router.state.location.state.findings).toBeUndefined()
+    })
+
+    it('asks only for a review when all it found are warnings', async () => {
+        server.importFindings = { errors: [], warnings: [unsure] }
+        await imported()
+
+        expect(container.textContent).toContain('Review it, then publish it.')
+        expect(container.textContent).toContain(unsure.message)
+        expect(container.textContent).not.toContain('To fix before publishing')
+    })
+
+    it('shows it only beside the text it was found in', async () => {
+        server.importFindings = { errors: [unfit], warnings: [unsure] }
+        await imported()
+        const found = editor().value
+
+        await type(editor(), '{}')
+        expect(container.textContent).not.toContain(unfit.message)
+        expect(container.textContent).not.toContain(unsure.message)
+
+        await type(editor(), found)
+        expect(container.textContent).toContain(unfit.message)
+    })
+
+    it('does not show it beside another version of the draft', async () => {
+        server.importFindings = { errors: [unfit], warnings: [unsure] }
+        server.draft = draftAt(2, { project: { slug: 'template', name: 'Template' } })
+        await imported()
+
+        expect(editor().value).toContain('Template')
+        expect(container.textContent).not.toContain(unfit.message)
+        expect(container.textContent).not.toContain(unsure.message)
+    })
+
+    it('drops what the import found at the next thing done to the draft', async () => {
+        server.importFindings = { errors: [unfit], warnings: [] }
+        await imported()
+        expect(container.textContent).toContain(unfit.message)
+
+        await press('Check')
+        expect(container.textContent).not.toContain(unfit.message)
     })
 })
