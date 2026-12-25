@@ -57,6 +57,8 @@ const server = {
     settings: { status: 200, body: {} } as Answer,
     config: { status: 200, body: published } as Answer,
     put: null as Answer | null,
+    /** What gets lost of a save: the request, the answer to one that was taken, or a proxy says so instead. */
+    drop: null as 'request' | 'answer' | 'gateway' | null,
     /** What every read of the settings answers instead, a save's own effect notwithstanding. */
     unreadable: null as Answer | null,
     secret: null as Answer | null,
@@ -126,6 +128,8 @@ function respond(url: string, init: RequestInit = {}): Answer {
             LegacyReleaseSettings,
             'repositories'
         >
+        if (server.drop === 'request') return { status: 0, body: {} }
+
         const answer = server.put ?? { status: 200, body: { repositories }, etag: tag('b') }
 
         // What the server takes, it answers from then on.
@@ -133,7 +137,7 @@ function respond(url: string, init: RequestInit = {}): Answer {
             server.settings = saved(answer.body as Pick<LegacyReleaseSettings, 'repositories'>, answer.etag)
         }
 
-        return answer
+        return server.drop === 'gateway' ? problem(502, 'x', 'Bad gateway.') : answer
     }
 
     if (url.startsWith('/api/v1/projects?')) {
@@ -172,6 +176,7 @@ beforeEach(() => {
         settings: saved(),
         config: { status: 200, body: published },
         put: null,
+        drop: null,
         unreadable: null,
         secret: null,
         held: null,
@@ -183,6 +188,9 @@ beforeEach(() => {
             const answer = respond(url, init)
 
             if (init?.method === 'PUT') await server.held
+            if (init?.method === 'PUT' && (server.drop === 'request' || server.drop === 'answer')) {
+                throw new TypeError('Failed to fetch')
+            }
 
             return new Response(JSON.stringify(answer.body), {
                 status: answer.status,
@@ -641,6 +649,9 @@ describe('the repositories of the older release route', () => {
 
     const theirs = () =>
         saved({ repositories: { 'acme/theirs': { project: 'web', artifactField: {} } } }, tag('c'))
+    const reads = () =>
+        server.requests.filter(({ method, url }) => method === 'GET' && url === '/api/v1/legacy-release')
+
     it('no longer says "Saved." once a newer read has replaced the rows', async () => {
         await render()
         await fill(named(1), 'acme/mine')
@@ -663,6 +674,74 @@ describe('the repositories of the older release route', () => {
 
         expect(named(1).value).toBe('acme/theirs')
         expect(alerts()).toEqual([])
+    })
+
+    it.each(['answer', 'gateway'] as const)(
+        'takes a save as saved when its %s is lost and it is what is stored',
+        async (drop) => {
+            server.drop = drop
+            await render()
+            await fill(named(1), 'acme/mine')
+
+            await save()
+
+            expect(text()).toContain('Saved.')
+            expect(alerts()).toEqual([])
+            expect(text()).not.toContain(newer)
+            // The next one goes over what is there now.
+            server.drop = null
+            await fill(named(1), 'acme/again')
+            await save()
+            expect(puts()[1]?.headers['if-match']).toBe(tag('b'))
+        }
+    )
+
+    it('says what failed when the save never arrived', async () => {
+        server.drop = 'request'
+        await render()
+        await fill(named(1), 'acme/mine')
+
+        await save()
+
+        expect(alerts()).toEqual(['Failed to fetch'])
+        expect(text()).not.toContain('Saved.')
+        expect(named(1).value).toBe('acme/mine')
+    })
+
+    it('says what failed when what is stored cannot be read either', async () => {
+        server.drop = 'answer'
+        await render()
+        await fill(named(1), 'acme/mine')
+        server.unreadable = problem(500, 'x', 'Not now.')
+
+        await save()
+
+        expect(alerts()).toContain('Failed to fetch')
+        expect(text()).not.toContain('Saved.')
+    })
+
+    it('does not read again after a plain refusal', async () => {
+        await render()
+        await fill(named(1), 'acme/mine')
+        server.put = problem(422, 'validation.failed', 'Fix what is listed and save again.')
+        const before = reads().length
+
+        await save()
+
+        expect(reads()).toHaveLength(before)
+    })
+
+    it('shows the repositories the save answered', async () => {
+        await render()
+        await fill(named(1), 'acme/mine')
+        const stored = { 'acme/stored': { project: 'web', artifactField: {} } }
+        server.put = { status: 200, body: { repositories: stored }, etag: tag('b') }
+        // Nothing read afterwards takes their place.
+        server.unreadable = problem(500, 'x', 'Not now.')
+
+        await save()
+
+        expect(named(1).value).toBe('acme/stored')
     })
 
     it.each([
