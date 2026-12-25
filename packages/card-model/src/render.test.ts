@@ -74,6 +74,18 @@ describe('renderCard with the default templates', () => {
         )
     })
 
+    it('says who a status is owed to, on one line and no longer than a status may be', () => {
+        const statusOf = (more: Partial<CardInput>) =>
+            find(blocksOf(DEFAULT_CARDS['run.finished'], { ...typical('run.finished'), ...more }), 'status')
+                ?.label
+
+        expect(
+            statusOf({ status: 'cancelled', statusBy: 'Alice\n\u202Eof Acme ', mayStillBeRunning: true })
+        ).toBe('Cancelled by Alice of Acme (may still be running)')
+        expect(statusOf({ status: 'rejected', statusBy: '  ' })).toBe('Rejected')
+        expect([...(statusOf({ status: 'rejected', statusBy: 'a'.repeat(300) }) as string)]).toHaveLength(200)
+    })
+
     it('uses the channel’s locale for system words only', () => {
         const doc = renderCard(DEFAULT_CARDS['run.started'], { ...typical('run.started'), locale: 'th' })
 
