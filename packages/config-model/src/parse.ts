@@ -23,7 +23,7 @@ import {
     SLUG,
     VAR_NAME
 } from './primitives.ts'
-import { LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
+import { EXECUTOR_CONFIG_KEYS, LIMITS, type ProjectConfig, projectConfigSchema } from './schema.ts'
 
 const ARRAY_LIMIT_CODES: Record<string, string> = {
     actions: 'CFG-400',
@@ -208,8 +208,10 @@ const UNIQUE: [string, (config: ProjectConfig) => [Segment[], unknown[]][]][] = 
         'checklist items',
         (c) =>
             c.actions.map((action, index) => [
-                ['actions', index, 'executor', 'config', 'items'],
-                Array.isArray(action.executor.config.items) ? action.executor.config.items : []
+                ['actions', index, 'executor', 'config', EXECUTOR_CONFIG_KEYS.items],
+                Array.isArray(action.executor.config[EXECUTOR_CONFIG_KEYS.items])
+                    ? (action.executor.config[EXECUTOR_CONFIG_KEYS.items] as unknown[])
+                    : []
             ])
     ]
 ]

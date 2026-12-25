@@ -375,13 +375,25 @@ describe('a first announce', () => {
                 { kind: 'api', source: 'web' },
                 { kind: 'ci_run', source: 'web', workflow: 'build.yml' }
             ],
-            'They take: mobile from ci_run from repository web, workflow build.yml, with conclusion success. Grant does not detect releases from ci_run yet, so adding it to a release type creates nothing.'
+            "Grant does not detect releases from ci_run yet: add the source `api`, with no `source` or `workflow`, to a release type's detection sources to announce them, or `manual` to create them by hand."
         ],
         [
             'of a build that nothing sends what adding it would come to',
             { kind: 'scm_tag', source: 'web' },
             [{ kind: 'api', source: 'web' }],
-            'Grant does not detect releases from scm_tag yet, so adding it to a release type creates nothing.'
+            "Grant does not detect releases from scm_tag yet: add the source `api`, with no `source` or `workflow`, to a release type's detection sources to announce them, or `manual` to create them by hand."
+        ],
+        [
+            'of a build that nothing sends what the types do take',
+            { kind: 'scm_release', source: 'web' },
+            [{ kind: 'manual' }, { kind: 'api' }, { kind: 'ci_run', source: 'web', workflow: 'build.yml' }],
+            'They take: mobile from manual or api. Grant does not detect releases from scm_release yet: announce them through `api`, or create them by hand.'
+        ],
+        [
+            'of a build where only a person can create the release',
+            { kind: 'ci_run', source: 'web', workflow: 'build.yml' },
+            [{ kind: 'manual' }],
+            'They take: mobile from manual. Grant does not detect releases from ci_run yet: create them by hand.'
         ]
     ] as const)('tells a refused sender %s', async (_, source, sources, hint) => {
         const type = releaseType('mobile', {
@@ -408,7 +420,7 @@ describe('a first announce', () => {
         })
     })
 
-    it('names the source it was sent and the sources the types take', async () => {
+    it('names the source it was sent, and details the sources the types take', async () => {
         const ci = releaseType('mobile', {
             detection: {
                 sources: [{ kind: 'ci_run', source: 'web', workflow: 'build.yml', conclusion: ['success'] }]
@@ -425,9 +437,15 @@ describe('a first announce', () => {
                 code: 'release.source_not_accepted',
                 message:
                     'No release type in this project takes releases from ci_run from repository web, workflow release.yml.',
-                hint: expect.stringContaining(
-                    'mobile from ci_run from repository web, workflow build.yml, with conclusion success'
-                )
+                hint: expect.stringContaining('Grant does not detect releases from ci_run yet'),
+                details: {
+                    types: [
+                        {
+                            type: 'mobile',
+                            sources: [{ kind: 'ci_run', source: 'web', workflow: 'build.yml' }]
+                        }
+                    ]
+                }
             }
         })
     })

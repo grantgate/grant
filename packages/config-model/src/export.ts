@@ -10,7 +10,7 @@ import { migrate } from './migrate.ts'
 import { type ParseResult, parseConfig, toIssues } from './parse.ts'
 import { FORBIDDEN_KEYS, iconName, label, line, PLACEHOLDER, text, VAR_NAME } from './primitives.ts'
 import type { OrgConnection } from './references.ts'
-import { LIMITS } from './schema.ts'
+import { EXECUTOR_CONFIG_KEYS, LIMITS } from './schema.ts'
 
 export const EXPORT_VERSION = 1
 export const EXPORT_KINDS = ['grant.project', 'grant.template'] as const
@@ -160,7 +160,7 @@ const SLOTS: ReadonlyArray<readonly [PlaceholderSlot, Shape]> = [
     ['repo', ['sources', '#', 'repo']],
     // The repository a workflow action dispatches to, a source's own more often than not. Only for the
     // executors in REPO_EXECUTORS: to any other, `config.repo` is a free-form key (findPlaceholders checks).
-    ['repo', ['actions', '#', 'executor', 'config', 'repo']],
+    ['repo', ['actions', '#', 'executor', 'config', EXECUTOR_CONFIG_KEYS.repo]],
     ['user', ['actions', '#', 'guards', ['run', 'approve'], 'users', '#']],
     ['user', ['environments', '#', 'policies', 'approvals', 'approvers', 'users', '#']]
 ]

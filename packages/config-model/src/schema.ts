@@ -369,6 +369,9 @@ const mappingValue: z.ZodType<unknown> = z.lazy(() =>
     ])
 )
 
+/** The keys of an executor's config that checks here point at. Their names are Grant's own (11 §18). */
+export const EXECUTOR_CONFIG_KEYS = { repo: 'repo', items: 'items' } as const
+
 const action = z.strictObject({
     id: ownSlug,
     label,

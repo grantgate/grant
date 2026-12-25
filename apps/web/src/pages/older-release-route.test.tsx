@@ -639,6 +639,17 @@ describe('the repositories of the older release route', () => {
         expect(sent()).toEqual([{ 'acme/web': { project: 'web', artifactField: { web: 'digest' } } }])
     })
 
+    it('says of a field that is there that it cannot hold an artifact', async () => {
+        server.settings = saved({
+            repositories: { 'acme/web': { project: 'web', artifactField: { web: 'build' } } }
+        })
+        await render()
+
+        expect(control(1, 'Artifact of Web app').selectedOptions[0]?.textContent).toBe(
+            'build (not text, a URL or an image reference)'
+        )
+    })
+
     it('says of a type that is there that it takes nothing from the API', async () => {
         server.settings = saved({
             repositories: { 'acme/web': { project: 'web', artifactField: { narrow: 'image' } } }
