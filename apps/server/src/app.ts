@@ -41,6 +41,7 @@ import { exportRoutes } from './project-export.ts'
 import { importRoutes } from './project-import.ts'
 import { type ProjectRouteOptions, projectRoutes } from './projects.ts'
 import type { RateLimit } from './rate-limit.ts'
+import { releaseByHand } from './release-by-hand.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
 import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
@@ -387,7 +388,16 @@ export function createApp(options: AppOptions): Hono {
                         projects: identity.tokens.projects,
                         releases: identity.tokens.releases,
                         clientIp,
-                        limit: identity.tokens.announceLimit
+                        limit: identity.tokens.announceLimit,
+                        byHand:
+                            identity.projects &&
+                            releaseByHand({
+                                auth: identity.auth,
+                                signedIn,
+                                roles: identity.projects.store,
+                                projects: identity.tokens.projects,
+                                releases: identity.tokens.releases
+                            })
                     })
                 )
             }

@@ -216,15 +216,19 @@ async function wrongRefusal(method: string, all: Described[], response: Response
 const SESSION_COOKIE = /(?:^|;)\s*(?:__Host-)?grant_session=/
 
 /**
- * Where two apps answer one path, a run's finish, the description for who asked, told apart as the routes do:
- * a token without a session cookie is the workflow's, and anything else is a person's.
+ * Where a session and a token answer one path, a run's finish and announcing a release, the description for who
+ * asked, told apart as the routes do: without a session cookie, a token is the machine's. A request with no
+ * credential at all is a person's to finish a run, and CI's to announce.
  */
 function answering(all: Described[], { headers }: Request) {
     if (all.length === 1) return all
 
-    const workflow = !SESSION_COOKIE.test(headers.get('cookie') ?? '') && headers.has('authorization')
+    const byToken = (caller: string) => caller === 'runToken' || caller === 'ciToken'
+    const machine =
+        !SESSION_COOKIE.test(headers.get('cookie') ?? '') &&
+        (headers.has('authorization') || all.some(({ doc }) => doc.caller === 'ciToken'))
 
-    return all.filter(({ doc }) => (doc.caller === 'runToken') === workflow)
+    return all.filter(({ doc }) => byToken(doc.caller) === machine)
 }
 
 /** The app, with every request to a described route held to its description. */

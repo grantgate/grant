@@ -15,7 +15,7 @@ import {
     type ReleaseSummary
 } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
-import { type Context, Hono } from 'hono'
+import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
@@ -33,6 +33,14 @@ export interface ReleaseRouteOptions {
     clientIp?: ClientIp
     /** Per token (09 §15.2); 120 a minute when left out. */
     limit?: RateLimit
+    /** Creating a release signed in, on the announce's own path (`release-by-hand.ts`). */
+    byHand?: ReleaseByHand
+}
+
+export interface ReleaseByHand {
+    body: z.ZodType
+    /** Answers a request with a session cookie, and passes any other on to the announce. */
+    handler: MiddlewareHandler
 }
 
 /** 09 §15.2: announces per token and minute. */
@@ -259,6 +267,10 @@ export function releaseRoutes(options: ReleaseRouteOptions): Hono<{ Variables: A
     const releaseTypesOf = releaseTypeReader()
 
     app.post('/:project/releases', describe(api.announce, announceBody))
+    if (options.byHand) {
+        app.post('/:project/releases', describe(api.createByHand, options.byHand.body))
+        app.post('/:project/releases', options.byHand.handler)
+    }
     app.post(
         '/:project/releases',
         requireApiToken({

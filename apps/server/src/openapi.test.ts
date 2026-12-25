@@ -445,13 +445,21 @@ describe('GET /api/v1/openapi.json', () => {
         ])
         expect(takes('POST /api/v1/projects/{project}/config/publish')).toContain('header If-Match!')
         expect(takes('GET /api/v1/projects')).toEqual(expect.arrayContaining(['query limit', 'query cursor']))
-        expect(takes('POST /api/v1/projects/{project}/releases')).toEqual(['path project!'])
+        // CI announces on this path and a signed-in person creates a release on it: both are described.
+        expect(takes('POST /api/v1/projects/{project}/releases')).toEqual([
+            'path project!',
+            'header x-grant-organization',
+            'header x-grant-viewer'
+        ])
 
         const security = (at: string) => operation(document, at).security
 
         expect(security('GET /api/v1/meta')).toEqual([])
         expect(security('GET /api/v1/me')).toEqual([{ session: [] }])
-        expect(security('POST /api/v1/projects/{project}/releases')).toEqual([{ ciToken: [] }])
+        expect(security('POST /api/v1/projects/{project}/releases')).toEqual([
+            { ciToken: [] },
+            { session: [] }
+        ])
         expect(security('POST /api/v1/setup')).toEqual([{ setupToken: [], session: [] }])
 
         const draft = operation(document, 'PUT /api/v1/projects/{project}/config/draft')

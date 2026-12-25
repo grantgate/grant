@@ -65,6 +65,17 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   cards to the Google Chat channels each project routes the event to, using the release's status at processing
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
+- Create a release without CI, signed in, with `POST /api/v1/projects/{project}/releases` and `{"tag":
+  "v1.2.3"}`, optionally with `type`, `commit`, `ref`, `url` and `fields` (each by its key). It takes the
+  permission to create releases, a release type whose detection has the source `manual`, and an `Origin`
+  matching the Grant instance. It only creates. For a release that is there, only the values sent are
+  compared: where it is ready, or superseded, and they all agree, the tag alone too, the answer is
+  `unchanged`. Anything else answers `409 release.exists`, which names the release's status: one that CI
+  reports as building or failed is CI's to decide. A release made by hand and still building because a
+  required field was missing takes what it lacks from a later send, never replacing a value, until CI
+  announces it. Where a release type takes `api` too and refuses re-announcements, a release made by hand
+  first makes CI's later announce of that tag with another commit or fields fail: tag a new version for CI to
+  announce. There is no page for it yet.
 - See [runs in chat](/run-cards/): a run that waits for approval has a card of its own, and a run that is sent
   shows its start and end on its release's card.
 - Run an action on [GitHub Actions](/connectors/github/), as an [HTTP request](/connectors/http/) or as a
