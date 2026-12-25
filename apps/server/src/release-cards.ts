@@ -5,6 +5,8 @@
 // A card is leased before the release is read for it, so one job at a time posts or updates it, and a job
 // whose event changed meanwhile leaves the card to the job the change queued. A post that may have reached
 // the platform without saying where is recorded by its event, so no retry posts that event twice.
+//
+// A job's payload may name `channels`: it then sends to those of the routed channels only (see `settle`).
 
 import { renderCard } from '@grantgate/card-model'
 import type { CardEvent, Channel, ChannelMode, ProjectConfig } from '@grantgate/config-model'
@@ -19,6 +21,7 @@ import {
     type Clock,
     type IdGenerator,
     projectNamespace,
+    RELEASE_CARD_JOB,
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
@@ -36,7 +39,8 @@ import type {
     ConnectionStore,
     JobFailure,
     JobRow,
-    ReleaseStore
+    ReleaseStore,
+    RunStore
 } from '@grantgate/db'
 import { errorFields, logFields, withCode } from './error-text.ts'
 import { DeferJob, failureOf, type JobHandler, PermanentJobError } from './jobs.ts'
@@ -67,6 +71,7 @@ export interface ReleaseCardOptions {
     store: Pick<ReleaseStore, 'getRelease'> &
         Pick<ConfigStore, 'getProject' | 'getPublished'> &
         Pick<ConnectionStore, 'getConnection'> &
+        Pick<RunStore, 'enqueue'> &
         Omit<CardMessageStore, 'listCardMessages'>
     /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
     notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
@@ -143,7 +148,8 @@ const cannotUpdate = (error: unknown) =>
     error instanceof ConnectorError && (error.code === 'not_found' || error.code === 'permission_denied')
 
 type Outcome =
-    | { kind: 'done' | 'skipped' | 'busy' }
+    | { kind: 'done' | 'skipped' }
+    | { kind: 'busy'; channel: string }
     /**
      * `unrecorded`: the card went out but could not be recorded, so nothing may send it again. `repeatable`:
      * an edit that may pass, retried whatever the error says of a send (editing again is safe).
@@ -164,10 +170,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
     const { store, clock, ids, log } = options
 
     return async (job, { signal }) => {
-        const releaseId = (job.payload as { releaseId?: unknown } | null)?.releaseId
+        const payload = (job.payload ?? {}) as { releaseId?: unknown; channels?: unknown }
+        const { releaseId } = payload
+        const only = payload.channels
 
         if (typeof releaseId !== 'string' || !job.orgId) {
             throw new PermanentJobError('invalid_payload', 'A notify.card job names no release.')
+        }
+
+        if (only !== undefined && !Array.isArray(only)) {
+            throw new PermanentJobError('invalid_payload', 'A notify.card job names its channels wrongly.')
         }
 
         if (clock.now().getTime() - job.createdAt.getTime() > CARD_STALE_MS) {
@@ -233,6 +245,10 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const outcomes: Outcome[] = []
 
         for (const channel of routed.channels) {
+            if (only && !only.includes(channel.id)) {
+                continue
+            }
+
             try {
                 outcomes.push(await deliver(job, channel, context))
             } catch (error) {
@@ -265,7 +281,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             throw signal.reason
         }
 
-        settle(job, outcomes)
+        await settle(job, releaseId, outcomes)
     }
 
     function logFailure(job: JobRow, channel: string, failure: JobFailure, error: unknown) {
@@ -278,9 +294,12 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
     /**
      * The job's outcome from every channel's (09 D-09.34): each failure is logged; one that may pass is
      * retried (channels already done skip on the retry); a channel another job holds is waited for without
-     * using up an attempt; one that will not pass fails the job for good once the others are done.
+     * using up an attempt; one that will not pass fails the job for good once the others are done. With a
+     * channel held and one that will not pass, the held ones go to a job of their own: waiting uses up no
+     * attempt, so a job that waited would ask the channel that refused again on every look. A card that went
+     * out unrecorded is different: its lease is kept, so a job that waits does not send it again.
      */
-    function settle(job: JobRow, outcomes: Outcome[]) {
+    async function settle(job: JobRow, releaseId: string, outcomes: Outcome[]) {
         const failed = outcomes.filter(
             (outcome): outcome is Extract<Outcome, { error: unknown }> =>
                 outcome.kind === 'failed' || outcome.kind === 'unrecorded'
@@ -316,14 +335,24 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             )
         }
 
-        if (outcomes.some((outcome) => outcome.kind === 'busy')) {
-            throw new DeferJob(
-                new Date(clock.now().getTime() + CARD_BUSY_RETRY_MS),
-                'Another card job is posting this release’s card.'
-            )
+        const busy = outcomes.flatMap((outcome) => (outcome.kind === 'busy' ? [outcome.channel] : []))
+        const again = new Date(clock.now().getTime() + CARD_BUSY_RETRY_MS)
+
+        if (busy.length > 0 && !failures.some((failure) => failure.kind === 'failed')) {
+            throw new DeferJob(again, 'Another card job is posting this release’s card.')
         }
 
         if (failures.length > 0) {
+            if (busy.length > 0) {
+                await store.enqueue({
+                    id: ids.next(),
+                    orgId: job.orgId,
+                    type: RELEASE_CARD_JOB,
+                    payload: { releaseId, channels: busy },
+                    runAt: again
+                })
+            }
+
             const unrecorded = failures.find((failure) => failure.kind === 'unrecorded')
 
             // The code and the cause are of one channel: a card out and unrecorded matters most.
@@ -390,7 +419,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         })
 
         if (!leased) {
-            return { kind: 'busy' }
+            return { kind: 'busy', channel: channel.id }
         }
 
         let sent: Awaited<ReturnType<typeof send>>
@@ -403,7 +432,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         if (sent === 'busy') {
-            return { kind: 'busy' }
+            return { kind: 'busy', channel: channel.id }
         }
 
         if (!sent) {
@@ -424,7 +453,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
     /**
      * Sends the card under the lease, and says what to record; undefined when there is nothing to send (the
      * event changed since it was routed, or this event is already there), `busy` when the lease was lost
-     * before a post.
+     * before a post or an edit.
      */
     async function send(
         scope: { orgId: string },
@@ -512,6 +541,16 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
             // No reference, as for a post that did not say where: the one in the row is not that card's.
             return record(null)
         }
+        // Checked, and taken for a full term, right before anything is sent: a holder whose lease lapsed
+        // may have been overtaken, and its card is older than the one now there.
+        const keepLease = (mark: string | null) =>
+            store.markCardSend(
+                scope,
+                leased.id,
+                holder,
+                mark,
+                new Date(clock.now().getTime() + CARD_LEASE_MS)
+            )
         const post = async () => {
             if (leased.lapsedSend === posting) {
                 return lapsed()
@@ -519,9 +558,7 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
 
             // Marked before every post, so a holder that cannot record it leaves word; an edit needs none.
             // Without the lease nothing is posted: the holder that has it posts.
-            const until = new Date(clock.now().getTime() + CARD_LEASE_MS)
-
-            if (!(await store.markCardSend(scope, leased.id, holder, posting, until))) {
+            if (!(await keepLease(posting))) {
                 return 'busy'
             }
 
@@ -569,6 +606,10 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         }
 
         if (updateMode === 'in_place' && card.notifier.update) {
+            if (!(await keepLease(null))) {
+                return 'busy'
+            }
+
             try {
                 await card.notifier.update(leased.platformRef, message)
                 return record(leased.platformRef)

@@ -287,6 +287,7 @@ describe('release cards', () => {
         releaseCardMessage: (...args) => store.releaseCardMessage(...args),
         markCardSend: (...args) => store.markCardSend(...args),
         recordCardMessage: (...args) => store.recordCardMessage(...args),
+        enqueue: (...args) => store.enqueue(...args),
         ...overrides
     })
 
@@ -775,6 +776,150 @@ describe('release cards', () => {
         ).rejects.toMatchObject({ code: 'unavailable', options: { retryable: true } })
     })
 
+    /** Leases a release's card on a channel to someone else, as a card job running elsewhere does. */
+    const hold = (releaseId: string, channelId: string, holder = 'another-job') =>
+        store.leaseCardMessage(
+            { orgId: org },
+            {
+                id: ids.next(),
+                projectId: project,
+                channelId,
+                cardKey: `release:${releaseId}`,
+                connectionId: CHAT,
+                updateMode: 'in_place',
+                releaseId,
+                holder,
+                now,
+                until: new Date(now.getTime() + 90_000)
+            }
+        )
+
+    it('does not edit a card another job has taken over since it was leased', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+
+        // The job stalls past its lease after taking the card, and another takes it before the edit.
+        let reads = 0
+        const stalled = handlerOver({
+            getRelease: async (...args) => {
+                const read = await store.getRelease(...args)
+
+                if (++reads === 2) {
+                    now = new Date(now.getTime() + 90_000)
+                    await hold(release, 'releases')
+                }
+
+                return read
+            }
+        })
+
+        await expect(run(release, stalled)).rejects.toBeInstanceOf(DeferJob)
+        expect(sent.map((item) => item.op)).toEqual(['post'])
+    })
+
+    it('holds the card for a full term from the moment it edits', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        await setStatus(release, 'failed')
+        let taken: unknown = 'not tried'
+        let reads = 0
+        const slow = releaseCardHandler({
+            store: storeOver({
+                getRelease: async (...args) => {
+                    const read = await store.getRelease(...args)
+
+                    // Most of the first term is gone by the time of the edit.
+                    if (++reads === 2) now = new Date(now.getTime() + 80_000)
+                    return read
+                }
+            }),
+            notifierFor: (connection) => {
+                const card = notifierOf(connection.id)
+                const update = card.notifier.update as NonNullable<Notifier['update']>
+                card.notifier.update = async (ref, message) => {
+                    now = new Date(now.getTime() + 89_000)
+                    taken = await hold(release, 'releases')
+                    await update(ref, message)
+                }
+                return card
+            },
+            baseUrl: BASE,
+            clock,
+            ids,
+            log: { warn: (_fields, message) => warnings.push(message) }
+        })
+
+        await run(release, slow)
+
+        expect(taken).toBeUndefined()
+        expect(sent.map((item) => item.op)).toEqual(['post', 'update'])
+    })
+
+    it('asks a channel that refused no more while another channel’s card is held', async () => {
+        await publish(twoChannels)
+        const release = await announce()
+        await hold(release, 'oncall')
+        failNext = new ConnectorError('permission_denied', 'The app is not in the space', {
+            retryable: false,
+            sentToProvider: 'yes',
+            providerStatus: 403
+        })
+        const first = job(release)
+        await store.enqueue({
+            id: first.id,
+            orgId: org,
+            type: RELEASE_CARD_JOB,
+            payload: { releaseId: release },
+            runAt: now
+        })
+        const jobs = createJobRunner({
+            store,
+            handlers: { [RELEASE_CARD_JOB]: handler() },
+            worker: 'w1',
+            concurrency: 2,
+            pollMs: 10,
+            clock,
+            log: { warn: () => {}, error: () => {} }
+        })
+        const work = async () => {
+            await jobs.poll()
+            await jobs.idle()
+            return store.listJobs()
+        }
+
+        // The refusal ends this job; the held channel is left to a job of its own.
+        const after = await work()
+        expect(after.find((item) => item.id === first.id)).toMatchObject({
+            status: 'dead',
+            lastError: { code: 'card_not_sent' }
+        })
+        const rest = after.find((item) => item.id !== first.id)
+        expect(rest).toMatchObject({
+            status: 'pending',
+            payload: { releaseId: release, channels: ['oncall'] },
+            runAt: new Date(now.getTime() + 5000)
+        })
+
+        // Still held: it waits, and asks nobody.
+        now = new Date(now.getTime() + 5000)
+        failNext = new Error('nothing may be sent')
+        expect((await work()).find((item) => item.id === rest?.id)).toMatchObject({
+            status: 'pending',
+            attempts: 0
+        })
+        expect(sent).toEqual([])
+
+        failNext = undefined
+        const [held] = (await cards(release)).filter((card) => card.channelId === 'oncall')
+        await store.releaseCardMessage({ orgId: org }, held?.id as string, 'another-job')
+        now = new Date(now.getTime() + 5000)
+        expect((await work()).find((item) => item.id === rest?.id)).toMatchObject({ status: 'succeeded' })
+        expect(addresses()).toEqual(['spaces/BBB'])
+    })
+
     it('posts a new card when the channel moved to another connection', async () => {
         await publish()
         const release = await announce()
@@ -957,6 +1102,7 @@ describe('release cards', () => {
                 leaseCardMessage: (...args) => store.leaseCardMessage(...args),
                 releaseCardMessage: (...args) => store.releaseCardMessage(...args),
                 markCardSend: (...args) => store.markCardSend(...args),
+                enqueue: (...args) => store.enqueue(...args),
                 recordCardMessage: (scope, entry) => {
                     if (entry.target === 'spaces/AAA' && refusedRecords > 0) {
                         refusedRecords -= 1

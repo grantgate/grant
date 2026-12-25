@@ -216,6 +216,34 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         expect(await mark(org, 'job-1')).toBe(false)
     })
 
+    scenario('keeps a lease without marking a send, and leaves an earlier mark alone', async () => {
+        const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
+        const id = card?.id as string
+        const keep = (holder: string) => store.markCardSend({ orgId: org }, id, holder, null, later())
+
+        expect(await keep('job-2')).toBe(false)
+        clock.advance(50_000)
+        expect(await keep('job-1')).toBe(true)
+        clock.advance(30_000)
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toBeUndefined()
+
+        // Lapsed with nothing marked: there is nothing a later holder should take as sent.
+        clock.advance(30_000)
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-2'))).toMatchObject({
+            lapsedSend: null
+        })
+        expect(await keep('job-1')).toBe(false)
+
+        expect(await store.markCardSend({ orgId: org }, id, 'job-2', 'release.ready spaces/A', later())).toBe(
+            true
+        )
+        expect(await keep('job-2')).toBe(true)
+        clock.advance(60_000)
+        expect(await store.leaseCardMessage({ orgId: org }, lease('job-3'))).toMatchObject({
+            lapsedSend: 'release.ready spaces/A'
+        })
+    })
+
     scenario('gives a lease back without recording anything', async () => {
         const card = await store.leaseCardMessage({ orgId: org }, lease('job-1'))
 
