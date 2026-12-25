@@ -101,6 +101,7 @@ export type {
     ExecutorInput,
     ExternalRunRef,
     IdGenerator,
+    JobType,
     NewApiToken,
     NewJob,
     NewRelease,
@@ -127,7 +128,7 @@ export type {
     StoreClock,
     TimeWindow
 } from './ports.ts'
-export { MAX_SETUP_TOKENS } from './ports.ts'
+export { JOB_TYPES, MAX_SETUP_TOKENS } from './ports.ts'
 export {
     type ProviderStatus,
     type ReconcileRunInput,

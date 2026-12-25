@@ -19,7 +19,7 @@ import {
     type NotifierManifest,
     type RenderedMessage
 } from '@grantgate/connector-sdk'
-import type { Clock, IdGenerator } from '@grantgate/core'
+import type { Clock, IdGenerator, JobType } from '@grantgate/core'
 import type {
     CardMessageRow,
     CardMessageStore,
@@ -247,7 +247,7 @@ export function derivedJobId(type: string, job: string, purpose: string) {
 /** What differs between two jobs when not every channel was done. */
 export interface Unfinished {
     /** The job that takes channels from this one. */
-    type: string
+    type: JobType
     payload: (channels: string[]) => object
     /** Why the job waits. */
     busy: string

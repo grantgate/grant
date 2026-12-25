@@ -180,24 +180,6 @@ function cardJob(
     }
 }
 
-function enrichJob(
-    ports: AnnouncePorts,
-    release: { id: string; orgId: string },
-    revision: number,
-    now: Date
-) {
-    return {
-        id: ports.ids.next(),
-        orgId: release.orgId,
-        type: 'release.enrich',
-        payload: { releaseId: release.id, revision },
-        runAt: now,
-        // One enrich per revision: a status change while it is pending or running adds nothing.
-        dedupeKey: `release.enrich:${release.id}:${revision}`,
-        onDuplicate: 'skip'
-    } satisfies NewJob
-}
-
 function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
     const base = { status: 422 } as const
     const kind = input.source.kind
@@ -647,10 +629,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                             actor: input.actor
                         }
                     ],
-                    jobs: [
-                        ...(releaseCardEvent(status) ? [cardJob(ports, release, now, input.newCard)] : []),
-                        ...(status !== 'failed' ? [enrichJob(ports, release, 1, now)] : [])
-                    ],
+                    jobs: releaseCardEvent(status) ? [cardJob(ports, release, now, input.newCard)] : [],
                     supersede: supersedes(status),
                     ...(supersedes(status) && { cardSeed: ports.ids.next() })
                 }
@@ -856,18 +835,12 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         const supersede = supersedes(next) && (statusChanged || rebuilt)
         const write: ReleaseWrite = {
             events,
-            jobs: [
-                // A card for a status that has one, for leaving a status that had one (ready to building), and
-                // for a superseded release whose build or link changed.
-                ...(releaseCardEvent(next) || statusChanged || next === 'superseded'
+            // A card for a status that has one, for leaving a status that had one (ready to building), and for
+            // a superseded release whose build or link changed.
+            jobs:
+                releaseCardEvent(next) || statusChanged || next === 'superseded'
                     ? [cardJob(ports, existing, now, input.newCard)]
-                    : []),
-                // A new revision is a new build to enrich; the same build is enriched if it never was,
-                // such as one first announced as failed.
-                ...(next !== 'failed' && (rebuilt || existing.enrichedAt === null)
-                    ? [enrichJob(ports, existing, revision, now)]
-                    : [])
-            ],
+                    : [],
             // Supersede when the release becomes ready or is rebuilt, not when a link or SHA is added to it:
             // a late hotfix on an older line stays ready as it did when it was announced.
             supersede,

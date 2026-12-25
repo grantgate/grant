@@ -1206,13 +1206,8 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
             'announced',
             'reannounced'
         ])
-        // A card for each write that changed the release; an enrich for each revision.
-        expect((await jobsOf(id)).map((job) => job.type).sort()).toEqual([
-            'notify.card',
-            'notify.card',
-            'release.enrich',
-            'release.enrich'
-        ])
+        // A card for each write that changed the release.
+        expect((await jobsOf(id)).map((job) => job.type)).toEqual(['notify.card', 'notify.card'])
     })
 
     scenario(

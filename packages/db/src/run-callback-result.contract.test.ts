@@ -423,7 +423,7 @@ describe.each(harnesses)('callback result commit on %s', (dialect, make) => {
         const redraw = () => ({
             id: ids.next(),
             orgId: input.orgId,
-            type: 'notify.run_card',
+            type: 'notify.run_card' as const,
             payload: { runId: input.runId, redraw: true },
             runAt: new Date()
         })

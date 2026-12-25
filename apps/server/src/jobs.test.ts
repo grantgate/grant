@@ -109,7 +109,8 @@ describe('job runner', () => {
         const job: NewJob = {
             id: ids.next(),
             orgId: ids.next(),
-            type,
+            // The runner is tested with types of its own.
+            type: type as NewJob['type'],
             payload: { n: 1 },
             runAt: now,
             ...overrides
@@ -268,7 +269,7 @@ describe('job runner', () => {
             await store.enqueue({
                 id: ids.next(),
                 orgId: null,
-                type: 'late',
+                type: 'late' as NewJob['type'],
                 payload: {},
                 runAt: now,
                 dedupeKey: 'conn:c1:health'

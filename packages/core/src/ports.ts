@@ -181,11 +181,24 @@ export interface RunTokens {
 
 // ── Jobs ──────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Every type of job Grant queues. The server has a handler for each, which a test holds it to: a job of a
+ * type without one would stay in the queue for ever.
+ */
+export const JOB_TYPES = [
+    'notify.card',
+    'notify.run_card',
+    'connection.health',
+    'run.dispatch',
+    'run.reconcile'
+] as const
+export type JobType = (typeof JOB_TYPES)[number]
+
 /** A job written in the same atomic group as the change that needs it (.plan/10 §11.1). */
 export interface NewJob {
     id: string
     orgId: string | null
-    type: string
+    type: JobType
     payload: unknown
     priority?: number
     runAt: Date
