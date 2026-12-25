@@ -30,6 +30,7 @@ import type { RateLimit } from './rate-limit.ts'
 import { type ReleaseReadOptions, releaseReadRoutes } from './release-reads.ts'
 import { releaseRoutes } from './releases.ts'
 import { type RunDecisionRouteOptions, runDecisionRoutes } from './run-decision-routes.ts'
+import { type RunReadOptions, runReadRoutes } from './run-read-routes.ts'
 import { type RunStartOptions, runStartRoutes } from './run-start.ts'
 import { type RunWorkRouteOptions, runWorkRoutes } from './run-work-routes.ts'
 import { runCallbackRoutes } from './runs.ts'
@@ -82,6 +83,8 @@ export interface AppOptions {
             onEvent?: ConnectionRouteOptions['onEvent']
         }
         runStart?: Omit<RunStartOptions, 'auth'>
+        /** Reading runs (09 §13.4). */
+        runReads?: Omit<RunReadOptions, 'auth'>
         /** Deciding on runs that await approval (12 §14). */
         runDecisions?: Omit<RunDecisionRouteOptions, 'auth'>
         /** Ticking and finishing runs that are worked on in Grant (.plan/11 §19). */
@@ -252,6 +255,11 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
 
         if (identity.runStart) {
             app.route('/api/v1/runs', runStartRoutes({ auth: identity.auth, ...identity.runStart }))
+        }
+
+        // Before the run callbacks below, whose token check would otherwise answer a run's own path.
+        if (identity.runReads) {
+            app.route('/api/v1/runs', runReadRoutes({ auth: identity.auth, ...identity.runReads }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer this path.

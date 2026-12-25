@@ -98,6 +98,7 @@ export {
     type RunPeople,
     type RunPerson,
     type RunRow,
+    type RunSource,
     type RunStore,
     runJobKey,
     type Store,
