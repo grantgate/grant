@@ -24,6 +24,11 @@ export interface ConnectorErrorOptions {
     /** `no`: the provider never saw the request; `unknown`: it may have acted on it. */
     sentToProvider: 'no' | 'yes' | 'unknown'
     retryAfterMs?: number
+    /**
+     * Of a `rate_limited` error: the limit is that of one account at the provider alone, so what belongs to
+     * others can still be asked for. Without it, the wait counts for the whole connection. Never shown.
+     */
+    rateLimitScope?: 'account'
     providerStatus?: number
     /** Trimmed to 500 characters. */
     providerMessage?: string

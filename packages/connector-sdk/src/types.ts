@@ -91,6 +91,34 @@ export interface ConnectorManifest {
     connection?: ConnectionManifest
     executors?: readonly ExecutorManifest[]
     notifier?: NotifierManifest
+    /** The lists `ConnectorInstance.lookup` reads. */
+    lookups?: readonly LookupManifest[]
+}
+
+/** A list offered to choose from instead of a text field, such as a connection's repositories (11 D-11.11). */
+export interface LookupManifest {
+    resource: string
+    /** What the list is of, such as `repo`: each is needed to read it. */
+    params?: readonly string[]
+}
+
+/**
+ * How long the caller of `ConnectorInstance.lookup` waits for it, through `ConnectorContext.signal`. A
+ * connector that reads much answers what it has before then, as `incomplete`.
+ */
+export const LOOKUP_TIMEOUT_MS = 20_000
+
+export interface LookupItem {
+    /** What is stored when this is chosen. */
+    value: string
+    label: string
+    description?: string
+}
+
+export interface LookupResult {
+    items: LookupItem[]
+    /** Some may be missing: a limit was reached, or a part could not be read. */
+    incomplete: boolean
 }
 
 // ── Context ───────────────────────────────────────────────────────────────────────────────────────────
@@ -510,6 +538,11 @@ export interface ConnectorInstance {
     executors?: Partial<Record<ExecutorKind, Executor>>
     inbound?: InboundHandler
     notifier?: Notifier
+    /**
+     * Reads one of the lists the manifest names, with its `params`. Every text in it is the provider's, so
+     * the connector caps it and drops control characters. Refusals are `ConnectorError`s.
+     */
+    lookup?(resource: string, params: Readonly<Record<string, string>>): Promise<LookupResult>
 }
 
 export interface ConnectorModule {

@@ -13,6 +13,10 @@ export interface FakeWorkflow {
     required?: readonly string[]
     /** The workflow's `run-name` evaluated on the inputs; undefined uses the workflow name. */
     runName?: (inputs: Record<string, string>) => string
+    /** Its `name:`, the file name unless given. */
+    name?: string
+    /** `active` unless given. */
+    state?: string
 }
 
 export interface FakeRepo {
@@ -22,6 +26,8 @@ export interface FakeRepo {
     defaultBranch?: string
     /** What the installation's owner has approved, for all its repositories: all the App asks for unless given. */
     granted?: Readonly<Record<string, string>>
+    branches?: readonly (string | { name: string; protected?: boolean })[]
+    tags?: readonly string[]
 }
 
 export interface FakeGitHubOptions {
@@ -31,6 +37,8 @@ export interface FakeGitHubOptions {
     repos?: Record<string, FakeRepo>
     /** What the App asks of an installation: Actions to read and write, with metadata, unless given. */
     permissions?: Readonly<Record<string, string>>
+    /** The most a page of a list holds, under what is asked for: GitHub may answer fewer than that. */
+    pageSize?: number
     /** false behaves like a GitHub Enterprise Server without run details: dispatch answers 204. */
     returnRunDetails?: boolean
     /** An older server that refuses `return_run_details` as an unknown key (422). */
@@ -62,6 +70,9 @@ export type FakeRoute =
     | 'runs'
     | 'run'
     | 'cancel'
+    | 'workflows'
+    | 'branches'
+    | 'tags'
 
 export type FakeFailure =
     | { status: number; body?: unknown; headers?: Record<string, string>; afterAccept?: boolean }
@@ -243,6 +254,69 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
         return undefined
     }
 
+    /**
+     * One page of `items`, as `per_page` (30 unless said, 100 at most) and `page` ask for it, with the `Link`
+     * header that says whether another follows.
+     */
+    function paged<T>(request: Request, items: readonly T[]) {
+        const link = new URL(request.url)
+        const size = Math.min(Number(link.searchParams.get('per_page') ?? 30), options.pageSize ?? 100, 100)
+        const page = Number(link.searchParams.get('page') ?? 1)
+        const headers: Record<string, string> = {}
+
+        if (page * size < items.length) {
+            link.searchParams.set('page', String(page + 1))
+            headers.link = `<${link.href}>; rel="next"`
+        }
+
+        return { items: items.slice((page - 1) * size, page * size), headers }
+    }
+
+    /** A repository's workflows, branches or tags, to a token that may read them. */
+    function repositoryList(
+        request: Request,
+        name: string,
+        what: 'workflows' | 'branches' | 'tags',
+        failure?: FakeFailure
+    ) {
+        if (failure) return fail(failure)
+
+        const scope = { workflows: 'actions', branches: 'contents', tags: 'metadata' }[what]
+        const denied = authorize(request, name, 'read', scope)
+
+        if (denied) return denied
+
+        const repo = repos[name] as FakeRepo
+
+        if (what === 'workflows') {
+            const all = Object.entries(repo.workflows)
+
+            const page = paged(request, all)
+
+            return json(
+                {
+                    total_count: all.length,
+                    workflows: page.items.map(([file, workflow], index) => ({
+                        id: index + 1,
+                        name: workflow.name ?? file,
+                        path: `.github/workflows/${file}`,
+                        state: workflow.state ?? 'active'
+                    }))
+                },
+                200,
+                page.headers
+            )
+        }
+
+        const named = (
+            what === 'branches' ? (repo.branches ?? [repo.defaultBranch ?? 'main']) : (repo.tags ?? [])
+        ).map((each) => (typeof each === 'string' ? { name: each, protected: false } : each))
+
+        const page = paged(request, named)
+
+        return json(page.items, 200, page.headers)
+    }
+
     function runJson(run: FakeRun) {
         return {
             id: run.id,
@@ -384,6 +458,7 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
         const dispatchMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/dispatches$/.exec(path)
         const runsMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/workflows\/([^/]+)\/runs$/.exec(path)
         const runMatch = /^\/repos\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)(\/cancel)?$/.exec(path)
+        const listMatch = /^\/repos\/([^/]+\/[^/]+)\/(actions\/workflows|branches|tags)$/.exec(path)
 
         if (request.headers.get('x-github-api-version') !== '2022-11-28') {
             return json({ message: 'Missing or unsupported X-GitHub-Api-Version header' }, 400)
@@ -501,6 +576,13 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
                 { token, expires_at: new Date(expiresAt).toISOString(), permissions: body.permissions },
                 201
             )
+        }
+
+        if (listMatch && request.method === 'GET') {
+            const [, repo = '', list = ''] = listMatch
+            const what = list === 'actions/workflows' ? 'workflows' : (list as 'branches' | 'tags')
+
+            return repositoryList(request, repo, what, route(what))
         }
 
         if (dispatchMatch && request.method === 'POST') {
