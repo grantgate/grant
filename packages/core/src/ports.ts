@@ -2,6 +2,8 @@
 // Port interfaces. Adapters live in apps/* and packages/db; core never imports them (09 §5.2).
 
 import type {
+    Action,
+    Environment,
     ExecutorKind,
     Permission,
     ReleaseEventType,
@@ -506,3 +508,16 @@ export interface ExecutorFinding {
 
 /** Each connector's pure check of one action, by executor kind. It needs no connection. */
 export type ExecutorChecks = ReadonlyMap<ExecutorKind, (input: ExecutorInput) => readonly ExecutorFinding[]>
+
+/** What the members of a project may do now, by the rules a run is admitted and approved by. */
+export interface ConfigMembers {
+    /** Whether any member may run the action. */
+    canRun(action: Action): boolean
+    /**
+     * How many members could approve a run of the action there, leaving out who asked for it where they
+     * may not approve their own: the most there are for any member who may run it.
+     */
+    approvers(action: Action, environment: Environment | null): number
+    /** Whether whoever asks for a run there is kept from approving it. */
+    preventsSelfApproval(action: Action, environment: Environment | null): boolean
+}

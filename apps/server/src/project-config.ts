@@ -30,13 +30,14 @@ import {
     type PreparedPublish,
     preparePublish
 } from '@grantgate/core'
-import type { ConfigStore, ProjectRow, RevisionRow } from '@grantgate/db'
+import type { ConfigStore, ProjectRoleStore, ProjectRow, RevisionRow } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { describe } from './api-docs.ts'
 import { consoleLog, type ErrorLog } from './app-error.ts'
 import { readBody, readOptional } from './body.ts'
+import { configMembers } from './config-members.ts'
 import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
 import { errorFields } from './error-text.ts'
 import {
@@ -94,8 +95,11 @@ export interface ConfigRouteOptions {
         | 'rejectApproval'
         | 'publish'
     >
-    /** The project roles of the caller, which add to what their organization role allows (12 §12.4). */
-    roles: ProjectRoles
+    /**
+     * The project roles of the caller, which add to what their organization role allows (12 §12.4), and of
+     * every member, whom publishing asks who may run and approve.
+     */
+    roles: ProjectRoles & Pick<ProjectRoleStore, 'listApprovalCandidates'>
     clock: Clock
     ids: IdGenerator
     /** The organization's connections, which a document's connection ids must name (03 §8, CFG-200). */
@@ -117,12 +121,6 @@ export const CHECK_CONTEXT = {
     requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope,
     executorChecks: EXECUTOR_CHECKS
 }
-
-/** The check context with the organization's own connections, read as the check runs. */
-const checkContext = async (connections: OrgConnections, orgId: string) => ({
-    ...CHECK_CONTEXT,
-    connections: await connections(orgId)
-})
 
 const draftBody = z.strictObject({
     document: z.record(z.string(), z.unknown()),
@@ -1303,11 +1301,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             draft?.status === 'pending_approval'
         )
         if (!base.ok) return base.response
-        const prepared = preparePublish(
-            document,
-            base.document,
-            await checkContext(options.connections, refreshed.access.orgId)
-        )
+        const checks = await readCheckContext(c, refreshed.access.orgId, refreshed.project.id)
+        if (!checks.ok) return checks.response
+        const prepared = preparePublish(document, base.document, checks.context)
 
         const cannot = unstorable(document)
         if (cannot?.reason === 'character') {
@@ -1367,6 +1363,47 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
             >
         )
     })
+
+    /** What publishing checks a project's document against, as it is now. */
+    async function readCheckContext(c: Context, orgId: string, projectId: string) {
+        // Validate, publish and approve all ask: the words are true of each.
+        const unavailable = (
+            error: unknown,
+            what: 'connections' | 'members',
+            code: 'config.connections_unavailable' | 'config.members_unavailable'
+        ) => {
+            const fields = { orgId, projectId, ...errorFields(error) }
+            ;(options.log ?? consoleLog).error(
+                fields,
+                `the ${what} to check a project with could not be read`
+            )
+            return {
+                ok: false as const,
+                response: problem(c, {
+                    status: 503,
+                    code,
+                    title: `Could not load the ${what}`,
+                    detail: `Nothing was changed. Try again after the store of ${what} is available.`
+                })
+            }
+        }
+        let connections: Awaited<ReturnType<OrgConnections>>
+        try {
+            connections = await options.connections(orgId)
+        } catch (error) {
+            return unavailable(error, 'connections', 'config.connections_unavailable')
+        }
+        let candidates: Awaited<ReturnType<ProjectRoleStore['listApprovalCandidates']>>
+        try {
+            const now = options.clock.now()
+            candidates = await options.roles.listApprovalCandidates({ orgId }, projectId, now)
+        } catch (error) {
+            return unavailable(error, 'members', 'config.members_unavailable')
+        }
+        const members = configMembers(candidates)
+
+        return { ok: true as const, context: { ...CHECK_CONTEXT, connections, members } }
+    }
 
     async function readPublishBase(
         c: Context,
@@ -1472,11 +1509,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const base = await readPublishBase(c, current.project, access.orgId, draft.baseRevisionId)
         if (!base.ok) return base.response
-        const prepared = preparePublish(
-            draft.document,
-            base.document,
-            await checkContext(options.connections, access.orgId)
-        )
+        const checks = await readCheckContext(c, access.orgId, current.project.id)
+        if (!checks.ok) return checks.response
+        const prepared = preparePublish(draft.document, base.document, checks.context)
 
         if (!prepared.ok) {
             return invalid(c, prepared)
@@ -1608,11 +1643,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
 
         const base = await readPublishBase(c, current.project, access.orgId, revision.baseRevisionId, true)
         if (!base.ok) return base.response
-        const prepared = preparePublish(
-            revision.document,
-            base.document,
-            await checkContext(options.connections, access.orgId)
-        )
+        const checks = await readCheckContext(c, access.orgId, current.project.id)
+        if (!checks.ok) return checks.response
+        const prepared = preparePublish(revision.document, base.document, checks.context)
 
         if (!prepared.ok) {
             return invalid(c, prepared)

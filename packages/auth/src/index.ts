@@ -34,7 +34,7 @@ export {
     permissionsOfProjectRoles,
     rolesCancellingOthers
 } from './rbac.ts'
-export { isRunApproverEligible, runApproverPrincipals } from './run-approver.ts'
+export { isRunApproverEligible, preventsSelfApproval, runApproverPrincipals } from './run-approver.ts'
 export {
     createRunToken,
     createRunTokens,
