@@ -295,6 +295,84 @@ describe('a release', () => {
         expect(container.querySelector('a[href="https://ci.acme.test/run/9"]')).not.toBeNull()
     })
 
+    const change = (message: string, more: object = {}) => ({
+        sha: '',
+        message,
+        author: null,
+        pr: null,
+        prUrl: null,
+        issues: [],
+        committedAt: null,
+        ...more
+    })
+
+    it('shows a handful of its changes until asked for all, and a link to its build log', async () => {
+        server.releases = [releaseAt('v1.0.0', { buildUrl: 'https://ci.acme.test/runs/7', changesCount: 7 })]
+        server.releaseChanges['rel-v1.0.0'] = [
+            change('feat: add the thing', {
+                sha: '0123456789abcdef',
+                author: { name: 'Ann', login: 'ann' },
+                pr: 12,
+                prUrl: 'https://git.acme.test/pulls/12',
+                issues: ['WEB-1', 'WEB-2']
+            }),
+            ...[2, 3, 4, 5, 6, 7].map((number) => change(`fix: number ${number}.`))
+        ]
+        await render('/projects/web/releases/rel-v1.0.0')
+
+        expect(container.querySelector('a[href="https://ci.acme.test/runs/7"]')).not.toBeNull()
+        expect(container.textContent).toContain('Build log')
+        expect(container.textContent).toContain('Changes (7)')
+        expect(container.textContent).toContain('feat: add the thingAnn · 0123456 · #12 · WEB-1, WEB-2')
+        expect(container.querySelector('a[href="https://git.acme.test/pulls/12"]')?.textContent).toBe('#12')
+        expect(container.textContent).toContain('number 5.')
+        expect(container.textContent).not.toContain('number 6.')
+        expect(button('Show all 7 changes')?.getAttribute('aria-expanded')).toBe('false')
+
+        await press('Show all 7 changes')
+
+        expect(container.textContent).toContain('number 7.')
+        expect(button('Show fewer changes')?.getAttribute('aria-expanded')).toBe('true')
+
+        await press('Show fewer changes')
+
+        expect(container.textContent).not.toContain('number 6.')
+    })
+
+    it('writes what a change says as text, and links nothing but http and https', async () => {
+        server.releases = [releaseAt('v1.0.0', { buildUrl: 'ftp://ci.acme.test/7', changesCount: 2 })]
+        server.releaseChanges['rel-v1.0.0'] = [
+            change('<img src=x> [link](https://evil.test)', { pr: 3, prUrl: 'javascript:alert(1)' }),
+            change('', { sha: 'fedcba9876543210' })
+        ]
+        await render('/projects/web/releases/rel-v1.0.0')
+
+        expect(container.textContent).toContain('<img src=x> [link](https://evil.test)#3')
+        expect(container.textContent).toContain('fedcba9')
+        expect(container.textContent).toContain('ftp://ci.acme.test/7')
+        expect(
+            container.querySelector('img, a[href^="javascript"], a[href^="ftp"], a[href*="evil"]')
+        ).toBeNull()
+        expect(container.textContent).not.toContain('Show all')
+    })
+
+    it('says how many changes were not kept, and lists none where it was told none', async () => {
+        server.releases = [releaseAt('v1.0.0', { changesCount: 620 }), releaseAt('v1.1.0')]
+        server.releaseChanges['rel-v1.0.0'] = [change('one'), change('two')]
+        const router = await render('/projects/web/releases/rel-v1.0.0')
+
+        expect(container.textContent).toContain('Changes (620)')
+        expect(container.textContent).toContain('Grant keeps the first 2 of them.')
+
+        const next = { project: 'web', releaseId: 'rel-v1.1.0' }
+        await act(() => router.navigate({ to: '/projects/$project/releases/$releaseId', params: next }))
+        await settle()
+
+        expect(container.textContent).toContain('v1.1.0')
+        expect(container.textContent).not.toContain('Changes (')
+        expect(container.textContent).not.toContain('Build log')
+    })
+
     it('opens under the project’s slug now, from a link written before a rename', async () => {
         server.releases = [releaseAt('v1.0.0')]
         const router = await render('/projects/shop-old/releases/rel-v1.0.0')

@@ -160,6 +160,21 @@ export interface ReleaseView {
     /** `token:<id>`, `user:<id>` or `connection:<id>`. */
     announcedBy: string
     supersededBy: string | null
+    /** The run that built it; an https link. */
+    buildUrl: string | null
+    /** How many changes it has, which may be more than are kept. */
+    changesCount: number
+}
+
+/** A change as the server shows it: what it says is text from outside. */
+export interface ReleaseChangeView {
+    sha: string
+    message: string
+    author: { name: string; login: string | null } | null
+    pr: number | null
+    prUrl: string | null
+    issues: string[]
+    committedAt: string | null
 }
 
 export interface ReleaseEventView {
@@ -670,10 +685,11 @@ export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) 
                 `${API_BASE_PATH}/projects/${encodeURIComponent(project)}/releases?${query}`
             )
         },
-        /** One release, its project and its latest events, oldest first. */
+        /** One release, its changes newest first, its project and its latest events, oldest first. */
         release: (id: string) =>
             call<{
                 release: ReleaseView
+                changes: ReleaseChangeView[]
                 project: Project
                 events: ReleaseEventView[]
                 olderEvents: boolean

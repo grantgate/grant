@@ -13,7 +13,13 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, vi } from 'vitest'
-import type { ConnectionView, ConnectorKindView, ReleaseEventView, ReleaseView } from '../api.ts'
+import type {
+    ConnectionView,
+    ConnectorKindView,
+    ReleaseChangeView,
+    ReleaseEventView,
+    ReleaseView
+} from '../api.ts'
 import { OrgGate } from '../org-gate.tsx'
 import { createQueryClient } from '../query-client.ts'
 import { parsePlainSearch, stringifyPlainSearch } from '../search-params.ts'
@@ -168,6 +174,8 @@ export const server = {
     releases: [] as ReleaseView[],
     /** Each release's events, by release id. */
     releaseEvents: {} as Record<string, ReleaseEventView[]>,
+    /** Each release's changes, by release id. */
+    releaseChanges: {} as Record<string, ReleaseChangeView[]>,
     requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
 }
 
@@ -191,6 +199,8 @@ export const releaseAt = (tag: string, overrides: Partial<ReleaseView> = {}): Re
     source: 'api',
     announcedBy: 'token:t-1',
     supersededBy: null,
+    buildUrl: null,
+    changesCount: 0,
     ...overrides
 })
 
@@ -740,6 +750,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         return release
             ? json(200, {
                   release,
+                  changes: server.releaseChanges[id] ?? [],
                   project: server.projects.find((project) => project.id === release.projectId),
                   events: (server.releaseEvents[id] ?? []).slice(-50),
                   olderEvents: (server.releaseEvents[id] ?? []).length > 50
@@ -941,6 +952,7 @@ export function scriptedPages() {
             holdExport: null,
             releases: [],
             releaseEvents: {},
+            releaseChanges: {},
             requests: []
         })
         vi.stubGlobal(
