@@ -15,6 +15,13 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 - Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
   to rename one that has published nothing: it needs the permission to configure the project, and the slug
   stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.
+- Try tag patterns before you publish them with `POST /api/v1/projects/{project}/release-types/test` and
+  `{"tags": ["v1.2.3"]}`, up to 50 tags. For each it says which release type would take the tag, the version and
+  captures read from it, and why the others would not, by the rules an announcement follows. It tests the draft,
+  or with `"config": "published"` what is published. Add `"ref"` or `"source"` to test a branch or a detection
+  source; without `source` it asks as an announcement over the API or CLI does. It stores nothing.
+  Matching that takes more than 5 seconds in one request is stopped: shorten the slow pattern, or send fewer tags.
+  A server process runs one test at a time, and takes 30 a minute from a person.
 - Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
   and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not

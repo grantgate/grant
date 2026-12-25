@@ -24,6 +24,7 @@ import { keptAuthors, sameAuthors } from './release-authors.ts'
 import { changeEntry, keptBuildUrl, keptChanges, sameChanges } from './release-changes.ts'
 import { branchOf, releaseCardEvent } from './release-status.ts'
 import {
+    decideMatch,
     type FieldIssue,
     type FieldValue,
     hasUnsafeChars,
@@ -33,7 +34,7 @@ import {
     type TagSource,
     type TypeMatch
 } from './release-type.ts'
-import { versionSortKey } from './release-version.ts'
+import { type ReleaseVersion, versionSortKey } from './release-version.ts'
 
 export interface AnnouncePorts {
     releases: ReleaseRepository
@@ -180,7 +181,9 @@ function cardJob(
     }
 }
 
-function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
+type TagRead = Pick<AnnounceInput, 'releaseTypes' | 'source' | 'tag' | 'typeId' | 'ref'>
+
+function matchError(input: TagRead, match: Exclude<TypeMatch, { ok: true }>): AnnounceError {
     const base = { status: 422 } as const
     const kind = input.source.kind
 
@@ -272,6 +275,72 @@ function matchError(input: AnnounceInput, match: Exclude<TypeMatch, { ok: true }
     }
 }
 
+type TagMatch = { ok: true; type: ReleaseType; version: ReleaseVersion } | { ok: false; error: AnnounceError }
+
+/** A tag as the matcher reads it, or the refusal of a ref no announcement takes. */
+function asMatched({ tag, source, typeId, ...input }: TagRead) {
+    const ref = input.ref?.trim() || null
+
+    if (ref && (ref.length > MAX_REF || hasUnsafeChars(ref))) {
+        return refuse({
+            code: 'release.invalid_ref',
+            status: 422,
+            message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`,
+            hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
+        })
+    }
+
+    return { ok: true as const, tagInput: { tag, source, branch: branchOf(ref, tag), typeId } }
+}
+
+const worded = (input: TagRead, match: TypeMatch): TagMatch =>
+    match.ok ? match : refuse(matchError(input, match))
+
+/**
+ * The release type that takes a tag and the version it reads, or the refusal an announcement of it gets:
+ * what announcing and the tag tester both ask.
+ */
+export function matchTag(input: TagRead): TagMatch {
+    const asked = asMatched(input)
+
+    return asked.ok ? worded(input, matchReleaseType(input.releaseTypes, asked.tagInput)) : asked
+}
+
+/**
+ * `matchTag` a release type at a time, for a caller that lets other work run before each: what they come to
+ * (`taken`, as `matchTag` answers) and what each type makes of the tag on its own, in their order.
+ */
+export async function matchTagByType(
+    input: TagRead,
+    pace: () => Promise<void>
+): Promise<{ taken: TagMatch; each: Array<{ id: string; match: TagMatch }> }> {
+    const asked = asMatched(input)
+
+    if (!asked.ok) {
+        return { taken: asked, each: input.releaseTypes.map(({ id }) => ({ id, match: asked })) }
+    }
+
+    const matches: Array<{ id: string; match: TypeMatch }> = []
+
+    for (const { id } of input.releaseTypes) {
+        await pace()
+        matches.push({ id, match: matchReleaseType(input.releaseTypes, { ...asked.tagInput, typeId: id }) })
+    }
+
+    const named = matches.find(({ id }) => id === input.typeId)?.match
+    const together =
+        input.typeId === undefined && matches.length > 0
+            ? decideMatch(matches.map(({ match }) => match))
+            : named
+    // With no type at all, or one the project does not have, the matcher refuses before any pattern runs.
+    const taken = together ?? matchReleaseType(input.releaseTypes, asked.tagInput)
+
+    return {
+        taken: worded(input, taken),
+        each: matches.map(({ id, match }) => ({ id, match: worded({ ...input, typeId: id }, match) }))
+    }
+}
+
 export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput): Promise<AnnounceResult> {
     const commitSha = input.commitSha?.trim().toLowerCase() || null
     const url = input.url?.trim() || null
@@ -320,24 +389,10 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         })
     }
 
-    if (ref && (ref.length > MAX_REF || hasUnsafeChars(ref))) {
-        return fail({
-            code: 'release.invalid_ref',
-            status: 422,
-            message: `The ref must be at most ${MAX_REF} characters, without control characters or broken Unicode.`,
-            hint: 'Send the branch or tag the release was built from, such as refs/heads/main.'
-        })
-    }
-
-    const match = matchReleaseType(input.releaseTypes, {
-        tag: input.tag,
-        source: input.source,
-        branch: branchOf(ref, input.tag),
-        typeId: input.typeId
-    })
+    const match = matchTag(input)
 
     if (!match.ok) {
-        return fail(matchError(input, match))
+        return fail(match.error)
     }
 
     const { type, version } = match

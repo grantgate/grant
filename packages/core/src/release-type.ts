@@ -147,12 +147,137 @@ function patternMatches(tag: string, type: ReleaseType): boolean {
 }
 
 /**
- * The release type that takes `tag`: its detection takes the source (kind, repository, workflow and
- * conclusion), its tag pattern matches the whole tag, the tag carries a version of its scheme, and the
- * branch, when known, is one of its branches. `typeId` narrows it to one type.
+ * What one release type makes of a tag on its own: its detection takes the source (kind, repository, workflow
+ * and conclusion), its tag pattern matches the whole tag, the tag carries a version of its scheme, and the
+ * branch, when known, is one of its branches.
+ */
+function readType(type: ReleaseType, { tag, source, branch }: TagInput): TypeMatch {
+    if (!takesSource(type, source)) {
+        return {
+            ok: false,
+            reason: 'source_not_accepted',
+            types: [
+                {
+                    type: type.id,
+                    sources: type.detection.sources.map(({ kind, source, workflow, conclusion }) => ({
+                        kind,
+                        ...(source && { source }),
+                        ...(workflow && { workflow }),
+                        ...(conclusion.length < 2 && { conclusion: conclusion[0] })
+                    }))
+                }
+            ]
+        }
+    }
+
+    const broken = (part: TypePart, message: string): TypeMatch => ({
+        ok: false,
+        reason: 'invalid_pattern',
+        types: [{ type: type.id, part, message }]
+    })
+    const pattern = checkPart('tag pattern', () => patternMatches(tag, type))
+
+    if (!pattern.ok) return broken(pattern.part, pattern.message)
+
+    if (!pattern.value) {
+        return {
+            ok: false,
+            reason: 'no_match',
+            expected: [{ type: type.id, pattern: type.matching.tagPattern.value }]
+        }
+    }
+
+    const version = checkPart('version format', () => parseVersion(tag, type.version))
+
+    if (!version.ok) return broken(version.part, version.message)
+
+    if (!version.value) {
+        return {
+            ok: false,
+            reason: 'version_unreadable',
+            types: [{ type: type.id, scheme: type.version.scheme }]
+        }
+    }
+
+    const { branches } = type.matching
+    const allowed = checkPart(
+        'branches',
+        () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
+    )
+
+    if (!allowed.ok) return broken(allowed.part, allowed.message)
+
+    return allowed.value
+        ? { ok: true, type, version: version.value }
+        : {
+              ok: false,
+              reason: 'branch_not_allowed',
+              branch: branch as string,
+              types: [{ type: type.id, branches }]
+          }
+}
+
+/**
+ * What release types come to together, from what each made of the tag on its own: `matchReleaseType` ends
+ * here, and so does a caller that reads them one at a time.
+ */
+export function decideMatch(each: readonly TypeMatch[]): TypeMatch {
+    const of = <Reason extends Extract<TypeMatch, { ok: false }>['reason']>(reason: Reason) =>
+        each.filter(
+            (match): match is Extract<TypeMatch, { reason: Reason }> => !match.ok && match.reason === reason
+        )
+    // The same for every type: it is about the tag alone.
+    const [invalidTag] = of('invalid_tag')
+
+    if (invalidTag) return invalidTag
+
+    const refusedSource = of('source_not_accepted')
+
+    if (refusedSource.length === each.length) {
+        return {
+            ok: false,
+            reason: 'source_not_accepted',
+            types: refusedSource.flatMap((match) => match.types)
+        }
+    }
+
+    // A type that cannot be read might have been the one: refuse rather than hand the tag to another.
+    const broken = of('invalid_pattern').flatMap((match) => match.types)
+
+    if (broken.length > 0) return { ok: false, reason: 'invalid_pattern', types: broken }
+
+    const matches = each.filter((match) => match.ok)
+
+    if (matches.length > 1) {
+        return { ok: false, reason: 'ambiguous', types: matches.map((match) => match.type.id) }
+    }
+
+    if (matches[0]) return matches[0]
+
+    const elsewhere = of('branch_not_allowed')
+
+    if (elsewhere[0]) {
+        return {
+            ok: false,
+            reason: 'branch_not_allowed',
+            branch: elsewhere[0].branch,
+            types: elsewhere.flatMap((match) => match.types)
+        }
+    }
+
+    const unreadable = of('version_unreadable').flatMap((match) => match.types)
+
+    if (unreadable.length > 0) return { ok: false, reason: 'version_unreadable', types: unreadable }
+
+    return { ok: false, reason: 'no_match', expected: of('no_match').flatMap((match) => match.expected) }
+}
+
+/**
+ * The release type that takes `tag` (see `readType` for what taking it asks), or why none does. `typeId`
+ * narrows it to one type.
  */
 export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: TagInput): TypeMatch {
-    const { tag, source, branch, typeId } = input
+    const { tag, typeId } = input
 
     if (tag.length > MAX_TAG_LENGTH) {
         return { ok: false, reason: 'invalid_tag', message: `is longer than ${MAX_TAG_LENGTH} characters` }
@@ -177,101 +302,7 @@ export function matchReleaseType(releaseTypes: readonly ReleaseType[], input: Ta
         return { ok: false, reason: 'unknown_type', typeId }
     }
 
-    const candidates = named.filter((type) => takesSource(type, source))
-
-    if (candidates.length === 0) {
-        return {
-            ok: false,
-            reason: 'source_not_accepted',
-            types: named.map((type) => ({
-                type: type.id,
-                sources: type.detection.sources.map(({ kind, source, workflow, conclusion }) => ({
-                    kind,
-                    ...(source && { source }),
-                    ...(workflow && { workflow }),
-                    ...(conclusion.length < 2 && { conclusion: conclusion[0] })
-                }))
-            }))
-        }
-    }
-
-    const broken: Array<{ type: string; part: TypePart; message: string }> = []
-    const matched: Array<{ type: ReleaseType; version: ReleaseVersion; branchAllowed: boolean }> = []
-    const unreadable: Array<{ type: string; scheme: string }> = []
-
-    for (const type of candidates) {
-        const pattern = checkPart('tag pattern', () => patternMatches(tag, type))
-
-        if (!pattern.ok) {
-            broken.push({ type: type.id, part: pattern.part, message: pattern.message })
-            continue
-        }
-
-        if (!pattern.value) {
-            continue
-        }
-
-        const version = checkPart('version format', () => parseVersion(tag, type.version))
-
-        if (!version.ok) {
-            broken.push({ type: type.id, part: version.part, message: version.message })
-            continue
-        }
-
-        if (!version.value) {
-            unreadable.push({ type: type.id, scheme: type.version.scheme })
-            continue
-        }
-
-        const { branches } = type.matching
-        const allowed = checkPart(
-            'branches',
-            () => !branch || branches.length === 0 || branches.some((glob) => globMatches(branch, glob))
-        )
-
-        if (!allowed.ok) {
-            broken.push({ type: type.id, part: allowed.part, message: allowed.message })
-            continue
-        }
-
-        matched.push({ type, version: version.value, branchAllowed: allowed.value })
-    }
-
-    // A type that cannot be read might have been the one: refuse rather than hand the tag to another.
-    if (broken.length > 0) {
-        return { ok: false, reason: 'invalid_pattern', types: broken }
-    }
-
-    const matches = matched.filter((match) => match.branchAllowed)
-
-    if (matches.length === 1) {
-        const { type, version } = matches[0] as (typeof matches)[number]
-
-        return { ok: true, type, version }
-    }
-
-    if (matches.length > 1) {
-        return { ok: false, reason: 'ambiguous', types: matches.map((match) => match.type.id) }
-    }
-
-    if (matched.length > 0 && branch) {
-        return {
-            ok: false,
-            reason: 'branch_not_allowed',
-            branch,
-            types: matched.map(({ type }) => ({ type: type.id, branches: type.matching.branches }))
-        }
-    }
-
-    if (unreadable.length > 0) {
-        return { ok: false, reason: 'version_unreadable', types: unreadable }
-    }
-
-    return {
-        ok: false,
-        reason: 'no_match',
-        expected: candidates.map((type) => ({ type: type.id, pattern: type.matching.tagPattern.value }))
-    }
+    return decideMatch(named.map((type) => readType(type, input)))
 }
 
 export type FieldValue = string | number | boolean | null | FieldValue[] | { [key: string]: FieldValue }

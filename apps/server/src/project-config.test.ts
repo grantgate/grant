@@ -9,7 +9,7 @@ import { SESSION } from '@grantgate/auth'
 import { documentHash, SCHEMA_VERSION } from '@grantgate/config-model'
 import { uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type RevisionRow, type Store } from '@grantgate/db'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ErrorLog } from './app-error.ts'
 import { fakeAuth, type Person } from './auth.fixtures.ts'
 import { createDescribedApp as createApp } from './openapi.fixtures.ts'
@@ -1032,6 +1032,297 @@ describe('projects and their configuration over HTTP', () => {
             expect([response.status, await codeOf(response)]).toEqual([403, 'auth.forbidden'])
             caller.roles[org] = 'owner'
             expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
+        })
+    })
+
+    describe('POST …/release-types/test', () => {
+        const path = '/web/release-types/test'
+        const test = (who: Who, body: unknown) => call(who, 'POST', path, body)
+        type Result = {
+            tag: string
+            type: string | null
+            version: Record<string, unknown> | null
+            refusal: { code: string; message: string; hint?: string } | null
+            types: Array<{
+                type: string
+                captures?: object
+                refusal: { code: string; message: string } | null
+            }>
+        }
+        const results = async (response: Response) => {
+            expect(response.status).toBe(200)
+            return ((await response.json()) as { results: Result[] }).results
+        }
+        const type = (id: string, pattern: string, more: object = {}) => ({
+            id,
+            name: id,
+            detection: { sources: [{ kind: 'api' }] },
+            matching: { tagPattern: { value: pattern } },
+            ...more
+        })
+        /** A project whose draft takes these release types; the action goes with the first. */
+        async function drafted(who: Who, ...types: ReturnType<typeof type>[]) {
+            await create(who)
+            const document = documentOf('web', (document) => {
+                document.releaseTypes = types
+                document.actions[0].availability.releaseTypes = [types[0]?.id]
+            })
+            expect((await write(who, document)).status).toBe(201)
+            return document
+        }
+
+        it('takes 30 tests a minute from a person, and says when to send more', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'))
+            for (let sent = 0; sent < 30; sent++) {
+                expect((await test(owner, { tags: ['v1.0.0'] })).status).toBe(200)
+            }
+
+            const over = await test(owner, { tags: ['v1.0.0'] })
+
+            expect(over.status).toBe(429)
+            expect(over.headers.get('retry-after')).toBe('60')
+            expect(await over.json()).toMatchObject({
+                code: 'rate_limited',
+                detail: expect.stringContaining('30 tag tests per minute')
+            })
+            // Counted for each person: another may still test.
+            expect((await test(person('owner'), { tags: ['v1.0.0'] })).status).toBe(200)
+        })
+
+        it('takes a body as large as its tags may be', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'))
+            // Three bytes a character: over 150 KB in all.
+            const tags = Array.from({ length: 50 }, () => 'ก'.repeat(1024))
+
+            expect((await test(owner, { tags })).status).toBe(200)
+        })
+
+        it('runs one test at a time, so that two cannot take twice the thread', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'), type('every', '*'))
+            const tags = Array.from({ length: 50 }, (_, index) => `v1.0.${index}`)
+
+            const both = await Promise.all([test(owner, { tags }), test(person('owner'), { tags })])
+
+            const refused = both.find((response) => response.status === 429)
+            expect(both.map((response) => response.status).sort()).toEqual([200, 429])
+            expect(refused?.headers.get('retry-after')).toBe('5')
+            expect(await refused?.json()).toMatchObject({
+                code: 'rate_limited',
+                detail: expect.stringContaining('Another tag test is running')
+            })
+            expect((await test(owner, { tags })).status).toBe(200)
+        })
+
+        it('stops after its time and says what to shorten, so that slow patterns cannot hold the server', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'))
+            let time = now.getTime()
+            // Two seconds pass at each look at the clock.
+            const slow = vi.spyOn(clock, 'now').mockImplementation(() => {
+                time += 2000
+                return new Date(time)
+            })
+
+            try {
+                const response = await test(owner, { tags: ['v1.0.0', 'v1.0.1', 'v1.0.2'] })
+
+                expect(response.status).toBe(422)
+                expect(await response.json()).toMatchObject({
+                    code: 'release.test_too_slow',
+                    detail: expect.stringMatching(/took more than 5 seconds.*shorten it.*send fewer tags/)
+                })
+            } finally {
+                slow.mockRestore()
+            }
+            // The stopped test does not stay in the way of the next one.
+            expect((await test(owner, { tags: ['v1.0.0'] })).status).toBe(200)
+        })
+
+        it('says which type takes each tag, what version it reads, and why the others do not', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('mobile', 'mobile-v*.*.*'), type('web', 'v*'))
+
+            const response = await test(owner, { tags: ['mobile-v1.4.0', 'nightly'] })
+
+            expect(response.headers.get('cache-control')).toBe('no-store')
+            const [taken, refused] = await results(response)
+            expect(taken).toMatchObject({
+                tag: 'mobile-v1.4.0',
+                type: 'mobile',
+                version: { scheme: 'semver', raw: '1.4.0', major: 1, minor: 4, patch: 0 },
+                refusal: null,
+                types: [
+                    { type: 'mobile', refusal: null },
+                    {
+                        type: 'web',
+                        version: null,
+                        refusal: {
+                            code: 'release.no_matching_type',
+                            message: 'mobile-v1.4.0 does not match the tag pattern of release type web.'
+                        }
+                    }
+                ]
+            })
+            expect(refused).toMatchObject({
+                type: null,
+                version: null,
+                refusal: {
+                    code: 'release.no_matching_type',
+                    hint: 'Expected a tag like mobile-v*.*.* or v*.'
+                }
+            })
+        })
+
+        it('reports a tag that two types take, a version it cannot read, and a pattern that cannot be used', async () => {
+            const owner = person('owner')
+            await drafted(
+                owner,
+                type('one', 'v*'),
+                type('two', 'v*'),
+                type('broken', 'x', { matching: { tagPattern: { syntax: 'regex', value: '(' } } })
+            )
+
+            const [both, unread] = await results(await test(owner, { tags: ['v1.0.0', 'vnext'] }))
+
+            expect(both?.types.map((each) => each.refusal?.code ?? 'takes')).toEqual([
+                'takes',
+                'takes',
+                'release.invalid_pattern'
+            ])
+            // As announcing does, a type that cannot be read refuses the tag whatever else takes it.
+            expect(both?.refusal?.code).toBe('release.invalid_pattern')
+            expect(unread?.types[0]?.refusal?.code).toBe('release.version_unreadable')
+
+            const narrowed = await results(await test(owner, { tags: ['v1.0.0'], type: 'two' }))
+            expect(narrowed[0]).toMatchObject({ type: 'two', refusal: null })
+        })
+
+        it('judges the source and the branch it is told of, as an announcement from there', async () => {
+            const owner = person('owner')
+            await drafted(
+                owner,
+                type('built', 'v*', {
+                    detection: { sources: [{ kind: 'ci_run', source: 'app', workflow: 'build.yml' }] },
+                    matching: { tagPattern: { value: 'v*' }, branches: ['main'] }
+                })
+            )
+            const tags = ['v1.0.0']
+            const source = { kind: 'ci_run', source: 'app', workflow: 'build.yml' }
+
+            const [fromApi] = await results(await test(owner, { tags }))
+            expect(fromApi?.refusal?.code).toBe('release.source_not_accepted')
+            const [elsewhere] = await results(await test(owner, { tags, source, ref: 'refs/heads/feature' }))
+            expect(elsewhere?.refusal?.code).toBe('release.branch_not_allowed')
+            const [main] = await results(await test(owner, { tags, source, ref: 'refs/heads/main' }))
+            expect(main).toMatchObject({ type: 'built', refusal: null })
+        })
+
+        it('names what the groups of a regex version pattern captured', async () => {
+            const owner = person('owner')
+            await drafted(
+                owner,
+                type('os', 'os-*', {
+                    version: { scheme: 'regex', pattern: 'os-(?P<major>\\d+)-(?P<codename>[a-z]+)' }
+                })
+            )
+
+            const [result] = await results(await test(owner, { tags: ['os-12-otter'] }))
+
+            expect(result).toMatchObject({
+                type: 'os',
+                version: { scheme: 'regex', major: 12 },
+                types: [{ type: 'os', captures: { major: '12', codename: 'otter' } }]
+            })
+        })
+
+        it('tests what is published when asked, and the draft otherwise', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            const none = await test(owner, { tags: ['v1'] })
+            expect([none.status, await codeOf(none)]).toEqual([404, 'config.no_draft'])
+
+            const changed = documentOf('web', (document) => {
+                document.releaseTypes[0].matching.tagPattern.value = 'web-*'
+            })
+            await write(owner, changed, undefined, 'web', first)
+            const tags = ['v1.0.0']
+
+            expect((await results(await test(owner, { tags })))[0]?.type).toBeNull()
+            const published1 = await test(owner, { tags, config: 'published' })
+            expect(await published1.json()).toMatchObject({
+                config: 'published',
+                revisionId: first,
+                results: [{ type: 'web' }]
+            })
+        })
+
+        it('says when there is nothing it can test against', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const unpublished = await test(owner, { tags: ['v1'], config: 'published' })
+            expect([unpublished.status, await codeOf(unpublished)]).toEqual([404, 'project.not_published'])
+
+            await write(owner, { schemaVersion: SCHEMA_VERSION, project: { slug: 'web', name: 'Web' } })
+            const unread = await test(owner, { tags: ['v1'] })
+            expect(unread.status).toBe(422)
+            expect(await unread.json()).toMatchObject({ code: 'config.invalid', errors: expect.any(Array) })
+
+            await write(owner, documentOf(), await tagOf(owner))
+            const revisionId = await (async () => {
+                const response = await publish(owner, await tagOf(owner))
+                return ((await response.json()) as { revisionId: string }).revisionId
+            })()
+            const stored = (await store.getRevision(revisionId)) as RevisionRow
+            app = build({ getPublished: async () => ({ ...stored, document: { schemaVersion: 999 } }) })
+            const newer = await test(owner, { tags: ['v1'], config: 'published' })
+            expect([newer.status, await codeOf(newer)]).toEqual([409, 'config.unreadable'])
+        })
+
+        it('limits what it takes', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('web', 'v*'))
+
+            const [long] = await results(await test(owner, { tags: [`v${'1'.repeat(300)}`] }))
+            expect(long?.refusal?.code).toBe('release.invalid_tag')
+
+            for (const body of [
+                {},
+                { tags: [] },
+                { tags: Array(51).fill('v1') },
+                { tags: ['v'.repeat(1025)] },
+                { tags: ['v1'], config: 'latest' },
+                { tags: ['v1'], source: { kind: 'telepathy' } },
+                { tags: ['v1'], document: {} }
+            ]) {
+                const refused = await test(owner, body)
+                expect([refused.status, await codeOf(refused)]).toEqual([422, 'validation.failed'])
+            }
+            const large = await test(owner, { tags: ['v1'], type: 'x'.repeat(600_000) })
+            expect(large.status).toBe(413)
+            expect(await large.json()).toMatchObject({
+                code: 'request.too_large',
+                detail: 'Send at most 50 tags, in a body of at most 512 KB.'
+            })
+        })
+
+        it('is for someone who may configure the project, and is a plain 404 elsewhere', async () => {
+            const owner = person('owner')
+            await drafted(owner, type('secret-plan', 'v*'))
+            const body = { tags: ['v1.0.0'] }
+
+            const member = await test(person('member'), body)
+            expect(member.status).toBe(403)
+            expect(await member.text()).not.toContain('secret-plan')
+            expect((await test({ headers: {} }, body)).status).toBe(401)
+            const stranger = person('owner')
+            const other = ids.next()
+            people.set(stranger.id, { id: stranger.id, active: other, roles: { [other]: 'owner' } })
+            const theirs = await test(stranger, body)
+            expect([theirs.status, await codeOf(theirs)]).toEqual([404, 'not_found'])
         })
     })
 
