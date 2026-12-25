@@ -10,6 +10,7 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
+import type { NewJob } from '@grantgate/core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
     type ConnectionUpdate,
@@ -577,7 +578,7 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         const job = (id: string, dedupeKey: string, type = 'connection.health') => ({
             id,
             orgId: org,
-            type,
+            type: type as NewJob['type'],
             payload: {},
             runAt: clock.now(),
             dedupeKey

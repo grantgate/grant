@@ -6,7 +6,7 @@ import { hostname } from 'node:os'
 import { dirname } from 'node:path'
 import { createApiTokens, createAuth, createSetupTokens } from '@grantgate/auth'
 import { describeAllowlist } from '@grantgate/connector-sdk'
-import { RELEASE_CARD_JOB, RUN_CARD_JOB, startSetup, uuidv7Generator } from '@grantgate/core'
+import { startSetup, uuidv7Generator } from '@grantgate/core'
 import {
     type GuardedCallbackResultStore,
     openPg,
@@ -24,7 +24,7 @@ import { betterAuthLog } from './auth-log.ts'
 import { channelPace } from './card-delivery.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, ConfigError, loadConfig } from './config.ts'
-import { CONNECTION_HEALTH_JOB, healthCheckHandler, healthChecks } from './connection-health.ts'
+import { healthChecks } from './connection-health.ts'
 import { createConnectionTester } from './connection-test.ts'
 import {
     type ConnectorRuntimeOptions,
@@ -36,13 +36,13 @@ import {
 import { logExecutorChecksTo, MODULES } from './connectors.ts'
 import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
+import { jobHandlers } from './job-handlers.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
 import { deriveSubkey } from './keys.ts'
 import { createLinkTokens } from './link-token.ts'
 import { loginFrom, passkeyProblem } from './login.ts'
-import { type ReleaseCardOptions, releaseCardHandler } from './release-cards.ts'
+import type { ReleaseCardOptions } from './release-cards.ts'
 import { runCardScan } from './run-card-scan.ts'
-import { runCardHandler } from './run-cards.ts'
 import { composeRuns } from './run-composition.ts'
 import { createSecretVault, missingKeks } from './secret-vault.ts'
 import { announceSetup } from './setup-link.ts'
@@ -342,10 +342,9 @@ function startBackground() {
     const pace = channelPace()
     const runner = createJobRunner({
         store,
-        handlers: {
-            ...runs.handlers,
-            [CONNECTION_HEALTH_JOB]: healthCheckHandler({ store, tester }),
-            [RELEASE_CARD_JOB]: releaseCardHandler({
+        handlers: jobHandlers({
+            runs: runs.handlers,
+            cards: {
                 store,
                 notifierFor,
                 pace,
@@ -354,18 +353,9 @@ function startBackground() {
                 clock,
                 ids,
                 log: jobLog
-            }),
-            [RUN_CARD_JOB]: runCardHandler({
-                store,
-                notifierFor,
-                pace,
-                baseUrl: config.GRANT_BASE_URL,
-                runActions: true,
-                clock,
-                ids,
-                log: jobLog
-            })
-        },
+            },
+            health: { store, tester }
+        }),
         worker: `${hostname()}/${process.pid}/${ids.next()}`,
         concurrency: config.GRANT_WORKER_CONCURRENCY,
         pollMs: config.GRANT_JOB_POLL_MS,

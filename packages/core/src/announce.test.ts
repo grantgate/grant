@@ -58,7 +58,7 @@ function setup() {
 }
 
 describe('a first announce', () => {
-    it('creates a ready release with its version, fields, card and enrich (US-035)', async () => {
+    it('creates a ready release with its version, fields and card (US-035)', async () => {
         const s = setup()
         const result = await s.announce()
 
@@ -81,7 +81,7 @@ describe('a first announce', () => {
             events: [{ type: 'announced', actor: 'token:ci' }],
             supersede: true
         })
-        expect(s.jobs(0)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(0)).toEqual(['notify.card'])
         // The card job reads the release when it runs; it carries no state that could go stale.
         expect(s.write(0).jobs[0]).toEqual({
             id: expect.any(String),
@@ -89,9 +89,6 @@ describe('a first announce', () => {
             type: 'notify.card',
             payload: { releaseId: (result as { release: ReleaseRecord }).release.id },
             runAt: clock.now()
-        })
-        expect(s.write(0).jobs[1]).toMatchObject({
-            dedupeKey: expect.stringMatching(/^release\.enrich:.+:1$/)
         })
     })
 
@@ -109,7 +106,7 @@ describe('a first announce', () => {
         }
 
         // Enrichment is as for any announce.
-        expect(s.jobs(0)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(0)).toEqual(['notify.card'])
     })
 
     it('stores the commit SHA in lowercase', async () => {
@@ -118,7 +115,7 @@ describe('a first announce', () => {
         })
     })
 
-    it('records a failed build as failed, with the failure card and no enrich (US-038)', async () => {
+    it('records a failed build as failed, with the failure card (US-038)', async () => {
         const s = setup()
 
         expect(await s.announce({ status: 'failed' })).toMatchObject({
@@ -143,7 +140,7 @@ describe('a first announce', () => {
             await s.announce({ payload: {}, releaseTypes: [lifecycle({ readyOn: 'fields_complete' })] })
         ).toMatchObject({ ok: true, release: { status: 'building' } })
         // No card for a building release (10 §13).
-        expect(s.jobs(0)).toEqual(['release.enrich'])
+        expect(s.jobs(0)).toEqual([])
     })
 
     it('says which required fields keep a release building', async () => {
@@ -315,7 +312,6 @@ describe('a re-announce of the same build (10 §14)', () => {
         const s = setup()
 
         await s.announce()
-        s.stored().enrichedAt = clock.now()
         expect(await s.announce({ status: 'failed' })).toMatchObject({
             ok: true,
             outcome: 'status_changed',
@@ -333,7 +329,7 @@ describe('a re-announce of the same build (10 §14)', () => {
         expect(s.jobs(1)).toEqual(['notify.card'])
     })
 
-    it('makes a building release ready with a card, enriching only if it never was', async () => {
+    it('makes a building release ready with a card', async () => {
         const s = setup()
 
         await s.announce({ status: 'building' })
@@ -342,24 +338,19 @@ describe('a re-announce of the same build (10 §14)', () => {
             release: { status: 'ready', readyAt: clock.now() }
         })
         expect(s.write(1)).toMatchObject({ supersede: true, restore: false })
-        // Enrich of revision 1 may still be pending: the same dedupe key keeps it to one job.
-        expect(s.write(1).jobs.map((job) => job.dedupeKey ?? job.type)).toEqual([
-            'notify.card',
-            s.write(0).jobs[0]?.dedupeKey
-        ])
+        expect(s.jobs(1)).toEqual(['notify.card'])
 
-        s.stored().enrichedAt = clock.now()
         await s.announce({ status: 'failed' })
         await s.announce()
         expect(s.jobs(3)).toEqual(['notify.card'])
     })
 
-    it('enriches a build first announced as failed once it is ready', async () => {
+    it('makes a build first announced as failed ready, with its card', async () => {
         const s = setup()
 
         await s.announce({ status: 'failed' })
         expect(await s.announce()).toMatchObject({ outcome: 'status_changed', release: { status: 'ready' } })
-        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(1)).toEqual(['notify.card'])
     })
 
     it('fills the fields of a building release in place, even when the type rejects re-announcements', async () => {
@@ -716,7 +707,7 @@ describe('late results and cards', () => {
 
         await s.announce()
         await s.announce({ status: 'building', commitSha: 'abcdef1234' })
-        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(1)).toEqual(['notify.card'])
         expect(s.write(1)).toMatchObject({ restore: true, cardSeed: expect.any(String) })
     })
 
@@ -969,7 +960,7 @@ describe('a superseded release announced again', () => {
         const s = setup()
 
         await s.announce()
-        Object.assign(s.stored(), { status: 'superseded', supersededBy: 'newer', enrichedAt: clock.now() })
+        Object.assign(s.stored(), { status: 'superseded', supersededBy: 'newer' })
         return s
     }
 
@@ -988,7 +979,7 @@ describe('a superseded release announced again', () => {
             release: { status: 'superseded', supersededBy: 'newer', revision: 2, readyAt: clock.now() }
         })
         expect(s.write(1)).toMatchObject({ supersede: false, restore: false })
-        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(1)).toEqual(['notify.card'])
     })
 
     it('stays superseded through a rebuild or retry that starts as building', async () => {
@@ -1158,7 +1149,7 @@ describe('a re-announce of another build (10 §14)', () => {
                 restore: false
             }
         })
-        expect(s.jobs(1)).toEqual(['notify.card', 'release.enrich'])
+        expect(s.jobs(1)).toEqual(['notify.card'])
     })
 
     it('treats changed fields of a release already built like a new commit', async () => {

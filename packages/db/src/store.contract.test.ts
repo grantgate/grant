@@ -42,10 +42,14 @@ describe.each(harnesses)('RunStore on %s', (_name, make) => {
         }
     }
 
-    const job = (runId: string, overrides: Partial<NewJob> = {}): NewJob => ({
+    // The queue is tested with types of its own too.
+    const job = (
+        runId: string,
+        { type = 'run.dispatch', ...overrides }: Partial<Omit<NewJob, 'type'>> & { type?: string } = {}
+    ): NewJob => ({
         id: ids.next(),
         orgId: org,
-        type: 'run.dispatch',
+        type: type as NewJob['type'],
         payload: { runId },
         priority: 10,
         runAt: clock.now(),
