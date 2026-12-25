@@ -3,9 +3,23 @@
 // the tag a release type of it, and the release is announced as CI announces one through the API.
 
 import type { ReleaseType } from '@grantgate/config-model'
-import { type AnnounceError, type AnnouncePorts, announceRelease, matchReleaseType } from '@grantgate/core'
+import {
+    type AnnounceError,
+    type AnnouncePorts,
+    announceRelease,
+    type FieldIssue,
+    matchReleaseType
+} from '@grantgate/core'
 import type { ConfigStore, LegacyShimStore } from '@grantgate/db'
-import { type Answer, notARelease, notDeployed, posted, refused, TOO_MANY } from './legacy-release-answers.ts'
+import {
+    type Answer,
+    BUSY,
+    notARelease,
+    notDeployed,
+    posted,
+    refused,
+    TOO_MANY
+} from './legacy-release-answers.ts'
 import { legacyReleaseSetting } from './legacy-release-setting.ts'
 import { rateLimit } from './rate-limit.ts'
 import { releaseTypeReader } from './releases.ts'
@@ -35,19 +49,18 @@ const said = ({ code, message, hint }: AnnounceError) =>
 
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
 
-/** What is wrong with the first field that is not of its kind; absent and null are both left out. */
-function misshapen(body: Record<string, unknown>) {
-    for (const [name, max] of Object.entries(TEXTS)) {
-        const value = body[name]
+/** What is wrong with each value that is not of its kind; absent and null are both left out. */
+function misshapen(body: Record<string, unknown>): FieldIssue[] {
+    const texts = Object.entries(TEXTS).flatMap(([field, max]) => {
+        const value = body[field]
 
-        if (value != null && (typeof value !== 'string' || value.length > max)) {
-            return `"${name}" must be text of at most ${max} characters`
-        }
-    }
+        return value == null || (typeof value === 'string' && value.length <= max)
+            ? []
+            : [{ field, message: `"${field}" must be text of at most ${max} characters` }]
+    })
+    const lists = LISTS.filter((field) => body[field] != null && !Array.isArray(body[field]))
 
-    const list = LISTS.find((name) => body[name] != null && !Array.isArray(body[name]))
-
-    return list && `"${list}" must be a list`
+    return [...texts, ...lists.map((field) => ({ field, message: `"${field}" must be a list` }))]
 }
 
 /** The announce body that puts `artifact` where the field reads it from (03 §7.5). */
@@ -66,6 +79,14 @@ function payloadFor(type: ReleaseType, key: string, artifact: string | undefined
               unknown
           >)
 }
+
+/** The release types, the one of `id` without the fields named. */
+const typesWithout = (types: readonly ReleaseType[], id: string | undefined, without: ReadonlySet<string>) =>
+    without.size === 0
+        ? types
+        : types.map((type) =>
+              type.id === id ? { ...type, fields: type.fields.filter(({ key }) => !without.has(key)) } : type
+          )
 
 export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyOptions) {
     const releaseTypesOf = releaseTypeReader()
@@ -104,9 +125,18 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
             )
         }
 
+        // Stated, so that a failure counts even for another commit than the release's (03 D-03.29).
+        const status = body.status === 'success' ? 'ready' : 'failed'
         const wrong = misshapen(body)
+        // A good build is refused for what it cannot keep. A failed one is announced without it, since
+        // refusing it would leave a release ready that is not; only without its commit is it not known which
+        // build failed.
+        const fatal = wrong.find(({ field }) => status === 'ready' || field === 'commit_sha')
 
-        if (wrong) return refused(wrong)
+        if (fatal) return refused(fatal.message)
+
+        const leftOut: FieldIssue[] = [...wrong]
+        const given = { ...body, ...Object.fromEntries(wrong.map(({ field }) => [field, null])) }
 
         const tag = typeof body.release_tag === 'string' ? body.release_tag : ''
         const match = matchReleaseType(types.types, { tag, source: { kind: 'api' }, branch: null })
@@ -120,51 +150,88 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
         }
 
         // Any other mismatch is the announcement's to word.
-        const artifact = text(body.artifact)
+        const artifact = text(given.artifact)
         let placed: Record<string, unknown> = {}
 
         if (match.ok) {
             const { id } = match.type
             const key = Object.hasOwn(mapping.artifactField, id) ? mapping.artifactField[id] : undefined
-
-            if (key === undefined && artifact !== undefined) {
-                return refused(
-                    `The older release route has no field for the artifact of a ${id} release in project ${project.slug}. Name one in the settings of the route, or send no artifact.`
-                )
-            }
+            /** Why the artifact has no place in the announcement. */
+            let unplaced: string | undefined
 
             if (key !== undefined) {
                 const built = payloadFor(match.type, key, artifact)
 
-                if (!built) {
-                    return refused(
-                        `The older release route puts the artifact of a ${id} release in the field ${key}, which project ${project.slug} does not have. Fix the settings of the route.`
-                    )
+                if (built) {
+                    placed = built
+                } else {
+                    unplaced = `The older release route puts the artifact of a ${id} release in the field ${key}, which project ${project.slug} does not have. Fix the settings of the route.`
                 }
+            } else if (artifact !== undefined) {
+                unplaced = `The older release route has no field for the artifact of a ${id} release in project ${project.slug}. Name one in the settings of the route, or send no artifact.`
+            }
 
-                placed = built
+            if (unplaced) {
+                if (status === 'ready') return refused(unplaced)
+
+                leftOut.push({ field: 'artifact', message: unplaced })
             }
         }
 
-        // Stated, so that a failure counts even for another commit than the release's (03 D-03.29).
-        const status = body.status === 'success' ? 'ready' : 'failed'
-        const commit = text(body.commit_sha)
-        const url = text(body.release_url)
-        // What a field may read by the names the API's announcement has (03 §7.5).
-        const payload = { tag, ...(commit && { commit }), ...(url && { url }), status, ...placed }
-        const result = await announceRelease(releases, {
-            orgId,
-            projectId: project.id,
-            configRevisionId: published.id,
-            releaseTypes: types.types,
-            source: { kind: 'api' },
-            tag,
-            commitSha: commit ?? null,
-            url: url ?? null,
-            status,
-            payload,
-            actor: LEGACY_ACTOR
-        })
+        const commit = text(given.commit_sha)
+        let url = text(given.release_url)?.trim() || undefined
+        /** The fields, by key, that the announcement goes without: a failed build's only. */
+        const without = new Set<string>()
+        const announce = () =>
+            announceRelease(releases, {
+                orgId,
+                projectId: project.id,
+                configRevisionId: published.id,
+                releaseTypes: typesWithout(types.types, match.ok ? match.type.id : undefined, without),
+                source: { kind: 'api' },
+                tag,
+                commitSha: commit ?? null,
+                url: url ?? null,
+                status,
+                // What a field may read by the names the API's announcement has (03 §7.5).
+                payload: { tag, ...(commit && { commit }), ...(url && { url }), status, ...placed },
+                actor: LEGACY_ACTOR
+            })
+        let result = await announce()
+
+        // A failed build is recorded without what the announcement will not take: refusing it would leave a
+        // release ready that is not. The link first, then each field that cannot hold what it reads.
+        if (status === 'failed' && !result.ok && result.error.code === 'release.invalid_url') {
+            leftOut.push({ field: 'release_url', message: result.error.message })
+            url = undefined
+            result = await announce()
+        }
+
+        if (status === 'failed' && !result.ok && result.error.code === 'release.invalid_fields') {
+            const { issues } = result.error.details as { issues: FieldIssue[] }
+            leftOut.push(...issues)
+            for (const { field } of issues) without.add(field)
+            result = await announce()
+        }
+
+        // A type that takes no re-announcements refuses another build. A field that reads the status makes
+        // the same commit look like one, so its failure is sent once more with no field at all.
+        if (
+            status === 'failed' &&
+            !result.ok &&
+            result.error.code === 'release.reannounce_rejected' &&
+            match.ok
+        ) {
+            for (const { key } of match.type.fields) without.add(key)
+            leftOut.push({
+                field: 'fields',
+                message: 'Every field value was left out: this release type takes no re-announcements.'
+            })
+            result = await announce()
+        }
+
+        // Others kept writing the release: nothing was taken, and the same request can be sent again.
+        if (!result.ok && result.error.code === 'release.contended') return BUSY
 
         if (!result.ok) return refused(said(result.error))
 
@@ -174,9 +241,12 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
             return refused(result.warnings.map(({ message }) => message).join('; '))
         }
 
-        if (result.warnings.length > 0) {
+        // A field left out is already named: that its value was then ignored is not news.
+        const warnings = [...leftOut, ...result.warnings.filter(({ field }) => !without.has(field))]
+
+        if (warnings.length > 0) {
             log.warn(
-                { project: project.slug, tag: tag.slice(0, 200), warnings: result.warnings },
+                { project: project.slug, tag: tag.slice(0, 200), warnings },
                 'the older release route announced a release with warnings'
             )
         }
