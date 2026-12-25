@@ -29,6 +29,15 @@ import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 /** The card of a run that asked for approval. */
 export const runCardKey = (runId: string) => `run:${runId}`
 
+/**
+ * Whether the release has been built again since a run of `releaseRevision` was admitted, or is being built
+ * again: the release's card is then about that build, and news of the run is told on a card of the run's own.
+ */
+export const builtAgain = (
+    release: Pick<ReleaseRecord, 'revision' | 'status' | 'buildPending'>,
+    releaseRevision: number
+) => release.revision !== releaseRevision || release.status === 'building' || release.buildPending
+
 /** The job that shows a run as it stands on its cards. Its payload names the run. */
 export const RUN_CARD_JOB = 'notify.run_card'
 

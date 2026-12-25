@@ -130,12 +130,14 @@ const withheld = (name: string, path: string): CardIssue => ({
     path
 })
 
-/** What a run's card is rendered with for a channel (08 §6). No buttons yet. */
+/** What a run's card is rendered with for a channel (08 §6). */
 export function runCardInput(
     facts: RunCardFacts & {
         channel: Channel
         /** The published revision's number, carried in buttons to tell old cards (08 §2). */
         revision: number
+        /** The release's buttons; none unless given. No run has buttons of its own yet. */
+        buttons?: CardInput['buttons']
     }
 ): { input: CardInput; warnings: CardIssue[] } {
     const { run, placement, people, release, project, config, channel, now } = facts
@@ -218,7 +220,7 @@ export function runCardInput(
         ...(statusBy && { statusBy }),
         ...(placement.status === 'cancelled' &&
             run.result?.error?.code === CANCELLED_UNCONFIRMED && { mayStillBeRunning: true }),
-        buttons: { auto: [] },
+        buttons: facts.buttons ?? { auto: [] },
         urls: {
             openInGrant: runReleasePage(facts),
             ...(scope.release.url && { releaseNotes: scope.release.url }),

@@ -32,6 +32,8 @@ interface Catalog {
         approvalNeeded: string
         /** How a waiting run is approved or rejected today: the routes' paths follow it. */
         howToApprove: string
+        /** On news of a run whose release has been built again: the build it was follows. */
+        earlierBuild: string
         /** Between two counts: "1 of 2". */
         of: string
         isFrozen: string
@@ -98,6 +100,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         defaults: {
             approvalNeeded: 'Approval needed',
             howToApprove: 'Approve or reject it with a signed-in session; a rejection needs a comment',
+            earlierBuild: 'Of an earlier build; a newer one has been started since',
             of: 'of',
             isFrozen: 'is frozen',
             commit: 'Commit',
@@ -158,6 +161,7 @@ const CATALOGS: Record<Locale, Catalog> = {
         defaults: {
             approvalNeeded: 'รออนุมัติ',
             howToApprove: 'อนุมัติหรือปฏิเสธด้วยเซสชันที่ลงชื่อเข้าใช้ การปฏิเสธต้องใส่ความเห็น',
+            earlierBuild: 'เป็นของบิลด์ก่อนหน้า มีการเริ่มบิลด์ใหม่กว่าแล้ว',
             of: 'จาก',
             isFrozen: 'ถูกระงับชั่วคราว',
             commit: 'Commit',
