@@ -2,7 +2,13 @@
 // A connection as its connector sees it (.plan/11 §5): secrets opened from the vault as asked for, a cache
 // that forgets on time, and a test's checks summed up as the connection's status.
 
-import { ConnectorError, type ConnectorModule, type HealthCheck } from '@grantgate/connector-sdk'
+import {
+    type ConnectionUses,
+    ConnectorError,
+    type ConnectorModule,
+    type HealthCheck,
+    type NotifierManifest
+} from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
 import {
     connectorContext,
@@ -127,6 +133,43 @@ describe('the connector runtime', () => {
             ]
         })
         expect(await testConnection(options, undefined, connection)).toBeUndefined()
+    })
+
+    it('gives the test of a chat connection the channels that send through it', async () => {
+        const given: Array<ConnectionUses | undefined> = []
+        const testing = moduleTesting(async (_ctx, uses) => {
+            given.push(uses)
+            return [{ id: 'a', status: 'ok', message: 'Fine.' }]
+        })
+        const chat: ConnectorModule = {
+            ...testing,
+            manifest: { ...testing.manifest, notifier: { modes: ['app'] } as unknown as NotifierManifest }
+        }
+        const asked: unknown[] = []
+        const store = {
+            connectionChannels: async (...args: unknown[]) => {
+                asked.push(args)
+                return [{ projectSlug: 'web', channelId: 'releases', mode: 'app', target: 'spaces/A' }]
+            }
+        }
+
+        await testConnection(options, chat, connection, undefined, store)
+        // A connector that posts no cards has no channels to look for.
+        await testConnection(options, testing, connection, undefined, store)
+
+        expect(given).toEqual([
+            { channels: [{ mode: 'app', address: 'spaces/A', usedBy: 'web/releases' }] },
+            { channels: [] }
+        ])
+        // One more than it gives the test, to know whether there are more.
+        expect(asked).toEqual([[{ orgId: connection.orgId }, connection.id, 501]])
+
+        const row = { projectSlug: 'web', channelId: 'releases', mode: 'app', target: 'spaces/A' }
+        const many = { connectionChannels: async () => Array.from({ length: 501 }, () => row) }
+        await testConnection(options, chat, connection, undefined, many)
+
+        expect(given.at(-1)?.channels).toHaveLength(500)
+        expect(given.at(-1)?.more).toBe(true)
     })
 
     it('stops a test when its caller says to, as well as at its own limit', async () => {

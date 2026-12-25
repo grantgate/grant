@@ -28,6 +28,11 @@ const invalid = (message: string, hint: string) =>
 const WEBHOOK =
     /^https:\/\/chat\.googleapis\.com\/v1\/(spaces\/[A-Za-z0-9_-]+)\/messages\?(?=.*\bkey=)(?=.*\btoken=)[^#\s]*$/
 
+/** Spaces whose membership one test asks about at once. */
+const CHECKS_AT_ONCE = 5
+/** No space is asked about later than this into a test: what is under way keeps the rest of its time. */
+const START_WITHIN_MS = 25_000
+
 /** Payloads of the card's interactive buttons, in the order they are shown. */
 const buttonsOf = (card: CardDocument): ButtonPayload[] =>
     card.blocks.flatMap((block) =>
@@ -265,6 +270,7 @@ export function googleChatNotifier(
         },
 
         async health(targets): Promise<HealthCheck[]> {
+            const started = ctx.clock.now().getTime()
             const checks: HealthCheck[] = []
             // A passing problem (Google down, rate limited, a timeout) says nothing about the connection: a
             // warning, so `error` is kept for what is wrong with it.
@@ -309,45 +315,53 @@ export function googleChatNotifier(
                 checks.push(account)
             }
 
-            for (const target of targets) {
+            const late = () => ctx.signal.aborted || ctx.clock.now().getTime() - started >= START_WITHIN_MS
+
+            const checkTarget = async (target: ChannelTarget): Promise<HealthCheck> => {
                 if (target.mode === 'webhook') {
                     const id = `webhook:${target.address}`
 
                     try {
                         const url = await ctx.secrets.getOptional(target.address)
 
-                        checks.push(
-                            url && WEBHOOK.test(url.trim())
-                                ? { id, status: 'ok', message: 'The webhook URL is set.' }
-                                : {
-                                      id,
-                                      status: 'fail',
-                                      message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
-                                  }
-                        )
+                        return url && WEBHOOK.test(url.trim())
+                            ? { id, status: 'ok', message: 'The webhook URL is set.' }
+                            : {
+                                  id,
+                                  status: 'fail',
+                                  message: `The secret ${target.address} does not hold a Google Chat incoming webhook URL. Copy it from the space’s Apps & integrations > Webhooks; it starts with https://chat.googleapis.com/v1/spaces/.`
+                              }
                     } catch (error) {
-                        checks.push(fail(id, error))
+                        return fail(id, error)
                     }
-                    continue
                 }
 
+                const id = `space:${target.address}`
+
                 if (!SPACE.test(target.address)) {
-                    checks.push({
-                        id: `space:${target.address}`,
+                    return {
+                        id,
                         status: 'fail',
                         message: `${target.address} is not a Google Chat space name; use one such as spaces/AAAA.`
-                    })
-                    continue
+                    }
                 }
 
                 if (account?.status !== 'ok') {
-                    checks.push({
-                        id: `space:${target.address}`,
+                    return {
+                        id,
                         // As passing, or not, as what keeps Grant from signing in.
                         status: account?.status ?? 'fail',
                         message: `Membership of ${target.address} cannot be checked until the service account signs in.`
-                    })
-                    continue
+                    }
+                }
+
+                // Never asked, so nothing is known against it: no warning.
+                if (late()) {
+                    return {
+                        id,
+                        status: 'ok',
+                        message: `${target.address} was not checked: Google Chat answered too slowly for this test to reach it.`
+                    }
                 }
 
                 try {
@@ -355,15 +369,23 @@ export function googleChatNotifier(
                         operation: 'google_chat.space',
                         what: target.address
                     })
-                    checks.push({
-                        id: `space:${target.address}`,
-                        status: 'ok',
-                        message: `The app is in ${target.address}.`
-                    })
+                    return { id, status: 'ok', message: `The app is in ${target.address}.` }
                 } catch (error) {
-                    checks.push(fail(`space:${target.address}`, error))
+                    return fail(id, error)
                 }
             }
+
+            // A few at a time, their checks kept in the order of the targets.
+            const found: HealthCheck[] = []
+            let next = 0
+            const work = async () => {
+                while (next < targets.length) {
+                    const index = next++
+                    found[index] = await checkTarget(targets[index] as ChannelTarget)
+                }
+            }
+            await Promise.all(Array.from({ length: CHECKS_AT_ONCE }, work))
+            checks.push(...found)
 
             return checks
         }

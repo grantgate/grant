@@ -757,6 +757,27 @@ export function createSqliteConfigStore(driver: SqliteDriver): ConfigStore {
             }
         },
 
+        async connectionChannels(scope, connectionId, limit) {
+            return db
+                .select({
+                    projectSlug: project.slug,
+                    channelId: projectChannel.channelId,
+                    mode: projectChannel.mode,
+                    target: projectChannel.target
+                })
+                .from(projectChannel)
+                .innerJoin(project, eq(project.id, projectChannel.projectId))
+                .where(
+                    and(
+                        eq(project.orgId, sameId(scope.orgId)),
+                        isNull(project.archivedAt),
+                        eq(projectChannel.connectionId, sameId(connectionId))
+                    )
+                )
+                .orderBy(asc(project.slug), asc(projectChannel.channelId))
+                .limit(limit)
+        },
+
         async connectionUsages(scope, connectionId, limit) {
             return db
                 .select({ projectId: projectConnectionUsage.projectId, path: projectConnectionUsage.path })

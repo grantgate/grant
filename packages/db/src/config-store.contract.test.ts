@@ -910,6 +910,58 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         expect(await listed('not-an-id', 'spaces/A')).toEqual([])
     })
 
+    it('lists the channels that send through a connection, but those of archived projects', async () => {
+        const [chat, other, tail] = [ids.next(), ids.next(), ids.next().slice(-6)]
+
+        for (const id of [chat, other]) {
+            await store.createConnection({
+                id,
+                orgId: org,
+                kind: 'google_chat',
+                name: `Chat ${id}`,
+                config: {},
+                connectorVersion: '0.0.0',
+                createdBy: ids.next(),
+                now: clock.now(),
+                secrets: []
+            })
+        }
+
+        const posting = async (slug: string, connection = chat) => {
+            projectId = ids.next()
+            await store.createProject({ id: projectId, orgId: org, slug, name: slug, now: clock.now() })
+            await publishDocument({
+                ...documentOf({ slug }),
+                channels: [
+                    { id: 'releases', kind: 'google_chat', connection, target: 'spaces/A' },
+                    { id: 'hook', kind: 'google_chat', connection, target: 'HOOK', mode: 'webhook' }
+                ]
+            })
+        }
+
+        await posting(`b-${tail}`)
+        await posting(`a-${tail}`)
+        await posting(`c-${tail}`, other)
+
+        const listed = async (orgId: string, limit = 10, connectionId = chat) =>
+            (await store.connectionChannels({ orgId }, connectionId, limit)).map(
+                ({ projectSlug, channelId, mode, target }) => `${projectSlug}/${channelId} ${mode} ${target}`
+            )
+        const of = (project: string) => [
+            `${project}-${tail}/hook webhook HOOK`,
+            `${project}-${tail}/releases app spaces/A`
+        ]
+
+        expect(await listed(org)).toEqual([...of('a'), ...of('b')])
+        expect(await listed(org, 3)).toEqual([...of('a'), of('b')[0]])
+        expect(await listed(org, 10, chat.toUpperCase())).toEqual([...of('a'), ...of('b')])
+        expect(await listed(ids.next())).toEqual([])
+        expect(await listed(org, 10, 'not-an-id')).toEqual([])
+        const first = await store.findProject(org, `a-${tail}`)
+        await store.setProjectArchived(org, first?.id ?? '', true, clock.now())
+        expect(await listed(org)).toEqual(of('b'))
+    })
+
     it('rolls the whole publish back when one projection row fails', async () => {
         const opened = await openDraft()
         const draft = draftOf(opened)

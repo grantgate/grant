@@ -3,6 +3,7 @@
 // builds for one connection, with its secrets opened from the vault as they are asked for, every request
 // through SafeFetch, and a per-process cache. Testing a connection runs its connector's test with it.
 
+import type { ChannelMode } from '@grantgate/config-model'
 import {
     type Clock,
     type ConnectionInfo,
@@ -15,7 +16,7 @@ import {
     type Logger,
     type SafeFetch
 } from '@grantgate/connector-sdk'
-import type { ConnectionStore } from '@grantgate/db'
+import type { ConfigStore, ConnectionStore } from '@grantgate/db'
 import { grantText, logFields, withCode } from './error-text.ts'
 import type { SecretVault } from './secret-vault.ts'
 
@@ -248,16 +249,34 @@ const said = (error: unknown) =>
 /** At most `max` characters, never half of a surrogate pair (which cannot be stored). */
 const cut = (text: string, max: number) => Array.from(text).slice(0, max).join('')
 
+/** Channels read for one test: the connector is told when there are more, and says what it checked. */
+const CHANNELS_READ = 500
+
 /** Runs the connector's test, or undefined when it has none. A test that throws is a failed check. */
 export async function testConnection(
     options: ConnectorRuntimeOptions,
     module: ConnectorModule | undefined,
     connection: ConnectionInfo & { rowVersion?: number },
     /** The caller's own limit, such as a job's: the test stops at whichever comes first. */
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** Where the channels of a chat connection are read from, for its test to check them. */
+    store?: Pick<ConfigStore, 'connectionChannels'>
 ): Promise<TestResult | undefined> {
     if (!module?.test) {
         return undefined
+    }
+    // Read before the test: a database that cannot be read says nothing about the connection.
+    const channels =
+        module.manifest.notifier && store
+            ? await store.connectionChannels({ orgId: connection.orgId }, connection.id, CHANNELS_READ + 1)
+            : []
+    const uses = {
+        channels: channels.slice(0, CHANNELS_READ).map(({ projectSlug, channelId, mode, target }) => ({
+            mode: mode as ChannelMode,
+            address: target,
+            usedBy: `${projectSlug}/${channelId}`
+        })),
+        ...(channels.length > CHANNELS_READ && { more: true })
     }
 
     let checks: HealthCheck[]
@@ -270,7 +289,8 @@ export async function testConnection(
                 signal
                     ? AbortSignal.any([AbortSignal.timeout(TEST_TIMEOUT_MS), signal])
                     : AbortSignal.timeout(TEST_TIMEOUT_MS)
-            )
+            ),
+            uses
         )
     } catch (error) {
         // Stopped by the caller (a job out of time, a shutdown): that says nothing about the connection, so

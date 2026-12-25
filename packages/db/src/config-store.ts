@@ -42,6 +42,13 @@ export interface ProjectRow {
     archived: boolean
 }
 
+export interface ConnectionChannel {
+    projectSlug: string
+    channelId: string
+    mode: string
+    target: string
+}
+
 export interface RevisionRow {
     id: string
     projectId: string
@@ -399,6 +406,11 @@ export interface ConfigStore {
     ): Promise<RevisionHistoryRow[]>
     /** Environments and actions by order, everything else by id or path. */
     readProjections(projectId: string): Promise<StoredProjections>
+    /**
+     * The channels that send through a connection, by the published configurations of the organization's
+     * projects that are not archived, by project and channel; at most `limit`.
+     */
+    connectionChannels(scope: OrgScope, connectionId: string, limit: number): Promise<ConnectionChannel[]>
     /** Where the organization's published configuration uses a connection, to say what keeps it; at most `limit`. */
     connectionUsages(
         scope: OrgScope,

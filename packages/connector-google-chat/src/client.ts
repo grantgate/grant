@@ -327,6 +327,13 @@ function explain(
                 hint: 'Check that the Google Chat API is enabled in the service account’s Cloud project, or create a new key for the service account.'
             }
         case 403:
+            if (operation === 'google_chat.spaces') {
+                return {
+                    message: 'Google Chat did not permit the app to list its spaces.',
+                    hint: 'Check that the Google Chat API is enabled and its app is configured in the service account’s Cloud project. The app needs no further scope.'
+                }
+            }
+
             // Only when Chat says so: a 403 on update can also mean the app left the space.
             if (
                 operation === 'google_chat.update' &&

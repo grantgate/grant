@@ -733,6 +733,31 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
             }
         },
 
+        async connectionChannels(scope, connectionId, limit) {
+            if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
+                return []
+            }
+
+            return db
+                .select({
+                    projectSlug: project.slug,
+                    channelId: projectChannel.channelId,
+                    mode: projectChannel.mode,
+                    target: projectChannel.target
+                })
+                .from(projectChannel)
+                .innerJoin(project, eq(project.id, projectChannel.projectId))
+                .where(
+                    and(
+                        eq(project.orgId, scope.orgId),
+                        isNull(project.archivedAt),
+                        eq(projectChannel.connectionId, connectionId)
+                    )
+                )
+                .orderBy(sql`${project.slug} COLLATE "C"`, sql`${projectChannel.channelId} COLLATE "C"`)
+                .limit(limit)
+        },
+
         async connectionUsages(scope, connectionId, limit) {
             if (!isUuid(scope.orgId) || !isUuid(connectionId)) {
                 return []
