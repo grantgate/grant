@@ -6,20 +6,22 @@
 import {
     type CreateReleaseResult,
     type FieldValue,
+    type KeptChange,
     type NewRelease,
     type OrgScope,
     RELEASE_CARD_JOB,
     type ReleaseAuthor,
     type ReleaseChanges,
     type ReleaseRecord,
+    type ReleaseSummary,
     type ReleaseUpdate,
     type ReleaseVersion,
     type ReleaseWrite
 } from '@grantgate/core'
-import { and, asc, desc, eq, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getColumns, inArray, or, type SQL, sql } from 'drizzle-orm'
 import { isUuid } from './config-store.ts'
 import { expiryTime, insertJob, lockProjectRuns, type PgDb, type Tx } from './pg-store.ts'
-import { release, releaseEvent } from './schema/pg.ts'
+import { change, release, releaseEvent } from './schema/pg.ts'
 import { newerReadyText, releaseOlder, undeployedText, unstartedRunList } from './schema/shared.ts'
 import {
     assertReleaseIds,
@@ -37,8 +39,8 @@ type Row = typeof release.$inferSelect
  */
 const readCommitted = { isolationLevel: 'read committed' } as const
 
-const toRecord = (row: Row): ReleaseRecord => {
-    const { opToken: _token, changesCount: _count, buildUrl: _url, ...rest } = row
+const toSummary = (row: Row): ReleaseSummary => {
+    const { opToken: _token, ...rest } = row
 
     return {
         ...rest,
@@ -50,8 +52,30 @@ const toRecord = (row: Row): ReleaseRecord => {
     }
 }
 
-/** The release columns a change sets; undefined fields are left alone. */
-const changeColumns = (set: ReleaseChanges): Partial<typeof release.$inferInsert> =>
+/** A release's changes as one JSON list, read by the statement that reads its row. */
+const changeList = sql<ListedRow[]>`(
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'sha', c.sha, 'message', c.message, 'authorName', c.author_name, 'authorLogin', c.author_login,
+        'prNumber', c.pr_number, 'prUrl', c.pr_url, 'issueKeys', c.issue_keys,
+        -- Milliseconds: as text, the time would depend on the session's time zone.
+        'committedAt', round(extract(epoch FROM c.committed_at) * 1000)) ORDER BY c.position), '[]'::jsonb)
+    FROM change AS c WHERE c.release_id = release.id)`
+
+type ListedRow = Omit<KeptChange, 'committedAt'> & { committedAt: number | null }
+
+const toRecord = ({ changes, ...row }: Row & { changes: ListedRow[] }): ReleaseRecord => ({
+    ...toSummary(row),
+    changes: changes.map(({ committedAt, ...kept }) => ({
+        ...kept,
+        committedAt: committedAt === null ? null : new Date(committedAt)
+    }))
+})
+
+const changeRows = (orgId: string, releaseId: string, changes: readonly KeptChange[]) =>
+    changes.map((kept, position) => ({ ...kept, id: crypto.randomUUID(), orgId, releaseId, position }))
+
+/** The release columns a change sets; undefined fields are left alone. The list has rows of its own. */
+const changeColumns = ({ changes: _list, ...set }: ReleaseChanges): Partial<typeof release.$inferInsert> =>
     Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined))
 
 /**
@@ -226,13 +250,15 @@ const expireRuns = (
 
 export function createPgReleaseStore(db: PgDb): ReleaseStore {
     // Ids are uuid columns here; anything else is not found, as on SQLite and D1.
+    const withChanges = { ...getColumns(release), changes: changeList }
+
     const getRelease = async (scope: OrgScope, id: string) => {
         if (!isUuid(scope.orgId) || !isUuid(id)) {
             return undefined
         }
 
         const [row] = await db
-            .select()
+            .select(withChanges)
             .from(release)
             .where(and(eq(release.orgId, scope.orgId), eq(release.id, id)))
             .limit(1)
@@ -246,7 +272,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
         }
 
         const [row] = await db
-            .select()
+            .select(withChanges)
             .from(release)
             .where(
                 and(
@@ -269,17 +295,22 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             assertReleaseIds(input)
             cardSeedOf(write)
 
+            const { changes, ...columns } = input
             const created = await db.transaction(async (tx) => {
                 await lockProjectRuns(tx, input.projectId)
 
                 const inserted = await tx
                     .insert(release)
-                    .values({ ...input, updatedAt: input.createdAt })
+                    .values({ ...columns, updatedAt: input.createdAt })
                     .onConflictDoNothing()
                     .returning({ id: release.id })
 
                 if (inserted.length === 0) {
                     return false
+                }
+
+                if (changes?.length) {
+                    await tx.insert(change).values(changeRows(input.orgId, input.id, changes))
                 }
 
                 await sideEffects(tx, input.id, write, input.createdAt)
@@ -345,6 +376,15 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                     return false
                 }
 
+                // The list is replaced whole.
+                if (set.changes) {
+                    await tx.delete(change).where(eq(change.releaseId, id))
+
+                    if (set.changes.length) {
+                        await tx.insert(change).values(changeRows(scope.orgId, id, set.changes))
+                    }
+                }
+
                 if (expireOpenRuns) {
                     await expireRuns(tx, id, expireOpenRuns, now)
                 }
@@ -356,7 +396,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
             return updated ? getRelease(scope, id) : undefined
         },
 
-        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]> {
+        async listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]> {
             const { after } = query
 
             if (!isUuid(scope.orgId) || !isUuid(query.projectId) || (after && !isUuid(after.id))) {
@@ -394,7 +434,7 @@ export function createPgReleaseStore(db: PgDb): ReleaseStore {
                 .orderBy(desc(release.createdAt), desc(release.id))
                 .limit(query.limit)
 
-            return rows.map(toRecord)
+            return rows.map(toSummary)
         },
 
         async listReleaseEvents(

@@ -11,7 +11,7 @@ import {
     MAX_AUTHOR_COMMITS,
     MAX_AUTHOR_LOGIN,
     MAX_AUTHOR_NAME,
-    type ReleaseRecord
+    type ReleaseSummary
 } from '@grantgate/core'
 import type { ConfigStore, RevisionRow } from '@grantgate/db'
 import { Hono } from 'hono'
@@ -73,7 +73,7 @@ const announceBody = z.looseObject({
 })
 
 /** What the caller gets back of a release: what it is now, not the bookkeeping behind it. */
-export const releaseView = (release: ReleaseRecord) => ({
+export const releaseView = (release: ReleaseSummary) => ({
     id: release.id,
     projectId: release.projectId,
     type: release.releaseTypeId,

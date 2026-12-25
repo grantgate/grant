@@ -24,6 +24,7 @@ import type {
     OrgScope,
     ReleaseRecord,
     ReleaseRepository,
+    ReleaseSummary,
     ReleaseWrite,
     RunApprovalDecision,
     RunDetail,
@@ -530,7 +531,7 @@ export interface ReleaseEventRow {
 export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
     /** A project's releases, newest first (09 §13.4, 05 §5). */
-    listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseRecord[]>
+    listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]>
     /** Oldest first; with `last`, only the latest that many, still oldest first. */
     listReleaseEvents(scope: OrgScope, releaseId: string, page?: { last: number }): Promise<ReleaseEventRow[]>
 }

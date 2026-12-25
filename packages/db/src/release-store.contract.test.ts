@@ -4,10 +4,14 @@
 import type { ReleaseType } from '@grantgate/config-model'
 import {
     announceRelease,
+    type KeptChange,
+    MAX_CHANGES,
     type NewRelease,
     parseVersion,
     RELEASE_CARD_JOB,
+    type ReleaseChanges,
     type ReleaseRecord,
+    type ReleaseSummary,
     type ReleaseVersion,
     versionSortKey
 } from '@grantgate/core'
@@ -144,6 +148,9 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
                 buildAttempt: null,
                 enrichedAt: null,
                 authors: [],
+                changes: [],
+                changesCount: 0,
+                buildUrl: null,
                 updatedAt: input.createdAt,
                 rowVersion: 1,
                 buildPending: false
@@ -529,6 +536,121 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
         )
 
         expect(cleared?.authors).toEqual([])
+    })
+
+    const change = (message: string, overrides: Partial<KeptChange> = {}): KeptChange => ({
+        sha: '',
+        message,
+        authorName: null,
+        authorLogin: null,
+        prNumber: null,
+        prUrl: null,
+        issueKeys: [],
+        committedAt: null,
+        ...overrides
+    })
+    const rewrite = async (id: string, set: ReleaseChanges, expected?: { rowVersion: number }) =>
+        store.updateRelease(
+            scope,
+            { id, expected: expected ?? (await readNow(id)), set, now: clock.now() },
+            { events: [], jobs: [] }
+        )
+
+    scenario('keeps the changes and the build link of a release, in the order given', async () => {
+        const changes = [
+            change('feat: “quoted” 😀', {
+                sha: 'abcdef0123',
+                authorName: 'Ann',
+                authorLogin: 'ann',
+                prNumber: 12,
+                prUrl: 'https://git.acme.test/web/pull/12',
+                issueKeys: ['WEB-2', 'WEB-1'],
+                committedAt: new Date('2026-12-01T03:04:05.678Z')
+            }),
+            change('fix: bare')
+        ]
+        const buildUrl = 'https://ci.acme.test/runs/1'
+        const told = release('v1.0.0', { changes, changesCount: 7, buildUrl })
+        const untold = release('v1.1.0')
+
+        await create(told)
+        await create(untold)
+
+        const kept = { changes, changesCount: 7, buildUrl }
+
+        expect(await store.getRelease(scope, told.id)).toMatchObject(kept)
+        expect(await store.findRelease(scope, project, 'web', 'v1.0.0')).toMatchObject(kept)
+        expect(await store.getRelease(scope, untold.id)).toMatchObject({
+            changes: [],
+            changesCount: 0,
+            buildUrl: null
+        })
+
+        const listed = await store.listReleases(scope, { projectId: project, limit: 10 })
+
+        expect(listed.find((row) => row.id === told.id)).toMatchObject({ changesCount: 7, buildUrl })
+        expect(listed.flatMap(Object.keys)).not.toContain('changes')
+    })
+
+    scenario('replaces the list whole, and only by a write that is taken', async () => {
+        const told = release('v1.0.0', { changes: [change('one'), change('two')], changesCount: 2 })
+
+        await create(told)
+
+        const before = await readNow(told.id)
+        const written = await rewrite(told.id, { changes: [change('three')], changesCount: 1 })
+
+        expect(written).toMatchObject({ changes: [change('three')], changesCount: 1 })
+        // Read before the write above: it loses, and its list with it.
+        expect(await rewrite(told.id, { changes: [change('late')], changesCount: 1 }, before)).toBeUndefined()
+        expect((await rewrite(told.id, { url: 'https://acme.test' }))?.changes).toEqual([change('three')])
+
+        // Another announce that made the same tag first: this one writes no row.
+        await create({ ...release('v1.0.0'), changes: [change('second')], changesCount: 1 })
+        expect((await store.getRelease(scope, told.id))?.changes).toEqual([change('three')])
+
+        expect(await rewrite(told.id, { changes: [], changesCount: 0 })).toMatchObject({
+            changes: [],
+            changesCount: 0
+        })
+    })
+
+    // The first and last years a change may name, and one that other time zones print with seconds.
+    const times = ['0001-01-01T00:00:00.000Z', '1800-01-01T12:00:00.123Z', '9999-12-31T23:59:59.999Z']
+    const dated = times.map((at) => change(at, { committedAt: new Date(at) }))
+
+    scenario('reads the times of its changes as they were written', async () => {
+        const told = release('v1.0.0', { changes: dated, changesCount: dated.length })
+
+        await create(told)
+        expect((await store.getRelease(scope, told.id))?.changes).toEqual(dated)
+    })
+
+    describe.runIf(dialect === 'postgres')('in a session of another time zone', () => {
+        const sessions = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+        it.each(['America/New_York', 'Asia/Bangkok'])('reads the times as written, in %s', async (zone) => {
+            project = ids.next()
+            const told = release('web-v1.0.0', { changes: dated, changesCount: dated.length })
+            const session = await sessions.connect()
+
+            await session.client.query(`SET TIME ZONE '${zone}'`)
+            await create(told)
+            expect((await createPgReleaseStore(session.db).getRelease(scope, told.id))?.changes).toEqual(
+                dated
+            )
+        })
+    })
+
+    scenario('takes as long a list as is kept', async () => {
+        const changes = Array.from({ length: MAX_CHANGES }, (_, at) => change(`change ${at}`))
+        const told = release('v1.0.0', { changes, changesCount: MAX_CHANGES })
+
+        await create(told)
+        expect((await store.getRelease(scope, told.id))?.changes).toEqual(changes)
+        expect((await rewrite(told.id, { changes: changes.toReversed() }))?.changes).toEqual(
+            changes.toReversed()
+        )
     })
 
     it('refuses ids that are not UUIDs on every dialect', async () => {
@@ -1068,14 +1190,19 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
             await create({ ...release('web-v9.0.0'), projectId: ids.next() })
             await create({ ...release('web-v9.1.0'), orgId: ids.next() })
 
-            const tags = (rows: ReleaseRecord[]) => rows.map((row) => row.tag)
+            const tags = (rows: ReleaseSummary[]) => rows.map((row) => row.tag)
             const all = await store.listReleases(scope, { projectId: project, limit: 10 })
 
             expect(tags(all)).toEqual(['web-v1.3.0', 'Web-V1.2.0', 'api-v1.0.0', 'web-v1.1.0', 'web-v1.0.0'])
-            expect(all[0]).toEqual(await store.getRelease(scope, b as string))
+            const { changes: _list, ...single } = (await store.getRelease(
+                scope,
+                b as string
+            )) as ReleaseRecord
+
+            expect(all[0]).toEqual(single)
 
             // A release a page: every page boundary, the one between the two of the same time included.
-            const walked: ReleaseRecord[] = []
+            const walked: ReleaseSummary[] = []
 
             for (let page = 0; page <= all.length; page += 1) {
                 const last = walked.at(-1)

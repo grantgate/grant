@@ -107,6 +107,7 @@ export type {
     ReleaseChanges,
     ReleaseRecord,
     ReleaseRepository,
+    ReleaseSummary,
     ReleaseUpdate,
     ReleaseWrite,
     RunDetail,

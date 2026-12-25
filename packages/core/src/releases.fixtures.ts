@@ -103,7 +103,10 @@ export function memoryReleases(): MemoryReleases {
                 rowVersion: 1,
                 buildPending: false,
                 buildAttempt: release.buildAttempt ?? null,
-                authors: release.authors ?? []
+                authors: release.authors ?? [],
+                changes: release.changes ?? [],
+                changesCount: release.changesCount ?? 0,
+                buildUrl: release.buildUrl ?? null
             }
 
             releases.push(record)

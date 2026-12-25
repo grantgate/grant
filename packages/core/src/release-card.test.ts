@@ -59,6 +59,9 @@ const release = (overrides: Partial<ReleaseRecord> = {}): ReleaseRecord => ({
     projectId: '0193d1f2-0000-7000-8000-0000000000p1',
     releaseTypeId: 'web',
     authors: [],
+    changes: [],
+    changesCount: 0,
+    buildUrl: null,
     tag: 'v1.4.2',
     version: {
         scheme: 'semver',
