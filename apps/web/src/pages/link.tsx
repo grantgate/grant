@@ -6,8 +6,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, useParams, useRouter } from '@tanstack/react-router'
 import { type FormEvent, useState } from 'react'
-import { ApiError, api, apiFor, type LinkView } from '../api.ts'
-import { Button, ErrorNote, Page } from '../ui.tsx'
+import { ApiError, api, apiFor, type LinkView, pastClockSkew, type RunRequest } from '../api.ts'
+import { Button, ConfirmWithPasskey, ErrorNote, Page, useShown } from '../ui.tsx'
 import {
     blocking,
     type Filled,
@@ -103,6 +103,16 @@ function told(error: Error | null, sent: string | undefined, label: string) {
     }
 }
 
+/** A press as it was sent: sent again, it is this and not what the form holds by then. */
+interface Press {
+    request: RunRequest
+    confirm: string
+    /** What the page showed when it was pressed. */
+    holds: string
+    /** Sent after a confirmation. */
+    confirmed?: boolean
+}
+
 function Confirm({ view, token }: { view: LinkView; token: string }) {
     const router = useRouter()
     const queryClient = useQueryClient()
@@ -117,24 +127,22 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
     const blocked = blocking(fields)
     const unread = unreadable(fields, filled)
 
+    const shown = useShown()
+    const [confirming, setConfirming] = useState(false)
+    const holds = JSON.stringify([
+        view.configRevisionId,
+        view.pressedRevision,
+        view.outdated,
+        reason,
+        touched
+    ])
     const run = useMutation({
         // Pinned to the organization and the person shown: a switch in another tab refuses the request.
-        mutationFn: (confirm: string) => {
-            const inputs = inputValues(fields, touched)
+        mutationFn: ({ request, confirm, confirmed }: Press) => {
+            const client = apiFor(view.organizationId, requester.id)
+            const send = () => client.startRun(request, view.link.id, confirm)
 
-            return apiFor(view.organizationId, requester.id).startRun(
-                {
-                    releaseId: release.id,
-                    releaseRevision: view.pressedRevision,
-                    actionId: action?.id ?? '',
-                    environmentId: environment?.id ?? null,
-                    rev: view.configRevisionId ?? '',
-                    ...(reason.trim() && { reason: reason.trim() }),
-                    ...(inputs && { inputs })
-                },
-                view.link.id,
-                confirm
-            )
+            return confirmed ? pastClockSkew(send, () => shown.current) : send()
         },
         onError: (error) => {
             if (!(error instanceof ApiError)) return
@@ -163,6 +171,8 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
             router.history.push(`/login?next=${encodeURIComponent(`/l/${token}`)}`)
         }
     })
+    // Held still while a passkey is asked for, and until what it confirmed has been answered.
+    const held = confirming || (run.isPending && run.variables.confirmed === true)
     const refused = run.error instanceof ApiError ? run.error : null
     const holder = refused?.body.holder as { number: number } | undefined
     const issues = refused?.code === 'validation.failed' ? ((refused.body.errors ?? []) as InputIssue[]) : []
@@ -182,7 +192,23 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
 
     const submit = (event: FormEvent) => {
         event.preventDefault()
-        if (blocked.length === 0 && unread.length === 0) run.mutate(typed?.headerValue ?? 'yes')
+        if (blocked.length > 0 || unread.length > 0) return
+
+        const inputs = inputValues(fields, touched)
+
+        run.mutate({
+            holds,
+            confirm: typed?.headerValue ?? 'yes',
+            request: {
+                releaseId: release.id,
+                releaseRevision: view.pressedRevision,
+                actionId: action?.id ?? '',
+                environmentId: environment?.id ?? null,
+                rev: view.configRevisionId ?? '',
+                ...(reason.trim() && { reason: reason.trim() }),
+                ...(inputs && { inputs })
+            }
+        })
     }
 
     return (
@@ -212,58 +238,61 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
             ) : view.outdated || !action ? (
                 <p role="alert">{OUTDATED[view.outdated ?? 'action_unavailable']}</p>
             ) : (
-                <form onSubmit={submit} className="space-y-3">
-                    {typed?.warnings?.map((warning) => (
-                        <p key={warning.ruleId} className="text-sm font-medium">
-                            Warning: {warning.reason}
-                        </p>
-                    ))}
-                    <InputFields
-                        fields={fields}
-                        filled={filled}
-                        issues={[...issues, ...unread]}
-                        onFill={(key, value) => setTouched((now) => ({ ...now, [key]: value }))}
-                    />
-                    {typed && (
+                <form onSubmit={submit}>
+                    <fieldset disabled={held} className="space-y-3">
+                        {typed?.warnings?.map((warning) => (
+                            <p key={warning.ruleId} className="text-sm font-medium">
+                                Warning: {warning.reason}
+                            </p>
+                        ))}
+                        <InputFields
+                            fields={fields}
+                            filled={filled}
+                            issues={[...issues, ...unread]}
+                            onFill={(key, value) => setTouched((now) => ({ ...now, [key]: value }))}
+                        />
+                        {typed && (
+                            <label className="block text-sm">
+                                Type <strong className="whitespace-pre-wrap">{typed.expected}</strong> to
+                                confirm
+                                <input
+                                    name="confirm"
+                                    value={words}
+                                    onChange={(event) => setWords(event.target.value)}
+                                    autoComplete="off"
+                                    className="mt-1 w-full rounded-md border px-2 py-1"
+                                />
+                            </label>
+                        )}
                         <label className="block text-sm">
-                            Type <strong className="whitespace-pre-wrap">{typed.expected}</strong> to confirm
-                            <input
-                                name="confirm"
-                                value={words}
-                                onChange={(event) => setWords(event.target.value)}
-                                autoComplete="off"
+                            Reason (some actions require one)
+                            <textarea
+                                name="reason"
+                                value={reason}
+                                maxLength={1000}
+                                onChange={(event) => setReason(event.target.value)}
                                 className="mt-1 w-full rounded-md border px-2 py-1"
                             />
                         </label>
-                    )}
-                    <label className="block text-sm">
-                        Reason (some actions require one)
-                        <textarea
-                            name="reason"
-                            value={reason}
-                            maxLength={1000}
-                            onChange={(event) => setReason(event.target.value)}
-                            className="mt-1 w-full rounded-md border px-2 py-1"
-                        />
-                    </label>
-                    {blocked.length > 0 && (
-                        <p role="alert" className="text-sm">
-                            This action cannot be run yet: Grant cannot take{' '}
-                            {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project builder to
-                            change the action.
-                        </p>
-                    )}
-                    <Button
-                        type="submit"
-                        disabled={
-                            run.isPending ||
-                            blocked.length > 0 ||
-                            unread.length > 0 ||
-                            (typed !== null && words.trim() !== typed.expected)
-                        }
-                    >
-                        Run {action.label}
-                    </Button>
+                        {blocked.length > 0 && (
+                            <p role="alert" className="text-sm">
+                                This action cannot be run yet: Grant cannot take{' '}
+                                {blocked.map((field) => `“${field.label}”`).join(', ')}. Ask a project builder
+                                to change the action.
+                            </p>
+                        )}
+                        <Button
+                            type="submit"
+                            disabled={
+                                run.isPending ||
+                                blocked.length > 0 ||
+                                unread.length > 0 ||
+                                (typed !== null && words.trim() !== typed.expected)
+                            }
+                        >
+                            Run {action.label}
+                        </Button>
+                    </fieldset>
                 </form>
             )}
 
@@ -273,7 +302,7 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
                     card again to ask for another.
                 </p>
             ) : (
-                <ErrorNote error={told(run.error, run.variables, action?.label ?? 'it')} />
+                <ErrorNote error={told(run.error, run.variables?.confirm, action?.label ?? 'it')} />
             )}
             {elsewhere.map((issue) => (
                 <p key={issue.pointer + issue.message} className="text-sm">
@@ -282,9 +311,27 @@ function Confirm({ view, token }: { view: LinkView; token: string }) {
             ))}
             {holder && <p className="text-sm">Run #{holder.number} holds it.</p>}
             {refused?.code === 'auth.step_up_required' && (
-                <Button disabled={signIn.isPending} onClick={() => signIn.mutate()}>
-                    Sign in again
-                </Button>
+                <>
+                    {/* Sent as refused, under the link's own idempotency key, so it cannot run twice. Not
+                        offered, nor sent, once the page shows something else. */}
+                    {run.variables?.holds === holds && (
+                        <ConfirmWithPasskey
+                            userId={requester.id}
+                            begin={() => {
+                                const refused = run.variables as Press
+                                setConfirming(true)
+
+                                return (confirmed) => {
+                                    setConfirming(false)
+                                    if (confirmed) run.mutate({ ...refused, confirmed: true })
+                                }
+                            }}
+                        />
+                    )}
+                    <Button disabled={signIn.isPending || held} onClick={() => signIn.mutate()}>
+                        Sign in again
+                    </Button>
+                </>
             )}
             <ErrorNote error={signIn.error} />
             {toRelease}

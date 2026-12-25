@@ -164,6 +164,8 @@ export const server = {
     working: 'o-1' as string | null,
     /** The organizations the person is a member of. */
     memberOf: ['o-1', 'o-2'],
+    /** Whether the server offers passkeys. */
+    passkey: false,
     /** Holds a GET of the draft, answered as the server had it when asked, until released. */
     holdDraftGet: null as Promise<void> | null,
     /** What exporting project web answers: the envelope, or a problem. */
@@ -176,7 +178,13 @@ export const server = {
     releaseEvents: {} as Record<string, ReleaseEventView[]>,
     /** Each release's changes, by release id. */
     releaseChanges: {} as Record<string, ReleaseChangeView[]>,
-    requests: [] as Array<{ method: string; url: string; body: unknown; ifMatch: string | null }>
+    requests: [] as Array<{
+        method: string
+        url: string
+        body: unknown
+        ifMatch: string | null
+        viewer: string | null
+    }>
 }
 
 /** A release of project web, as the server shows it. */
@@ -365,7 +373,7 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
     const config = '/api/v1/projects/web/config'
     const draft = server.draft
 
-    server.requests.push({ method, url, body, ifMatch })
+    server.requests.push({ method, url, body, ifMatch, viewer: headers.get('x-grant-viewer') })
 
     // A page that says which organization it is for is refused once the session works in another.
     const pinned = headers.get('x-grant-organization')
@@ -442,7 +450,15 @@ function respond(given: string, init: RequestInit = {}): Response | Promise<Resp
         })
 
     if (url === '/api/v1/meta') {
-        return json(200, { version: 't', edition: 'node', setupRequired: false, configSchemaVersion: 1 })
+        const auth = server.passkey ? { providers: [], passkey: true } : undefined
+
+        return json(200, {
+            version: 't',
+            edition: 'node',
+            setupRequired: false,
+            configSchemaVersion: 1,
+            auth
+        })
     }
 
     if (url === '/api/v1/me' && server.me !== 'ok') {
@@ -947,6 +963,7 @@ export function scriptedPages() {
             me: 'ok',
             working: 'o-1',
             memberOf: ['o-1', 'o-2'],
+            passkey: false,
             holdDraftGet: null,
             exportAnswer: null,
             holdExport: null,

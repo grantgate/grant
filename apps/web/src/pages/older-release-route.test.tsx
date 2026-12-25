@@ -51,8 +51,13 @@ const published = {
 
 type Answer = { status: number; body: unknown; etag?: string | null }
 
+const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
+
+vi.mock('../passkey.ts', () => ({ signInWithPasskey: passkey.signIn }))
+
 const server = {
     user: { id: 'u-1', email: 'owner@acme.test' },
+    passkey: false,
     permissions: ['org.manage'] as string[],
     settings: { status: 200, body: {} } as Answer,
     config: { status: 200, body: published } as Answer,
@@ -96,7 +101,9 @@ function respond(url: string, init: RequestInit = {}): Answer {
     })
 
     if (url === '/api/v1/meta') {
-        return { status: 200, body: { version: 't', edition: 'node', setupRequired: false } }
+        const auth = server.passkey ? { providers: [], passkey: true } : undefined
+
+        return { status: 200, body: { version: 't', edition: 'node', setupRequired: false, auth } }
     }
 
     if (url === '/api/v1/me') {
@@ -180,6 +187,7 @@ beforeEach(() => {
         unreadable: null,
         secret: null,
         held: null,
+        passkey: false,
         requests: []
     })
     vi.stubGlobal(
@@ -356,6 +364,54 @@ describe('the shared secret of the older release route', () => {
         expect(alerts()[0]).toContain('Sign in again, then save it again.')
         expect(container.querySelector('a[href="/login"]')?.textContent).toBe('Sign in again')
         expect(secretField().value).toBe(SECRET)
+    })
+
+    it('saves what was typed again after a confirmation with a passkey', async () => {
+        server.passkey = true
+        server.secret = problem(403, 'auth.step_up_required', 'Confirm.')
+        await render()
+        await type(SECRET)
+        await press()
+        server.secret = null
+        const confirm = [...container.querySelectorAll('button')].find(
+            (each) => each.textContent === 'Confirm with your passkey'
+        )
+
+        await act(async () => confirm?.click())
+        await settle()
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        expect(puts().map((put) => put.body)).toEqual([{ value: SECRET }, { value: SECRET }])
+        expect(text()).toContain('Saved.')
+        expect(secretField().value).toBe('')
+    })
+
+    it('holds the form while a passkey is asked for, so that what is typed is not lost', async () => {
+        server.passkey = true
+        server.secret = problem(403, 'auth.step_up_required', 'Confirm.')
+        await render()
+        await type(SECRET)
+        await press()
+        server.secret = null
+        let answer = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    answer = resolve
+                })
+        )
+        const confirm = [...container.querySelectorAll('button')].find(
+            (each) => each.textContent === 'Confirm with your passkey'
+        )
+
+        await act(async () => confirm?.click())
+        await settle()
+
+        expect(shut(secretField())).toBe(true)
+        await act(async () => answer())
+        await settle()
+        expect(puts().map((put) => put.body)).toEqual([{ value: SECRET }, { value: SECRET }])
+        expect(shut(secretField())).toBe(false)
     })
 
     it('says in the alert what is wrong with a secret the server refused', async () => {
