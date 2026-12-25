@@ -25,6 +25,7 @@ import {
     ruleEffectsFor,
     runApprovalPolicy,
     runLocks,
+    runReleaseSnapshot,
     runRuleContext,
     storedText,
     validateRunInputs
@@ -870,6 +871,10 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                         configDocumentHash,
                         releaseRevision: release.revision,
                         releaseRowVersion: release.rowVersion,
+                        releaseSnapshot: runReleaseSnapshot(
+                            release,
+                            config.releaseTypes.find((type) => type.id === release.releaseTypeId)
+                        ),
                         projectAccess: {
                             userId: user.id,
                             orgRole: current.orgRole,

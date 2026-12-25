@@ -14,6 +14,7 @@ import {
     cardApprovals,
     cardKeyOf,
     cardName,
+    changesCountOf,
     OF_ONE_BUILD,
     type RunCardFacts,
     runEventNamespace,
@@ -21,6 +22,7 @@ import {
     runScope
 } from './run-card.ts'
 import { finishedRunCardTiming } from './run-card-timing.ts'
+import { snapshotHolds } from './run-release-snapshot.ts'
 
 const TITLE_KEYS = {
     succeeded: 'succeeded',
@@ -74,11 +76,14 @@ function resultOf(
                 'A result text of the action reads an input, which a card does not show, so it was written as if the input were empty. Take the input out of the text'
             )
         // `release` with nothing after it is all of it, the parts that were left out included.
-        const replaced = ([root, part]: Array<string | number>) =>
-            root === 'release' && (part === undefined || OF_ONE_BUILD.includes(`${part}`))
+        const replaced = ([root, ...name]: Array<string | number>) =>
+            root === 'release' &&
+            (name.length === 0 ||
+                (OF_ONE_BUILD.includes(`${name[0]}`) &&
+                    !(facts.snapshot && snapshotHolds(facts.snapshot, name))))
         if (rebuilt && paths.some(replaced))
             warn(
-                'A result text of the action reads a value of a build that the release has since replaced, so it was written as if the value were empty. Take the value out of the text, or use one that a later build keeps, such as `release.tag`'
+                'A result text of the action reads a value of a build that the release has since replaced, so what the run did not keep of it was written as empty. Take the value out of the text, or use one that a later build keeps, such as `release.tag`'
             )
 
         const { value, error } = render(source, activation, {
@@ -158,12 +163,12 @@ export function runCardInput(
             : ['cancelled', 'succeeded', 'failed'].includes(placement.status)
               ? people.endedBy && named(people.endedBy)
               : null
-    // Of a later build, the release's link is not the run's, and nothing is said of it.
+    // Of a later build, the release's link is not the run's: the run's is one it kept, or one it kept out.
     const sameBuild = release.revision === run.releaseRevision
-    if (sameBuild && release.url && !scope.release.url)
-        warnings.push(withheld('release notes', 'urls.releaseNotes'))
-    if (sameBuild && release.buildUrl && !scope.release.buildUrl)
-        warnings.push(withheld('build log', 'urls.buildLog'))
+    const lacks = (link: 'url' | 'buildUrl') =>
+        sameBuild ? release[link] && !scope.release[link] : facts.snapshot?.linksWithheld?.includes(link)
+    if (lacks('url')) warnings.push(withheld('release notes', 'urls.releaseNotes'))
+    if (lacks('buildUrl')) warnings.push(withheld('build log', 'urls.buildLog'))
     if (placement.card === 'release' && run.externalUrl && !scope.run.externalUrl)
         warnings.push(withheld('run log', 'urls.runLog'))
 
@@ -207,8 +212,7 @@ export function runCardInput(
                 at: at.toISOString()
             }))
         },
-        // None for a build since replaced, whose list is left out.
-        ...(scope.release.changes.length > 0 && { totals: { changes: facts.release.changesCount } }),
+        totals: { changes: changesCountOf(facts) },
         releaseFields: shownFields(type, scope.release.fields),
         status: placement.status,
         ...(statusBy && { statusBy }),

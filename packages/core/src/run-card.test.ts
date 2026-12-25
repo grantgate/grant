@@ -26,6 +26,7 @@ import {
     runScope,
     runWasSent
 } from './run-card.ts'
+import type { RunReleaseSnapshot } from './run-release-snapshot.ts'
 
 describe('where a run is shown', () => {
     /** `a` is the run's approval card, `r` its release's; `+` posts a card where there is none. */
@@ -199,6 +200,36 @@ describe('what a run’s event holds', () => {
         expect(eventOf({ run: finished() }).release).toMatchObject({
             status: 'ready',
             source: 'api',
+            commit: { branch: 'main' },
+            fields: { track: 'stable' }
+        })
+    })
+
+    const kept: RunReleaseSnapshot = {
+        v: 1,
+        commitSha: 'f'.repeat(40),
+        ref: 'refs/heads/release',
+        url: 'https://acme.test/build/1',
+        fields: { track: 'canary' },
+        authors: [{ name: 'Ann', login: null, commits: 1 }]
+    }
+
+    it('takes of a replaced build what the run kept, and only of a replaced one', () => {
+        const later = release({ revision: 2, url: 'https://acme.test/build/2' })
+
+        expect(eventOf({ run: finished(), release: later, snapshot: kept }).release).toMatchObject({
+            tag: 'v1.4.2',
+            revision: 1,
+            status: null,
+            source: null,
+            url: 'https://acme.test/build/1',
+            commit: { sha: 'f'.repeat(40), shortSha: 'f'.repeat(9), branch: 'release' },
+            fields: { track: 'canary' },
+            authors: [{ name: 'Ann' }]
+        })
+        // The same build: the row has the newer word on it.
+        expect(eventOf({ run: finished(), snapshot: kept }).release).toMatchObject({
+            url: null,
             commit: { branch: 'main' },
             fields: { track: 'stable' }
         })
@@ -398,6 +429,22 @@ describe('where a run’s event is routed', () => {
     ])('still routes a rebuilt release by %s', (when) => {
         expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
             channels: [{ id: 'oncall' }],
+            failed: []
+        })
+    })
+
+    it('judges no route by what the run kept: it is what a card shows, not what was announced', () => {
+        const config = routes({ when: "event.release.fields.track == 'canary'" })
+        const snapshot = {
+            v: 1 as const,
+            commitSha: null,
+            ref: null,
+            url: null,
+            fields: { track: 'canary' }
+        }
+
+        expect(channelsFor(config, { ...rebuilt, snapshot })).toMatchObject({
+            channels: [{ id: 'releases' }],
             failed: []
         })
     })

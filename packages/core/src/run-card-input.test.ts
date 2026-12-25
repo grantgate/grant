@@ -10,6 +10,7 @@ import {
     factsOf,
     finished,
     gone,
+    keptChange,
     nameless,
     type Options,
     people,
@@ -18,6 +19,7 @@ import {
     TOKEN
 } from './run-card.fixtures.ts'
 import { runCardInput } from './run-card-input.ts'
+import { runReleaseSnapshot } from './run-release-snapshot.ts'
 
 /** The card as the channel would get it, and its text, one line for each thing it says. */
 function cardOf(options: Options & { channel?: string } = {}) {
@@ -346,6 +348,154 @@ describe('a run’s card', () => {
         expect(cardOf({ run: finished({ status: 'cancelled' }), people: ended }).lines).toContain(
             'Cancelled by Bob'
         )
+    })
+
+    it('shows of a replaced build what the run kept of it, and warns only of what it did not', () => {
+        const config = configOf((document) => {
+            document.actions[0].result = {
+                titles: { succeeded: '{{ release.fields.track }} {{ release.commit.shortSha }}' },
+                note: "{{ release.status | default('unknown') }}"
+            }
+            document.cards = [
+                {
+                    event: 'run.finished',
+                    blocks: [
+                        { type: 'header', title: '{{ result.title }}' },
+                        {
+                            type: 'facts',
+                            includeReleaseFields: true,
+                            items: [
+                                { label: 'Commit', value: '{{ release.commit.shortSha }}' },
+                                { label: 'Status', value: '{{ result.note }}' }
+                            ]
+                        },
+                        { type: 'links', items: ['release_notes'] }
+                    ]
+                }
+            ]
+        })
+        const built = release({ url: 'https://acme.test/notes' })
+        const snapshot = runReleaseSnapshot(built, config.releaseTypes[0])
+        const later = release({ revision: 2, commitSha: 'e'.repeat(40), fields: { track: 'beta' } })
+        const card = cardOf({ run: finished(), config, release: later, snapshot })
+
+        expect(card.lines).toEqual(
+            expect.arrayContaining([
+                'stable a1b2c3d4e',
+                'Image: ghcr.io/acme/web:1.4.2',
+                'Commit: a1b2c3d4e',
+                'Status: unknown',
+                'Release notes <https://acme.test/notes>'
+            ])
+        )
+        expect(card.warnings).toMatchObject([{ code: 'CARD-208', path: 'result.note' }])
+    })
+
+    it('warns by its name of what a replaced build had that the run did not keep', () => {
+        const reading = (note: string) =>
+            configOf((document) => {
+                document.releaseTypes[0].fields.push({
+                    key: 'internal',
+                    label: 'Internal',
+                    type: 'text',
+                    showOnCard: false
+                })
+                document.actions[0].result = { note }
+            })
+        const built = release({ fields: { track: 'stable', internal: 'yes' } })
+        const snapshot = runReleaseSnapshot(built, reading('').releaseTypes[0])
+        const warned = (note: string, kept = snapshot) =>
+            cardOf({
+                run: finished(),
+                config: reading(note),
+                release: release({ revision: 2 }),
+                snapshot: kept
+            }).warnings.map(({ path }) => path)
+
+        expect(warned('{{ release.fields.track }} {{ release.commit.sha }} {{ release.url }}')).toEqual([])
+        expect(warned('{{ release.authors | join }} {{ release.tag }}')).toEqual([])
+        // Hidden from cards, so not kept; and the fields taken whole lack it.
+        expect(warned("{{ release.fields.internal | default('none') }}")).toEqual(['result.note'])
+        expect(warned('{{ release.fields }}')).toEqual(['result.note'])
+        // Left out for size, as all of them are.
+        expect(warned('{{ release.fields.track }}', { ...snapshot, fields: {} })).toEqual(['result.note'])
+        const { authors: _, ...without } = snapshot
+        expect(warned('{{ release.authors | join }}', without)).toEqual(['result.note'])
+    })
+
+    it('warns of a list of changes by what the run kept of it', () => {
+        const changes = [keptChange(1), keptChange(2)]
+        const snapshot = runReleaseSnapshot(release({ changes, changesCount: 2 }), undefined)
+        const warned = (name: string, kept = snapshot) =>
+            cardOf({
+                run: finished(),
+                config: configOf((document) => {
+                    document.actions[0].result = { note: `{{ ${name} }}` }
+                }),
+                release: release({ revision: 2 }),
+                snapshot: kept
+            }).warnings.map(({ path }) => path)
+        const cut = { ...snapshot, changesCount: 3 }
+
+        for (const name of ['release.changes | json', 'release.changesTruncated', 'release.buildUrl'])
+            expect(warned(name)).toEqual([])
+        // Cut short, the list has what stands at a place within it, and is not the list that was run.
+        expect(warned('release.changes[1].message', cut)).toEqual([])
+        expect(warned('release.changesTruncated', cut)).toEqual([])
+        expect(warned('release.changes[2].message', cut)).toEqual(['result.note'])
+        expect(warned('release.changes | json', cut)).toEqual(['result.note'])
+        // A run made before changes and the build link were kept.
+        const { changes: _, changesCount, buildUrl, ...before } = snapshot
+        for (const name of ['release.changes[0].message', 'release.changesTruncated', 'release.buildUrl'])
+            expect(warned(name, before)).toEqual(['result.note'])
+    })
+
+    it('says, after a later build, which link of the run’s release was left off', () => {
+        const built = release({ url: `https://acme.test/notes?token=${TOKEN}` })
+        const snapshot = runReleaseSnapshot(built, undefined)
+        const later = release({ revision: 2, buildUrl: 'https://u:hunter2@ci.example.com/2' })
+        const card = cardOf({ run: finished(), release: later, snapshot })
+
+        expect(card.warnings.map(({ path }) => path)).toEqual(['urls.releaseNotes'])
+    })
+
+    it('lists, after a later build, the changes the run had and links its build', () => {
+        const config = configOf((document) => {
+            document.cards = [
+                {
+                    event: 'run.finished',
+                    blocks: [
+                        { type: 'list', source: 'changes', maxItems: 2 },
+                        { type: 'links', items: ['build_log'] }
+                    ]
+                }
+            ]
+        })
+        const built = release({
+            changes: [keptChange(1), keptChange(2), keptChange(3)],
+            changesCount: 40,
+            buildUrl: 'https://ci.example.com/builds/1'
+        })
+        const later = release({
+            revision: 2,
+            changes: [keptChange(9)],
+            changesCount: 1,
+            buildUrl: 'https://ci.example.com/builds/2'
+        })
+        const snapshot = runReleaseSnapshot(built, config.releaseTypes[0])
+        const card = cardOf({ run: finished(), config, release: later, snapshot })
+
+        expect(card.text).toContain('Change 1')
+        expect(card.text).toContain('Change 2')
+        expect(card.text).toContain('"more":38')
+        expect(card.text).not.toContain('Change 9')
+        expect(card.input.urls?.buildLog).toBe('https://ci.example.com/builds/1')
+        // As the release's own card had them before the later build.
+        expect(cardOf({ run: finished(), config, release: built }).text).toBe(card.text)
+        // Without a snapshot nothing is listed, and no number of the later build is given.
+        const bare = cardOf({ run: finished(), config, release: later })
+        expect(bare.input.totals).toEqual({ changes: 0 })
+        expect(bare.input.urls?.buildLog).toBeUndefined()
     })
 
     it('leaves out the build, its link and its fields when the release has been built since', () => {

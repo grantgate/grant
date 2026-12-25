@@ -284,6 +284,92 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true })
 })
 
+describe('what a run keeps of its release', () => {
+    it('keeps what a card shows: the commit, the ref, no link with a password, and no hidden field', async () => {
+        await publish({
+            action: { availability: { releaseTypes: ['web', 'app'], environments: ['staging'] } },
+            extraReleaseTypes: [
+                {
+                    id: 'app',
+                    name: 'App',
+                    detection: { sources: [{ kind: 'api' }] },
+                    matching: { tagPattern: { value: 'app-*' } },
+                    fields: [
+                        { key: 'image', label: 'Image', type: 'text' },
+                        { key: 'internal', label: 'Internal', type: 'text', showOnCard: false }
+                    ]
+                }
+            ]
+        })
+        const id = ids.next()
+        const version = parseVersion('v1.3.0', { scheme: 'semver' })
+        if (!version) throw new Error('test tag is not valid semver')
+        await store.createRelease(
+            {
+                id,
+                orgId,
+                projectId,
+                releaseTypeId: 'app',
+                tag: 'app-1.3.0',
+                version,
+                versionSort: versionSortKey(version, now),
+                commitSha: 'a'.repeat(40),
+                ref: 'refs/heads/main',
+                url: 'https://ci:hunter2@acme.test/builds/1',
+                status: 'ready',
+                source: 'api',
+                fields: { image: 'web:1', internal: 'for the build only' },
+                authors: [{ name: 'Ann', login: 'ann', commits: 2 }],
+                buildUrl: 'https://ci.acme.test/builds/1',
+                changes: [
+                    {
+                        sha: 'b'.repeat(40),
+                        message: 'Fix checkout',
+                        authorName: 'Ann',
+                        authorLogin: 'ann',
+                        prNumber: 7,
+                        prUrl: 'https://git.acme.test/pull/7',
+                        issueKeys: ['WEB-1'],
+                        committedAt: now
+                    }
+                ],
+                changesCount: 3,
+                revision: 1,
+                configRevisionId: rev,
+                announcedBy: 'token:ci',
+                readyAt: now,
+                createdAt: now
+            },
+            { events: [], jobs: [] }
+        )
+
+        const response = await start(person('owner'), { releaseId: id })
+
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+        expect((await store.getRunAdmission(scope, run.id))?.releaseSnapshot).toEqual({
+            v: 1,
+            commitSha: 'a'.repeat(40),
+            ref: 'refs/heads/main',
+            url: null,
+            fields: { image: 'web:1' },
+            authors: [{ name: 'Ann', login: 'ann', commits: 2 }],
+            buildUrl: 'https://ci.acme.test/builds/1',
+            changes: [
+                {
+                    sha: 'b'.repeat(40),
+                    message: 'Fix checkout',
+                    authorName: 'Ann',
+                    prNumber: 7,
+                    issueKeys: ['WEB-1']
+                }
+            ],
+            changesCount: 3,
+            linksWithheld: ['url']
+        })
+    })
+})
+
 describe('run dispatch snapshot', () => {
     it('resolves the stored target, inputs, and revision after another config is published', async () => {
         await publish({ action: { inputs: [{ key: 'notes', label: 'Notes', type: 'text' }] } })
