@@ -689,6 +689,28 @@ describe('projects and their configuration over HTTP', () => {
             })
         })
 
+        // The name may be a token pasted where it belongs, and a check's answer is passed on.
+        it('names no header in the answer about text it cannot store', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const document = documentOf('web', (doc) => {
+                doc.actions[0].executor.config = { headers: { 'sk-acme-0123456789': 'a\u0000b' } }
+            })
+            const response = await call(owner, 'POST', '/web/config/validate', { document })
+            const checked = await response.text()
+
+            expect(checked).not.toContain('sk-acme')
+            expect(JSON.parse(checked).errors).toContainEqual(
+                expect.objectContaining({
+                    code: 'CFG-103',
+                    pointer: ['actions', 0, 'executor', 'config', 'headers'],
+                    message: expect.stringMatching(
+                        /^Header 1 of headers \(a name of 18 characters\): Text has/
+                    )
+                })
+            )
+        })
+
         it('keeps independent schema errors when reporting unstoreable text', async () => {
             const owner = person('owner')
             await create(owner)

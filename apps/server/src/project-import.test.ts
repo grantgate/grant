@@ -391,6 +391,25 @@ describe('importing a project over HTTP', () => {
         expect(created).toEqual([])
     })
 
+    it('names no header in what it says of a character in one', async () => {
+        const withNull = exported((envelope) => {
+            envelope.document.actions[0].executor.config.headers = { 'sk-acme-0123456789': 'x\u0000y' }
+        })
+
+        const checked = await json(
+            await post('/import/check', person('owner').headers, { envelope: withNull })
+        )
+
+        expect(JSON.stringify(checked)).not.toContain('sk-acme')
+        expect(checked.errors).toContainEqual(
+            expect.objectContaining({
+                code: 'CFG-103',
+                path: 'document.actions[deploy].executor.config.headers',
+                message: expect.stringMatching(/^Header 1 of headers \(a name of 18 characters\): Text has/)
+            })
+        )
+    })
+
     it('refuses a project name the database cannot store, at its path', async () => {
         const refused = await post(
             '/import',

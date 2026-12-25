@@ -108,6 +108,29 @@ describe('readExport', () => {
         ])
     })
 
+    // A header's name may be a token pasted where it belongs, and an import's check is shown and passed on.
+    it('names no header a placeholder stands in', () => {
+        const document = cloneJson(minimal) as Record<string, any>
+        document.actions[0].executor.config.headers = { 'sk-acme-0123456789': '${KEY}' }
+        const placeholders = { ...envelope().placeholders, KEY: { type: 'value' } }
+
+        const read = readExport(envelope({ placeholders }, document))
+
+        expect(read.placeholders.find((each) => each.name === 'KEY')?.uses).toEqual([
+            'document.actions[deploy].executor.config.headers'
+        ])
+        expect(read.issues).toEqual([
+            expect.objectContaining({
+                code: 'CFG-605',
+                path: 'document.actions[deploy].executor.config.headers',
+                pointer: ['document', 'actions', 0, 'executor', 'config', 'headers'],
+                message: expect.stringMatching(
+                    /^Header 1 of headers \(a name of 18 characters\): Placeholder `KEY`/
+                )
+            })
+        ])
+    })
+
     it('refuses what is not an envelope, or one from a newer Grant', () => {
         expect(codes(readExport([]).issues)).toEqual(['CFG-100 '])
         expect(codes(readExport(envelope({ kind: 'grant.other' })).issues)).toEqual(['CFG-106 kind'])

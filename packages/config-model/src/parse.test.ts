@@ -23,6 +23,25 @@ describe('parseConfig', () => {
         expect(parseConfig(doc).issues).toEqual([])
     })
 
+    // A header's name may be a token pasted where it belongs, and these are shown to whoever checks.
+    it('names no header in what it refuses a document for', () => {
+        const { issues } = parseWith((doc) => {
+            doc.actions[0].executor.config.headers = { Accept: 'x', 'sk-acme-0123456789': Infinity }
+        })
+
+        expect(issues).toEqual([
+            {
+                code: 'CFG-103',
+                severity: 'error',
+                path: 'actions[deploy].executor.config.headers',
+                pointer: ['actions', 0, 'executor', 'config', 'headers'],
+                message: expect.stringMatching(
+                    /^Header 2 of headers \(a name of 18 characters\): Use a finite/
+                )
+            }
+        ])
+    })
+
     it.each([NaN, Infinity, -Infinity])(
         'refuses non-finite numbers in free-form executor config: %s',
         (value) => {

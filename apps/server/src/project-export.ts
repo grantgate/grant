@@ -11,6 +11,7 @@ import {
     configIssue,
     EXPORT_KINDS,
     EXPORT_LIMITS,
+    headerNameHider,
     LIMITS,
     mentionsOf,
     type ProjectConfig,
@@ -329,7 +330,10 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
                 )
             )
         )
-        const errors = [...read.issues.filter((issue) => issue.severity === 'error'), ...addresses, ...named]
+        const errors = [
+            ...read.issues.filter((issue) => issue.severity === 'error'),
+            ...[...addresses, ...named].map(headerNameHider(built))
+        ]
 
         if (errors.length > 0) {
             const placeholders = Object.keys(built.placeholders).length

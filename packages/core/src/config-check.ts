@@ -10,6 +10,7 @@ import {
     configIssue,
     diffConfig,
     type Guardrails,
+    headerNameHider,
     jsonByteLength,
     LIMITS,
     type OrgConnection,
@@ -307,7 +308,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
     const moved = (issue: ConfigIssue): ConfigIssue =>
         context.transfer && repairable.has(issue) ? { ...issue, severity: 'warning' } : issue
 
-    return { config, ...split(issues.map(moved)) }
+    return { config, ...split(issues.map(moved).map(headerNameHider(config))) }
 }
 
 export type PreparedPublish =

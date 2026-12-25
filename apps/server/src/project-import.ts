@@ -10,6 +10,7 @@ import {
     configIssue,
     EXPORT_LIMITS,
     FORBIDDEN_KEYS,
+    headerNameHider,
     label,
     type OrgConnection,
     type ProjectConfig,
@@ -91,16 +92,19 @@ const split = (issues: ConfigIssue[]) => ({
 function storable(envelope: unknown, document: unknown): ConfigIssue[] {
     const cannot = unstorable(document)
 
-    return cannot?.reason === 'character'
-        ? [
-              configIssue(
-                  envelope,
-                  'CFG-103',
-                  ['document', ...cannot.pointer],
-                  'Text has the character U+0000 or half of a surrogate pair, which cannot be stored: remove it'
-              )
-          ]
-        : []
+    const found =
+        cannot?.reason === 'character'
+            ? [
+                  configIssue(
+                      envelope,
+                      'CFG-103',
+                      ['document', ...cannot.pointer],
+                      'Text has the character U+0000 or half of a surrogate pair, which cannot be stored: remove it'
+                  )
+              ]
+            : []
+
+    return found.map(headerNameHider(envelope))
 }
 
 /**

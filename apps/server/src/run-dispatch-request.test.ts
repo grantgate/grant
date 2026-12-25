@@ -380,29 +380,31 @@ describe('a template that cannot be rendered', () => {
             'a line break for a header',
             { headers: { 'X-Note': '{{ release.fields.note }}' } },
             `${SENTINEL}\r\nX-Other: 1`,
-            'executor.config.headers.X-Note',
+            'header 1 of `executor.config.headers` (a name of 6 characters)',
             'a line break or a control character'
         ],
         [
             'a path that leaves its place',
             { path: '/deploy/{{ release.fields.note }}' },
             '..',
-            'executor.config.path',
+            '`executor.config.path`',
             'usable URL path'
         ],
         [
             'more than may be sent',
-            { headers: { 'X-Note': '{{ release.fields.note }}' } },
+            // A token pasted where the name belongs is not repeated either.
+            { headers: { 'X-Ok': '1', ghp_sentinel: '{{ release.fields.note }}' } },
             SENTINEL.repeat(1000),
-            'executor.config.headers.X-Note',
+            'header 2 of `executor.config.headers` (a name of 12 characters)',
             'more than is allowed'
         ]
-    ])('quotes no value: %s', (_case, config, note, field, why) => {
+    ])('quotes no value: %s', (_case, config, note, where, why) => {
         const message = refusal({ action: { executor: http(config) }, fields: { note } })
 
-        expect(message).toContain(`\`${field}\``)
+        expect(message).toContain(`The template in ${where} of the action \`ship\``)
         expect(message).toContain(why)
         expect(message).not.toContain(SENTINEL)
+        expect(message).not.toMatch(/ghp_sentinel|X-Note/)
         expect(message).not.toMatch(/TPL-|release\.fields/)
     })
 

@@ -8,6 +8,7 @@ import {
     type ChangeSummary,
     configIssue,
     documentHash,
+    headerNameHider,
     LIMITS,
     type OrgConnection,
     type Permission,
@@ -909,7 +910,7 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                                     )
                             )
                             .map(({ params: _params, ...item }) => item),
-                        issue
+                        headerNameHider(document)(issue)
                     ],
                     warnings: prepared.warnings.filter(safe).map(({ params: _params, ...item }) => item)
                 })
