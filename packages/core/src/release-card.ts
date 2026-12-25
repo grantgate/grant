@@ -391,7 +391,7 @@ export interface CardRecommendation {
     reason: string | null
 }
 
-/** What the card of a release event is rendered with (08 §6). No buttons yet: actions come with the run engine. */
+/** What the card of a release event is rendered with (08 §6). */
 export function releaseCardInput(options: {
     release: ReleaseRecord
     config: ProjectConfig
@@ -405,6 +405,8 @@ export function releaseCardInput(options: {
     now: Date
     /** What the project's rules recommend for the release; none unless given. */
     recommendations?: readonly CardRecommendation[]
+    /** The release's buttons; none unless given. */
+    buttons?: CardInput['buttons']
 }): CardInput {
     const { release, config, project, event, channel } = options
     const releaseValue = cardReleaseNamespace(release, config)
@@ -439,7 +441,7 @@ export function releaseCardInput(options: {
         },
         releaseFields: shownFields(type, releaseValue.fields),
         status: event === 'release.failed' ? 'failed' : null,
-        buttons: { auto: [] },
+        buttons: options.buttons ?? { auto: [] },
         urls: {
             openInGrant: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`,
             ...(releaseValue.url && { releaseNotes: releaseValue.url })

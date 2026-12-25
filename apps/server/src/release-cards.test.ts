@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { CardDocument } from '@grantgate/card-model'
 import {
     diffConfig,
     documentHash,
@@ -268,7 +269,8 @@ describe('release cards', () => {
 
     const handler = (
         notifierFor: (connection: { id: string }) => CardNotifier | undefined = (connection) =>
-            notifierOf(connection.id)
+            notifierOf(connection.id),
+        more: Partial<ReleaseCardOptions> = {}
     ) =>
         releaseCardHandler({
             store,
@@ -282,7 +284,8 @@ describe('release cards', () => {
                     logged.push({ message, ...fields })
                 },
                 info: (_fields, message) => warnings.push(message)
-            }
+            },
+            ...more
         })
 
     const storeOver = (overrides: Partial<ReleaseCardOptions['store']>): ReleaseCardOptions['store'] => ({
@@ -2085,6 +2088,18 @@ describe('release cards', () => {
         ])
     })
 
+    /** One action a ready release can be run with. */
+    const withAction = (document: Record<string, any>) => {
+        document.actions = [
+            {
+                id: 'deploy',
+                label: 'Deploy',
+                availability: { releaseTypes: ['web'], environments: ['production'] },
+                executor: { connection: CHAT, kind: 'http.request', config: { path: '/go' } }
+            }
+        ]
+    }
+
     describe('a job that asks for a new card', () => {
         const later = (ms = 1000) => {
             now = new Date(now.getTime() + ms)
@@ -2158,6 +2173,54 @@ describe('release cards', () => {
             })
         const falsely = () => Promise.resolve(false)
         const broken = () => Promise.reject(driverError())
+
+        it('gives a new card its buttons where runs are turned on, on a retry and after a wait too', async () => {
+            await publish(withAction)
+            const release = await announce()
+            /** Each card as it is sent: what was done, and the build its one button is of. */
+            const cards: Array<[string, number | undefined]> = []
+            const offering = handler(
+                (connection) => {
+                    const card = notifierOf(connection.id)
+                    const { post, update } = card.notifier
+                    const sending = (op: string, body: unknown) => {
+                        const actions = (body as CardDocument).blocks.flatMap((block) =>
+                            block.type === 'actions' ? block.buttons : []
+                        )
+
+                        cards.push([op, actions[0]?.payload?.releaseRevision])
+                    }
+
+                    card.notifier.post = (target, message, options) => {
+                        sending('post', message.body)
+                        return post(target, message, options)
+                    }
+                    card.notifier.update = async (ref, message) => {
+                        sending('update', message.body)
+                        await update?.(ref, message)
+                    }
+                    return card
+                },
+                { runActions: true }
+            )
+            const { releases: child } = await fanOut(asking(release))
+
+            failNext = rateLimited()
+            await expect(work(child, offering)).rejects.toThrow('could not be sent')
+            // A job that asks for none posts nothing meanwhile.
+            await expect(run(release, offering)).rejects.toBeInstanceOf(DeferJob)
+            await work(await again(child), offering)
+            await done()
+            await setStatus(release, 'ready', { revision: 2 })
+            await run(release, offering)
+
+            expect(cards).toEqual([
+                ['post', 1],
+                ['post', 1],
+                ['update', 2]
+            ])
+            expect(sent.map(({ op }) => op)).toEqual(['post', 'update'])
+        })
 
         it('lets a job that asks for none wait while a new card is on its way, so a build gets one', async () => {
             await publish()
@@ -2696,6 +2759,167 @@ describe('release cards', () => {
             await expect(work({ ...job('r'), payload: { releaseId: 'r', ...wrong } })).rejects.toMatchObject({
                 code: 'invalid_payload'
             })
+        })
+    })
+
+    describe('where runs are turned on', () => {
+        /** Posts and edits the release's card, and gives the buttons to press that each one had. */
+        const buttons = () => {
+            const rendered: CardDocument[] = []
+            const notify = handler(
+                (connection) => {
+                    const card = notifierOf(connection.id)
+                    const render = card.notifier.render
+
+                    card.notifier.render = (document, options) => {
+                        rendered.push(document)
+                        return render(document, options)
+                    }
+                    return card
+                },
+                { runActions: true }
+            )
+
+            return async (releaseId: string) => {
+                rendered.length = 0
+                await run(releaseId, notify)
+                return rendered.map((document) =>
+                    document.blocks.flatMap((block) =>
+                        block.type === 'actions' ? block.buttons.map(({ payload }) => payload) : []
+                    )
+                )
+            }
+        }
+
+        it('gives a ready card its buttons, a failed one none, and the next build its own', async () => {
+            await publish(withAction)
+            const release = await announce()
+            const pressable = buttons()
+            const payload = {
+                op: 'run',
+                releaseId: release,
+                releaseRevision: 1,
+                actionId: 'deploy',
+                environmentId: 'production',
+                rev: 1
+            }
+
+            expect(await pressable(release)).toEqual([[payload]])
+            await setStatus(release, 'failed')
+            expect(await pressable(release)).toEqual([[]])
+            await setStatus(release, 'ready', { revision: 2 })
+            expect(await pressable(release)).toEqual([[{ ...payload, releaseRevision: 2 }]])
+            expect(sent.map(({ op }) => op)).toEqual(['post', 'update', 'update'])
+        })
+
+        /**
+         * A handler that notes the labels of the buttons of each card it posts. Given a code, its notifier
+         * cannot render a card that has a button, and fails with that code.
+         */
+        const posting = (posted: string[][], failing?: 'invalid_request' | 'unavailable') =>
+            handler(
+                (connection) => {
+                    const card = notifierOf(connection.id)
+                    const { render, post } = card.notifier
+
+                    card.notifier.render = (document, options) => {
+                        if (failing && document.blocks.some((block) => block.type === 'actions')) {
+                            throw new ConnectorError(failing, 'The buttons cannot be rendered.', {
+                                retryable: failing === 'unavailable',
+                                sentToProvider: 'no'
+                            })
+                        }
+                        return render(document, options)
+                    }
+                    card.notifier.post = (target, message, options) => {
+                        posted.push(
+                            (message.body as CardDocument).blocks.flatMap((block) =>
+                                block.type === 'actions' ? block.buttons.map(({ label }) => label) : []
+                            )
+                        )
+                        return post(target, message, options)
+                    }
+                    return card
+                },
+                { runActions: true }
+            )
+
+        it('posts a card without buttons, and says so, where the notifier refuses them', async () => {
+            await publish(withAction)
+            const posted: string[][] = []
+
+            await run(await announce(), posting(posted, 'invalid_request'))
+
+            expect(posted).toEqual([[]])
+            expect(logged).toContainEqual(
+                expect.objectContaining({
+                    message: 'a release card has no buttons: its connection cannot take a press',
+                    reason: 'The buttons cannot be rendered.'
+                })
+            )
+        })
+
+        it('posts nothing when rendering fails another way, and the retry has the buttons', async () => {
+            await publish(withAction)
+            const first = job(await announce())
+            const { signal } = new AbortController()
+            const posted: string[][] = []
+
+            await expect(posting(posted, 'unavailable')(first, { signal })).rejects.toMatchObject({
+                code: 'unavailable',
+                options: { retryable: true }
+            })
+            expect(posted).toEqual([])
+
+            await posting(posted)({ ...first, attempts: 2 }, { signal })
+
+            expect(posted).toEqual([['Deploy']])
+        })
+
+        it('gives a webhook channel’s card none, as a press cannot come back from it', async () => {
+            await publish((document) => {
+                withAction(document)
+                document.channels[0].mode = 'webhook'
+            })
+
+            expect(await buttons()(await announce())).toEqual([[]])
+        })
+
+        it.each<[string, boolean]>([
+            ['takes presses', true],
+            ['only posts', false]
+        ])('posts through a Google Chat connection that %s', async (_how, takes) => {
+            const chatClock = createTestClock()
+            const chat = await fakeGoogleChat({
+                hookUrl: 'https://grant.example.com/hooks/c',
+                spaces: ['spaces/AAA'],
+                now: chatClock.now
+            })
+            // A signer is what presses are checked by.
+            const ctx = createTestContext({
+                clock: chatClock,
+                fakes: chat.servers,
+                connection: { kind: 'google_chat', config: takes ? { signer: chat.addonSigner } : {} },
+                secrets: { SERVICE_ACCOUNT_KEY: chat.serviceAccount.json }
+            })
+
+            await publish(withAction)
+            await run(
+                await announce(),
+                handler(
+                    () => ({
+                        notifier: googleChat.create(ctx).notifier as Notifier,
+                        manifest: googleChat.manifest.notifier as NotifierManifest
+                    }),
+                    { runActions: true }
+                )
+            )
+
+            expect(chat.messages).toHaveLength(1)
+            expect(JSON.stringify(chat.messages[0]?.body).includes('"Deploy"')).toBe(takes)
+            expect(warnings).toEqual(
+                takes ? [] : ['a release card has no buttons: its connection cannot take a press']
+            )
         })
     })
 })

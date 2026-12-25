@@ -23,7 +23,8 @@ import {
     ConnectorError,
     type MessageRef,
     type Notifier,
-    type NotifierManifest
+    type NotifierManifest,
+    type RenderedMessage
 } from '@grantgate/connector-sdk'
 import {
     type Clock,
@@ -31,6 +32,7 @@ import {
     newCardJobKey,
     projectNamespace,
     RELEASE_CARD_JOB,
+    releaseButtons,
     releaseCardEvent,
     releaseCardInput,
     releaseCardKey,
@@ -88,6 +90,8 @@ export interface ReleaseCardOptions {
     notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
     /** GRANT_BASE_URL. */
     baseUrl: string
+    /** Set only where a run that is started is also sent: without it no card has a button to press. */
+    runActions?: boolean
     clock: Clock
     ids: IdGenerator
     log: {
@@ -664,25 +668,21 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
         const mode = (channel.mode ?? 'app') as ChannelMode
         const template = selectCardTemplate(context.config, event, channel, release.releaseTypeId)
         const updateMode = feasibleMode(template.updateMode, mode, card)
+        const now = clock.now()
+        const judged = { release, config: context.config, project: context.project, now }
+        // A release that failed has nothing to run. A webhook cannot send a press back (08 §10.1).
+        const buttons =
+            options.runActions && event === 'release.ready' && mode !== 'webhook'
+                ? releaseButtons({ ...judged, revision: context.revision })
+                : undefined
         const input = releaseCardInput({
-            release,
-            config: context.config,
-            project: context.project,
+            ...judged,
             event,
             channel,
             revision: context.revision,
             baseUrl: options.baseUrl,
-            now: clock.now(),
-            // A release that failed has nothing to run.
-            recommendations:
-                event === 'release.ready'
-                    ? releaseRecommendations({
-                          release,
-                          config: context.config,
-                          project: context.project,
-                          now: clock.now()
-                      })
-                    : []
+            recommendations: event === 'release.ready' ? releaseRecommendations(judged) : [],
+            ...(buttons && { buttons })
         })
         if (release.url && !input.urls.releaseNotes) {
             log.warn(
@@ -690,8 +690,25 @@ export function releaseCardHandler(options: ReleaseCardOptions): JobHandler {
                 'the release notes link was left off a card: it carries a user name, a password or a credential, or is no address; announce the release with a plain link'
             )
         }
-        const document = renderCard(template, input)
-        const message = card.notifier.render(document, { mode })
+        let document = renderCard(template, input)
+        let message: RenderedMessage
+
+        try {
+            message = card.notifier.render(document, { mode })
+        } catch (error) {
+            // A connection set up to post only cannot take a press: its card still goes, without buttons. Any
+            // other failure is left to the job, so that a passing one never costs a card its buttons.
+            const refusedButtons = error instanceof ConnectorError && error.code === 'invalid_request'
+
+            if (!buttons || !refusedButtons) throw error
+            document = renderCard(template, { ...input, buttons: { auto: [] } })
+            message = card.notifier.render(document, { mode })
+            log.warn(
+                { project: context.project.slug, channel: channel.id, ...logFields(error) },
+                'a release card has no buttons: its connection cannot take a press'
+            )
+        }
+
         // What a post carries, and where. The build is its revision, as for "already there" below, and not
         // the row version, which a change that is not a new build moves too.
         const carried = [event, release.revision, connection.id, mode, channel.target].join(' ')

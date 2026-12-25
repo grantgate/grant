@@ -53,6 +53,8 @@ export interface HookOptions extends Pick<ReadinessOptions, 'auth' | 'readinessT
     tokens: LinkTokens
     /** GRANT_BASE_URL. */
     baseUrl: string
+    /** Set only where a run that is started is also sent: without it no press gets a link. */
+    runActions?: boolean
     clock: Clock
     log: HookLog
     modules?: ReadonlyMap<string, ConnectorModule>
@@ -96,10 +98,15 @@ const only = (text: string, link?: { label: string; url: string }): InteractionR
 
 /** What the person who pressed is told. Reads only. */
 async function answerPress(
-    { store, tokens, baseUrl, log }: HookOptions,
+    { store, tokens, baseUrl, runActions, log }: HookOptions,
     connection: InboundConnection,
     button: Extract<NormalizedEvent, { type: 'interaction.button' }>['button']
 ): Promise<InteractionReply> {
+    // Before anything is read of the release: a card posted while runs were on keeps its buttons.
+    if (!runActions) {
+        return only('Runs are not turned on here, so nothing was started. Ask your Grant administrator.')
+    }
+
     const { op, releaseId, actionId } = button
 
     if (op !== 'run' && op !== 'request') {

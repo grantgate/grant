@@ -10,6 +10,8 @@ import {
     type Example,
     type ExampleServer,
     json,
+    OWNER_EMAIL,
+    pressable,
     SPACE,
     shown,
     startServer
@@ -167,7 +169,106 @@ describe('the example projects', () => {
         expect(shown(server.messages[0]).facts.Suggested).toBe(suggested)
     })
 
-    it.todo('offers a button for each action on the ready card, the recommended one first')
+    it.each<[Example, string]>([
+        ['acme-web', 'v1.4.2'],
+        ['acme-app', 'v1.3.0'],
+        ['acme-shop', 'mobile-v2.0.0']
+    ])('posts %s’s ready card as it is where runs are not turned on', async (name, tag) => {
+        const { release } = await released(name, {
+            tag,
+            commit: COMMIT,
+            url: 'https://ci.acme.example/builds/7'
+        })
+        // All of the message, with what differs from run to run named. It has no button to press.
+        const sent = JSON.stringify(server.messages[0]?.body, null, 2)
+            .replaceAll(release.id, '<release>')
+            .replace(/"cardId": "[^"]*"/, '"cardId": "<card>"')
+
+        await expect(`${sent}\n`).toMatchFileSnapshot(`../__snapshots__/examples/${name}.ready.json`)
+    })
+
     it.todo('lists who made a release and what changed')
     it.todo('links the build')
+})
+
+describe('the buttons on the ready cards, where runs are turned on', () => {
+    beforeEach(async () => {
+        await server.close()
+        server = await startServer({ runActions: true })
+    })
+
+    const offered = () => pressable(server.messages[0]).map(({ parameters }) => parameters.actionId)
+
+    it.each<[Example, string, string[], boolean]>([
+        ['acme-app', 'v1.3.0', ['build', 'update'], true],
+        ['acme-app', 'v1.3.1', ['update', 'build'], true],
+        ['acme-shop', 'mobile-v2.0.0', ['build', 'update'], true],
+        ['acme-shop', 'mobile-v2.0.1', ['update', 'build'], true],
+        // No rule speaks of the web, so nothing is recommended there.
+        ['acme-shop', 'web-v2.0.0', ['deploy-web'], false],
+        ['acme-web', 'v1.4.2', ['deploy'], true]
+    ])('offers for %s %s: %j', async (name, tag, actions, recommends) => {
+        const { release } = await released(name, { tag })
+        const buttons = pressable(server.messages[0])
+
+        expect(offered()).toEqual(actions)
+        // The recommended one is first and filled. The web’s deploy is filled by its own style.
+        expect(buttons.map(({ filled }) => filled)).toEqual(
+            actions.map((actionId, at) => (at === 0 && recommends) || actionId === 'deploy-web')
+        )
+        for (const [at, { parameters }] of buttons.entries()) {
+            expect(parameters).toEqual({
+                v: '1',
+                op: 'run',
+                releaseId: release.id,
+                releaseRevision: '1',
+                actionId: actions[at],
+                environmentId: 'production',
+                rev: '1'
+            })
+        }
+    })
+
+    it('takes the buttons off the card of a build that fails, and puts the next one’s on', async () => {
+        const { project } = await released('acme-web', { tag: 'v1.4.2', commit: COMMIT })
+        const revisions = () =>
+            pressable(server.messages[0]).map(({ parameters }) => parameters.releaseRevision)
+
+        await project.announce({ tag: 'v1.4.2', commit: COMMIT, status: 'failed' })
+        await server.postCards()
+        expect(revisions()).toEqual([])
+
+        await project.announce({ tag: 'v1.4.2', commit: `b${COMMIT.slice(1)}` })
+        await server.postCards()
+        expect(server.messages).toHaveLength(1)
+        expect(revisions()).toEqual(['2'])
+    })
+
+    it('starts the run the recommended button names, and tells the next person who holds it', async () => {
+        await released('acme-app', { tag: 'v1.3.0' })
+        const [build] = pressable(server.messages[0])
+
+        if (!build) throw new Error('the card has no button')
+
+        const answer = await server.pressInChat(build)
+        const link = /<(https:[^|>]+)\|/.exec(answer)?.[1] as string
+
+        expect(answer).toContain('“Build and submit to the stores” for v1.3.0 on Production')
+
+        const started = await server.confirm(link)
+
+        expect(started).toMatchObject({ http: 201, run: { status: 'queued' } })
+
+        const again = /<(https:[^|>]+)\|/.exec(await server.pressInChat(build))?.[1] as string
+
+        expect(await server.confirm(again)).toMatchObject({
+            http: 409,
+            code: 'run.lock_conflict',
+            holder: { id: started.run.id }
+        })
+        await server.work()
+        expect(server.github.runs.map((run) => run.inputs)).toStrictEqual([
+            { release_tag: 'v1.3.0', requested_by: OWNER_EMAIL, action: 'build' }
+        ])
+    })
 })

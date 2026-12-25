@@ -110,6 +110,7 @@ function build(overrides: Partial<HookOptions> = {}) {
                 },
                 tokens,
                 baseUrl: BASE,
+                runActions: true,
                 clock,
                 log: { info: write('info'), warn: write('warn'), error: write('error') },
                 ...overrides
@@ -298,6 +299,21 @@ describe('a button press', () => {
             expect(message.text).toContain('cannot')
             expect(linkIn(message.text)).toBeUndefined()
         }
+    })
+
+    it('says that runs are not turned on, with no link and before anything is read of the release', async () => {
+        const read = vi.fn()
+
+        app = build({
+            runActions: undefined,
+            store: { ...store, getRelease: read, findProject: read, getRevision: read }
+        })
+        const message = await addonMessage(await send())
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(message.text).toContain('Runs are not turned on here')
+        expect(linkIn(message.text)).toBeUndefined()
+        expect(read).not.toHaveBeenCalled()
     })
 
     it('tells the person to try again when Grant cannot read what was pressed', async () => {
