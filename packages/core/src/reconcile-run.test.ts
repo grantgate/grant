@@ -3,6 +3,7 @@ import type { ResultMode, RunStatus } from '@grantgate/config-model'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CORRELATION_WINDOW_MS, type dispatchRun, TOKEN_GRACE_MS } from './dispatch.ts'
 import {
+    LIMIT_RETRIES,
     type ProviderStatus,
     type ReconcileRunInput,
     type ReconcileTarget,
@@ -268,7 +269,7 @@ describe('a running run past its time limit', () => {
         ],
         ['its executor has no status', {}, 'did not finish within its time limit']
     ])('is timed out when %s', async (_name, target, message) => {
-        running({ timeoutAt: clock.now() })
+        running({ timeoutAt: clock.now(), executorState: { limitRetries: LIMIT_RETRIES } })
 
         expect(await reconcile(target)).toEqual({ kind: 'timed_out' })
 
@@ -332,6 +333,130 @@ describe('a running run past its time limit', () => {
 
         clock.advance(1)
         expect(await authenticateRunToken(callbacks, 'r1', issued.token)).toMatchObject({ status: 401 })
+    })
+})
+
+describe('a failure at the time limit', () => {
+    const down = () => Promise.reject(failure('unavailable'))
+    const lost = {
+        status: 'queued' as const,
+        dispatchUncertain: true,
+        externalRef: null,
+        executorState: { dispatchedAt: '2026-12-07T08:00:00.000Z' }
+    }
+    const kinds = [
+        ['status call', {}, fails(failure('unavailable'))],
+        ['search', lost, { correlate: down }]
+    ] as const
+
+    it.each(kinds)('of a %s is given two more looks, then ends the run', async (_name, stored, target) => {
+        running({ timeoutAt: clock.now(), ...stored })
+        const held = run().status
+
+        for (let look = 0; look < LIMIT_RETRIES; look++) {
+            expect(await reconcile(target)).toEqual({ kind: 'pending', afterMs: 30_000 })
+            expect(run()).toMatchObject({ status: held, result: null })
+            clock.advance(30_000)
+        }
+
+        expect(await reconcile(target)).toEqual({ kind: 'timed_out' })
+        expect(run().result?.error?.message).toContain('unavailable happened')
+    })
+
+    it.each(kinds)('of a %s is not retried when it says it will last', async (_name, stored) => {
+        running({ timeoutAt: clock.now(), ...stored })
+        const refused = () => Promise.reject(failure('permission_denied', { retryable: false }))
+
+        expect(await reconcile({ ...fails(failure('x', { retryable: false })), correlate: refused })).toEqual(
+            {
+                kind: 'timed_out'
+            }
+        )
+    })
+
+    it.each([
+        ['status call', 600_000, 600_000, {}],
+        ['status call', 60 * 60_000, 15 * 60_000, {}],
+        ['search', 600_000, 600_000, lost],
+        ['search', 60 * 60_000, 15 * 60_000, lost],
+        ['search', 1_000, 30_000, lost]
+    ])('of a %s that asks for %i ms is looked at again after %i', async (_name, asked, waited, stored) => {
+        const limited = () => Promise.reject(failure('rate_limited', { retryAfterMs: asked }))
+        running({ timeoutAt: clock.now(), ...stored })
+
+        expect(await reconcile({ ...answers(limited), correlate: limited })).toEqual({
+            kind: 'pending',
+            afterMs: waited
+        })
+        expect(waits()).toBe(waited)
+    })
+
+    it.each([
+        ['status call', {}],
+        ['search', lost]
+    ])('of a %s is written on the run while it is held, once for each reason', async (_name, stored) => {
+        const failingWith = (code: string) => {
+            const rejected = () => Promise.reject(failure(code))
+            return { ...answers(rejected), correlate: rejected }
+        }
+        const errors = () => runs.events.filter(({ type }) => type === 'error')
+        running({ timeoutAt: clock.now(), ...stored })
+
+        await reconcile(failingWith('unavailable'))
+        expect(errors()).toMatchObject([
+            { payload: { code: 'unavailable', message: 'unavailable happened' } }
+        ])
+        expect(JSON.stringify(run().executorState)).toContain('unavailable happened')
+
+        await reconcile(failingWith('unavailable'))
+        expect(errors()).toHaveLength(1)
+
+        running({ timeoutAt: clock.now(), ...stored })
+        await reconcile(failingWith('unavailable'))
+        await reconcile(failingWith('rate_limited'))
+        expect(errors().at(-1)).toMatchObject({ payload: { code: 'rate_limited' } })
+        expect(JSON.stringify(run().executorState)).toContain('rate_limited happened')
+    })
+
+    it('that passes leaves the provider’s answer to settle the run', async () => {
+        running({ timeoutAt: clock.now() })
+        await reconcile(fails(new TypeError('socket hang up')))
+        clock.advance(30_000)
+
+        expect(await reconcile(answers(() => said('succeeded')))).toEqual({ kind: 'succeeded' })
+    })
+
+    it('counts the looks of the search against those of the status that follows', async () => {
+        running({ timeoutAt: clock.now(), ...lost })
+        await reconcile({ correlate: down })
+
+        const found = { correlate: async () => REF, ...fails(failure('unavailable')) }
+        expect(await reconcile(found)).toEqual({ kind: 'pending', afterMs: 30_000 })
+        expect(run()).toMatchObject({ status: 'running', externalRef: REF })
+        expect(await reconcile(found)).toEqual({ kind: 'timed_out' })
+    })
+
+    it.each(kinds)('of a %s is no verdict when Grant is stopping', async (_name, stored, target) => {
+        running({ timeoutAt: clock.now(), ...stored })
+
+        const outcome = await reconcile(target, 'provider_status', { abandoned: () => true })
+
+        expect(outcome).toEqual({ kind: 'skipped', status: 'stopped' })
+        expect(run().version).toBe(1)
+    })
+
+    it.each(kinds)('of a %s writes nothing over a run written meanwhile', async (_name, stored) => {
+        running({ timeoutAt: clock.now(), ...stored })
+        const moved = async () => {
+            Object.assign(run(), { version: 2 })
+            return down()
+        }
+
+        expect(await reconcile({ ...answers(moved), correlate: moved })).toEqual({
+            kind: 'skipped',
+            status: 'changed'
+        })
+        expect(run()).toMatchObject({ version: 2, result: null })
     })
 })
 
@@ -487,7 +612,7 @@ describe('an uncertain dispatch', () => {
     })
 
     const nothing = { correlate: async () => undefined }
-    const refused = { correlate: async () => Promise.reject(failure('auth_failed')) }
+    const refused = { correlate: async () => Promise.reject(failure('auth_failed', { retryable: false })) }
 
     it('ends as never confirmed when a search made after the window finds nothing', async () => {
         uncertain()
@@ -538,18 +663,33 @@ describe('an uncertain dispatch', () => {
         })
     })
 
-    it('is timed out without a lookup once its time limit has passed', async () => {
+    it('is searched for once more at its time limit, and ends there when there is none', async () => {
         uncertain({ timeoutAt: clock.now() })
-        const correlate = vi.fn(async () => REF)
+        clock.advance(CORRELATION_WINDOW_MS)
+        const correlate = vi.fn(async () => undefined)
 
+        // Never dispatch_failed here, though the window has closed.
         expect(await reconcile({ correlate })).toEqual({ kind: 'timed_out' })
 
-        expect(correlate).not.toHaveBeenCalled()
+        expect(correlate).toHaveBeenCalledOnce()
         expect(run()).toMatchObject({
             status: 'timed_out',
             dispatchUncertain: false,
             result: { error: { message: expect.stringContaining(unknown) } }
         })
+    })
+
+    it.each([
+        ['timed out while its provider still runs it', 'running', 'provider_status', 'timed_out'],
+        ['settled by what its provider says of it', 'succeeded', 'provider_status', 'succeeded'],
+        ['succeeded at once under fire_and_forget', 'running', 'fire_and_forget', 'succeeded']
+    ] as const)('when found at its time limit is %s', async (_name, status, mode, ends) => {
+        uncertain({ timeoutAt: clock.now() })
+        const target = { correlate: async () => REF, ...answers(() => said(status)) }
+
+        expect(await reconcile(target, mode)).toEqual({ kind: ends })
+
+        expect(run()).toMatchObject({ status: ends, externalRef: REF, dispatchUncertain: false })
     })
 
     it('says of a redirected dispatch what gave it away', async () => {

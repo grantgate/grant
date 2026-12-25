@@ -623,6 +623,11 @@ export function lookupError(error: unknown): LookupError {
 
 export type ReconcileOutcome =
     | { kind: 'running' | 'succeeded' | 'dispatch_failed' }
+    /**
+     * The last search found no run, and nothing is written. `failed` and `error` say why it could not answer,
+     * when it could not.
+     */
+    | { kind: 'unfound'; failed?: LookupError; error?: unknown }
     /** `nextAt` is a database time. Queue the next pass `afterMs` from now on the queue's own clock. */
     | { kind: 'pending'; afterMs: number; nextAt: Date }
     | { kind: 'skipped'; status: string }
@@ -657,6 +662,8 @@ export async function reconcileUncertainDispatch(
         abandoned?(): boolean
         /** The action's result mode is `fire_and_forget`: that the run started is all there is to learn. */
         fireAndForget?: boolean
+        /** The search made at the run's time limit: it records a run it finds, and nothing else. */
+        lastSearch?: boolean
     }
 ): Promise<ReconcileOutcome> {
     const run = await ports.runs.getRunDetail(input.runId)
@@ -671,11 +678,13 @@ export async function reconcileUncertainDispatch(
     let failed: LookupError | undefined
     /** The failure says that another try would not help. */
     let lasting = false
+    let thrown: unknown
 
     try {
         found = await input.target.correlate?.(dispatchedAt)
     } catch (error) {
         if (input.abandoned?.()) return { kind: 'skipped', status: 'stopped' }
+        thrown = error
         failed = lookupError(error)
         lasting = isFailure(error) && !error.options.retryable
     }
@@ -707,6 +716,8 @@ export async function reconcileUncertainDispatch(
 
         return outcome.kind === to ? { kind: to } : { kind: 'skipped', status: 'changed' }
     }
+
+    if (input.lastSearch) return { kind: 'unfound', ...(failed && { failed, error: thrown }) }
 
     const closed = now.getTime() >= dispatchedAt.getTime() + CORRELATION_WINDOW_MS
 

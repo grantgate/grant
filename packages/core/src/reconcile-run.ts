@@ -25,6 +25,14 @@ import { storedText } from './redact.ts'
 const LONGEST_WAIT_MS = 5 * 60_000
 /** A provider's longer wait is cut to this: the run is not forgotten on its word. */
 const LONGEST_ASKED_WAIT_MS = 60 * 60_000
+/** Further looks a run past its time limit is given while what fails may pass in a moment. */
+export const LIMIT_RETRIES = 2
+const LIMIT_RETRY_MS = 30_000
+/**
+ * The longest a provider's asked wait puts such a look off. Both looks then fit well inside the hour for which
+ * the run token outlives the time limit.
+ */
+const LIMIT_LONGEST_WAIT_MS = 15 * 60_000
 
 /** What the provider says of a run: the connector SDK's StatusReport, read structurally. */
 export interface ProviderStatus {
@@ -58,7 +66,10 @@ export type ReconcileRunOutcome =
     | { kind: 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'dispatch_failed' }
     /** The run of an uncertain dispatch was found. */
     | { kind: 'running' }
-    /** Still looking for the run of an uncertain dispatch: look again `afterMs` from now. */
+    /**
+     * Look again `afterMs` from now: the run of an uncertain dispatch is still looked for, or a run at its
+     * time limit is given another try.
+     */
     | { kind: 'pending'; afterMs: number }
     /** Still running: the time of its next look is recorded on it. */
     | { kind: 'checked' }
@@ -76,6 +87,8 @@ interface StatusCheck {
 interface Look {
     said?: ProviderStatus
     failed?: LookupError
+    /** Of `failed`: it may pass in a moment. */
+    passing?: boolean
     /** How long the provider asked to be left alone. */
     waitMs?: number
     /** Of an uncertain dispatch: its executor has no way to look for the run. */
@@ -89,6 +102,15 @@ function askedWait(error: unknown): number {
     return Number.isSafeInteger(asked) && (asked as number) > 0
         ? Math.min(asked as number, LONGEST_ASKED_WAIT_MS)
         : 0
+}
+
+/** Whether a failure may be over in a moment: any that does not say otherwise. */
+const mayPass = (error: unknown) =>
+    (error as { options?: { retryable?: unknown } } | null)?.options?.retryable !== false
+
+const retriesOf = (run: RunDetail) => {
+    const made = run.executorState?.limitRetries
+    return Number.isSafeInteger(made) ? (made as number) : 0
 }
 
 type Final = ProviderStatus & { status: 'succeeded' | 'failed' | 'cancelled' }
@@ -147,16 +169,67 @@ export async function reconcileRun(
     const now = await readClock(ports)
 
     if (!unconfirmed) return checkRunning(ports, run, input, now)
-    // Past its time limit there is nothing left to wait for, whatever could or could not be searched.
-    if (run.timeoutAt && run.timeoutAt <= now)
-        return timeOut(ports, run, now, { unsearchable: !input.target.correlate })
-
+    // Past its time limit a run is searched for once more, as a running run is asked first.
+    const last = run.timeoutAt != null && run.timeoutAt <= now
     const outcome = await reconcileUncertainDispatch(ports, {
         ...input,
-        fireAndForget: input.resultMode === 'fire_and_forget'
+        fireAndForget: input.resultMode === 'fire_and_forget',
+        lastSearch: last
     })
 
+    if (outcome.kind === 'unfound') {
+        const at = await readClockOr(ports, now)
+        const { failed, error } = outcome
+        if (failed && mayPass(error) && retriesOf(run) < LIMIT_RETRIES)
+            return lookOnceMore(ports, run, at, failed, askedWait(error))
+
+        return timeOut(ports, run, at, { failed, unsearchable: !input.target.correlate })
+    }
+    // Found at its limit: it is now a running run, so its status is asked before it ends.
+    if (last && outcome.kind === 'running') return reconcileRun(ports, input)
+
     return outcome.kind === 'pending' ? { kind: 'pending', afterMs: outcome.afterMs } : outcome
+}
+
+/**
+ * One more look at a run past its time limit: in a moment, or once the wait its provider asked for is over, so
+ * that a rate limit does not use the looks up. Why the run is held is recorded on it, once for each reason.
+ */
+async function lookOnceMore(
+    ports: ReconcilePorts,
+    run: RunDetail,
+    at: Date,
+    failed: LookupError,
+    asked: number
+): Promise<ReconcileRunOutcome> {
+    const afterMs = Math.min(Math.max(asked, LIMIT_RETRY_MS), LIMIT_LONGEST_WAIT_MS)
+    // Kept where the looks before the limit keep it: for a search, or for a status.
+    const searching = run.status === 'queued'
+    const state = run.executorState ?? {}
+    const before = searching ? (state.correlationError as LookupError | undefined) : checkOf(run).error
+    const news = failed.code !== before?.code || failed.message !== before.message
+    const won = await ports.runs.transition({
+        id: run.id,
+        from: [run.status],
+        to: run.status,
+        now: at,
+        expectedVersion: run.version,
+        patch: {
+            nextReconcileAt: new Date(at.getTime() + afterMs),
+            executorState: {
+                ...state,
+                limitRetries: retriesOf(run) + 1,
+                ...(searching
+                    ? { correlationError: failed }
+                    : { statusCheck: { ...(state.statusCheck as object | undefined), error: failed } })
+            }
+        },
+        events: news
+            ? [{ type: 'error', actor, payload: { during: searching ? 'correlation' : 'status', ...failed } }]
+            : []
+    })
+
+    return won ? { kind: 'pending', afterMs } : { kind: 'skipped', status: 'changed' }
 }
 
 async function checkRunning(
@@ -177,6 +250,7 @@ async function checkRunning(
         } catch (error) {
             if (abandoned?.()) return { kind: 'skipped', status: 'stopped' }
             look.failed = lookupError(error)
+            look.passing = mayPass(error)
             look.waitMs = askedWait(error)
         }
     }
@@ -185,7 +259,12 @@ async function checkRunning(
 
     // The provider is asked first: what it says of a run that ended is kept, however late it is read.
     if (look.said && settles(resultMode, look.said)) return settle(ports, run, look.said, at)
-    if (run.timeoutAt && run.timeoutAt <= now) return timeOut(ports, run, at, look)
+    if (run.timeoutAt && run.timeoutAt <= now) {
+        // A moment's outage at the very end must not decide the run.
+        if (look.failed && look.passing && retriesOf(run) < LIMIT_RETRIES)
+            return lookOnceMore(ports, run, at, look.failed, look.waitMs ?? 0)
+        return timeOut(ports, run, at, look)
+    }
 
     return lookLater(ports, run, ref !== null, look, at)
 }
@@ -229,8 +308,7 @@ async function settle(
 }
 
 /** What an uncertain dispatch past its time limit is told: nothing says that it did not start. */
-function unknownStart(run: RunDetail, unsearchable: boolean) {
-    const lost = run.executorState?.correlationError as LookupError | undefined
+function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
     const diagnostic = dispatchDiagnostic(run)
     const searched = lost
         ? `Its last search for the run failed: ${lost.message}`
@@ -262,11 +340,12 @@ function unknownStart(run: RunDetail, unsearchable: boolean) {
 }
 
 /** What a run past its time limit is told, by what Grant last learned of it. */
-function timeoutError(run: RunDetail, { said, failed, unsearchable = false }: Look) {
+function timeoutError(run: RunDetail, look: Look) {
+    const { said, failed } = look
     const code = 'run_timed_out'
     const error = failed ?? checkOf(run).error
 
-    if (run.status === 'queued') return unknownStart(run, unsearchable)
+    if (run.status === 'queued') return unknownStart(run, look)
 
     if (said?.status === 'succeeded') {
         return {
