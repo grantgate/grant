@@ -31,7 +31,7 @@ import {
     memoryKv,
     testConnection
 } from './connector-runtime.ts'
-import { MODULES } from './connectors.ts'
+import { logExecutorChecksTo, MODULES } from './connectors.ts'
 import { createEgress } from './egress.ts'
 import { errorFields, grantText, logFields, safeErrors } from './error-text.ts'
 import { createJobRunner, jobRetention } from './jobs.ts'
@@ -58,6 +58,7 @@ try {
 }
 
 const log = pino({ level: config.GRANT_LOG_LEVEL, ...safeErrors })
+logExecutorChecksTo(log)
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     version: string
 }

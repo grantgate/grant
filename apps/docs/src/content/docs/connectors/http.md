@@ -8,7 +8,7 @@ An HTTP connection is for anything that starts a deploy with a request: a webhoo
 script behind a proxy.
 
 You can create and test one today. Running an action is not wired in yet: queued runs do not send the
-request, and publishing checks only the templates, secrets and `path` of an action's `http.request` settings.
+request.
 
 ## Create a connection
 
@@ -20,6 +20,19 @@ request, and publishing checks only the templates, secrets and `path` of an acti
 - **Test** asks the base URL for its headers, without credentials.
 
 ## Action settings
+
+Grant checks these settings when a draft is validated or published: a request that could never be sent is
+not published, and each problem names the setting and says how to fix it. An import does not refuse them:
+checking the file lists them as warnings, and the answer to the import lists them as publishing will, for
+the new draft to put right.
+
+`path`, `headers`, the credentials (`auth.secret`, `auth.username`) and the pointers of `runRef` and `links`
+may be templates. `method`, `contentType`, `auth.type`, `auth.name` and `success.statusCodes` are written as
+they are. A `path` begins with a `/` of its own, not one from a template.
+
+`auth` takes `type`, `secret`, `username` and `name` only, and whatever the type, a `secret` written there
+refers to a secret. Publishing warns of an `Authorization` or `Cookie` header that refers to no secret, since
+what is typed there is stored with the project.
 
 ```json
 {

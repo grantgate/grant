@@ -28,7 +28,7 @@ import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { readBody, readOptional } from './body.ts'
-import type { OrgConnections } from './connectors.ts'
+import { EXECUTOR_CHECKS, type OrgConnections } from './connectors.ts'
 import {
     forbidden,
     inProject,
@@ -97,7 +97,8 @@ export const CONFIG_BODY_LIMIT = 512 * 1024
 export const CHECK_CONTEXT = {
     connections: new Map<string, OrgConnection>() as ReadonlyMap<string, OrgConnection>,
     guardrails: DEFAULT_GUARDRAILS,
-    requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope
+    requireApprovalForProtectedScope: DEFAULT_GUARDRAILS.requireApprovalForProtectedScope,
+    executorChecks: EXECUTOR_CHECKS
 }
 
 /** The check context with the organization's own connections, read as the check runs. */

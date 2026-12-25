@@ -27,7 +27,8 @@ Grant is not feature-complete. On `main` you can:
   Only app channels support in-place edits; incoming webhooks reply in a thread or post a new message.
 - Check the structure and internal references of a project JSON file locally with
   `grant project validate ./project.json`. It does not check card blocks, expressions, templates, database
-  storage, connections, or organization policy. For those checks, use server-side validation on the project draft or export envelope.
+  storage, connections, the settings each action's connector needs, or organization policy. For those checks,
+  use server-side validation on the project draft or export envelope.
 - Give members of the organization project roles (`project_admin`, `builder`, `deployer`, `approver`,
   `viewer`), for good or for up to 30 days, over HTTP; a member who creates a project becomes its project admin.
 - Keep an organization's connections (a GitHub App, Google Chat, an HTTP endpoint) with write-only,

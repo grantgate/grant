@@ -3,8 +3,16 @@
 
 import { EXECUTOR_CAPABILITIES } from '@grantgate/config-model'
 import { manifest as manualChecklist } from '@grantgate/connector-manual'
+import type { ConnectorModule } from '@grantgate/connector-sdk'
 import { describe, expect, it } from 'vitest'
-import { CONNECTORS, orgConnectionOf, orgConnections } from './connectors.ts'
+import {
+    CONNECTORS,
+    EXECUTOR_CHECKS,
+    executorChecks,
+    logExecutorChecksTo,
+    orgConnectionOf,
+    orgConnections
+} from './connectors.ts'
 
 /** Every manifest this server knows, offered or not. The checklist declares its executor before it can run it. */
 const KNOWN = [...CONNECTORS.values(), manualChecklist]
@@ -78,4 +86,35 @@ describe('executor declarations', () => {
             }
         }
     )
+})
+
+describe('the settings checks (CFG-502)', () => {
+    it('has one for every executor an offered connector declares, and for no other', () => {
+        const declared = [...CONNECTORS.values()].flatMap(
+            (manifest) => manifest.executors?.map((executor) => executor.kind) ?? []
+        )
+
+        expect([...EXECUTOR_CHECKS.keys()].sort()).toEqual(declared.sort())
+    })
+
+    // Core says only that the check could not be made, and keeps nothing of what was thrown.
+    it('leaves the operator the kind and class of a check that throws, and nothing it said', () => {
+        const logged: unknown[] = []
+        const thrown = new TypeError('the settings held token-1')
+        const faulty = {
+            validators: {
+                'http.request': () => {
+                    throw thrown
+                }
+            }
+        } as unknown as ConnectorModule
+
+        logExecutorChecksTo({ error: (...line) => logged.push(line) })
+
+        const check = executorChecks([faulty]).get('http.request')
+
+        expect(() => check?.({ config: {}, mappingKeys: [] })).toThrow(thrown)
+        expect(logged).toEqual([[{ kind: 'http.request', errorName: 'TypeError' }, expect.any(String)]])
+        expect(JSON.stringify(logged)).not.toContain('token-1')
+    })
 })

@@ -294,8 +294,9 @@ export function exportRoutes(options: ExportRouteOptions): Hono<Exporting> {
         })
         // As import will read it: a template without its metadata, or one too many placeholders, is said
         // now rather than when someone tries to import the file.
-        // Use the import checks so the resulting file can be imported. Legacy freeze warnings must not
-        // prevent the owner from transferring a revision and repairing its schedule in a draft.
+        // Use the import checks so the resulting file can be imported. What only stops publishing (an older
+        // freeze schedule, what a connector finds) is a warning to them, so the owner can move a revision
+        // and repair it in the new draft.
         const read = readImport(built, options.grantVersion)
         // A template holds no one's address (14 D-14.10): not in its document where no placeholder goes, nor
         // in its metadata and docs, written as it is exported.
