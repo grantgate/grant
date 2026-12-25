@@ -10,11 +10,13 @@ import { signInErrorText } from '../sign-in-errors.ts'
 import { Button, ErrorNote, Page, ProviderButtons } from '../ui.tsx'
 
 /**
- * Where to go after signing in: a chat link's own page and nowhere else, as the address bar is anyone's to
- * write.
+ * Where to go after signing in: a chat link's own page or the passkeys page, and nowhere else, as the
+ * address bar is anyone's to write.
  */
 const returnPath = (next: unknown) =>
-    typeof next === 'string' && /^\/l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(next) ? next : '/'
+    typeof next === 'string' && /^\/(l\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|account\/passkeys)$/.test(next)
+        ? next
+        : '/'
 
 export function readLoginSearch(search: Record<string, unknown>): { next?: string; error?: string } {
     const next = returnPath(search.next)

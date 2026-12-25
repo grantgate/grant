@@ -1378,6 +1378,29 @@ describe.each(databases)('Better Auth on %s', (name, make) => {
             expect((await add(again, await answered(again))).status).toBe(200)
         })
 
+        it('refuses a change that a page sends for someone who is no longer the one signed in', async () => {
+            const { b, authenticator } = await enrolled()
+            await prove(b, authenticator)
+            const [first] = await listed(b)
+            const userId = (await sessionOf(b))?.user.id as string
+            const sentFor = (viewer: string, init: RequestInit = {}) => ({
+                ...init,
+                headers: { ...(init.headers as Record<string, string>), 'x-grant-viewer': viewer }
+            })
+            const changed = { status: 409, code: 'auth.session_changed' }
+            const removal = json({ id: first?.id })
+            const url = `${APP}/api/auth/passkey`
+
+            expect(
+                await codeOf(await b.fetch(`${url}/generate-register-options`, sentFor('someone-else')))
+            ).toEqual(changed)
+            expect(
+                await codeOf(await b.fetch(`${url}/delete-passkey`, sentFor('someone-else', removal)))
+            ).toEqual(changed)
+            expect(await listed(b)).toHaveLength(1)
+            expect((await b.fetch(`${url}/delete-passkey`, sentFor(userId, removal))).status).toBe(200)
+        })
+
         it('waits while another registration holds the account, and takes over one left behind', async () => {
             const { first, userId } = await twice()
             const response = await answered(first)
