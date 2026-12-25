@@ -44,7 +44,7 @@ import { calendarHold, mayRunAction, timeWindowOf } from './run-shared.ts'
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ConnectionStore, 'getConnection'> &
     Pick<ProjectRoleStore, 'listApprovalCandidates'> &
-    Pick<ReleaseStore, 'getRelease'> &
+    Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
     Pick<RunStore, 'getRunAdmission' | 'getDispatchState'> &
     Pick<GuardedCallbackResultStore, 'getRunDetail' | 'databaseTime'>
 
@@ -266,7 +266,8 @@ async function judge(
 
     const release = await store.getRelease(scope, admission.releaseId)
     stillCurrent.push(
-        async () => (await store.getRelease(scope, admission.releaseId))?.rowVersion === release?.rowVersion
+        async () =>
+            (await store.getReleaseSummary(scope, admission.releaseId))?.rowVersion === release?.rowVersion
     )
     if (release?.projectId !== project.id)
         return refuseUnlessMoved(

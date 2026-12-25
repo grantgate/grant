@@ -63,7 +63,7 @@ function readOnce(store: DecisionPorts['store'], seen: Seen): DecisionPorts['sto
         getRevision: once(store.getRevision),
         getRunDecisionRevision: once(store.getRunDecisionRevision),
         listApprovalCandidates: once(store.listApprovalCandidates),
-        getRelease: once(store.getRelease),
+        getReleaseSummary: once(store.getReleaseSummary),
         getRunAdmission: once(store.getRunAdmission),
         getRunApprovalDecision: once(store.getRunApprovalDecision),
         listRunStandardApprovers: once(store.listRunStandardApprovers)

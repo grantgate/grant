@@ -378,7 +378,7 @@ describe('evaluateRunDecision', () => {
         'getRunAdmission',
         'getRunDecisionRevision',
         'getRevision',
-        'getRelease',
+        'getReleaseSummary',
         'listRunStandardApprovers'
     ] as const)('throws what %s throws, having written nothing', async (method) => {
         const runId = await waiting()

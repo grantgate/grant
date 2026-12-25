@@ -499,8 +499,8 @@ describe('run dispatch snapshot', () => {
         let releaseChanged = false
         let unscopedReads = 0
         app = build({
-            getRelease: async (...args) => {
-                const release = await store.getRelease(...args)
+            getReleaseSummary: async (...args) => {
+                const release = await store.getReleaseSummary(...args)
                 return release && releaseChanged
                     ? { ...release, rowVersion: release.rowVersion + 1 }
                     : release

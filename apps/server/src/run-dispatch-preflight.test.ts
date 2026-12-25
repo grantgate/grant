@@ -249,6 +249,24 @@ describe('a read that fails', () => {
     })
 })
 
+describe('a release that cannot be read again', () => {
+    // It is read a second time only before a run is refused.
+    it('gives no verdict rather than refuse a run on what may have changed', async () => {
+        const runId = await queued()
+        await updateRelease({ revision: 2 })
+        const log = { error: vi.fn() }
+        const getReleaseSummary = async () => {
+            throw new Error('driver text with token=abc123')
+        }
+
+        expect(await judge(runId)).toEqual(refusedAs('dispatch_release_changed'))
+        expect(
+            await preflightRunDispatch({ store: { ...store, getReleaseSummary }, log }, scope, runId)
+        ).toEqual({ kind: 'retry', reason: 'unavailable' })
+        expect(String(log.error.mock.calls[0])).not.toContain('abc123')
+    })
+})
+
 describe('a run that has been due for a long time', () => {
     const iso = (instant: number) => new Date(instant).toISOString()
     const dueOf = async (runId: string) =>

@@ -70,7 +70,7 @@ export interface RunStartOptions {
     auth: OrgAuth
     store: Pick<ConfigStore, 'getProject' | 'getRevision'> &
         Pick<ProjectRoleStore, 'listApprovalCandidates'> &
-        Pick<ReleaseStore, 'getRelease'> &
+        Pick<ReleaseStore, 'getRelease' | 'getReleaseSummary'> &
         Pick<RunStore, 'createRun' | 'expireRunApprovalForReplay' | 'findRunRequest'> &
         Pick<GuardedCallbackResultStore, 'databaseTime'>
     clock: Clock
@@ -759,7 +759,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                                     'Published configuration integrity could not be verified',
                                     'Ask a Grant administrator to check the stored revision before running this action.'
                                 )
-                            const currentRelease = await store.getRelease(scope, release.id)
+                            const currentRelease = await store.getReleaseSummary(scope, release.id)
                             if (currentRelease?.rowVersion !== release.rowVersion)
                                 return refuseUnlessReplayed(() => stale(c))
                         } catch {

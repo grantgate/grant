@@ -530,6 +530,8 @@ export interface ReleaseEventRow {
  */
 export interface ReleaseStore extends ReleaseRepository {
     getRelease(scope: OrgScope, id: string): Promise<ReleaseRecord | undefined>
+    /** As {@link getRelease} without the change list, for a read that has no use for up to 500 changes. */
+    getReleaseSummary(scope: OrgScope, id: string): Promise<ReleaseSummary | undefined>
     /** A project's releases, newest first (09 §13.4, 05 §5). */
     listReleases(scope: OrgScope, query: ReleaseListQuery): Promise<ReleaseSummary[]>
     /** Oldest first; with `last`, only the latest that many, still oldest first. */

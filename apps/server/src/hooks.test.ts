@@ -306,7 +306,7 @@ describe('a button press', () => {
 
         app = build({
             runActions: undefined,
-            store: { ...store, getRelease: read, findProject: read, getRevision: read }
+            store: { ...store, getReleaseSummary: read, findProject: read, getRevision: read }
         })
         const message = await addonMessage(await send())
 
@@ -320,7 +320,7 @@ describe('a button press', () => {
         app = build({
             store: {
                 ...store,
-                getRelease: async () => {
+                getReleaseSummary: async () => {
                     throw new Error(`the database is away, ${releaseId}`)
                 }
             }

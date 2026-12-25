@@ -4,10 +4,11 @@
 // judged where it is started.
 
 import { type Action, type Environment, parseConfig } from '@grantgate/config-model'
-import { matchesActionTarget, type ReleaseRecord } from '@grantgate/core'
+import { matchesActionTarget, type ReleaseSummary } from '@grantgate/core'
 import type { ConfigStore, ProjectRow, ReleaseStore } from '@grantgate/db'
 
-export type PressedReads = Pick<ConfigStore, 'findProject' | 'getRevision'> & Pick<ReleaseStore, 'getRelease'>
+export type PressedReads = Pick<ConfigStore, 'findProject' | 'getRevision'> &
+    Pick<ReleaseStore, 'getReleaseSummary'>
 
 export interface PressedSubject {
     orgId: string
@@ -22,7 +23,7 @@ export interface PressedSubject {
 export type Outdated = 'release_changed' | 'action_unavailable' | 'config_invalid'
 
 export interface Pressed {
-    release: ReleaseRecord
+    release: ReleaseSummary
     project: ProjectRow
     revisionId: string | null
     action: Action | null
@@ -35,7 +36,7 @@ export async function readPressed(
     store: PressedReads,
     subject: PressedSubject
 ): Promise<Pressed | undefined> {
-    const release = await store.getRelease({ orgId: subject.orgId }, subject.releaseId)
+    const release = await store.getReleaseSummary({ orgId: subject.orgId }, subject.releaseId)
     const project = release && (await store.findProject(subject.orgId, release.projectId))
 
     if (!release || !project) return undefined
