@@ -12,6 +12,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   Browse published and superseded revisions from the Configuration page. Opening a revision document
   requires configuration permission in the project and does not modify the draft. If your configuration
   permissions come only from a project role, use the HTTP API to edit or manage drafts and to export.
+- Read a project with `GET /api/v1/projects/{project}`, by its slug or id. `PATCH` it with `{"name": "…"}`
+  to rename one that has published nothing: it needs the permission to configure the project, and the slug
+  stays. Once published, the name is `project.name` of the configuration: change it in the draft and publish.
 - Take an older configuration back with `POST /api/v1/projects/{project}/config/revisions/{revisionId}/restore-draft`
   and `{"baseRevisionId": "…"}`, the published revision you read. It opens the old document as the draft and
   publishes nothing: publishing it is checked and approved like any other. A draft that is already open is not

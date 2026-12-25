@@ -354,6 +354,26 @@ describe.each(harnesses)('ConfigStore on %s', (_name, make) => {
         ).toMatchObject({ created: true, draft: { projectId: mixedProject } })
     })
 
+    it('renames a project of the organization until something is published', async () => {
+        const nameNow = async () => (await store.getProject(projectId))?.name
+
+        expect(await store.renameProject(org, projectId, 'Renamed', clock.now())).toBe(true)
+        expect(await nameNow()).toBe('Renamed')
+
+        for (const [orgId, id] of [
+            [ids.next(), projectId],
+            [org, ids.next()],
+            [org, 'not-an-id']
+        ] as const) {
+            expect(await store.renameProject(orgId, id, 'Theirs', clock.now())).toBe(false)
+        }
+        expect(await nameNow()).toBe('Renamed')
+
+        await publishDocument(doc({ name: 'Published' }))
+        expect(await store.renameProject(org, projectId, 'Too late', clock.now())).toBe(false)
+        expect(await nameNow()).toBe('Published')
+    })
+
     it('reports a stale base before returning a draft based on a later publication', async () => {
         const first = await publishDocument(doc({ name: 'First' }))
         const current = await publishDocument(doc({ name: 'Current' }))

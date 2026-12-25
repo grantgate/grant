@@ -275,6 +275,7 @@ export function createApp(options: AppOptions): Hono {
                 projectRoutes({
                     auth: identity.auth,
                     projects: store,
+                    roles: store,
                     clock,
                     ids,
                     onEvent: identity.projects.onProjectEvent

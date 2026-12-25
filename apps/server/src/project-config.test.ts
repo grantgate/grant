@@ -896,6 +896,145 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('one project: GET and PATCH /api/v1/projects/{project}', () => {
+        const read = (who: Who, ref = 'web') => call(who, 'GET', `/${ref}`)
+        const rename = (who: Who, body: unknown = { name: 'Shop' }, ref = 'web') =>
+            call(who, 'PATCH', `/${ref}`, body)
+        /** A member of another organization. */
+        function stranger() {
+            const who = person('owner')
+            const other = ids.next()
+            people.set(who.id, { id: who.id, active: other, roles: { [other]: 'owner' } })
+            return who
+        }
+
+        it('is read by any member, by slug or id, with what it has published', async () => {
+            const owner = person('owner')
+            const { id } = (await (await create(owner)).json()) as { id: string }
+            const member = person('member')
+
+            for (const ref of ['web', id]) {
+                expect(await (await read(member, ref)).json()).toEqual({
+                    id,
+                    slug: 'web',
+                    name: 'Web',
+                    publishedRevisionId: null
+                })
+            }
+            const revisionId = await published(owner, documentOf(), null)
+            expect(await (await read(member)).json()).toMatchObject({ publishedRevisionId: revisionId })
+        })
+
+        it('is a plain 404 to another organization, to read or to change', async () => {
+            const owner = person('owner')
+            const { id } = (await (await create(owner)).json()) as { id: string }
+            const other = stranger()
+
+            for (const ref of ['web', id]) {
+                for (const response of [await read(other, ref), await rename(other, { name: 'Mine' }, ref)]) {
+                    expect([response.status, await codeOf(response)]).toEqual([404, 'not_found'])
+                }
+            }
+            expect(await codeOf(await read(owner, 'nothing'))).toBe('not_found')
+            expect((await read({ headers: {} })).status).toBe(401)
+            expect((await rename({ headers: {} })).status).toBe(401)
+            expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
+        })
+
+        it('is renamed while it has published nothing, keeping its slug', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const response = await rename(owner)
+
+            expect(response.status).toBe(200)
+            expect(await response.json()).toMatchObject({ slug: 'web', name: 'Shop' })
+            expect(await (await read(owner)).json()).toMatchObject({ name: 'Shop' })
+        })
+
+        it('takes the name from the configuration once published, and says how to change it', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await rename(owner)
+            // The draft has a name of its own, which the first publish takes.
+            await published(owner, documentOf(), null)
+            expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
+
+            const refused = await rename(owner)
+
+            expect(refused.status).toBe(409)
+            expect(await refused.json()).toMatchObject({
+                code: 'project.name_from_config',
+                detail: expect.stringContaining('Change project.name in the draft and publish it.')
+            })
+            expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
+        })
+
+        it('is refused when a publish lands before the name is written', async () => {
+            const owner = person('owner')
+            await create(owner)
+            app = build({ renameProject: async () => false })
+
+            expect(await codeOf(await rename(owner))).toBe('project.name_from_config')
+        })
+
+        it('is changed only by someone who may configure it, and only its name', async () => {
+            const owner = person('owner')
+            await create(owner)
+
+            const forbidden = await rename(person('member'))
+            expect([forbidden.status, await codeOf(forbidden)]).toEqual([403, 'auth.forbidden'])
+
+            for (const body of [
+                {},
+                { name: '' },
+                { name: 'x'.repeat(61) },
+                { name: 'two\nlines' },
+                { slug: 'shop' },
+                { name: 'Shop', slug: 'shop' }
+            ]) {
+                const refused = await rename(owner, body)
+
+                expect([body, refused.status, await codeOf(refused)]).toEqual([
+                    body,
+                    422,
+                    'validation.failed'
+                ])
+            }
+            const large = await rename(owner, { name: 'x'.repeat(5000) })
+            expect([large.status, await codeOf(large)]).toEqual([413, 'request.too_large'])
+            expect(await (await read(owner)).json()).toMatchObject({ slug: 'web', name: 'Web' })
+        })
+
+        it('asks again who the caller is once the body has arrived', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const caller = people.get(owner.id)
+            if (!caller) throw new Error('test owner is missing')
+            const body = new ReadableStream(
+                {
+                    pull(controller) {
+                        caller.roles[org] = 'member'
+                        controller.enqueue(new TextEncoder().encode('{"name":"Shop"}'))
+                        controller.close()
+                    }
+                },
+                { highWaterMark: 0 }
+            )
+
+            const response = await app.request(`${BASE}/api/v1/projects/web`, {
+                method: 'PATCH',
+                headers: { ...owner.headers, 'content-type': 'application/json' },
+                body,
+                duplex: 'half'
+            } as RequestInit)
+
+            expect([response.status, await codeOf(response)]).toEqual([403, 'auth.forbidden'])
+            caller.roles[org] = 'owner'
+            expect(await (await read(owner)).json()).toMatchObject({ name: 'Web' })
+        })
+    })
+
     describe('GET …/config/diff', () => {
         const path = '/web/config/diff'
         const read = async (who: Who, query = '') =>

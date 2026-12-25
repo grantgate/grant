@@ -2,7 +2,7 @@
 // ConfigStore on Postgres. Publishing is one transaction that locks the project row, so revision numbers
 // and the published pointer move together; the draft update's RETURNING decides whether this call won.
 
-import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import {
     type ConfigStore,
     changedRunTargets,
@@ -210,6 +210,23 @@ export function createPgConfigStore(db: PgDb): ConfigStore {
                 .limit(1)
 
             return row
+        },
+
+        async renameProject(orgId: string, projectId: string, name: string, now: Date) {
+            if (!isUuid(orgId) || !isUuid(projectId)) return false
+
+            const rows = await db
+                .update(project)
+                .set({ name, updatedAt: now })
+                .where(
+                    and(
+                        eq(project.orgId, orgId),
+                        eq(project.id, projectId),
+                        isNull(project.publishedRevisionId)
+                    )
+                )
+                .returning({ id: project.id })
+            return rows.length === 1
         },
 
         async openDraft(input: OpenDraft) {
