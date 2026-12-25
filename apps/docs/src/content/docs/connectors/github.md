@@ -10,11 +10,13 @@ GitHub App that you own.
 ## The GitHub App
 
 - Give it the repository permission **Actions: Read and write**. GitHub adds **Metadata: Read-only** itself.
+  **Contents: Read-only** is needed for one thing alone: the [list](#lists-to-choose-from) of branches.
 - Install it on every repository whose workflow Grant is to run. A permission added later has to be accepted
   on each installation.
 - It needs no webhook. Grant receives none from GitHub: it asks GitHub for a run's status.
 
-Each call uses a token limited to the one repository and the permission the call needs.
+Each call uses a token limited to the one repository and the permission the call needs. The list of
+repositories is the exception: it uses a token for the whole installation, with **Metadata: Read-only**.
 
 ## Create a connection
 
@@ -35,6 +37,27 @@ installed only there, **Test** warns that it could not check.
 
 A permission the App asks for later is not given until an owner of each account approves the request GitHub
 sends them. Until then the installation keeps what it had.
+
+## Lists to choose from
+
+The API lists what a connection reaches, for a form to offer instead of free text:
+`GET /api/v1/connections/{id}/lookup/{list}`. The dashboard does not use it yet.
+
+| List        | What it holds                                   | Permission of the App   | Who may read it                           |
+| ----------- | ----------------------------------------------- | ----------------------- | ----------------------------------------- |
+| `repos`     | repositories of every installation              | **Metadata: Read-only** | the organization's owners and admins      |
+| `workflows` | the workflows of `?repo=owner/name` that are on | **Actions: Read-only**  | also who configures the `?project=` named |
+| `branches`  | its branches                                    | **Contents: Read-only** | the same                                  |
+| `tags`      | its tags                                        | **Metadata: Read-only** | the same                                  |
+
+`repos` shows the names of **every repository of every installation of the App, private ones too**. A GitHub
+App that is **public** can be installed by anyone, and the repositories of those strangers' accounts are in the
+list as well. Someone who configures one project only is not shown it: they type `owner/name`, and can then
+list that repository's workflows, branches and tags.
+
+A list may say it is `incomplete`. `?q=` searches only what Grant has read, so a value it does not find may
+still be there: type it. A workflow is listed whether or not it declares `workflow_dispatch`. Grant keeps a
+list for a minute, and reads at most ten lists a minute from GitHub for a connection.
 
 ## Action settings
 

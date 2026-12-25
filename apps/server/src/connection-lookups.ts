@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: Apache-2.0
+// What a connection offers to choose from, for the dashboard (.plan/09 §13.3, 11 D-11.11): who may read which
+// list, what is kept of it for a while, and the limits on asking the provider. Every text in a list is the
+// provider's; the connector has cleaned it.
+
+import {
+    ConnectorError,
+    type ConnectorModule,
+    LOOKUP_TIMEOUT_MS,
+    type Logger,
+    type LookupResult
+} from '@grantgate/connector-sdk'
+import type { Clock } from '@grantgate/core'
+import type { ConfigStore, ConnectionRow, ConnectionStore, ProjectRoleStore } from '@grantgate/db'
+import type { Context, Hono, MiddlewareHandler } from 'hono'
+import { describe } from './api-docs.ts'
+import * as api from './connection-lookups.docs.ts'
+import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
+import type { ConnectorRegistry } from './connectors.ts'
+import { forbidden, inProject, type OrgAccess } from './org-access.ts'
+import { problem } from './problem.ts'
+import { rateLimit } from './rate-limit.ts'
+
+/** Reads one list with a connection's connector, or undefined where it reads none. */
+export type ReadLookup = (
+    connection: ConnectionRow,
+    resource: string,
+    params: Readonly<Record<string, string>>,
+    signal: AbortSignal
+) => Promise<LookupResult> | undefined
+
+/** `ReadLookup` with this server's connectors, each built for the connection as it is now. */
+export const lookupWith =
+    (runtime: ConnectorRuntimeOptions, modules: ReadonlyMap<string, ConnectorModule>): ReadLookup =>
+    (connection, resource, params, signal) =>
+        modules
+            .get(connection.kind)
+            ?.create(connectorContext(runtime, connection, signal))
+            .lookup?.(resource, params)
+
+export interface LookupRouteOptions {
+    store: Pick<ConnectionStore, 'getConnection'> &
+        Pick<ConfigStore, 'findProject'> &
+        Pick<ProjectRoleStore, 'projectRolesOf'>
+    clock: Clock
+    registry: ConnectorRegistry
+    read?: ReadLookup
+    log?: Pick<Logger, 'warn'>
+}
+
+/** How long a list is answered from memory: what GitHub takes away is offered no longer than this. */
+const KEPT_MS = 60_000
+const MAX_KEPT = 200
+/** Lists read from the provider a minute for one connection: its limits are what runs live on too. */
+export const READS_PER_MINUTE = 10
+/** Requests a minute for one person, answered from memory or not. */
+export const REQUESTS_PER_MINUTE = 60
+const MAX_ITEMS = 100
+const MAX_QUERY = 100
+const MAX_PARAM = 200
+/** The longest a provider's "wait" is taken at its word. */
+const MAX_WAIT_MS = 60 * 60_000
+
+/**
+ * Lists as last read, for one version of a connection: an edit, such as another key or another address, leaves
+ * nothing of the version before. A failure is not kept, but for the provider saying to wait.
+ */
+function keptLists(read: ReadLookup, { clock, log }: Pick<LookupRouteOptions, 'clock' | 'log'>) {
+    const kept = new Map<string, { result: LookupResult; until: number }>()
+    const reading = new Map<string, Promise<LookupResult>>()
+    const waiting = new Map<string, { error: ConnectorError; until: number }>()
+    const reads = rateLimit({ max: READS_PER_MINUTE, windowMs: 60_000, clock })
+
+    const keep = <T>(map: Map<string, T>, key: string, value: T) => {
+        map.delete(key)
+
+        while (map.size >= MAX_KEPT) {
+            map.delete(map.keys().next().value as string)
+        }
+
+        map.set(key, value)
+    }
+
+    /** The list, `limited` where the connection has been read too often, or `unsupported`. */
+    return async (
+        connection: ConnectionRow,
+        resource: string,
+        params: Readonly<Record<string, string>>
+    ): Promise<LookupResult | 'limited' | 'unsupported'> => {
+        const version = `${connection.id}@${connection.rowVersion}`
+        const key = JSON.stringify([version, resource, params])
+        const now = clock.now().getTime()
+        const known = kept.get(key)
+
+        if (known && known.until > now) return known.result
+
+        const wait = waiting.get(version)
+
+        if (wait && wait.until > now) throw wait.error.amended({ retryAfterMs: wait.until - now })
+
+        const pending = reading.get(key)
+
+        if (pending) return pending
+        if (!reads.take(connection.id)) return 'limited'
+
+        // Not the request's signal: others may be waiting for this read, whoever leaves.
+        const started = read(connection, resource, params, AbortSignal.timeout(LOOKUP_TIMEOUT_MS))
+
+        if (!started) return 'unsupported'
+
+        const done = started
+            .then((result) => {
+                keep(kept, key, { result, until: clock.now().getTime() + KEPT_MS })
+                return result
+            })
+            .catch((error: unknown) => {
+                if (!(error instanceof ConnectorError)) throw error
+
+                if (error.code === 'rate_limited') {
+                    const ms = Math.min(error.options.retryAfterMs ?? 60_000, MAX_WAIT_MS)
+                    keep(waiting, version, { error, until: clock.now().getTime() + ms })
+                }
+
+                // Neither what was asked about nor what was answered: they name repositories.
+                log?.warn('A connection’s list could not be read', {
+                    connectionId: connection.id,
+                    resource,
+                    code: error.code,
+                    providerStatus: error.options.providerStatus
+                })
+                throw error
+            })
+            .finally(() => reading.delete(key))
+
+        reading.set(key, done)
+        return done
+    }
+}
+
+/** What of a list holds `query`, as much of it as is answered at once. */
+function matching({ items, incomplete }: LookupResult, query: string): LookupResult {
+    const wanted = query.toLowerCase()
+    const found = wanted
+        ? items.filter(
+              (item) => item.value.toLowerCase().includes(wanted) || item.label.toLowerCase().includes(wanted)
+          )
+        : items
+
+    return { items: found.slice(0, MAX_ITEMS), incomplete: incomplete || found.length > MAX_ITEMS }
+}
+
+/** The answer to a connector's refusal, in its own words: never the provider's. */
+function refused(c: Context, error: ConnectorError) {
+    const { hint, providerStatus, retryAfterMs } = error.options
+    const said = { detail: error.message, ...(hint && { hint }) }
+
+    if (error.code === 'rate_limited') {
+        const seconds = Math.ceil((retryAfterMs ?? 60_000) / 1000)
+        c.header('retry-after', String(seconds))
+
+        return problem(c, { status: 429, code: 'lookup.rate_limited', title: 'Asked to wait', ...said })
+    }
+
+    if (error.code === 'not_found') {
+        return problem(c, { status: 422, code: 'lookup.not_found', title: 'Not found there', ...said })
+    }
+
+    if (error.code === 'auth_failed') {
+        return problem(c, {
+            status: 422,
+            code: 'lookup.auth_failed',
+            title: 'Could not sign in',
+            ...said
+        })
+    }
+
+    // Not 403: that is what the person themselves may not do. GitHub refuses a token that asks too much with 422.
+    if (error.code === 'permission_denied' || providerStatus === 422) {
+        return problem(c, { status: 422, code: 'lookup.forbidden', title: 'Not allowed there', ...said })
+    }
+
+    if (error.code === 'invalid_request' && providerStatus === undefined) {
+        return problem(c, { status: 422, code: 'lookup.invalid', title: 'Cannot be read', ...said })
+    }
+
+    return problem(c, { status: 502, code: 'lookup.unavailable', title: 'Could not be read', ...said })
+}
+
+export function lookupRoutes(
+    app: Hono<{ Variables: { access: OrgAccess } }>,
+    member: MiddlewareHandler,
+    { store, clock, registry, read, log }: LookupRouteOptions
+) {
+    const lists = read && keptLists(read, { clock, ...(log && { log }) })
+    const requests = rateLimit({ max: REQUESTS_PER_MINUTE, windowMs: 60_000, clock })
+
+    /** A list without a subject, such as every repository: it says what the whole connection reaches. */
+    const isWide = (resource: string) =>
+        [...registry.values()].some((manifest) =>
+            manifest.lookups?.some((each) => each.resource === resource && !each.params?.length)
+        )
+
+    /** Refuses whoever may not read this list: before the connection is looked up, or anything kept. */
+    async function refusedTo(c: Context, access: OrgAccess, resource: string) {
+        if (access.permissions.has('project.configure')) return undefined
+
+        if (isWide(resource)) {
+            return forbidden(
+                c,
+                'project.configure',
+                'Only the organization’s owners and admins can list everything a connection reaches. Type the repository as owner/name: its workflows, branches and tags can be listed for a project you configure.'
+            )
+        }
+
+        const ref = c.req.query('project')
+        const project = ref ? await store.findProject(access.orgId, ref) : undefined
+        const there = project && (await inProject(access, store, project.id, clock.now()))
+
+        if (there?.permissions.has('project.configure')) return undefined
+
+        return forbidden(
+            c,
+            'project.configure',
+            'Listing what a connection reaches needs a project you configure: name it with ?project=.'
+        )
+    }
+
+    app.get('/:id/lookup/:resource', describe(api.lookup))
+    app.get('/:id/lookup/:resource', member, async (c) => {
+        const access = c.get('access') as OrgAccess
+        const resource = c.req.param('resource') ?? ''
+
+        // Names of private repositories, in the answer and in a refusal, are for no cache.
+        c.header('cache-control', 'no-store')
+
+        if (!requests.take(access.session.user.id)) {
+            c.header('retry-after', '60')
+            return problem(c, {
+                status: 429,
+                code: 'lookup.limited',
+                title: 'Asked too often',
+                detail: `Lists are read at most ${requests.max} times a minute for one person.`,
+                hint: 'Try again in a minute, or type the value.'
+            })
+        }
+
+        const barred = await refusedTo(c, access, resource)
+
+        if (barred) return barred
+
+        const row = await store.getConnection({ orgId: access.orgId }, c.req.param('id') ?? '')
+
+        if (!row) {
+            return problem(c, {
+                status: 404,
+                code: 'not_found',
+                title: 'Connection not found',
+                detail: 'There is no such connection in this organization.'
+            })
+        }
+
+        if (row.status === 'disabled') {
+            return problem(c, {
+                status: 409,
+                code: 'connection.disabled',
+                title: 'Turned off',
+                detail: 'This connection is turned off, so Grant does not use it.',
+                hint: 'Turn it on first.'
+            })
+        }
+
+        const manifest = registry.get(row.kind)
+        const declared = manifest?.lookups?.find((each) => each.resource === resource)
+        const unsupported = () => {
+            const offered = declared || !lists ? [] : (manifest?.lookups ?? []).map((each) => each.resource)
+
+            return problem(c, {
+                status: 404,
+                code: 'lookup.unsupported',
+                title: 'No such list',
+                detail: `${manifest?.displayName ?? row.kind} connections offer no such list.`,
+                hint: offered.length
+                    ? `They offer ${offered.join(', ')}.`
+                    : 'They offer no lists: type the value.'
+            })
+        }
+
+        if (!declared || !lists) return unsupported()
+
+        const params: Record<string, string> = {}
+        const query = c.req.query('q') ?? ''
+
+        for (const name of declared.params ?? []) {
+            const value = c.req.query(name) ?? ''
+
+            if (!value || value.length > MAX_PARAM) {
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid request',
+                    detail: `Say which ${name} the list is of with ?${name}=, at most ${MAX_PARAM} characters.`
+                })
+            }
+
+            params[name] = value
+        }
+
+        if (query.length > MAX_QUERY) {
+            return problem(c, {
+                status: 422,
+                code: 'validation.failed',
+                title: 'Invalid request',
+                detail: `?q= is at most ${MAX_QUERY} characters.`
+            })
+        }
+
+        let found: Awaited<ReturnType<NonNullable<typeof lists>>>
+
+        try {
+            found = await lists(row, resource, params)
+        } catch (error) {
+            if (!(error instanceof ConnectorError)) throw error
+
+            return refused(c, error)
+        }
+
+        if (found === 'unsupported') return unsupported()
+
+        if (found === 'limited') {
+            c.header('retry-after', '60')
+            return problem(c, {
+                status: 429,
+                code: 'lookup.limited',
+                title: 'Asked too often',
+                detail: `A connection’s lists are read from its provider at most ${READS_PER_MINUTE} times a minute: its limits are shared with the runs.`,
+                hint: 'Try again in a minute, or type the value.'
+            })
+        }
+
+        return c.json(matching(found, query) satisfies api.LookupList)
+    })
+}

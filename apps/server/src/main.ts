@@ -25,6 +25,7 @@ import { channelPace } from './card-delivery.ts'
 import { nodeClientIp } from './client-ip.ts'
 import { type Config, ConfigError, loadConfig } from './config.ts'
 import { healthChecks } from './connection-health.ts'
+import { lookupWith } from './connection-lookups.ts'
 import { createConnectionTester } from './connection-test.ts'
 import {
     type ConnectorRuntimeOptions,
@@ -241,6 +242,8 @@ async function webApp() {
                 clock,
                 ids,
                 tester,
+                lookup: lookupWith(runtime, MODULES),
+                log: connectorLog,
                 onEvent: (event) => log.info({ event: event.type, ...event }, event.type)
             },
             runStart: { store, clock, ids, log },

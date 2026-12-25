@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: Apache-2.0
+// A connection's lists over HTTP (.plan/09 §13.3, 11 D-11.11): the real SQLite store, vault and GitHub
+// connector against the fake GitHub. Who may read which list, what is kept of it, how often the provider is
+// asked, and what is said when it refuses.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ProjectRole } from '@grantgate/config-model'
+import {
+    createTestContext,
+    type FakeGitHub,
+    type FakeRepo,
+    fakeGitHub
+} from '@grantgate/connector-sdk/testing'
+import { uuidv7Generator } from '@grantgate/core'
+import { type ConnectionRow, openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { fakeAuth, type Person } from './auth.fixtures.ts'
+import { lookupWith } from './connection-lookups.ts'
+import { connectorLogger, memoryKv } from './connector-runtime.ts'
+import { MODULES } from './connectors.ts'
+import { capturedLog } from './leak.fixtures.ts'
+import { createDescribedApp as createApp } from './openapi.fixtures.ts'
+import { createSecretVault } from './secret-vault.ts'
+
+const BASE = 'https://grant.test'
+const START = new Date('2026-12-26T10:00:00Z')
+let now = START
+const clock = { now: () => now }
+const ids = uuidv7Generator(clock)
+const vault = createSecretVault([Buffer.alloc(32, 7).toString('base64')])
+
+const repo = (more: Partial<FakeRepo> = {}): FakeRepo => ({ installationId: 41, workflows: {}, ...more })
+
+const REPOS = {
+    'acme/shop': repo({
+        private: true,
+        workflows: { 'deploy.yml': { name: 'Deploy' } },
+        branches: ['main', 'release/1', 'release/2'],
+        tags: ['v1.0.0']
+    }),
+    'acme/site': repo()
+}
+
+type List = { items: { value: string; label: string; description?: string }[]; incomplete: boolean }
+
+describe('a connection’s lists over HTTP', () => {
+    let dir: string
+    let store: Store
+    let fake: FakeGitHub
+    let app: ReturnType<typeof createApp>
+    let people: Map<string, Person>
+    let captured: ReturnType<typeof capturedLog>
+    let http: ReturnType<typeof createTestContext>['http']
+    /** Whether the store says that connections are turned off. */
+    let off: boolean
+    const org = ids.next()
+    const otherOrg = ids.next()
+
+    const person = (roles: Record<string, string>, active = org) => {
+        const id = ids.next()
+
+        people.set(id, { id, active, roles })
+        return { id, cookie: `__Host-grant_session=${id}`, origin: BASE }
+    }
+
+    type Who = ReturnType<typeof person>
+
+    const call = (who: Who | undefined, method: string, path: string, body?: unknown) =>
+        app.request(`${BASE}/api/v1${path}`, {
+            method,
+            headers: {
+                ...(who && { cookie: who.cookie, origin: who.origin }),
+                'content-type': 'application/json'
+            },
+            ...(body !== undefined && { body: JSON.stringify(body) })
+        })
+
+    const list = (who: Who | undefined, connection: string, path: string) =>
+        call(who, 'GET', `/connections/${connection}/lookup/${path}`)
+
+    /** The values of a list that was answered. */
+    const values = async (response: Response) => {
+        expect(response.status).toBe(200)
+        return ((await response.json()) as List).items.map((item) => item.value)
+    }
+
+    const refusal = async (response: Response) => {
+        const body = (await response.json()) as { code: string; detail: string; hint?: string }
+
+        return { status: response.status, ...body }
+    }
+
+    /** How many requests GitHub has had. */
+    const asked = () => http.recorder.requests.length
+
+    const connect = async (who: Who, config: Record<string, unknown> = {}) => {
+        const response = await call(who, 'POST', '/connections', {
+            kind: 'github',
+            name: `GitHub ${ids.next()}`,
+            config: { clientId: fake.clientId, apiUrl: fake.url, ...config },
+            secrets: { PRIVATE_KEY: fake.privateKeyPem }
+        })
+
+        expect(response.status).toBe(201)
+        return ((await response.json()) as { id: string }).id
+    }
+
+    const project = async (owner: Who, slug: string) => {
+        const response = await call(owner, 'POST', '/projects', { slug, name: slug })
+
+        expect(response.status).toBe(201)
+        return ((await response.json()) as { id: string }).id
+    }
+
+    /** A member of the organization holding `role` in the project. */
+    const holding = async (projectId: string, role: ProjectRole) => {
+        const who = person({ [org]: 'member' })
+
+        await store.setProjectRoles(
+            { orgId: org },
+            { projectId, userId: who.id, roles: [role], expiresAt: null, ids: [ids.next()], by: who.id, now }
+        )
+        return who
+    }
+
+    const start = async (repos: Record<string, FakeRepo> = REPOS) => {
+        fake = await fakeGitHub({
+            now: () => now,
+            repos,
+            permissions: { actions: 'write', contents: 'read', metadata: 'read' }
+        })
+        http = createTestContext({ fakes: [fake] }).http
+        const runtime = {
+            store,
+            vault,
+            http,
+            baseUrl: BASE,
+            clock,
+            log: connectorLogger(captured.log),
+            kv: memoryKv(clock)
+        }
+        const connections: Store = {
+            ...store,
+            getConnection: async (scope, id): Promise<ConnectionRow | undefined> => {
+                const row = await store.getConnection(scope, id)
+
+                return row && off ? { ...row, status: 'disabled' } : row
+            }
+        }
+
+        app = createApp({
+            version: '0.0.0-test',
+            baseUrl: BASE,
+            identity: {
+                auth: fakeAuth(people, () => now),
+                setup: {
+                    setup: store,
+                    tokens: {
+                        issue: async () => ({ token: '', hash: '' }),
+                        isWellFormed: () => false,
+                        hash: async () => '',
+                        verify: async () => false
+                    },
+                    clock,
+                    ids
+                },
+                providers: [],
+                passkey: false,
+                projects: { store, clock, ids },
+                connections: {
+                    store: connections,
+                    vault,
+                    clock,
+                    ids,
+                    lookup: lookupWith(runtime, MODULES),
+                    log: connectorLogger(captured.log)
+                }
+            }
+        })
+    }
+
+    beforeEach(async () => {
+        now = START
+        off = false
+        dir = mkdtempSync(join(tmpdir(), 'grant-lookups-'))
+        store = openSqlite(join(dir, 'grant.db'))
+        people = new Map()
+        captured = capturedLog()
+        await start()
+    })
+
+    afterEach(async () => {
+        await store.close()
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('lists the repositories for the organization’s owners and admins, for no cache to keep', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        for (const who of [owner, person({ [org]: 'admin' })]) {
+            const response = await list(who, id, 'repos')
+
+            expect(response.headers.get('cache-control')).toBe('no-store')
+            expect(await response.json()).toEqual({
+                items: [
+                    { value: 'acme/shop', label: 'acme/shop', description: 'private, default branch main' },
+                    { value: 'acme/site', label: 'acme/site', description: 'default branch main' }
+                ],
+                incomplete: false
+            })
+        }
+    })
+
+    it('lists one repository’s own for who configures the project they name', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const web = await project(owner, 'web')
+        const builder = await holding(web, 'builder')
+
+        for (const ref of [web, 'web']) {
+            expect(await values(await list(builder, id, `workflows?project=${ref}&repo=acme/shop`))).toEqual([
+                'deploy.yml'
+            ])
+        }
+
+        expect(await values(await list(builder, id, 'branches?project=web&repo=acme/shop'))).toHaveLength(3)
+        expect(await values(await list(builder, id, 'tags?project=web&repo=acme/shop'))).toEqual(['v1.0.0'])
+    })
+
+    it('does not list every repository for who configures a project only, and says what to do', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const admin = await holding(await project(owner, 'web'), 'project_admin')
+        // Read and kept for someone who may: that opens it to no one else.
+        await list(owner, id, 'repos')
+
+        const refused = await refusal(await list(admin, id, 'repos?project=web'))
+
+        expect(refused).toMatchObject({ status: 403, code: 'auth.forbidden' })
+        expect(refused.detail).toContain('Type the repository as owner/name')
+    })
+
+    it.each<[string, string]>([
+        ['names no project', 'branches?repo=acme/shop'],
+        ['names a project they do not configure', 'branches?project=other&repo=acme/shop'],
+        ['names a project that does not exist', 'branches?project=nothing&repo=acme/shop']
+    ])('refuses a member who %s, whether the connection is there or not', async (_, path) => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const builder = await holding(await project(owner, 'web'), 'builder')
+        await project(owner, 'other')
+        await list(owner, id, 'branches?repo=acme/shop')
+        const before = asked()
+
+        for (const connection of [id, ids.next()]) {
+            expect(await refusal(await list(builder, connection, path))).toMatchObject({
+                status: 403,
+                code: 'auth.forbidden'
+            })
+        }
+
+        expect(asked()).toBe(before)
+    })
+
+    it.each<ProjectRole>(['deployer', 'approver', 'viewer'])(
+        'refuses the %s of the project',
+        async (role) => {
+            const owner = person({ [org]: 'owner' })
+            const id = await connect(owner)
+            const who = await holding(await project(owner, 'web'), role)
+
+            expect((await list(who, id, 'branches?project=web&repo=acme/shop')).status).toBe(403)
+        }
+    )
+
+    it('answers 401 to who is not signed in', async () => {
+        const id = await connect(person({ [org]: 'owner' }))
+
+        expect((await list(undefined, id, 'repos')).status).toBe(401)
+    })
+
+    it('knows nothing of another organization’s connection', async () => {
+        const id = await connect(person({ [org]: 'owner' }))
+        const outsider = person({ [otherOrg]: 'owner' }, otherOrg)
+
+        const theirs = await refusal(await list(outsider, id, 'repos'))
+        const none = await refusal(await list(outsider, ids.next(), 'repos'))
+
+        expect(theirs).toMatchObject({ status: 404, code: 'not_found' })
+        expect(theirs.detail).toBe(none.detail)
+        expect(asked()).toBe(0)
+    })
+
+    it('answers from memory for a minute, to the same question of the same version', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        await list(owner, id, 'repos')
+        const first = asked()
+
+        await list(owner, id, 'repos')
+        expect(asked()).toBe(first)
+
+        now = new Date(START.getTime() + 60_000)
+        await list(owner, id, 'repos')
+        const second = asked()
+        expect(second).toBeGreaterThan(first)
+
+        // Changed since: nothing read with what it was is answered.
+        const renamed = await call(owner, 'PATCH', `/connections/${id}`, { rowVersion: 1, name: 'renamed' })
+        expect(renamed.status).toBe(200)
+        await list(owner, id, 'repos')
+        expect(asked()).toBeGreaterThan(second)
+    })
+
+    it('says a connection is off rather than answering what it kept', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        await list(owner, id, 'repos')
+        off = true
+
+        expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
+            status: 409,
+            code: 'connection.disabled'
+        })
+    })
+
+    it('asks GitHub once for those who ask at the same time', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        const answered = await Promise.all([list(owner, id, 'repos'), list(owner, id, 'repos')])
+
+        expect(answered.map((response) => response.status)).toEqual([200, 200])
+        expect(
+            http.recorder.requests.filter((request) => request.url.includes('/installation/repositories'))
+        ).toHaveLength(1)
+    })
+
+    it('keeps no failure', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        fake.failNext('branches', { status: 502 })
+
+        expect(await refusal(await list(owner, id, 'branches?repo=acme/shop'))).toMatchObject({
+            status: 502,
+            code: 'lookup.unavailable'
+        })
+        expect(await values(await list(owner, id, 'branches?repo=acme/shop'))).toHaveLength(3)
+    })
+
+    it('does not ask again before GitHub’s wait is over, unless the connection has changed', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const limited = { status: 429, headers: { 'retry-after': '30' } }
+        fake.failNext('installations', limited)
+
+        const refused = await list(owner, id, 'repos')
+        expect([refused.headers.get('retry-after'), await refusal(refused)]).toEqual([
+            '30',
+            expect.objectContaining({ status: 429, code: 'lookup.rate_limited' })
+        ])
+        const before = asked()
+
+        now = new Date(START.getTime() + 20_000)
+        const still = await list(owner, id, 'branches?repo=acme/shop')
+        expect([still.status, still.headers.get('retry-after')]).toEqual([429, '10'])
+        expect(asked()).toBe(before)
+
+        now = new Date(START.getTime() + 30_000)
+        expect((await list(owner, id, 'repos')).status).toBe(200)
+
+        fake.failNext('branches', limited)
+        await list(owner, id, 'branches?repo=acme/shop')
+        expect((await list(owner, id, 'tags?repo=acme/shop')).status).toBe(429)
+        await call(owner, 'PATCH', `/connections/${id}`, { rowVersion: 1, name: 'renamed' })
+        expect((await list(owner, id, 'tags?repo=acme/shop')).status).toBe(200)
+    })
+
+    it('names the lists a kind does offer when asked for another', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        expect(await refusal(await list(owner, id, 'secrets?repo=acme/shop'))).toMatchObject({
+            status: 404,
+            code: 'lookup.unsupported',
+            hint: 'They offer repos, workflows, branches, tags.'
+        })
+
+        const other = await call(owner, 'POST', '/connections', {
+            kind: 'http',
+            name: 'Deploys',
+            config: { baseUrl: 'https://deploy.acme.example/api' },
+            secrets: { API_TOKEN: 't', SIGNING_KEY: 's' }
+        })
+        const { id: http } = (await other.json()) as { id: string }
+
+        expect(await refusal(await list(owner, http, 'repos'))).toMatchObject({
+            status: 404,
+            code: 'lookup.unsupported',
+            hint: 'They offer no lists: type the value.'
+        })
+    })
+
+    it('reads a connection’s lists from GitHub ten times a minute, and answers what it has kept', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        const other = await connect(owner)
+
+        for (let at = 0; at < 10; at++) {
+            // Each a list of its own: none of these is a repository the App is on.
+            expect((await list(owner, id, `tags?repo=acme/none-${at}`)).status).toBe(422)
+        }
+
+        const before = asked()
+        const limited = await list(owner, id, 'repos')
+
+        expect(limited.headers.get('retry-after')).toBe('60')
+        expect(await refusal(limited)).toMatchObject({ status: 429, code: 'lookup.limited' })
+        expect(asked()).toBe(before)
+        expect((await list(owner, other, 'repos')).status).toBe(200)
+
+        now = new Date(START.getTime() + 60_000)
+        expect((await list(owner, id, 'repos')).status).toBe(200)
+    })
+
+    it('answers one person sixty times a minute', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        for (let at = 0; at < 60; at++) {
+            expect((await list(owner, id, 'repos')).status).toBe(200)
+        }
+
+        expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
+            status: 429,
+            code: 'lookup.limited'
+        })
+        expect((await list(person({ [org]: 'admin' }), id, 'repos')).status).toBe(200)
+    })
+
+    it('answers what holds the text asked for, a hundred at most', async () => {
+        const branches = Array.from({ length: 150 }, (_, at) => `feature/${at}`).concat('Main')
+        await start({ 'acme/shop': repo({ branches }) })
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        const all = (await (await list(owner, id, 'branches?repo=acme/shop')).json()) as List
+        expect([all.items.length, all.incomplete]).toEqual([100, true])
+
+        const some = await list(owner, id, 'branches?repo=acme/shop&q=MAI')
+        expect(await some.json()).toEqual({ items: [{ value: 'Main', label: 'Main' }], incomplete: false })
+    })
+
+    it.each<[string, number, string]>([
+        ['secrets?repo=acme/shop', 404, 'lookup.unsupported'],
+        ['branches', 422, 'validation.failed'],
+        [`branches?repo=acme/${'x'.repeat(200)}`, 422, 'validation.failed'],
+        [`repos?q=${'x'.repeat(101)}`, 422, 'validation.failed'],
+        ['branches?repo=acme', 422, 'lookup.invalid'],
+        ['branches?repo=other/secret', 422, 'lookup.not_found']
+    ])('refuses %s', async (path, status, code) => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+
+        expect(await refusal(await list(owner, id, path))).toMatchObject({ status, code })
+    })
+
+    it('says what the App may not read, and that its key is refused', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        fake.failNext('token', { status: 422, body: { message: 'words of GitHub' } })
+
+        const forbidden = await refusal(await list(owner, id, 'branches?repo=acme/shop'))
+
+        expect(forbidden).toMatchObject({ status: 422, code: 'lookup.forbidden' })
+        expect(forbidden.detail).toBe('The GitHub App may not list the branches of acme/shop.')
+        expect(forbidden.hint).toContain('Contents: Read-only')
+        expect(JSON.stringify(forbidden)).not.toContain('words of GitHub')
+
+        fake.failNext('installations', { status: 401 })
+
+        expect(await refusal(await list(owner, id, 'repos'))).toMatchObject({
+            status: 422,
+            code: 'lookup.auth_failed',
+            detail: 'GitHub refused the App credentials.'
+        })
+    })
+
+    it('logs a list it could not read without what it was of', async () => {
+        const owner = person({ [org]: 'owner' })
+        const id = await connect(owner)
+        fake.failNext('branches', { status: 403, body: { message: 'words of GitHub' } })
+
+        await list(owner, id, 'branches?repo=acme/shop&q=release')
+
+        expect(captured.entries()).toContainEqual(
+            expect.objectContaining({
+                msg: 'A connection’s list could not be read',
+                connectionId: id,
+                resource: 'branches',
+                code: 'permission_denied',
+                providerStatus: 403
+            })
+        )
+        expect(captured.text()).not.toMatch(/acme|words of GitHub|release|ghs_/)
+    })
+})

@@ -99,6 +99,8 @@ export interface AppOptions {
             registry?: ConnectorRegistry
             test?: ConnectionRouteOptions['test']
             tester?: ConnectionRouteOptions['tester']
+            lookup?: ConnectionRouteOptions['lookup']
+            log?: ConnectionRouteOptions['log']
             onEvent?: ConnectionRouteOptions['onEvent']
         }
         runStart?: Omit<RunStartOptions, 'auth'>
