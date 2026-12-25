@@ -888,6 +888,48 @@ describe('an uncertain dispatch', () => {
     })
 })
 
+describe('a run of an executor with no provider to ask', () => {
+    const checklist = () =>
+        queuedRun({
+            executor: { kind: 'manual.checklist', config: { items: [{ id: 'login', text: 'Log in' }] } }
+        })
+
+    it('waits for its time limit, then is told that nobody marked it done', async () => {
+        const runId = await checklist()
+        await deliver()
+        const { timeoutAt } = await run(runId)
+        makeDue()
+
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'running', nextReconcileAt: timeoutAt })
+
+        pastTimeLimit()
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'timed_out',
+            executorState: { items: {} },
+            result: {
+                error: { message: 'Nobody marked this run as done within its time limit, so Grant ended it.' }
+            }
+        })
+    })
+
+    // Sending a checklist takes no claim, so it should never be left so: this is what is said if one is.
+    it('left possibly sent, is told of no connection it could have lost', async () => {
+        const runId = await checklist()
+        const now = await store.databaseTime()
+        const timeoutAt = new Date(now.getTime() + 3_600_000)
+        const moved = { id: runId, from: ['queued' as const], to: 'queued' as const, now, events: [] }
+        await store.transition({ ...moved, patch: { dispatchUncertain: true, startedAt: now, timeoutAt } })
+        pastTimeLimit()
+
+        await reconcile()
+
+        expect((await run(runId)).result?.error?.message).toContain('has no way to look for it')
+    })
+})
+
 describe('a queued run whose dispatch job was lost', () => {
     it('is given one again, and is sent once', async () => {
         const runId = await queuedRun(actionFor('github', await connect('github')))

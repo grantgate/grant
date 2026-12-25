@@ -301,6 +301,17 @@ describe('a running run past its time limit', () => {
         ])
     })
 
+    it('is told that nobody marked it done, where a person was to', async () => {
+        running({ timeoutAt: clock.now(), externalRef: null })
+
+        expect(await reconcile({}, 'manual')).toEqual({ kind: 'timed_out' })
+
+        expect(run().result?.error).toMatchObject({
+            message: 'Nobody marked this run as done within its time limit, so Grant ended it.',
+            hint: expect.stringContaining('Check whether the work was done')
+        })
+    })
+
     it('says so when the provider reports a success the workflow never reported', async () => {
         running({ timeoutAt: clock.now() })
 
