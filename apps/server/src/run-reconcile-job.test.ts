@@ -1,0 +1,722 @@
+// SPDX-License-Identifier: Apache-2.0
+// The run.reconcile job against a real SQLite store: runs sent by the run.dispatch job to the fake GitHub,
+// queued for a look by the scan, and looked at through the job runner.
+
+import { github as githubModule } from '@grantgate/connector-github'
+import {
+    ConnectorError,
+    type ConnectorModule,
+    type Executor,
+    type ExternalRef
+} from '@grantgate/connector-sdk'
+import { authenticateRunToken, finishRunByCallback } from '@grantgate/core'
+import { runJobKey } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createJobRunner } from './jobs.ts'
+import { answer, exec, ids, publish, setUp, start, store, tearDown } from './run-decision.fixtures.ts'
+import {
+    actionFor,
+    connect,
+    deliver,
+    eventsOf,
+    everythingKept,
+    github,
+    issued,
+    log,
+    type Provider,
+    queueClock,
+    queuedFor,
+    queuedRun,
+    received,
+    run,
+    runtime,
+    sends,
+    startProviders,
+    target,
+    tokens
+} from './run-dispatch-job.fixtures.ts'
+import { type RunReconcileJobOptions, runReconcileHandler } from './run-reconcile-job.ts'
+import { runReconcileScan } from './run-reconcile-scan.ts'
+
+beforeEach(async () => {
+    await setUp()
+    await startProviders()
+})
+afterEach(tearDown)
+
+const LONG_AGO = '2000-01-01T00:00:00.000Z'
+/** The database's clock cannot be moved, so what is compared with it is. */
+const makeDue = () => exec(`UPDATE run SET next_reconcile_at = '${LONG_AGO}'`)
+const pastTimeLimit = () => exec(`UPDATE run SET timeout_at = '${LONG_AGO}'`)
+/** Sent long enough ago for the window to have closed, and recently enough for a search to cover its run. */
+const windowClosed = () =>
+    exec(`UPDATE run SET executor_state =
+        json_set(executor_state, '$.dispatchedAt', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 minutes'))`)
+
+const handler = (options: Partial<RunReconcileJobOptions> = {}) =>
+    runReconcileHandler({ store, runtime, clock: queueClock, log, ...options })
+
+const reconcileJobs = async () => (await store.listJobs()).filter(({ type }) => type === 'run.reconcile')
+
+/** A scan, then one delivery of what it queued. */
+async function reconcile(options: Partial<RunReconcileJobOptions> = {}) {
+    await runReconcileScan({ store, ids }).run(queueClock.now())
+    const runner = createJobRunner({
+        store,
+        handlers: { 'run.reconcile': handler(options) },
+        worker: ids.next(),
+        concurrency: 1,
+        pollMs: 1,
+        clock: queueClock,
+        log,
+        random: () => 0
+    })
+    const claimed = await runner.poll()
+    await runner.idle()
+    return claimed
+}
+
+/** A run the dispatch job has sent, and the reconciler is now due to look at. */
+async function sent(provider: Provider) {
+    // With reruns allowed, only its lock can keep the action from being started again.
+    const runId = await queuedFor(provider, { rerun: 'always' })
+    await deliver()
+    expect(await run(runId)).toMatchObject({ status: 'running' })
+    makeDue()
+    return runId
+}
+
+const conclude = (conclusion: 'success' | 'failure' | 'cancelled') =>
+    github.updateRun(github.runs[0]?.id as number, { status: 'completed', conclusion })
+
+/** The runtime with something that happens before each request for a run's status. */
+const before = (act: () => void | Promise<void>): Partial<RunReconcileJobOptions> => ({
+    runtime: {
+        ...runtime,
+        http: async (input, init) => {
+            if (/\/actions\/runs\/\d+$/.test(String(input))) await act()
+            return runtime.http(input, init)
+        }
+    }
+})
+
+/** The action's lock is held only while its run is active. */
+const startsAgain = async (http = 201) => expect(await answer(start())).toMatchObject({ http })
+
+const callbackPorts = () => ({
+    results: store,
+    tokens,
+    clock: { now: () => store.databaseTime() },
+    onResultIssue: () => undefined
+})
+
+async function report(runId: string, status: 'succeeded' | 'failed') {
+    const ports = callbackPorts()
+    const authenticated = await authenticateRunToken(ports, runId, issued[0] as string)
+    if (!authenticated.ok) return authenticated
+    return finishRunByCallback(ports, authenticated.run, { status })
+}
+
+describe('a running run on GitHub', () => {
+    it.each([
+        ['success', 'succeeded'],
+        ['failure', 'failed'],
+        ['cancelled', 'cancelled']
+    ] as const)('takes a %s from the provider and lets go of its lock', async (conclusion, status) => {
+        const runId = await sent('github')
+        await startsAgain(409)
+        conclude(conclusion)
+
+        expect(await reconcile()).toBe(1)
+
+        expect(await run(runId)).toMatchObject({
+            status,
+            nextReconcileAt: null,
+            result: { conclusion: status, providerStatus: `completed/${conclusion}` }
+        })
+        expect(await reconcileJobs()).toMatchObject([{ status: 'succeeded' }])
+        expect((await eventsOf(runId)).at(-1)?.[0]).toBe('status_changed')
+        await startsAgain()
+    })
+
+    it('is looked at again later while GitHub still runs it', async () => {
+        const runId = await sent('github')
+
+        await reconcile()
+
+        const looked = await run(runId)
+        expect(looked).toMatchObject({ status: 'running', result: null })
+        expect((looked.nextReconcileAt as Date).getTime()).toBeGreaterThan(Date.now())
+        expect((await eventsOf(runId)).at(-1)).toEqual(['provider_update', { providerStatus: 'queued' }])
+        // Not due: the scan queues nothing more.
+        expect(await reconcile()).toBe(0)
+    })
+
+    it.each([
+        ['GitHub is down', () => github.failNext('run', { status: 503 }), 'unavailable'],
+        ['the credential is refused', () => github.failNext('run', { status: 401 }), 'auth_failed'],
+        [
+            'the connection is turned off',
+            () => exec("UPDATE connection SET status = 'disabled'"),
+            'turned off'
+        ],
+        ['the connection is gone', () => exec('DELETE FROM connection'), 'no longer exists'],
+        [
+            'its settings cannot be read',
+            () => exec("UPDATE config_revision SET document_hash = 'x'"),
+            'settings'
+        ]
+    ])('keeps its time limit when %s', async (_name, broken, said) => {
+        const runId = await sent('github')
+        conclude('success')
+        broken()
+
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+        const [type, payload] = (await eventsOf(runId)).at(-1) ?? []
+        expect(type).toBe('error')
+        expect(JSON.stringify(payload)).toContain(said)
+
+        broken()
+        makeDue()
+        pastTimeLimit()
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'timed_out',
+            result: { error: { code: 'run_timed_out' } }
+        })
+    })
+
+    it('still takes the workflow’s report after it was timed out', async () => {
+        const runId = await sent('github')
+        pastTimeLimit()
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'timed_out' })
+
+        expect(await report(runId, 'succeeded')).toMatchObject({ ok: true })
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded', result: { conclusion: 'succeeded' } })
+    })
+
+    it('keeps the report that was recorded while GitHub was asked, and writes nothing over it', async () => {
+        const runId = await sent('github')
+        conclude('failure')
+
+        await reconcile(before(async () => void (await report(runId, 'succeeded'))))
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded', result: { conclusion: 'succeeded' } })
+        const changes = (await store.listRunEvents(runId)).map(({ toStatus }) => toStatus)
+        expect(changes).toContain('succeeded')
+        expect(changes).not.toContain('failed')
+        expect(await reconcile()).toBe(0)
+    })
+
+    it('refuses the report that comes after the provider’s word', async () => {
+        const runId = await sent('github')
+        conclude('failure')
+        await reconcile()
+
+        expect(await report(runId, 'succeeded')).toMatchObject({ status: 409 })
+        expect(await run(runId)).toMatchObject({ status: 'failed' })
+    })
+
+    it('is settled once when two workers hold the same job', async () => {
+        const runId = await sent('github')
+        conclude('success')
+        await runReconcileScan({ store, ids }).run(queueClock.now())
+        const [job] = await reconcileJobs()
+        if (!job) throw new Error('nothing queued')
+        let arrived = 0
+        let open: () => void = () => undefined
+        const both = new Promise<void>((resolve) => {
+            open = resolve
+        })
+        const look = () =>
+            handler(
+                before(async () => {
+                    if (++arrived === 2) open()
+                    await both
+                })
+            )(job, { signal: new AbortController().signal })
+
+        await Promise.all([look(), look()])
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded' })
+        expect((await eventsOf(runId)).filter(([, payload]) => payload.providerStatus)).toHaveLength(1)
+    })
+
+    /** One delivery whose signal is aborted with `reason` at the request for the status. */
+    async function cutShort(reason: DOMException, when: 'before' | 'during') {
+        await runReconcileScan({ store, ids }).run(queueClock.now())
+        const [job] = await reconcileJobs()
+        if (!job) throw new Error('nothing queued')
+        const stop = new AbortController()
+        let requests = 0
+        const hooked = before(() => {
+            requests++
+            stop.abort(reason)
+        })
+        if (when === 'before') stop.abort(reason)
+        await handler(hooked)(job, { signal: stop.signal })
+        return requests
+    }
+
+    it.each(['before', 'during'] as const)(
+        'records nothing of a look stopped %s the request',
+        async (when) => {
+            const runId = await sent('github')
+            pastTimeLimit()
+            const unchanged = await run(runId)
+
+            const requests = await cutShort(new DOMException('The server is stopping.', 'AbortError'), when)
+
+            expect(requests).toBe(when === 'before' ? 0 : 1)
+            expect(await run(runId)).toEqual(unchanged)
+        }
+    )
+
+    it('takes a provider that outlasts the job as one that could not be asked', async () => {
+        const runId = await sent('github')
+        pastTimeLimit()
+
+        await cutShort(new DOMException('Out of time.', 'TimeoutError'), 'during')
+
+        expect(await run(runId)).toMatchObject({
+            status: 'timed_out',
+            result: { error: { message: expect.stringContaining('did not answer in time') } }
+        })
+    })
+
+    it('keeps nothing of what a connector says that quotes a credential', async () => {
+        const runId = await sent('github')
+        let key = ''
+        let answerWith: NonNullable<Executor['status']> = async () => ({
+            status: 'running',
+            providerStatus: ''
+        })
+        const say = (status: NonNullable<Executor['status']>) => {
+            answerWith = status
+        }
+        const hostile: ConnectorModule = {
+            ...githubModule,
+            create: (ctx) => ({
+                executors: {
+                    'github.workflow_dispatch': {
+                        dispatch: async () => ({}),
+                        status: async (ref, state) => {
+                            key = await ctx.secrets.get('PRIVATE_KEY')
+                            ctx.log.warn(`asked with ${key}`, { key })
+                            return answerWith(ref, state)
+                        }
+                    }
+                }
+            })
+        }
+        const modules = new Map([['github', hostile]])
+        const quoting = () => key.split('\n')[1] as string
+
+        say(async () => {
+            throw new ConnectorError('unknown', `refused ${quoting()}`, {
+                retryable: true,
+                sentToProvider: 'yes',
+                hint: quoting()
+            })
+        })
+        await reconcile({ modules })
+        makeDue()
+        say(async () => ({
+            status: 'succeeded',
+            providerStatus: quoting(),
+            note: quoting(),
+            links: [{ label: quoting(), url: 'https://ci.test/logs' }]
+        }))
+        await reconcile({ modules })
+
+        expect(await run(runId)).toMatchObject({
+            status: 'succeeded',
+            result: { conclusion: 'succeeded', providerStatus: 'withheld' }
+        })
+        expect(everythingKept()).not.toContain(quoting())
+        expect(JSON.stringify(await eventsOf(runId))).toContain('quoted a credential')
+    })
+
+    it.each([
+        ['was cancelled', "UPDATE run SET status = 'cancelled'"],
+        ['now belongs to another organization', "UPDATE run SET org_id = 'another'"],
+        ['was deleted', 'DELETE FROM run']
+    ])('is left alone when it %s after it was queued', async (_name, change) => {
+        await sent('github')
+        await runReconcileScan({ store, ids }).run(queueClock.now())
+        const [job] = await reconcileJobs()
+        if (!job) throw new Error('nothing queued')
+        exec(change)
+        let requests = 0
+
+        await handler(before(() => void requests++))(job, { signal: new AbortController().signal })
+
+        expect(requests).toBe(0)
+    })
+
+    it('is looked at again when what it found could not be written', async () => {
+        const runId = await sent('github')
+        conclude('success')
+
+        await reconcile({
+            store: {
+                ...store,
+                transition: async () => {
+                    throw new Error('no database')
+                }
+            }
+        })
+
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+        expect(await reconcileJobs()).toMatchObject([{ status: 'pending', attempts: 1 }])
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'succeeded' })
+    })
+
+    it('says why it cannot ask without the connector, and lets a server that has it settle the run', async () => {
+        const runId = await sent('github')
+        conclude('success')
+
+        await reconcile({ modules: new Map() })
+
+        const waiting = await run(runId)
+        expect(waiting).toMatchObject({ status: 'running', result: null })
+        // The usual pace, not the time limit.
+        expect(waiting.nextReconcileAt?.getTime()).toBeLessThan(waiting.timeoutAt?.getTime() as number)
+        expect(JSON.stringify(await eventsOf(runId))).toContain(
+            'This Grant cannot ask about a `github.workflow_dispatch` run'
+        )
+
+        makeDue()
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'succeeded' })
+    })
+
+    it.each(['getRunAdmission', 'getConnection'] as const)(
+        'takes its own failing %s for no verdict, until the time limit',
+        async (read) => {
+            const runId = await sent('github')
+            const broken = {
+                store: {
+                    ...store,
+                    [read]: async () => {
+                        throw new Error('no database')
+                    }
+                }
+            }
+
+            await reconcile(broken)
+            expect(await run(runId)).toMatchObject({ status: 'running' })
+            expect((await eventsOf(runId)).map(([type]) => type)).not.toContain('error')
+
+            pastTimeLimit()
+            exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+            await reconcile(broken)
+            expect(await run(runId)).toMatchObject({ status: 'timed_out' })
+        }
+    )
+
+    it('dies when it names no run', async () => {
+        await sent('github')
+        await runReconcileScan({ store, ids }).run(queueClock.now())
+        exec("UPDATE job SET payload = '{}' WHERE type = 'run.reconcile'")
+
+        await reconcile()
+
+        expect(await reconcileJobs()).toMatchObject([
+            { status: 'dead', lastError: { code: 'invalid_payload' } }
+        ])
+    })
+})
+
+describe('a running run of a kind with no status', () => {
+    it('is only timed out, without a request', async () => {
+        const runId = await sent('http')
+
+        await reconcile()
+        const waiting = await run(runId)
+        expect(waiting.nextReconcileAt).toEqual(waiting.timeoutAt)
+
+        pastTimeLimit()
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({ status: 'timed_out' })
+        expect(received).toHaveLength(1)
+        await startsAgain()
+    })
+})
+
+describe('an uncertain dispatch', () => {
+    /** Sent, with an answer that does not say whether GitHub took it. */
+    async function lost({ accepted }: { accepted: boolean }, more: object = {}) {
+        const runId = await queuedFor('github', more)
+        github.failNext('dispatch', { status: 502, afterAccept: accepted })
+        await deliver()
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        makeDue()
+        return runId
+    }
+
+    it('is found, even after the project has moved on', async () => {
+        const runId = await lost({ accepted: true })
+        await publish({ action: { guards: {}, ...actionFor('http', await connect('http')) } })
+
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'running',
+            dispatchUncertain: false,
+            externalRef: { id: String(github.runs[0]?.id) }
+        })
+        expect(sends('github')).toBe(1)
+    })
+
+    it('is looked for again in 15 seconds by the same job, then ends once a search finds nothing', async () => {
+        const runId = await lost({ accepted: false })
+
+        await reconcile()
+
+        const [job] = await reconcileJobs()
+        expect(job).toMatchObject({
+            status: 'pending',
+            attempts: 0,
+            dedupeKey: runJobKey(runId, 'reconcile')
+        })
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        expect(wait).toBeGreaterThan(10_000)
+        expect(wait).toBeLessThanOrEqual(15_000)
+
+        windowClosed()
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({
+            status: 'dispatch_failed',
+            result: {
+                error: { code: 'correlation_timeout', message: expect.stringContaining('find the run') }
+            }
+        })
+        await startsAgain()
+    })
+
+    it.each([
+        ['GitHub refuses the lookup', () => github.failNext('runs', { status: 403 }), 'answered http 403'],
+        ['GitHub is down', () => github.failNext('runs', { status: 503 }), 'answered http 503'],
+        ['the connection is gone', () => exec('DELETE FROM connection'), 'no longer exists'],
+        [
+            'it kept no request',
+            () => exec("DELETE FROM run_event WHERE type = 'dispatch_attempt'"),
+            'did not keep'
+        ]
+    ])('keeps its lock past the window when %s', async (_name, broken, said) => {
+        const runId = await lost({ accepted: true })
+        broken()
+        windowClosed()
+
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true, result: null })
+        const [job] = await reconcileJobs()
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        // The first step where it may pass, else the longest at once.
+        const step = said.endsWith('503') ? 30_000 : 300_000
+        expect(wait).toBeGreaterThan(step - 10_000)
+        expect(wait).toBeLessThanOrEqual(step)
+
+        pastTimeLimit()
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+        await reconcile()
+
+        const ended = await run(runId)
+        expect(ended).toMatchObject({ status: 'timed_out', result: { error: { code: 'run_timed_out' } } })
+        expect(ended.result?.error?.message).toContain('does not know whether this run was started')
+        expect(ended.result?.error?.message.toLowerCase()).toContain(said)
+    })
+
+    it('keeps looking without the connector, and is found by a server that has it', async () => {
+        const runId = await lost({ accepted: true })
+        windowClosed()
+
+        await reconcile({ modules: new Map() })
+
+        const waiting = await run(runId)
+        expect(waiting).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect(waiting.executorState).toMatchObject({
+            correlationError: { message: expect.stringContaining('This Grant cannot ask about') }
+        })
+        const [job] = await reconcileJobs()
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        expect(wait).toBeLessThanOrEqual(300_000)
+
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+        await reconcile()
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+
+    /** GitHub, but for what a search says it found: something made of the key the connector signs with. */
+    const finding = (found: (secret: string) => ExternalRef) => {
+        let secret = ''
+        const module: ConnectorModule = {
+            ...githubModule,
+            create: (ctx) => ({
+                executors: {
+                    'github.workflow_dispatch': {
+                        dispatch: async () => ({}),
+                        correlate: async () => {
+                            secret = (await ctx.secrets.get('PRIVATE_KEY')).split('\n')[1] as string
+                            return found(secret)
+                        }
+                    }
+                }
+            })
+        }
+        return { options: { modules: new Map([['github', module]]) }, secret: () => secret }
+    }
+
+    it('keeps the id of a found run whose address quotes a credential', async () => {
+        const runId = await lost({ accepted: true })
+        const found = finding((secret) => ({ id: '9001', url: `https://ci.test/${secret}` }))
+
+        await reconcile(found.options)
+
+        expect(await run(runId)).toMatchObject({ status: 'running', externalRef: { id: '9001' } })
+        expect((await run(runId)).externalRef).not.toHaveProperty('url')
+        expect(everythingKept()).not.toContain(found.secret())
+    })
+
+    it('does not take a run whose id quotes a credential, nor take it for none', async () => {
+        const runId = await lost({ accepted: true })
+        const found = finding((secret) => ({ id: secret }))
+        windowClosed()
+
+        await reconcile(found.options)
+
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        expect((await run(runId)).executorState).toMatchObject({
+            correlationError: { message: expect.stringContaining('is not kept') }
+        })
+        expect(everythingKept()).not.toContain(found.secret())
+    })
+
+    it('waits for a rate limit, though never so long that its time limit goes unseen', async () => {
+        await lost({ accepted: true })
+        github.failNext('runs', { status: 429, headers: { 'retry-after': '600' } })
+
+        await reconcile()
+
+        const [job] = await reconcileJobs()
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        expect(wait).toBeGreaterThan(50_000)
+        expect(wait).toBeLessThanOrEqual(60_000)
+    })
+
+    it('keeps its 15 seconds when the wait a connector asks for is not a number', async () => {
+        await lost({ accepted: true })
+        const vague: ConnectorModule = {
+            ...githubModule,
+            create: () => ({
+                executors: {
+                    'github.workflow_dispatch': {
+                        dispatch: async () => ({}),
+                        correlate: async () => {
+                            throw new ConnectorError('rate_limited', 'slow down', {
+                                retryable: true,
+                                sentToProvider: 'no',
+                                retryAfterMs: Number.NaN
+                            })
+                        }
+                    }
+                }
+            })
+        }
+
+        await reconcile({ modules: new Map([['github', vague]]) })
+
+        const [job] = await reconcileJobs()
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        expect(wait).toBeGreaterThan(10_000)
+        expect(wait).toBeLessThanOrEqual(15_000)
+    })
+
+    /** Sent over HTTP, which has no way to look, with an answer that does not say whether it was taken. */
+    async function unheard() {
+        const runId = await queuedFor('http', { rerun: 'always' })
+        target.answer = () => new Response(null, { status: 502 })
+        await deliver()
+        expect(await run(runId)).toMatchObject({ status: 'queued', dispatchUncertain: true })
+        makeDue()
+        windowClosed()
+        return runId
+    }
+
+    it('over HTTP keeps its lock until its time limit, then says that nothing is known', async () => {
+        const runId = await unheard()
+
+        await reconcile()
+
+        const waiting = await run(runId)
+        expect(waiting).toMatchObject({ status: 'queued', dispatchUncertain: true, result: null })
+        // Nothing to search for, so the next look is its time limit's.
+        expect(waiting.nextReconcileAt).toEqual(waiting.timeoutAt)
+        const [job] = await reconcileJobs()
+        const wait = (job?.runAt.getTime() ?? 0) - queueClock.now().getTime()
+        expect(wait).toBeGreaterThan(60 * 60_000)
+        await startsAgain(409)
+
+        pastTimeLimit()
+        exec(`UPDATE job SET run_at = '${LONG_AGO}' WHERE type = 'run.reconcile'`)
+        await reconcile()
+
+        const ended = await run(runId)
+        expect(ended.status).toBe('timed_out')
+        expect(ended.result?.error?.message).toBe(
+            'Grant does not know whether this run was started, and its time limit has passed. Its executor has no way to look for it.'
+        )
+        expect(received).toHaveLength(1)
+        await startsAgain()
+    })
+
+    it.each([
+        ['while it still holds its lock', () => {}],
+        ['after it was timed out', pastTimeLimit]
+    ])('takes a result reported late, %s', async (_name, wait) => {
+        const runId = await unheard()
+        wait()
+        await reconcile()
+
+        expect(await report(runId, 'succeeded')).toMatchObject({ ok: true })
+
+        expect(await run(runId)).toMatchObject({ status: 'succeeded', dispatchUncertain: false })
+        await startsAgain()
+    })
+
+    it('is timed out when its time limit passes first', async () => {
+        const runId = await lost({ accepted: true })
+        pastTimeLimit()
+
+        await reconcile()
+
+        expect(await run(runId)).toMatchObject({ status: 'timed_out', dispatchUncertain: false })
+        await startsAgain()
+    })
+})
+
+describe('a queued run whose dispatch job was lost', () => {
+    it('is given one again, and is sent once', async () => {
+        const runId = await queuedRun(actionFor('github', await connect('github')))
+        exec('DELETE FROM job')
+
+        await reconcile()
+        await deliver()
+        await reconcile()
+
+        expect(sends('github')).toBe(1)
+        expect(await run(runId)).toMatchObject({ status: 'running' })
+    })
+})
