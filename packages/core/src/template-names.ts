@@ -5,8 +5,7 @@
 // What the project names, and how a message says a name, is shared with condition-names.ts.
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
-import { type Issue, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
-import { nearestName } from './nearest.ts'
+import { type Issue, nearestName, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
 import { defaultFills } from './release-type.ts'
 import { RUN_INPUT_NAMES, RUN_NAMES, type RunName } from './run-names.ts'
 

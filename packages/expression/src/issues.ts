@@ -7,6 +7,8 @@ export interface Issue {
     severity: 'error' | 'warning'
     message: string
     range?: { start: number; end: number }
+    /** Refused, though a published document can hold it: an export or import only warns of it. */
+    wasAllowed?: true
 }
 
 export const issue = (code: string, message: string, range?: Issue['range']): Issue => ({
@@ -19,6 +21,7 @@ export const issue = (code: string, message: string, range?: Issue['range']): Is
 /** Thrown inside engines and turned into an Issue at the API boundary. */
 export class ExpressionError extends Error {
     readonly code: string
+    wasAllowed?: true
 
     constructor(code: string, message: string) {
         super(message)

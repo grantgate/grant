@@ -323,18 +323,11 @@ describe('judgeNames', () => {
             }
         }
 
-        const refused = [
-            'type',
-            'bind',
-            'none',
-            'of',
-            'grant_re2_matches',
-            'grant_paths_changed',
-            'grant_join'
-        ]
+        // Those of `grant_` are what calls are compiled as: nobody may write one.
+        const refused = ['type', 'bind', 'none', 'of', 'or', 'orValue']
         const unreached = celDefinitions('rule.when')
             .functions.map(({ name }) => name)
-            .filter((name) => !reached.has(name) && !refused.includes(name))
+            .filter((name) => !name.startsWith('grant_') && !reached.has(name) && !refused.includes(name))
 
         expect(wrong).toEqual([])
         expect(unreached).toEqual([])

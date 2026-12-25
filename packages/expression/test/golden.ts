@@ -23,6 +23,8 @@ const CEL = [
     'timeOfDay(now, "America/New_York") + "|" + timeOfDay(now, project.timezone) == "01:59|13:59"',
     'release.authors.map(a, a.name).exists(n, n.glob("A*"))',
     '"a-b".replace("-", "+") == "a+b" && "x".size() == 1',
+    // A `uint` is a class of the library's, whose name a bundler may change.
+    '{"1": "a"}[1u] == "a"',
     'release.missing == 1'
 ]
 
