@@ -141,6 +141,18 @@ describe('checkConfig', () => {
         ])
     })
 
+    it('warns during transfer of a call that could be published once, and blocks publishing it', () => {
+        const document = documentOf((doc) => {
+            doc.rules[0].when = 'environment.protected.orValue(true)'
+        })
+        const issue = { code: 'EXP-130', path: 'rules[hotfix].when' }
+        const transfer = checkConfig(document, { ...context, transfer: true })
+
+        expect(transfer.errors).toEqual([])
+        expect(transfer.warnings).toContainEqual(expect.objectContaining(issue))
+        expect(checkConfig(document, context).errors).toMatchObject([issue])
+    })
+
     it('passes a document every check accepts, normalized', () => {
         const checked = checkConfig(documentOf(), context)
 

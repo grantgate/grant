@@ -2,14 +2,18 @@
 // CEL conditions for rules, visibility, input defaults and routing (.plan/07 §3–§8), on
 // @marcbachmann/cel-js behind this wrapper (D-04). The wrapper enforces what the library does not:
 //
-// - the subset: no cel.bind, type(), reserved names or optional syntax, comprehensions nested ≤ 2;
+// - the subset: no cel.bind, type(), reserved names or optional syntax, comprehensions nested ≤ 2, and no
+//   call that is not listed (calls.ts);
 // - per-context namespaces, so rules can never read actor, inputs or run (D-07.3);
 // - RE2 for every regex: the library's matches() uses the backtracking JS engine (ReDoS), so calls to
 //   matches() and pathsChanged() are renamed to RE2-backed functions before compiling;
+// - no reading of what a value inherits: has() and the computed keys of `[]` (cel-library.ts);
 // - a static cost bound. The library cannot count cost or stop mid-evaluation, so a program is only
 //   accepted if its worst case, over the largest lists Grant ever passes in, fits the budget.
 
 import { type ASTNode, Environment } from '@marcbachmann/cel-js'
+import { REFUSED, refusedCall } from './calls.ts'
+import { guard, guarded, markKeys, registerInternals } from './cel-library.ts'
 import { allows, CONTEXTS, type ContextId, isNamespace } from './contexts.ts'
 import {
     globMatches,
@@ -38,13 +42,17 @@ export const LIMITS = {
 export const MAX_FACT_CHANGES = 250
 
 /** Largest list Grant ever puts in each path; any other list counts as 100 (.plan/07 §7). */
-const LIST_BOUNDS: Record<string, number> = {
-    'release.changes': MAX_FACT_CHANGES,
-    'release.authors': 100,
-    'release.changedPaths': 1000,
-    'actor.roles': 20
-}
+const LIST_BOUNDS = new Map([
+    ['release.changes', MAX_FACT_CHANGES],
+    ['release.authors', 100],
+    ['release.changedPaths', 1000],
+    ['actor.roles', 20]
+])
 const DEFAULT_LIST_BOUND = 100
+/** The longest list known under each name, for one that is reached through a variable. */
+const FIELD_BOUNDS = new Map(
+    [...LIST_BOUNDS].map(([path, bound]) => [path.slice(path.indexOf('.') + 1), bound])
+)
 /** Lists at other paths are costed at DEFAULT_LIST_BOUND but may hold up to this many (.plan/07 §7.2). */
 const MAX_LIST = 1000
 const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
@@ -55,6 +63,10 @@ const BOOLEAN_CONTEXTS: readonly ContextId[] = [
     'routing.when'
 ]
 const RESERVED_PREFIX = 'grant_'
+/** The release as pathsChanged() reads it: under a name that no expression can bind to something else. */
+const CHANGES_OF = 'grant_release'
+/** The one name under which a prototype object is handed out; every other holds a function, which is refused. */
+const PROTOTYPE = '__proto__'
 /** Room for what renaming adds, so that LIMITS are on what was written. */
 const COMPILED_LIMITS = { maxAstNodes: LIMITS.astNodes * 3, maxDepth: 500 }
 
@@ -74,13 +86,23 @@ const METHODS = new Map([
 ])
 
 /** What a user wrote, by what it is compiled as: for the messages about what was compiled. */
-const WRITTEN = new Map([...METHODS, ['pathsChanged', 'grant_paths_changed']].map(([as, own]) => [own, as]))
-
-const base = new Environment({ limits: { maxAstNodes: LIMITS.astNodes } })
-    .registerFunction('string.grant_re2_matches(string): bool', re2Matches)
-    .registerFunction('grant_paths_changed(list, string): bool', (paths: unknown[], glob: string) =>
-        paths.some((path) => typeof path === 'string' && globMatches(path, glob))
+const WRITTEN = new Map(
+    [...METHODS, ['pathsChanged', 'grant_paths_changed'], ['has', 'grant_has'], ['release', CHANGES_OF]].map(
+        ([as, own]) => [own as string, as as string]
     )
+)
+const COMPILED_NAMES = new RegExp([...WRITTEN.keys()].join('|'), 'g')
+
+const base = registerInternals(new Environment({ limits: { maxAstNodes: LIMITS.astNodes } }))
+    .registerFunction('string.grant_re2_matches(string): bool', re2Matches)
+    // Given the list alone: of a map, the library works out the type from what it holds first.
+    .registerFunction('grant_paths_changed(dyn, string): bool', (paths: unknown, glob: string) => {
+        if (!Array.isArray(paths)) {
+            throw new ExpressionError('EXP-121', NO_PATHS)
+        }
+
+        return paths.some((path) => typeof path === 'string' && globMatches(path, glob))
+    })
     .registerFunction('string.replace(string, string): string', replaceAll)
     .registerFunction('list.grant_join(): string', (list: unknown[]) => joinStrings(list))
     .registerFunction('list.grant_join(string): string', joinStrings)
@@ -104,6 +126,11 @@ function environmentFor(context: ContextId): Environment {
             }
         }
 
+        if (allows(context, 'release')) {
+            env.registerVariable(CHANGES_OF, 'dyn')
+        }
+
+        guard(env)
         environments.set(context, env)
     }
 
@@ -151,7 +178,41 @@ interface Walk {
     context: ContextId
     bound: Set<string>
     depth: number
+    /** Count the cost as it was counted when expressions published by then were taken. */
+    asBefore?: boolean
 }
+
+/** The most items a comprehension over `receiver` can go through. */
+function listBound(receiver: Node, walk: Walk): number {
+    if (receiver.op === 'list' || receiver.op === 'map') {
+        return (receiver.args as unknown[]).length
+    }
+
+    const path = pathOf(receiver)
+
+    // By the path's name whoever it belongs to, and a name every object has as no number at all.
+    if (walk.asBefore) {
+        return path !== undefined && path in {}
+            ? Number.NaN
+            : (LIST_BOUNDS.get(path ?? '') ?? DEFAULT_LIST_BOUND)
+    }
+
+    if (path === undefined) return DEFAULT_LIST_BOUND
+
+    const names = path.split('.')
+
+    if (!walk.bound.has(names[0] as string)) return LIST_BOUNDS.get(path) ?? DEFAULT_LIST_BOUND
+
+    // A variable may hold a namespace, under its own name or another: the list may be any known under the
+    // last name of the path, or none of them.
+    const known = names.length > 1 ? FIELD_BOUNDS.get(names.at(-1) as string) : undefined
+
+    return Math.max(DEFAULT_LIST_BOUND, known ?? 0)
+}
+
+/** A refusal of what was taken once, as published conditions may hold it. */
+const nowRefused = (message: string, node: Node) =>
+    Object.assign(new ExpressionError('EXP-130', message), { node, wasAllowed: true as const })
 
 /** Checks the subset and namespaces, and returns the worst-case cost of the node. */
 function inspect(node: Node, walk: Walk): number {
@@ -191,6 +252,16 @@ function inspect(node: Node, walk: Walk): number {
 
             return 1
         }
+        case '.':
+        case '[]': {
+            const [, key] = node.args as [Node, Node | string]
+
+            if ((typeof key === 'string' ? key : literal(key)) === PROTOTYPE) {
+                throw nowRefused(`\`${PROTOTYPE}\` is not allowed`, node)
+            }
+
+            return 1 + children(node.args)
+        }
         case '.?':
         case '[?]':
             throw Object.assign(
@@ -200,8 +271,14 @@ function inspect(node: Node, walk: Walk): number {
         case 'call': {
             const [name, args] = node.args as [string, Node[]]
 
-            if (name === 'type' || name.startsWith(RESERVED_PREFIX)) {
+            if (name.startsWith(RESERVED_PREFIX)) {
                 throw Object.assign(new ExpressionError('EXP-130', `\`${name}()\` is not allowed`), { node })
+            }
+
+            const refused = refusedCall(name, 'function')
+
+            if (refused) {
+                throw Object.assign(refused, { node })
             }
 
             checkLiteralArguments(name, args)
@@ -222,13 +299,33 @@ function inspect(node: Node, walk: Walk): number {
                 }
 
                 // One glob match per changed path.
-                return 2 + (LIST_BOUNDS['release.changedPaths'] ?? MAX_LIST) + children(args)
+                return 2 + (LIST_BOUNDS.get('release.changedPaths') ?? MAX_LIST) + children(args)
             }
 
             return 2 + children(args)
         }
         case 'rcall': {
             const [name, receiver, args] = node.args as [string, Node, Node[]]
+
+            // No method of `grant_` was ever taken.
+            if (name.startsWith(RESERVED_PREFIX)) {
+                throw Object.assign(new ExpressionError('EXP-130', `\`.${name}()\` is not allowed`), { node })
+            }
+
+            const refused = refusedCall(name, 'method')
+
+            if (refused) {
+                // A name nobody has is told after what it is called on. One refused on purpose may bind a name
+                // of its own, which the walk of its arguments would take for unknown.
+                if (!REFUSED.method.has(name)) inspect(receiver, walk)
+
+                // Those refused on purpose were taken once, but for `cel.bind()`, as `cel` is no name unless
+                // a variable is called so.
+                const bare = receiver.op === 'id' && receiver.args === 'cel' && !walk.bound.has('cel')
+                const taken = REFUSED.method.has(name) && !(name === 'bind' && bare)
+
+                throw Object.assign(refused, { node }, taken && { wasAllowed: true as const })
+            }
 
             if (COMPREHENSIONS.has(name) && isNode(args[0]) && args[0].op === 'id') {
                 if (walk.depth >= LIMITS.comprehensionDepth) {
@@ -242,10 +339,12 @@ function inspect(node: Node, walk: Walk): number {
                 }
 
                 const variable = args[0].args as string
-                const iterations =
-                    receiver.op === 'list' || receiver.op === 'map'
-                        ? (receiver.args as unknown[]).length
-                        : (LIST_BOUNDS[pathOf(receiver) ?? ''] ?? DEFAULT_LIST_BOUND)
+
+                if (variable.startsWith(RESERVED_PREFIX)) {
+                    throw nowRefused(`\`${variable}\` is not allowed`, node)
+                }
+
+                const iterations = listBound(receiver, walk)
                 const inner: Walk = {
                     ...walk,
                     bound: new Set([...walk.bound, variable]),
@@ -270,6 +369,14 @@ function inspect(node: Node, walk: Walk): number {
 const literal = (node: Node | undefined) =>
     node?.op === 'value' && typeof node.args === 'string' ? (node.args as string) : undefined
 
+const LITERAL_CHECKS = new Map<string, [number, (value: string) => unknown]>([
+    ['matches', [1, re2]],
+    ['glob', [1, globToRe2]],
+    ['pathsChanged', [0, globToRe2]],
+    ['semverSatisfies', [1, (range) => semverSatisfies('0.0.0', range)]],
+    ['timeOfDay', [1, (zone) => timeOfDay(new Date(0), zone)]]
+])
+
 /** A literal that is certainly no text. */
 const noText = (node: Node | undefined) =>
     node?.op === 'list' || node?.op === 'map' || (node?.op === 'value' && typeof node.args !== 'string')
@@ -284,14 +391,7 @@ function checkLiteralArguments(name: string, args: Node[]): void {
         throw Object.assign(new ExpressionError('EXP-121', said), { node: args[textAt] })
     }
 
-    const check: Record<string, [number, (value: string) => unknown]> = {
-        matches: [1, re2],
-        glob: [1, globToRe2],
-        pathsChanged: [0, globToRe2],
-        semverSatisfies: [1, (range) => semverSatisfies('0.0.0', range)],
-        timeOfDay: [1, (zone) => timeOfDay(new Date(0), zone)]
-    }
-    const [index, validate] = check[name] ?? []
+    const [index, validate] = LITERAL_CHECKS.get(name) ?? []
     const value = index === undefined ? undefined : literal(args[index])
 
     if (value !== undefined && validate) {
@@ -366,12 +466,16 @@ function renamed(source: string, root: Node): string {
         } else if (value.op === 'call') {
             const [name] = value.args as [string, Node[]]
 
+            if (name === 'has') {
+                replace(past(source, value.start, name), name, 'grant_has')
+            }
+
             if (name === 'pathsChanged') {
                 const end = past(source, value.start, name)
                 const open = past(source, end, '(')
 
                 replace(end, name, 'grant_paths_changed')
-                edits.push({ start: open, end: open, text: 'release.changedPaths, ' })
+                edits.push({ start: open, end: open, text: `${CHANGES_OF}.changedPaths, ` })
             }
         }
 
@@ -446,7 +550,9 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     ) as (ExpressionError & { node?: Node }) | undefined
 
     if (found) {
-        return issue(found.code, found.message, found.node ? range(found.node) : undefined)
+        const said = issue(found.code, found.message, found.node ? range(found.node) : undefined)
+
+        return found.wasAllowed ? { ...said, wasAllowed: true } : said
     }
 
     const {
@@ -457,14 +563,10 @@ function toIssue(error: unknown, fallback: string, original: boolean): Issue {
     } = error as { code?: string; message?: string; summary?: string; range?: Issue['range'] }
     const mapped = /maxAstNodes|maxDepth/.test(message) ? 'EXP-141' : (LIBRARY_CODES[code] ?? fallback)
     const said = summary ?? message.split('\n')[0] ?? message
-    // The library names the argument that was inserted as well, which nobody wrote: where the glob is text,
-    // that one is wrong.
-    const paths = said.startsWith("found no matching overload for 'grant_paths_changed(")
-    const text = paths
-        ? said.endsWith(", string)'")
-            ? NO_PATHS
-            : ONE_GLOB
-        : said.replace(/grant_(re2_matches|join)/g, (compiled) => WRITTEN.get(compiled) ?? compiled)
+    // The library names the argument that was inserted as well, which nobody wrote.
+    const text = said.startsWith("found no matching overload for 'grant_paths_changed(")
+        ? ONE_GLOB
+        : said.replace(COMPILED_NAMES, (compiled) => WRITTEN.get(compiled) as string)
 
     return issue(mapped, text, original && where ? { start: where.start, end: where.end } : undefined)
 }
@@ -505,10 +607,12 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
         const parsed = base.parse(source).ast as Node
         const cost = inspect(parsed, { context, bound: new Set(), depth: 0 })
 
-        if (cost > LIMITS.cost) {
-            return {
-                issues: [issue('EXP-142', `Expression may exceed the cost budget (${cost} > ${LIMITS.cost})`)]
-            }
+        if (!(cost <= LIMITS.cost)) {
+            const said = issue('EXP-142', `Expression may exceed the cost budget (${cost} > ${LIMITS.cost})`)
+            const before = inspect(parsed, { context, bound: new Set(), depth: 0, asBefore: true })
+
+            // Published while it was counted as less: a transfer only warns of it.
+            return { issues: [before > LIMITS.cost ? said : { ...said, wasAllowed: true }] }
         }
 
         let compiled: ReturnType<Environment['parse']>
@@ -536,10 +640,15 @@ function compileUncached(source: string, context: ContextId): { program?: Compil
             return { issues: [issue('EXP-122', `Expression must return bool, not ${checked.type}`)] }
         }
 
-        return {
-            program: { source, context, cost, evaluate: (activation) => compiled(activation) },
-            issues: []
-        }
+        markKeys(compiled.ast)
+
+        const given = allows(context, 'release')
+            ? (activation: Record<string, unknown>) => ({ ...activation, [CHANGES_OF]: activation.release })
+            : (activation: Record<string, unknown>) => activation
+        const evaluate = (activation: Record<string, unknown>) =>
+            guarded(compiled.ast, () => compiled(given(activation)))
+
+        return { program: { source, context, cost, evaluate }, issues: [] }
     } catch (error) {
         return { issues: [toIssue(error, 'EXP-100', true)] }
     }
@@ -585,7 +694,7 @@ function findOversized(
     // Every condition walks what it is given, lists of hundreds included: nothing is built on the way but
     // the path of what may hold something too long.
     if (Array.isArray(value)) {
-        const bound = LIST_BOUNDS[path] ?? MAX_LIST
+        const bound = LIST_BOUNDS.get(path) ?? MAX_LIST
 
         if (value.length > bound) {
             return { path, size: value.length, bound, unit: 'items' }

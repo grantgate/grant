@@ -23,6 +23,10 @@ exports[`runtime > gives the same golden results in workerd as in Node 1`] = `
     "value": true,
   },
   {
+    "source": "{"1": "a"}[1u] == "a"",
+    "value": true,
+  },
+  {
     "error": {
       "code": "EXP-200",
       "message": "No such key: missing",

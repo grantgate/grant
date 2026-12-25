@@ -163,6 +163,22 @@ describe('renaming in place', () => {
         })
     })
 
+    it('reads the paths of the release, whatever a comprehension names its variable', () => {
+        const under = (paths: string) => `[{"changedPaths": ${paths}}].exists(release, pathsChanged("db/**"))`
+
+        expect(run(under('["db/x"]'), 'rule.when')).toEqual({ value: false })
+        expect(run(under('["db/x"]').replace('db/**', 'apps/**'), 'rule.when')).toEqual({ value: true })
+    })
+
+    it('fails for want of the paths only where they are read', () => {
+        const facts = { release: { tag: 'v1' } }
+
+        expect(evaluateCondition('false && pathsChanged("a")', facts)).toBe(false)
+        expect(() => evaluateCondition('!pathsChanged("a")', facts)).toThrowError(
+            expect.objectContaining({ code: 'EXP-200' })
+        )
+    })
+
     it('counts the limit on what was written, not on what is added to it', () => {
         // `true` this many times and one call: each is a node, with one for each `&&` and two for the call.
         const written = (trues: number) =>

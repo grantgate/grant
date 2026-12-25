@@ -96,6 +96,18 @@ describe('the subset and per-context namespaces', () => {
         ['type(release) == map', 'rule.when', 'EXP-130'],
         ['grant_re2_matches("a", "a")', 'rule.when', 'EXP-130'],
         ['grant_paths_changed([], "a")', 'rule.when', 'EXP-130'],
+        // The library expands these whatever they are called on, and bind() doubles a list for no cost.
+        ['release.bind(release, release + release, true)', 'rule.when', 'EXP-130'],
+        ['release.tag.bind(release, release.tag + release.tag, true)', 'rule.when', 'EXP-130'],
+        ['[1].bind(v, 2, v == 2)', 'rule.when', 'EXP-130'],
+        ['release.tag.or("a") == "a"', 'rule.when', 'EXP-130'],
+        ['release.tag.orValue("a") == "a"', 'rule.when', 'EXP-130'],
+        ['[1].all(grant_release, pathsChanged("a"))', 'rule.when', 'EXP-130'],
+        // The same names written as methods.
+        ['release.tag.grant_re2_matches("a")', 'rule.when', 'EXP-130'],
+        ['release.changes.grant_join() == ""', 'rule.when', 'EXP-130'],
+        ['grant_release.pathsChanged("a")', 'rule.when', 'EXP-130'],
+        ['release.tag.grant_anything()', 'rule.when', 'EXP-130'],
         ['release.?tag == "x"', 'rule.when', 'EXP-101'],
         ['release.tag ==', 'rule.when', 'EXP-101'],
         ['"abc', 'rule.when', 'EXP-102'],
@@ -108,6 +120,13 @@ describe('the subset and per-context namespaces', () => {
         ['timeOfDay(now, "Mars/Olympus") == "x"', 'rule.when', 'EXP-404']
     ] as const)('%s in %s → %s', (source, context, expected) => {
         expect(code(source, context)).toBe(expected)
+    })
+
+    it('leaves a field of that name to the data it names', () => {
+        const source = 'inputs.grant_type == "code"'
+
+        expect(run(source, 'input.visibleWhen', { inputs: { grant_type: 'code' } }).value).toBe(true)
+        expect(run(source, 'input.visibleWhen', { inputs: {} }).error?.message).toContain('grant_type')
     })
 
     it('allows actor and inputs where the context has them', () => {
@@ -137,6 +156,62 @@ describe('limits', () => {
             compileCel('release.changedPaths.exists(p, p.startsWith("docs/"))', 'rule.when').program?.cost
         ).toBeLessThan(LIMITS.cost)
         expect(code('release.changes.all(c, release.authors.exists(a, c.author == a))')).toBe('EXP-142')
+    })
+
+    // Names that every object answers to: a bound read from a plain object by them made the cost NaN.
+    it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty'])(
+        'costs what a variable named %s goes over like any other',
+        (name) => {
+            const costOf = (variable: string) =>
+                compileCel(`[release.authors].all(${variable}, ${variable}.all(y, y != ""))`, 'rule.when')
+                    .program?.cost
+            const long = `[release.authors, release.authors].all(${name}, ${name}.all(y, y.matches("^a{1,9}b{1,9}c{1,9}d{1,9}$")))`
+
+            expect(costOf(name)).toBe(costOf('x'))
+            expect(costOf(name)).toBeGreaterThan(100)
+            // It was taken while its cost was no number, so a transfer only warns of it.
+            const many = Array.from({ length: 12 }, () => 'release.authors').join(', ')
+            const dear = long
+                .replace('release.authors, release.authors', many)
+                .replace('.matches(', '.lowerAscii().upperAscii().trim().matches(')
+
+            expect(compileCel(dear, 'rule.when').issues).toMatchObject([
+                { code: 'EXP-142', wasAllowed: true }
+            ])
+            expect(code(long.replace('.matches(', '.lowerAscii().upperAscii().trim().matches('))).toBe(
+                code(
+                    long
+                        .replaceAll(name, 'x')
+                        .replace('.matches(', '.lowerAscii().upperAscii().trim().matches(')
+                )
+            )
+        }
+    )
+
+    // A variable may be called as a namespace is, and then goes over its own list.
+    it('gives a variable none of the small bound of a path it is named after', () => {
+        const body = Array.from({ length: 30 }, () => 'r != "a"').join(' && ')
+        const borrowed = `[{"roles": release.changedPaths}].all(actor, actor.roles.all(r, ${body}))`
+        const { issues } = compileCel(borrowed, 'rule.when')
+        const tooDear = compileCel('release.changes.all(a, release.changes.all(b, a == b))', 'rule.when')
+
+        expect(compileCel(`actor.roles.all(r, ${body})`, 'input.default').program).toBeDefined()
+        expect(issues).toMatchObject([{ code: 'EXP-142', wasAllowed: true }])
+        expect(tooDear.issues).toMatchObject([{ code: 'EXP-142' }])
+        expect(tooDear.issues[0]).not.toHaveProperty('wasAllowed')
+    })
+
+    // Through a variable, whatever it is called, a list may be any of those whose size is known.
+    it('counts a list reached through a variable as the longest it may be', () => {
+        const body = 'p != "a" && p != "b" && p != "c"'
+        const rebound = `[release].all(release, release.changedPaths.all(p, ${body}))`
+        const renamed = `[release].all(r, r.changedPaths.all(p, ${body}))`
+
+        expect(compileCel(rebound, 'rule.when').issues).toMatchObject([{ code: 'EXP-142' }])
+        expect(compileCel(rebound, 'rule.when').issues[0]).not.toHaveProperty('wasAllowed')
+        // Under another name it was counted as 100 long and published so: a transfer only warns of it.
+        expect(compileCel(renamed, 'rule.when').issues).toMatchObject([{ code: 'EXP-142', wasAllowed: true }])
+        expect(code('[release].all(r, r.changedPaths.all(p, p != "a"))')).toBeUndefined()
     })
 
     it('refuses lists longer than the static bound assumed', () => {
