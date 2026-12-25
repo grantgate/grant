@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { projectConfigJsonSchema } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import { createApp, probeApp } from './app.ts'
 
@@ -16,6 +17,14 @@ describe('server routes', () => {
         const response = await app.request('/api/v1/meta')
 
         expect(await response.json()).toMatchObject({ version: '0.0.0-test', edition: 'node' })
+    })
+
+    it('serves the JSON Schema of the config document to anyone', async () => {
+        const response = await app.request('/api/v1/schema/project-config.json')
+
+        expect(response.status).toBe(200)
+        expect(response.headers.get('content-type')).toBe('application/schema+json')
+        expect(await response.json()).toEqual(projectConfigJsonSchema())
     })
 
     it('answers only the probes for a worker', async () => {

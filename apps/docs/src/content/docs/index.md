@@ -29,6 +29,9 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   time. Only ready and failed statuses send cards, so intermediate states can be skipped. Only app channels
   support in-place edits; incoming webhooks reply in a thread or post a new message.
 - Grant or revoke project roles over HTTP, including grants that expire after up to 30 days.
+- Point an editor at the JSON Schema of the project configuration, `GET /api/v1/schema/project-config.json`, by
+  mapping your files to it in the editor's settings (`json.schemas` in VS Code): a `$schema` key in the document
+  itself is refused.
 - Approve a run awaiting approval with `POST /api/v1/runs/{runId}/approve` and an optional `{"comment": "…"}`,
   or reject it with `POST /api/v1/runs/{runId}/reject` and a required one (1 to 2000 characters), as an eligible
   approver with a signed-in session and an `Origin` matching the Grant instance. The approval that reaches the
