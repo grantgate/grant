@@ -2,10 +2,10 @@
 // How the two forms of the older release route's page save, and say what came of it.
 
 import { useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ApiError } from '../api.ts'
 import { type PinnedOrganization, useAskAgainWhenRefused } from '../org-gate.tsx'
-import { ErrorNote } from '../ui.tsx'
+import { type Confirmation, ErrorNote } from '../ui.tsx'
 
 /** By who asks too: what one person was answered is not shown to the next to sign in. */
 export const legacyReleaseKey = (organization: string, viewer: string) => [
@@ -23,10 +23,13 @@ export function useSave(organization: PinnedOrganization) {
     const queryClient = useQueryClient()
     const askAgain = useAskAgainWhenRefused()
     const [state, setState] = useState<{ busy?: boolean; saved?: boolean; error?: unknown }>({})
+    const last = useRef<() => Promise<unknown>>(undefined)
+    const [confirming, setConfirming] = useState(false)
     // Whoever it was read for.
     const reload = () => queryClient.invalidateQueries({ queryKey: ['older-release-route', organization.id] })
 
     const save = async (send: () => Promise<unknown>) => {
+        last.current = send
         setState({ busy: true })
 
         try {
@@ -42,15 +45,35 @@ export function useSave(organization: PinnedOrganization) {
         }
     }
 
-    return { ...state, save, fail: (error: unknown) => setState({ error }), edited: () => setState({}) }
+    /** For a confirmation: takes the refused save, and holds its form still until it ends. */
+    const begin = () => {
+        const refused = last.current
+        setConfirming(true)
+
+        return (confirmed: boolean) => {
+            setConfirming(false)
+            if (confirmed && refused) void save(refused)
+        }
+    }
+
+    return {
+        ...state,
+        save,
+        begin,
+        confirming,
+        fail: (error: unknown) => setState({ error }),
+        edited: () => setState({})
+    }
 }
 
 /** What a refused save says, with each thing to fix; `at` names the control one is about. */
 export function Refused({
     error,
+    confirm,
     at
 }: {
     error: unknown
+    confirm?: Confirmation
     at?: (pointer: string) => { id: string; name: string } | undefined
 }) {
     const errors =
@@ -59,7 +82,7 @@ export function Refused({
             : []
 
     return (
-        <ErrorNote error={error}>
+        <ErrorNote error={error} confirm={confirm}>
             {errors.length > 0 && (
                 <ul className="mt-2 list-disc pl-6">
                     {errors.map(({ pointer = '', message }) => {

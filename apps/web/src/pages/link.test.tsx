@@ -40,7 +40,7 @@ const view = (patch: Partial<LinkView> = {}): LinkView => ({
     ...patch
 })
 
-type Answer = { status: number; body: Record<string, unknown> }
+type Answer = { status: number; body: Record<string, unknown>; headers?: Record<string, string> }
 
 const problem = (status: number, code: string, detail: string, more: object = {}): Answer => ({
     status,
@@ -54,7 +54,7 @@ const created: Answer = {
 const server = {
     link: { status: 200, body: view() as unknown as Record<string, unknown> } as Answer,
     /** What each `POST /runs` answers, in turn; the last one stays. */
-    runs: [created] as Answer[],
+    runs: [created] as Array<Answer | Promise<Answer>>,
     requests: [] as Array<{ method: string; url: string; headers: Record<string, string>; body: unknown }>
 }
 
@@ -75,11 +75,16 @@ function respond(url: string, init: RequestInit = {}) {
         body: init.body === undefined ? undefined : JSON.parse(init.body as string)
     })
 
-    const json = ({ status, body }: Answer) => new Response(JSON.stringify(body), { status })
+    const json = ({ status, body, headers }: Answer) =>
+        new Response(JSON.stringify(body), { status, headers })
 
     if (url === `/api/v1/links/${TOKEN}`) return json(server.link)
-    if (url === '/api/v1/runs')
-        return json((server.runs.length > 1 ? server.runs.shift() : server.runs[0]) as Answer)
+    if (url === '/api/v1/runs') {
+        const next = (server.runs.length > 1 ? server.runs.shift() : server.runs[0]) as
+            | Answer
+            | Promise<Answer>
+        return next instanceof Promise ? next.then(json) : json(next)
+    }
     if (url === '/api/v1/me')
         return json({
             status: 200,
@@ -109,6 +114,7 @@ function respond(url: string, init: RequestInit = {}) {
 
 let container: HTMLDivElement
 let root: Root
+let queries: ReturnType<typeof createQueryClient>
 
 async function settle() {
     for (let round = 0; round < 10; round += 1) {
@@ -140,7 +146,7 @@ async function render(path = `/l/${TOKEN}`) {
         ]),
         history: createMemoryHistory({ initialEntries: [path] })
     })
-    const queries = createQueryClient({ retryDelay: 0 })
+    queries = createQueryClient({ retryDelay: 0 })
 
     await act(async () => {
         root.render(
@@ -368,6 +374,169 @@ describe('confirming a chat link', () => {
         expect(server.requests.some((request) => request.url === '/api/auth/sign-out')).toBe(true)
         expect(router.state.location.pathname).toBe('/login')
         expect(router.state.location.search).toEqual({ next: `/l/${TOKEN}` })
+    })
+
+    it('confirms with a passkey in place and sends the same request again', async () => {
+        server.runs = [problem(403, 'auth.step_up_required', 'Confirm.'), created]
+        const router = await render()
+        await press('Run Ship')
+
+        await press('Confirm with your passkey')
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        const [refused, taken] = posts()
+        expect(posts()).toHaveLength(2)
+        expect(taken?.headers['idempotency-key']).toBe(refused?.headers['idempotency-key'])
+        expect(taken?.body).toEqual(refused?.body)
+        expect(container.textContent).toContain('Run #7 was created')
+        expect(router.state.location.pathname).toBe(`/l/${TOKEN}`)
+    })
+
+    /** A passkey prompt that stays open until what this returns is called. */
+    function openPrompt() {
+        let answer = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    answer = resolve
+                })
+        )
+
+        return async () => {
+            await act(async () => answer())
+            await settle()
+        }
+    }
+
+    const needsConfirmation = problem(403, 'auth.step_up_required', 'Confirm.')
+    const REASON = 'textarea[name="reason"]'
+
+    it('holds the form while a passkey is asked for, then sends exactly what was refused', async () => {
+        server.runs = [needsConfirmation, created]
+        await render()
+        await type(REASON, 'Ship the fix')
+        await press('Run Ship')
+        const answer = openPrompt()
+
+        await press('Confirm with your passkey')
+
+        expect(container.querySelector('fieldset')?.disabled).toBe(true)
+        expect(button('Sign in again')?.disabled).toBe(true)
+        await answer()
+        const [refused, taken] = posts()
+        expect(posts()).toHaveLength(2)
+        expect(refused?.body).toMatchObject({ reason: 'Ship the fix' })
+        expect(taken?.body).toEqual(refused?.body)
+    })
+
+    it('offers no confirmation once the form holds something else than was refused', async () => {
+        server.runs = [needsConfirmation, created]
+        await render()
+        await press('Run Ship')
+
+        await type(REASON, 'Changed my mind')
+        expect(button('Confirm with your passkey')).toBeUndefined()
+
+        await type(REASON, '')
+        expect(button('Confirm with your passkey')).toBeDefined()
+        expect(posts()).toHaveLength(1)
+    })
+
+    it.each([
+        [
+            'the link changed',
+            async () => {
+                server.link = {
+                    status: 200,
+                    body: view({ pressedRevision: 4 }) as unknown as Record<string, unknown>
+                }
+                await act(async () => queries.refetchQueries({ queryKey: ['link', TOKEN] }))
+                await settle()
+            }
+        ],
+        [
+            'the page was left',
+            async () => {
+                const away = [...container.querySelectorAll('a')].find(
+                    (each) => each.textContent === 'Open the release'
+                )
+                await act(async () => away?.click())
+                await settle()
+            }
+        ]
+    ])('sends nothing when %s while the passkey was asked for', async (_what, meanwhile) => {
+        server.runs = [needsConfirmation, created]
+        await render()
+        await press('Run Ship')
+        const answer = openPrompt()
+        await press('Confirm with your passkey')
+
+        await meanwhile()
+        await answer()
+
+        expect(passkey.signIn).toHaveBeenCalledOnce()
+        expect(posts()).toHaveLength(1)
+    })
+
+    const behind = {
+        ...problem(503, 'auth.clock_skew', 'The server and database clocks differ.'),
+        headers: { 'retry-after': '0' }
+    }
+
+    it.each([
+        ['once the database has caught up', [needsConfirmation, behind, created], 'Run #7 was created'],
+        ['and no third time', [needsConfirmation, behind, behind, created], 'clocks differ']
+    ])('sends a confirmed request again %s', async (_what, answers, said) => {
+        server.runs = [...answers]
+        await render()
+        await press('Run Ship')
+
+        await press('Confirm with your passkey')
+
+        expect(posts()).toHaveLength(3)
+        expect(new Set(posts().map((post) => JSON.stringify([post.body, post.headers]))).size).toBe(1)
+        expect(container.textContent).toContain(said)
+    })
+
+    it('holds the form until a request sent again after a confirmation has been answered', async () => {
+        let answer = (_answer: Answer) => {}
+        const slow = new Promise<Answer>((resolve) => {
+            answer = resolve
+        })
+        server.runs = [needsConfirmation, behind, slow]
+        await render()
+        await press('Run Ship')
+
+        await press('Confirm with your passkey')
+
+        expect(posts()).toHaveLength(3)
+        expect(container.querySelector('fieldset')?.disabled).toBe(true)
+        await act(async () => answer(created))
+        await settle()
+        expect(container.textContent).toContain('Run #7 was created')
+    })
+
+    it('leaves a press that followed no confirmation to the person', async () => {
+        server.runs = [behind, created]
+        await render()
+
+        await press('Run Ship')
+
+        expect(posts()).toHaveLength(1)
+        expect(container.textContent).toContain('clocks differ')
+    })
+
+    it('says why a passkey confirmation failed, and sends nothing again', async () => {
+        server.runs = [problem(403, 'auth.step_up_required', 'Confirm.'), created]
+        passkey.signIn.mockRejectedValueOnce(new Error('The passkey prompt was closed.'))
+        await render()
+        await press('Run Ship')
+
+        await press('Confirm with your passkey')
+
+        expect(container.textContent).toContain('The passkey prompt was closed.')
+        expect(posts()).toHaveLength(1)
+        expect(button('Confirm with your passkey')?.disabled).toBe(false)
     })
 
     it('switches to the link’s organization when the person works in another', async () => {

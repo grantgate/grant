@@ -17,7 +17,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
     ApiError,
     api,
-    type apiFor,
+    apiFor,
     type ConfigCheck,
     type ConfigIssue,
     type Draft,
@@ -241,7 +241,10 @@ function ConfigEditor({
     const canPublish = me.permissions.includes('project.publish')
     // Every request says which organization it is for, and the server refuses it once the session works in
     // another (09 D-09.27); the gate then stops the page.
-    const { id: org, client, stopped } = organization
+    const { id: org, stopped } = organization
+    // For the person the page is for: the server refuses once someone else is signed in, so that what one
+    // person was refused is never sent again as another.
+    const client = apiFor(org, me.user.id)
     const configKey = ['config', org, project]
     const draftKey = ['draft', org, project]
     const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta })
@@ -358,7 +361,15 @@ function ConfigEditor({
         setText(fetched ? pretty(fetched.draft.document) : '')
     }, [fetched, loaded, open.isFetchedAfterMount, open.isError])
 
+    // A step refused for want of a confirmation can be sent again after one, while the page still shows
+    // what the step was asked over; the page is held still while the passkey is asked for.
+    const holds = `${key}\n${reason}\n${acknowledged}`
+    const lastStep = useRef<{ step: () => Promise<void>; holds: string }>(undefined)
+    const [confirming, setConfirming] = useState(false)
+    const held = busy || confirming
+
     async function run(step: () => Promise<void>) {
+        lastStep.current = { step, holds }
         // What the editor showed when the step began: findings in its answer belong to that.
         const startedFor = key
         const standing: Standing = !base
@@ -638,7 +649,7 @@ function ConfigEditor({
             {canConfigure && !base && fetched === null && !open.isError && published.data !== undefined && (
                 <Button
                     // A first draft names the project as it is: wait until it is known.
-                    disabled={busy || (published.data === null && !(meta.data && found))}
+                    disabled={held || (published.data === null && !(meta.data && found))}
                     onClick={() =>
                         run(async () => {
                             const document =
@@ -707,7 +718,7 @@ function ConfigEditor({
                         setDirty(true)
                     }}
                     dirty={dirty}
-                    busy={busy}
+                    busy={held}
                     check={shown}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
@@ -771,7 +782,7 @@ function ConfigEditor({
                     refused={shown}
                     me={me}
                     canPublish={canPublish}
-                    busy={busy}
+                    busy={held}
                     acknowledged={acknowledged}
                     onAcknowledged={setAcknowledged}
                     reason={reason}
@@ -821,7 +832,26 @@ function ConfigEditor({
                     <Issues title="Warnings" issues={ofImport.warnings} />
                 </>
             )}
-            <ErrorNote error={error} />
+            <ErrorNote
+                error={error}
+                // Not over edits not saved: the step sends what was saved.
+                confirm={
+                    dirty || lastStep.current?.holds !== holds
+                        ? undefined
+                        : {
+                              userId: me.user.id,
+                              begin: () => {
+                                  const refused = lastStep.current?.step
+                                  setConfirming(true)
+
+                                  return (confirmed) => {
+                                      setConfirming(false)
+                                      if (confirmed && refused) void run(refused)
+                                  }
+                              }
+                          }
+                }
+            />
             {gone && (
                 <p className="text-sm">
                     It may have been renamed by a publish. Open it from{' '}
@@ -832,7 +862,7 @@ function ConfigEditor({
                 </p>
             )}
             {(stale || newer) && (
-                <Button onClick={() => run(loadLatest)} disabled={busy}>
+                <Button onClick={() => run(loadLatest)} disabled={held}>
                     Load the latest configuration
                 </Button>
             )}
@@ -848,7 +878,7 @@ function ConfigEditor({
                     />
                     <Button
                         // A publish on its way carries these to a renamed project's page as they were.
-                        disabled={busy}
+                        disabled={held}
                         onClick={() => setDiscarded((kept) => kept.filter((_, at) => at !== index))}
                     >
                         Dismiss
@@ -870,7 +900,7 @@ function ConfigEditor({
                     />
                     <Button
                         // A publish on its way carries these to a renamed project's page as they were.
-                        disabled={busy}
+                        disabled={held}
                         onClick={() => setMine((kept) => kept.filter((_, at) => at !== index))}
                     >
                         Dismiss

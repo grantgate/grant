@@ -4,7 +4,7 @@
 // (09 D-09.26, 12 §17).
 
 import { act } from 'react'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
     alert,
     button,
@@ -25,6 +25,10 @@ import {
 } from './project-pages.fixtures.tsx'
 
 scriptedPages()
+
+const passkey = vi.hoisted(() => ({ signIn: vi.fn(async () => {}) }))
+
+vi.mock('../passkey.ts', () => ({ signInWithPasskey: passkey.signIn }))
 
 /** What the revision history lists, without dates, newest first. */
 const listed = () =>
@@ -739,6 +743,117 @@ describe('a project configuration', () => {
             expect(container.textContent).toContain('Published as revision 1.')
         }
     )
+
+    it.each([
+        ['the same person', 'u-owner', 2],
+        ['someone else, once the session had ended', 'u-other', 1]
+    ])(
+        'confirms with a passkey of %s and sends the publish again only then',
+        async (_who, signed, posted) => {
+            server.draft = draftAt(1)
+            server.passkey = true
+            await render('/projects/web')
+            server.once = { status: 403, body: { code: 'auth.step_up_required', detail: 'Sign in again.' } }
+            await press('Publish')
+            passkey.signIn.mockImplementationOnce(async () => {
+                server.userId = signed
+            })
+
+            await press('Confirm with your passkey')
+
+            const publishes = sent('POST', '/publish')
+            expect(publishes).toHaveLength(posted)
+            expect(publishes.at(-1)?.ifMatch).toBe(publishes[0]?.ifMatch)
+
+            if (posted === 2) {
+                expect(container.textContent).toContain('Published as revision 1.')
+            } else {
+                expect(container.textContent).not.toContain('Published as revision 1.')
+            }
+        }
+    )
+
+    const needsConfirmation = { status: 403, body: { code: 'auth.step_up_required', detail: 'Confirm.' } }
+
+    it.each([
+        ['stays', 2],
+        ['is left', 1]
+    ])('holds the editor still while a passkey is asked for; the page %s', async (what, posted) => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        const router = await render('/projects/web')
+        server.once = needsConfirmation
+        await press('Publish')
+        let answer = () => {}
+        passkey.signIn.mockImplementationOnce(
+            () =>
+                new Promise<void>((resolve) => {
+                    answer = resolve
+                })
+        )
+
+        await press('Confirm with your passkey')
+
+        expect(editor().disabled).toBe(true)
+        for (const label of ['Check', 'Publish', 'Discard']) expect(button(label)?.disabled).toBe(true)
+
+        if (what === 'is left') await act(async () => router.navigate({ to: '/' }))
+        await act(async () => answer())
+        await settle()
+        expect(sent('POST', '/publish')).toHaveLength(posted)
+    })
+
+    it('sends what it sends again for the person the page is for, whom the server checks', async () => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        await render('/projects/web')
+        server.once = needsConfirmation
+        await press('Publish')
+
+        await press('Confirm with your passkey')
+
+        expect(sent('POST', '/publish').map((each) => each.viewer)).toEqual(['u-owner', 'u-owner'])
+    })
+
+    it('says the browser is signed out when no one is signed in after confirming', async () => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        await render('/projects/web')
+        server.once = needsConfirmation
+        await press('Publish')
+        passkey.signIn.mockImplementationOnce(async () => {
+            server.me = 'ended'
+        })
+
+        await press('Confirm with your passkey')
+
+        expect(container.textContent).toContain('signed out now, so nothing was sent again')
+        expect(sent('POST', '/publish')).toHaveLength(1)
+    })
+
+    it('offers no confirmation once what was ticked has changed since the refusal', async () => {
+        server.draft = draftAt(1)
+        server.passkey = true
+        server.check = {
+            valid: true,
+            errors: [],
+            warnings: [{ code: 'CFG-711', severity: 'warning', path: 'project', message: 'No channel' }]
+        }
+        await render('/projects/web')
+        await press('Check')
+        const tick = () =>
+            act(async () => (container.querySelector('input[type="checkbox"]') as HTMLInputElement).click())
+        await tick()
+        server.once = needsConfirmation
+        await press('Publish')
+        expect(button('Confirm with your passkey')).toBeDefined()
+
+        await tick()
+        expect(button('Confirm with your passkey')).toBeUndefined()
+
+        await tick()
+        expect(button('Confirm with your passkey')).toBeDefined()
+    })
 
     it('drops the sign-in link while the new sign-in has no organization chosen, then publishes', async () => {
         server.draft = draftAt(1)

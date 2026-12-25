@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from 'vitest'
-import { ApiError, createApi, errorOf, retryUnlessRefused } from './api.ts'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, createApi, errorOf, pastClockSkew, retryUnlessRefused } from './api.ts'
 
 const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -97,5 +97,50 @@ describe('retryUnlessRefused', () => {
         for (const status of [0, 400, 403, 404, 412, 499]) {
             expect(retryUnlessRefused(0, new ApiError(status, 'refused', 'No'))).toBe(false)
         }
+    })
+})
+
+describe('pastClockSkew', () => {
+    const behind = (retryAfter?: number) =>
+        Object.assign(new ApiError(503, 'auth.clock_skew', 'The clocks differ.'), { retryAfter })
+    const waited: number[] = []
+    const wait = async (ms: number) => {
+        waited.push(ms)
+    }
+
+    beforeEach(() => {
+        waited.length = 0
+    })
+
+    it.each([
+        ['the seconds the server asks for', 2, 2000],
+        ['five seconds when it names none', undefined, 5000]
+    ])('sends once more after %s', async (_what, retryAfter, ms) => {
+        const send = vi.fn().mockRejectedValueOnce(behind(retryAfter)).mockResolvedValueOnce('taken')
+
+        await expect(pastClockSkew(send, () => true, wait)).resolves.toBe('taken')
+
+        expect(send).toHaveBeenCalledTimes(2)
+        expect(waited).toEqual([ms])
+    })
+
+    it('sends nothing more for another refusal, or once no longer wanted', async () => {
+        const refused = vi.fn().mockRejectedValue(new ApiError(403, 'auth.forbidden', 'No.'))
+        await expect(pastClockSkew(refused, () => true, wait)).rejects.toThrow('No.')
+        expect(refused).toHaveBeenCalledOnce()
+        expect(waited).toEqual([])
+
+        const left = vi.fn().mockRejectedValue(behind(1))
+        await expect(pastClockSkew(left, () => false, wait)).rejects.toThrow('clocks differ')
+        expect(left).toHaveBeenCalledOnce()
+    })
+
+    it('reads the wait from the answer, when it is a number of seconds', async () => {
+        const answer = (after?: string) =>
+            new Response('{}', { status: 503, headers: after === undefined ? {} : { 'retry-after': after } })
+
+        expect((await errorOf(answer('5'))).retryAfter).toBe(5)
+        expect((await errorOf(answer('soon'))).retryAfter).toBeUndefined()
+        expect((await errorOf(answer())).retryAfter).toBeUndefined()
     })
 })

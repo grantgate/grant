@@ -45,7 +45,12 @@ function Settings({ viewer, organization }: { viewer: string; organization: Pinn
                 taken with what is saved here. The route will be removed in version 0.5.
             </p>
             <ErrorNote error={settings.error} />
-            <SecretForm organization={organization} client={client} secret={settings.data.secret} />
+            <SecretForm
+                viewer={viewer}
+                organization={organization}
+                client={client}
+                secret={settings.data.secret}
+            />
             <ErrorNote error={projects.error} />
             {projects.data && (
                 <Repositories
@@ -61,16 +66,18 @@ function Settings({ viewer, organization }: { viewer: string; organization: Pinn
 }
 
 function SecretForm({
+    viewer,
     organization,
     client,
     secret
 }: {
+    viewer: string
     organization: PinnedOrganization
     client: Api
     secret: LegacyReleaseSettings['secret']
 }) {
     const [value, setValue] = useState('')
-    const { busy, saved, error, save, edited } = useSave(organization)
+    const { busy, saved, error, save, begin, confirming, edited } = useSave(organization)
     const { someoneElse, stopped } = organization
 
     // What one person typed is not left for the next to send.
@@ -89,7 +96,7 @@ function SecretForm({
     return (
         <form onSubmit={submit} className="space-y-3 rounded-md border p-4">
             {/* Nothing is typed while it saves: it would be lost, or be called saved. */}
-            <fieldset disabled={busy || stopped} className="space-y-3">
+            <fieldset disabled={busy || confirming || stopped} className="space-y-3">
                 <legend className="font-semibold">Shared secret</legend>
                 <p className="text-sm">
                     {secret
@@ -116,7 +123,7 @@ function SecretForm({
                 </p>
                 <Button type="submit">Save secret</Button>
             </fieldset>
-            <Refused error={error} />
+            <Refused error={error} confirm={stopped ? undefined : { userId: viewer, begin }} />
             <Saved saved={saved} />
         </form>
     )

@@ -17,6 +17,8 @@ export class ApiError extends Error {
     readonly hint?: string
     /** The whole problem document, for what a page shows beyond the message (`errors`, `warnings`). */
     readonly body: Record<string, unknown>
+    /** The seconds the server asks a caller to wait before sending again. */
+    retryAfter?: number
 
     constructor(
         status: number,
@@ -455,13 +457,39 @@ export async function errorOf(response: Response): Promise<ApiError> {
 
     const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
 
-    return new ApiError(
+    const error = new ApiError(
         response.status,
         text(body.code) ?? `http.${response.status}`,
         text(body.detail) ?? text(body.message) ?? `The server answered ${response.status}. Try again.`,
         text(body.hint),
         body as Record<string, unknown>
     )
+    const after = response.headers.get('retry-after')
+    if (after && /^\d+$/.test(after)) error.retryAfter = Number(after)
+
+    return error
+}
+
+/**
+ * For a request sent just after a confirmation. The database's clock may not have reached the start of the
+ * new session yet, which is answered with 503 `auth.clock_skew` and saves nothing: it is sent once more,
+ * after the wait the server asks for, if still `wanted` then.
+ */
+export async function pastClockSkew<T>(
+    send: () => Promise<T>,
+    wanted: () => boolean,
+    wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+): Promise<T> {
+    try {
+        return await send()
+    } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'auth.clock_skew') throw error
+
+        await wait((error.retryAfter ?? 5) * 1000)
+        if (!wanted()) throw error
+
+        return send()
+    }
 }
 
 export function createApi(fetcher: Fetch = (input, init) => fetch(input, init)) {
