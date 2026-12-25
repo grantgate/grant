@@ -153,6 +153,21 @@ describe('judgeNames', () => {
         expect(told(judgement)).toEqual(['asked never release.nope'])
     })
 
+    // Where a caller refuses every look at a fact, `has()` of it fails like a read.
+    it.each([
+        'has(release.hidden)',
+        '"hidden" in release',
+        'release.hidden == 1',
+        'has(release.hidden) && release.hidden == 1'
+    ])('lets no look at a refused name succeed: %s', (source) => {
+        const judgement = walkNames(parseCel(source), (path, length) =>
+            path[length - 1] === 'hidden' ? 'refused' : presenceOf(path, length)
+        )
+
+        expect(judgement.fails).toBe(true)
+        expect(told(judgement)).toEqual(['never release.hidden'])
+    })
+
     it('keeps what a guard rules out from mattering to the rest', () => {
         const judgement = judged('has(release.fields.nope) || release.nope == 1')
 

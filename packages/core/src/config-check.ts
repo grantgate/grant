@@ -30,6 +30,7 @@ import {
     parseTemplate,
     type Target
 } from '@grantgate/expression'
+import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
@@ -85,6 +86,8 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     held?: readonly string[]
     /** Of a template a run renders: its action, and whether it must say something (a checklist's item). */
     run?: { action: Action; item: boolean }
+    /** Of a condition that is evaluated: which one, as it decides the names there are. */
+    place?: ConditionPlace
 }> {
     for (const [t, type] of config.releaseTypes.entries()) {
         for (const [f, field] of type.fields.entries()) {
@@ -115,7 +118,8 @@ function* expressionsOf(config: ProjectConfig): Generator<{
             yield {
                 pointer: at('availability', 'visibleWhen'),
                 source: action.availability.visibleWhen,
-                context: 'action.visibleWhen'
+                context: 'action.visibleWhen',
+                place: { context: 'action.visibleWhen', action }
             }
         }
 
@@ -132,7 +136,8 @@ function* expressionsOf(config: ProjectConfig): Generator<{
                 yield {
                     pointer: at('inputs', i, 'visibleWhen'),
                     source: input.visibleWhen,
-                    context: 'input.visibleWhen'
+                    context: 'input.visibleWhen',
+                    place: { context: 'input.visibleWhen', action }
                 }
             }
 
@@ -186,12 +191,16 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     }
 
     for (const [r, rule] of config.rules.entries()) {
-        yield { pointer: ['rules', r, 'when'], source: rule.when, context: 'rule.when' }
+        const place: ConditionPlace = { context: 'rule.when', rule }
+
+        yield { pointer: ['rules', r, 'when'], source: rule.when, context: 'rule.when', place }
         yield { pointer: ['rules', r, 'reason'], source: rule.reason, context: 'rule.reason', target: 'text' }
     }
 
     for (const [r, route] of config.routing.entries()) {
-        yield { pointer: ['routing', r, 'when'], source: route.when, context: 'routing.when' }
+        const place: ConditionPlace = { context: 'routing.when' }
+
+        yield { pointer: ['routing', r, 'when'], source: route.when, context: 'routing.when', place }
     }
 }
 
@@ -266,11 +275,16 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         report(configIssue(config, found.code, pointer, found.message, undefined, found.severity), forDraft)
 
     const names = runNameCheck(config)
+    const conditionNames = conditionNameCheck(config)
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
             for (const found of compileCel(expression.source, expression.context).issues) {
                 add(expression.pointer, found)
+            }
+            // A name a published document may hold from before, so the new draft is to repair it.
+            for (const found of expression.place ? conditionNames(expression.place, expression.source) : []) {
+                add(expression.pointer, found, true)
             }
 
             continue

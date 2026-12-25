@@ -2,6 +2,7 @@
 // The names a run's templates read, judged at publish, so that a template no run can render is not published.
 // The rule: an error means no run of the action can render the template; a warning means some can. The one
 // exception is a fact set only after sending (`run.startedAt`): it renders, as nothing, and is refused.
+// What the project names, and how a message says a name, is shared with condition-names.ts.
 
 import type { Action, ProjectConfig } from '@grantgate/config-model'
 import { type Issue, render, type TemplateAst, type TemplatePart } from '@grantgate/expression'
@@ -16,7 +17,7 @@ type Found = Pick<Issue, 'code' | 'severity' | 'message'>
 type FieldDef = ProjectConfig['releaseTypes'][number]['fields'][number]
 
 /** What the release types an action allows say of one field: each list names the types where it is so. */
-interface Field {
+export interface Field {
     /** Without it. */
     lacking: string[]
     /** Not required, and no `default` fills it. */
@@ -39,13 +40,13 @@ interface Scope {
 }
 
 /** ` Did you mean `prefix.name`?` for the candidate nearest to `name`, or nothing. */
-type Suggest = (prefix: string, name: Segment, candidates: () => Iterable<string>) => string
+export type Suggest = (prefix: string, name: Segment, candidates: () => Iterable<string>) => string
 
 /** How many names are looked for: each search reads every candidate, and a document can misspell thousands. */
-const MAX_SUGGESTIONS = 20
+export const MAX_SUGGESTIONS = 20
 
 /** One action's suggestions, kept as its names are, and counted with every other's. */
-function suggester(budget: { left: number }): Suggest {
+export function suggester(budget: { left: number }): Suggest {
     const found = new Map<string, string>()
 
     return (prefix, name, candidates) => {
@@ -71,7 +72,7 @@ function suggester(budget: { left: number }): Suggest {
 /** A name longer than any a project gives is not repeated: it may be a value pasted where a name belongs. */
 const MAX_NAME = 64
 
-const written = (path: readonly Segment[]) =>
+export const written = (path: readonly Segment[]) =>
     path
         .map((part, at) => {
             if (typeof part === 'number') return `[${part}]`
@@ -103,10 +104,10 @@ const never = (part: Interpolation, what: string): Found | undefined =>
 const unknown = (part: Interpolation, meant = '') =>
     missing(part, 'TPL-110', `There is no \`${written(part.path)}\``, `Correct the name.${meant}`)
 
-const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(', ')
+export const listed = (ids: readonly string[]) => ids.map((id) => `\`${id}\``).join(', ')
 
 /** The names to suggest of these: none that publishing then refuses. */
-const offered = (names: Readonly<Record<string, RunName>>) =>
+export const offered = (names: Readonly<Record<string, RunName>>) =>
     Object.keys(names).filter((name) => names[name] !== 'unrecorded' && names[name] !== 'after_sending')
 
 /** The inputs a template can send: not a secret one. */
@@ -288,7 +289,7 @@ function rendersNothing(scope: Scope, ast: TemplateAst, source: string) {
     return !error && String(value ?? '').trim() === ''
 }
 
-function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (def: FieldDef) => boolean) {
+export function fieldsOf(releaseTypes: ProjectConfig['releaseTypes'], fills: (def: FieldDef) => boolean) {
     const keys = releaseTypes.map((type) => ({
         id: type.id,
         has: new Set(type.fields.map(({ key }) => key))
