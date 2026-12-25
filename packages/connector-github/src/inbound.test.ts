@@ -149,9 +149,10 @@ describe('snippet', () => {
         expect(content).toContain(
             'run-name: "${{ github.workflow }} · grant:${{ fromJSON(inputs.grant_context).runId }}"'
         )
-        expect(content).toContain(
-            '      REQUESTED_BY: ${{ inputs.requested-by }}\n      GRANT_CONTEXT: ${{ inputs.grant_context }}'
-        )
+        expect(content).toContain('      REQUESTED_BY: ${{ inputs.requested-by }}\n    steps:')
+        // The context holds the run token, and a step's env is printed in its log: the CLI reads the event.
+        expect(content).not.toContain('GRANT_CONTEXT')
+        expect(content).toContain('        if: always()\n        run: npx')
         expect(content).toContain('npx --yes @grantgate/cli@0 run finish --status "${{ job.status }}"')
         expect(content).toMatch(/actions\/checkout@[0-9a-f]{40} # v/)
     })
@@ -173,6 +174,7 @@ describe('snippet', () => {
         })
 
         expect(status.content).not.toContain('run finish')
+        expect(status.content).not.toContain('GRANT_CONTEXT')
         expect(status.notes.join(' ')).toContain('asks GitHub for the run’s status')
         expect(status.notes.join(' ')).not.toContain('webhook')
         expect(noContext.content).not.toContain('grant_context')

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The `grant` command line, as a function so it can be tested without a process (.plan/02, 09 §13).
 
+import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { ANNOUNCE_STATUSES, type AnnounceStatus } from '@grantgate/config-model/enums'
 import {
@@ -77,18 +78,78 @@ const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'f
 /** Keys that would reach an object's prototype rather than become data. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
+/** How a run gets its context. A step's log shows its env, so that way is named only with the mask. */
+const SET_CONTEXT =
+    'Declare grant_context under on.workflow_dispatch.inputs and start the run from Grant: the CLI then reads it from the run. To pass it as env GRANT_CONTEXT instead, first mask its token with ::add-mask:: in an earlier step that reads it from $GITHUB_EVENT_PATH, or the log shows it.'
+
+const noContext = (why: string) =>
+    new GrantApiError(0, 'grant_context.invalid', `GRANT_CONTEXT is not set, and ${why}`)
+
+/**
+ * The grant_context input of a GitHub Actions run, from the file the runner writes its event to. Read from
+ * there, no step needs it in its env, which GitHub prints in the step's log. No error holds anything read.
+ */
+async function eventContext(path: string): Promise<string> {
+    let text: string
+    try {
+        text = await readFile(path, 'utf8')
+    } catch (error) {
+        const { code = 'unknown error' } = error as NodeJS.ErrnoException
+        throw noContext(`the event file at GITHUB_EVENT_PATH cannot be read (${code}). ${SET_CONTEXT}`)
+    }
+    let input: unknown
+    try {
+        input = (JSON.parse(text) as { inputs?: { grant_context?: unknown } } | null)?.inputs?.grant_context
+    } catch {
+        throw noContext(`the event file at GITHUB_EVENT_PATH is not JSON. ${SET_CONTEXT}`)
+    }
+    if (typeof input !== 'string' || input.trim() === '')
+        throw noContext(`this run has no grant_context input. ${SET_CONTEXT}`)
+    return input
+}
+
+/** A workflow command's value: a line break in it would end the command and start the next line. */
+const commandValue = (value: string) =>
+    value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')
+
+/**
+ * Asks the GitHub runner to keep the run token out of the log from here on. On stderr, which the runner reads
+ * commands from too: what keeps the result, as `$(…)` or a redirect to $GITHUB_STEP_SUMMARY does, must not
+ * keep the token with it.
+ */
+function maskToken(context: string, err: CliIo['err']) {
+    let token: unknown
+    try {
+        token = (JSON.parse(context) as { token?: unknown } | null)?.token
+    } catch {
+        return
+    }
+    if (typeof token === 'string' && token !== '') err(`::add-mask::${commandValue(token)}`)
+}
+
+/** The run context of `run finish` and `run event`: GRANT_CONTEXT, or else the GitHub run's input. */
+async function runContext(env: Record<string, string | undefined>, err: CliIo['err']) {
+    const set = env.GRANT_CONTEXT
+    const raw = !set?.trim() && env.GITHUB_EVENT_PATH ? await eventContext(env.GITHUB_EVENT_PATH) : set
+    // Only a GitHub runner reads the command: anywhere else it would print the token.
+    if (env.GITHUB_ACTIONS === 'true' && raw) maskToken(raw, err)
+    return parseGrantContext(raw)
+}
+
 const usage = (version: string) => `grant ${version}
 
 Usage: grant <command> [options]
 
 Commands:
   run finish --status <status> [--note <text>] [--link <label>=<url>]...
-                     Report the result of a run. Reads GRANT_CONTEXT. A run whose result
-                     comes from its provider or from a person only notes it.
+                     Report the result of a run. A run whose result comes from its provider
+                     or from a person only notes it.
                      <status>: success, failure or cancelled (GitHub's job.status),
                      or succeeded, failed, cancelled.
   run event [--note <text>] [--link <label>=<url>]...
-                     Add a note or links to a run while it runs. Reads GRANT_CONTEXT.
+                     Add a note or links to a run while it runs.
+                     Both read GRANT_CONTEXT, or else, in GitHub Actions, the grant_context
+                     input of the workflow run.
   release announce --tag <tag> [--project <id|slug>] [--type <id>] [--commit <sha>]
                    [--ref <ref>] [--status building|ready|failed] [--url <url>]
                    [--attempt <n>] [--field <key>=<value>]... [--set <path>=<value>]...
@@ -419,7 +480,7 @@ export async function runCli(
     }
 
     try {
-        const context = parseGrantContext(env.GRANT_CONTEXT)
+        const context = await runContext(env, io.err)
         const links = parseLinks(values.link)
         const details = {
             ...(values.note !== undefined && { note: values.note }),

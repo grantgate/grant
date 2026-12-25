@@ -29,7 +29,7 @@ const fail = (message: string): never => {
 export function parseGrantContext(raw: string | undefined): GrantContext {
     if (!raw || raw.trim() === '') {
         return fail(
-            'GRANT_CONTEXT is not set. Pass the grant_context input to this step as env GRANT_CONTEXT.'
+            'GRANT_CONTEXT is not set. In GitHub Actions, declare grant_context under on.workflow_dispatch.inputs and start the run from Grant: the CLI then reads it from the run. To pass it as env GRANT_CONTEXT instead, first mask its token with ::add-mask:: in an earlier step, or the log of the step shows it.'
         )
     }
 
