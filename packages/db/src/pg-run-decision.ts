@@ -23,6 +23,7 @@ import {
     rerunStillAllows,
     runDecisionFailure
 } from './run-decision.ts'
+import { runJobKey } from './store.ts'
 
 const stale = new Error('Run decision evidence changed')
 const rerunRefused = new Error('Run rerun rule refused the completing approval')
@@ -33,7 +34,7 @@ const insertDispatchJob = (tx: Tx, jobId: string, runId: string) =>
         INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key,
                          created_at, updated_at)
         SELECT ${jobId}::uuid, org_id, 'run.dispatch', jsonb_build_object('runId', id), 'pending', 10,
-               dispatch_at, 5, 'run:' || id::text || ':dispatch', dispatch_at, dispatch_at
+               dispatch_at, 5, ${runJobKey(runId, 'dispatch')}::text, dispatch_at, dispatch_at
         FROM run WHERE id = ${runId}::uuid`)
 
 async function lockHistoricalVoters(tx: Tx, ids: readonly string[]) {

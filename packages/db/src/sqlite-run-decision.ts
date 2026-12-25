@@ -24,13 +24,14 @@ import {
 import { currentProjectAccess } from './sqlite-project-access.ts'
 import { expiryTime, sameRunTarget, withinTimeWindow } from './sqlite-run-guards.ts'
 import type { SqliteDriver, Statement } from './sqlite-store.ts'
+import { runJobKey } from './store.ts'
 
 /** The job admission queues (apps/server run-start), here due at the queued run's dispatch time. */
-const dispatchJob = (jobId: string, won: SQL) => sql`
+const dispatchJob = (jobId: string, runId: string, won: SQL) => sql`
     INSERT INTO job (id, org_id, type, payload, status, priority, run_at, max_attempts, dedupe_key,
                      created_at, updated_at)
     SELECT ${jobId}, org_id, 'run.dispatch', json_object('runId', id), 'pending', 10, dispatch_at, 5,
-           'run:' || id || ':dispatch', dispatch_at, dispatch_at
+           ${runJobKey(runId, 'dispatch')}, dispatch_at, dispatch_at
     FROM run WHERE ${won}`
 
 const instant = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
@@ -150,7 +151,7 @@ async function commit(driver: SqliteDriver, prepared: PreparedDecision | undefin
                 FROM run WHERE ${won}`,
             won
         ),
-        ...(completion ? inserted(dispatchJob(completion.dispatchJobId, won), won) : [])
+        ...(completion ? inserted(dispatchJob(completion.dispatchJobId, runId, won), won) : [])
     ]
     try {
         if (!completion) {

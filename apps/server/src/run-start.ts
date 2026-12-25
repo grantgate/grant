@@ -34,6 +34,7 @@ import type {
     RunRow,
     RunStore
 } from '@grantgate/db'
+import { runJobKey } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
@@ -819,7 +820,7 @@ export function runStartRoutes({ auth, store, clock, ids, log }: RunStartOptions
                               payload: { runId: id },
                               runAt,
                               priority: 10,
-                              dedupeKey: `run:${id}:dispatch`
+                              dedupeKey: runJobKey(id, 'dispatch')
                           }
                       ]
                     : []

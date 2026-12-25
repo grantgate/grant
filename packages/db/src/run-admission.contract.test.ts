@@ -42,6 +42,7 @@ import {
     type GuardedCallbackResultStore,
     type NewJob,
     type NewRun,
+    runJobKey,
     type Store,
     TIME_WINDOW_ERROR,
     type Transition
@@ -238,6 +239,11 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
     })
     const jobsOf = async (id: string) =>
         (await store.listJobs()).filter(({ payload }) => (payload as { runId: string }).runId === id)
+    /** The queued runs the reconciler would take to have lost their dispatch job. */
+    const jobless = async () =>
+        (await store.listDueRuns({ now: clock.now(), limit: 100_000 }))
+            .filter(({ needs }) => needs === 'dispatch')
+            .map(({ runId }) => runId)
     /** A session of this test's user in its organization, live by the database's clock. */
     async function liveSession(holder = userId): Promise<EvaluatedCancellation['session']> {
         const now = await databaseNow()
@@ -1560,6 +1566,13 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(stored.map((row) => [row.priority, time(row.updated_at)])).toEqual(
                     completing ? [[10, time(at)]] : []
                 )
+
+                // A run that approval queued is left to the job made with it.
+                expect(await jobless()).not.toContain(pending.id)
+                if (completing) {
+                    await execute(sql`DELETE FROM job WHERE id = ${input.dispatchJobId}`)
+                    expect(await jobless()).toContain(pending.id)
+                }
             })
 
             short(
@@ -2661,6 +2674,22 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
                 expect(await store.createRun(input, [jobFor(input)])).toMatchObject({ created: true })
             }
         )
+    })
+
+    it('leaves a run that admission queued to the job queued with it', async () => {
+        const run = press()
+        await store.createRun(run, [{ ...jobFor(run), dedupeKey: runJobKey(run.id, 'dispatch') }])
+        expect(await jobless()).not.toContain(run.id)
+
+        const [job] = await jobsOf(run.id)
+        const claimed = await store.claimJobs('worker', 1000, run.now, ['run.dispatch'])
+        const held = claimed.find((each) => each.id === job?.id)
+        if (!held) throw new Error('the job was not claimed')
+        // Claimed it is still open, and once it is over the run has none.
+        expect(await jobless()).not.toContain(run.id)
+        const claim = { id: held.id, worker: 'worker', attempts: held.attempts }
+        await store.failJob(claim, { code: 'internal', message: 'no', retryable: false }, null, run.now)
+        expect(await jobless()).toContain(run.id)
     })
 
     it('records the first event and returns the original run on duplicate admission', async () => {
