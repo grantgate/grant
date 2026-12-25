@@ -154,6 +154,14 @@ export {
     routeEvent,
     selectCardTemplate
 } from './release-card.ts'
+export {
+    type ChangeList,
+    changeEntry,
+    type KeptChange,
+    keptBuildUrl,
+    keptChanges,
+    MAX_CHANGES
+} from './release-changes.ts'
 export { branchOf } from './release-status.ts'
 export {
     type FieldIssue,
