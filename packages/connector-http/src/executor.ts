@@ -18,6 +18,7 @@ import { keptOf } from './answer.ts'
 import {
     basicHeader,
     type HttpConfig,
+    headerAt,
     headerText,
     isPlain,
     type Part,
@@ -165,10 +166,11 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
         return out
     }
     const headers = new Headers()
-    const set = (name: string, value: string) => {
+    /** `told` says which header it is: a written name may be a value pasted where the name belongs. */
+    const set = (name: string, value: string, told = `The header ${name}`) => {
         if (!headerText(value)) {
             throw notSent(
-                `The header ${name} cannot be sent: it is over 8 KB, or holds a line break, a control character or one outside Latin-1.`,
+                `${told} cannot be sent: it is over 8 KB, or holds a line break, a control character or one outside Latin-1.`,
                 'Check the settings and secrets it is made of.'
             )
         }
@@ -176,8 +178,8 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
         headers.set(name, value)
     }
 
-    for (const [name, parts] of config.headers) {
-        set(name, await text(parts))
+    for (const [at, [name, parts]] of config.headers.entries()) {
+        set(name, await text(parts), headerAt(name, at + 1))
     }
 
     const { auth } = config
@@ -185,7 +187,7 @@ async function prepare(ctx: ConnectorContext, request: DispatchRequest) {
     if (auth.type === 'bearer') {
         set('authorization', `Bearer ${await text(auth.secret)}`)
     } else if (auth.type === 'header') {
-        set(auth.name, await text(auth.secret))
+        set(auth.name, await text(auth.secret), 'The header auth.name names')
     } else if (auth.type === 'basic') {
         const user = await text(auth.username)
 
