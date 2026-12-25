@@ -8,6 +8,7 @@ const named = { id: z.string(), name: z.string() }
 
 export const pressed = z.strictObject({
     link: z.strictObject({ id: z.string(), expiresAt: z.iso.datetime() }),
+    organizationId: z.string(),
     requester: z.strictObject({ ...named, email: z.string() }),
     project: z.strictObject({ ...named, slug: z.string() }),
     release: z.strictObject({

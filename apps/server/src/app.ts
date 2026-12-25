@@ -173,8 +173,10 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
         return c.body(openapi, 200, { 'content-type': 'application/json' })
     })
 
-    // The dashboard's confirm page (08 §10.2) holds a chat link in its address.
+    // The dashboard's confirm page (08 §10.2) holds a chat link in its address, and so does sign-in when it
+    // is to return there. A page's `fetch` still says its origin under `no-referrer`, for the check below.
     app.use('/l/*', confidential)
+    app.use('/login', confidential)
 
     // A request that a session cookie authenticates must come from Grant's own pages (09 §12, CSRF).
     // Better Auth checks its own routes; this covers Grant's.

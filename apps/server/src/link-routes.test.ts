@@ -110,6 +110,7 @@ describe('opening a chat link', () => {
         confidential(response)
         expect(await response.json()).toEqual({
             link: { id: signed.id, expiresAt: signed.expiresAt.toISOString() },
+            organizationId: orgId,
             requester: { id: member.id, name: 'A', email: 'a@acme.test' },
             project: { id: projectId, slug: 'web', name: 'Web' },
             release: {
@@ -251,6 +252,8 @@ describe('opening a chat link', () => {
         // Stands in for the dashboard's files, which main.ts serves after the API routes.
         served.get('*', (c) => c.html('<!doctype html>'))
         confidential(await served.request(`${BASE}/l/${link().token}`))
+        // A provider's failed sign-in comes back with the link to return to.
+        confidential(await served.request(`${BASE}/login?next=%2Fl%2F${link().token}&error=no_code`))
         expect((await served.request(`${BASE}/projects`)).headers.get('referrer-policy')).toBeNull()
     })
 
