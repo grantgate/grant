@@ -23,6 +23,7 @@ export {
     type AnnouncePorts,
     type AnnounceResult,
     announceRelease,
+    channelCardJobKey,
     MAX_ANNOUNCE_ATTEMPTS,
     newCardJobKey,
     RELEASE_CARD_JOB

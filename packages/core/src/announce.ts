@@ -153,6 +153,13 @@ export const RELEASE_CARD_JOB = 'notify.card'
  */
 export const newCardJobKey = (releaseId: string, jobId = '') => `notify.card:new:${releaseId}:${jobId}`
 
+/**
+ * The same for the job of one channel's new card, once the channels are known: only that channel's other card
+ * jobs wait on it.
+ */
+export const channelCardJobKey = (releaseId: string, channelId: string, jobId = '') =>
+    `notify.card:new-in:${releaseId}:${channelId}:${jobId}`
+
 function cardJob(
     ports: AnnouncePorts,
     release: { id: string; orgId: string },

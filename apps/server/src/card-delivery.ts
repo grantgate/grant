@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // How a card job sends a card (09 §7.1, D-09.34): under the card's lease it posts it, or edits the one that
 // is there, writes down what it sent, and gives the card back. What a card says, and whether that is news, is
-// for the job to say (release-cards.ts).
+// for the job to say (release-cards.ts, run-cards.ts).
 //
 // A post that may have reached the platform without saying where is recorded by its event, so no retry posts
 // that event twice.
+//
+// A chat that asks to slow down is not a failure of the card. That channel gets a job of its own, which waits
+// without using up an attempt, for an hour from that first limit. The server sends the channel nothing
+// meanwhile, and waits longer for each limit in a row that names no time.
 
+import { createHash } from 'node:crypto'
 import type { Channel } from '@grantgate/config-model'
 import {
     ConnectorError,
@@ -14,7 +19,7 @@ import {
     type NotifierManifest,
     type RenderedMessage
 } from '@grantgate/connector-sdk'
-import type { Clock } from '@grantgate/core'
+import type { Clock, IdGenerator } from '@grantgate/core'
 import type {
     CardMessageRow,
     CardMessageStore,
@@ -22,11 +27,12 @@ import type {
     CardUpdateMode,
     ConnectionRow,
     ConnectionStore,
+    JobFailure,
     JobRow,
     RunStore
 } from '@grantgate/db'
 import { errorFields, logFields, withCode } from './error-text.ts'
-import { PermanentJobError } from './jobs.ts'
+import { DeferJob, failureOf, PermanentJobError } from './jobs.ts'
 
 /** How long a card job holds a card: longer than a job's time (JOB_TIMEOUT_MS), so it never lapses mid-post. */
 export const CARD_LEASE_MS = 90_000
@@ -37,6 +43,10 @@ export const CARD_BUSY_RETRY_MS = 5000
  * them, such as on an upgrade, or held up by a long outage) would flood a channel with old news.
  */
 export const CARD_STALE_MS = 24 * 60 * 60_000
+/** A chat that asks to slow down is waited for this long from its first limit: then the card is not sent. */
+export const CARD_LIMITED_MS = 60 * 60_000
+/** A limit that names no wait holds its channel twice as long for each in a row, up to this. */
+export const CARD_LIMIT_BACKOFF_MAX_MS = 5 * 60_000
 /** Recording what was posted is tried this many times: the post itself must not be repeated. */
 const RECORD_ATTEMPTS = 5
 /** Doubling from this: 0.2, 0.4, 0.8 and 1.6 s, long enough to outlast a database blip. */
@@ -48,6 +58,45 @@ export const NEW = 'new '
 /** A wait that does not hold the process open. */
 const timerWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref())
 
+/**
+ * The channels that asked to slow down, and until when. In the memory of one process: another server learns
+ * it from the chat itself.
+ */
+export function channelPace() {
+    /** Each channel's hold, and how many limits it met since a send that went through. */
+    const held = new Map<string, { until: number; inRow: number }>()
+    const keyOf = ({ connection, target }: Channel) => `${connection} ${target}`
+
+    return {
+        /** The chat refused a send for now: holds the channel, and says for how long. */
+        limited(channel: Channel, now: number, asked?: number) {
+            const state = held.get(keyOf(channel)) ?? { until: 0, inRow: 0 }
+
+            // Sends already on their way when the chat first refused are one limit, not several.
+            if (state.inRow === 0 || now >= state.until) state.inRow += 1
+            const backoff = Math.min(CARD_LIMIT_BACKOFF_MAX_MS, CARD_BUSY_RETRY_MS * 2 ** (state.inRow - 1))
+            state.until = Math.max(state.until, now + Math.max(CARD_BUSY_RETRY_MS, asked ?? backoff))
+            held.set(keyOf(channel), state)
+
+            return state.until - now
+        },
+        /** A send the chat took: the next limit counts as the first again. */
+        sent(channel: Channel) {
+            const state = held.get(keyOf(channel))
+            if (state) state.inRow = 0
+        },
+        /** How long the channel is still to be left alone; 0 when it is not. */
+        left(channel: Channel, now: number) {
+            return Math.max(0, (held.get(keyOf(channel))?.until ?? 0) - now)
+        }
+    }
+}
+
+export type ChannelPace = ReturnType<typeof channelPace>
+
+const askedToSlowDown = (error: unknown): error is ConnectorError =>
+    error instanceof ConnectorError && error.code === 'rate_limited'
+
 export interface CardNotifier {
     notifier: Notifier
     manifest: NotifierManifest
@@ -55,11 +104,16 @@ export interface CardNotifier {
 
 export interface CardDeliveryOptions {
     store: Pick<ConnectionStore, 'getConnection'> &
-        Pick<RunStore, 'amendJob'> &
+        Pick<RunStore, 'enqueue' | 'amendJob'> &
         Pick<CardMessageStore, 'markCardSend' | 'recordCardMessage' | 'releaseCardMessage'>
     /** The connection's notifier, bound to it (11 §9); undefined when its connector posts no cards. */
     notifierFor: (connection: ConnectionRow, signal: AbortSignal) => CardNotifier | undefined
     clock: Clock
+    ids: IdGenerator
+    /** What the logs call a card, such as `run card`. A release card unless given. */
+    noun?: string
+    /** Shared by the card jobs of a server, so that each heeds what another was asked. */
+    pace?: ChannelPace
     /** Waits between two tries to write what was sent. A timer unless given. */
     wait?: (ms: number) => Promise<void>
     log: {
@@ -120,7 +174,7 @@ export class RepeatableUpdate extends Error {
     readonly error: unknown
 
     constructor(error: unknown) {
-        super('A release card could not be updated, and is tried again.')
+        super('A card could not be updated, and is tried again.')
         this.name = 'RepeatableUpdate'
         this.error = error
     }
@@ -139,6 +193,13 @@ export type Outcome =
      * an edit that may pass, retried whatever the error says of a send (editing again is safe).
      */
     | { kind: 'failed' | 'unrecorded'; channel: string; error: unknown; repeatable?: boolean }
+
+/** What a new card's job writes on itself about how far it got. */
+interface Noted {
+    refused?: number
+    recorded?: true
+    limitedSince?: number
+}
 
 /** What was sent, and is to be written down. */
 export interface Sent {
@@ -171,10 +232,34 @@ export interface CardSend {
     threadKey: string
     /** The record of what was sent; `ref` is null when the platform did not say where it is. */
     record: (ref: MessageRef | null) => Sent
+    /** Whether a card that cannot be edited is posted anew: not one that is only kept up to date. */
+    reposts: boolean
+}
+
+/** The id of a job that another queues: the same however often that other runs, so it is queued once. */
+export function derivedJobId(type: string, job: string, purpose: string) {
+    const hex = createHash('sha256').update(`${type}\n${job}\n${purpose}`).digest('hex')
+
+    // Written as a UUID of version 8 (RFC 9562), for a column that holds UUIDs.
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+/** What differs between two jobs when not every channel was done. */
+export interface Unfinished {
+    /** The job that takes channels from this one. */
+    type: string
+    payload: (channels: string[]) => object
+    /** Why the job waits. */
+    busy: string
+    moved?: string
+    /** Set for the job of a new card: it has one channel, which waits for its chat in that job. */
+    anew?: boolean
+    /** Of the job that takes them; 0 unless given. */
+    priority?: number
 }
 
 export function cardDelivery(options: CardDeliveryOptions) {
-    const { store, clock, log, wait = timerWait } = options
+    const { store, clock, ids, log, wait = timerWait, noun = 'release card', pace = channelPace() } = options
 
     /** The channel's connection and its notifier; throws, in words for the user, where it cannot get cards. */
     async function channelCard(scope: { orgId: string }, channel: Channel, signal: AbortSignal) {
@@ -210,12 +295,33 @@ export function cardDelivery(options: CardDeliveryOptions) {
             )
         }
 
+        const left = pace.left(channel, clock.now().getTime())
+
+        if (left > 0) {
+            throw new ConnectorError(
+                'rate_limited',
+                'The chat asked to slow down; the card is sent once that time has passed.',
+                { retryable: true, sentToProvider: 'no', retryAfterMs: left }
+            )
+        }
+
         return { connection, card }
     }
 
+    /** Holds the channel where the chat asked for that; the failure then says for how long. */
+    function heed(channel: Channel, error: unknown) {
+        if (!askedToSlowDown(error)) return error
+
+        const wait = pace.limited(channel, clock.now().getTime(), error.options.retryAfterMs)
+
+        return error.amended({ retryAfterMs: wait })
+    }
+
     /** Writes on a new card's job how far this attempt got. False when the job is no longer this attempt's. */
-    function note(job: JobRow, more: { refused?: number; recorded?: true } = {}) {
-        const payload = { ...(job.payload as object), posting: job.attempts, ...more }
+    function note(job: JobRow, more: Noted = {}) {
+        // A wait gives the job its attempt back, so what an earlier post of this attempt learnt is dropped.
+        const { refused: _, ...noted } = job.payload as { refused?: number }
+        const payload = { ...noted, posting: job.attempts, ...more }
 
         return store.amendJob(job.id, job.attempts, payload, clock.now())
     }
@@ -243,7 +349,7 @@ export function cardDelivery(options: CardDeliveryOptions) {
     }
 
     /** A note of what has happened, which stands whether or not it can be written. */
-    async function noteAfter(job: JobRow, more: { refused?: number; recorded?: true }, unnoted: string) {
+    async function noteAfter(job: JobRow, more: Noted, unnoted: string) {
         try {
             if (!(await note(job, more))) log.warn({ jobId: job.id }, unnoted)
         } catch (error) {
@@ -269,14 +375,15 @@ export function cardDelivery(options: CardDeliveryOptions) {
         message,
         updateMode,
         threadKey,
-        record
+        record,
+        reposts
     }: CardSend) {
         // A holder before this one let its lease lapse while posting this same build's card to this same
         // place: it may be there, unrecorded. Not sent again; the next event goes out as usual.
         const lapsed = () => {
             log.warn(
-                { channel: channel.id, event },
-                'a release card job stopped while sending this card and never recorded it; it is not sent again'
+                { channel: channel.id, card: leased.cardKey, event },
+                `a ${noun} job stopped while sending this card and never recorded it; it is not sent again`
             )
             // No reference, as for a post that did not say where: the one in the row is not that card's.
             return record(null)
@@ -307,10 +414,13 @@ export function cardDelivery(options: CardDeliveryOptions) {
             if (anew) await notePosting(anew)
 
             try {
-                return record(
-                    await card.notifier.post(target, message, updateMode === 'thread' ? { threadKey } : {})
-                )
-            } catch (error) {
+                const options = updateMode === 'thread' ? { threadKey } : {}
+                const ref = await card.notifier.post(target, message, options)
+                pace.sent(channel)
+
+                return record(ref)
+            } catch (thrown) {
+                const error = heed(channel, thrown)
                 if (!mayHaveArrived(error)) {
                     if (anew) {
                         const unnoted = 'could not note that a card was refused, so no retry posts it'
@@ -323,11 +433,12 @@ export function cardDelivery(options: CardDeliveryOptions) {
                 log.warn(
                     {
                         channel: channel.id,
+                        card: leased.cardKey,
                         ...(error instanceof ConnectorError && { code: error.code }),
                         // The class, and the network's own code where there is one.
                         thrown: logFields(error)
                     },
-                    'a release card may have been posted without the platform saying where; it is not posted again'
+                    `a ${noun} may have been posted without the platform saying where; it is not posted again`
                 )
                 return record(null)
             }
@@ -340,10 +451,19 @@ export function cardDelivery(options: CardDeliveryOptions) {
 
             try {
                 await notifier.update(ref, message)
+                pace.sent(channel)
+
                 return record(ref)
-            } catch (error) {
+            } catch (thrown) {
+                const error = heed(channel, thrown)
                 if (cannotUpdate(error)) {
-                    return post()
+                    if (reposts) return post()
+
+                    log.warn(
+                        { channel: channel.id, card: leased.cardKey, event, ...logFields(error) },
+                        `a ${noun} could not be updated, and none is posted for this`
+                    )
+                    return undefined
                 }
 
                 // The same edit again is safe, for what may pass: not a refusal, nor what its connector says
@@ -365,17 +485,18 @@ export function cardDelivery(options: CardDeliveryOptions) {
     async function underLease(
         scope: { orgId: string },
         channel: string,
-        cardId: string,
+        leased: CardMessageRow,
         holder: string,
         anew: JobRow | undefined,
         send: () => Promise<Sent | 'busy' | 'moved' | undefined>
     ): Promise<Outcome> {
+        const { id, cardKey } = leased
         let sent: Awaited<ReturnType<typeof send>>
 
         try {
             sent = await send()
         } catch (error) {
-            await giveBack(scope, cardId, holder)
+            await giveBack(scope, leased, holder)
             throw error
         }
 
@@ -384,12 +505,12 @@ export function cardDelivery(options: CardDeliveryOptions) {
         }
 
         if (!sent || sent === 'moved') {
-            await giveBack(scope, cardId, holder)
+            await giveBack(scope, leased, holder)
             return sent ? { kind: 'moved', channel } : { kind: 'skipped' }
         }
 
         try {
-            await record(scope, channel, { ...sent.record, id: cardId, holder })
+            await record(scope, { channel, card: cardKey }, { ...sent.record, id, holder })
         } catch (error) {
             // The lease is kept: it lapses on its own, after which a later event posts a new card.
             return { kind: 'unrecorded', channel, error }
@@ -404,7 +525,11 @@ export function cardDelivery(options: CardDeliveryOptions) {
     }
 
     /** Records what was sent, trying the write again: the post must not be repeated. */
-    async function record(scope: { orgId: string }, channel: string, entry: Omit<CardRecord, 'now'>) {
+    async function record(
+        scope: { orgId: string },
+        named: { channel: string; card: string },
+        entry: Omit<CardRecord, 'now'>
+    ) {
         for (let attempt = 1; ; attempt += 1) {
             try {
                 const recorded = await store.recordCardMessage(scope, { ...entry, now: clock.now() })
@@ -412,13 +537,13 @@ export function cardDelivery(options: CardDeliveryOptions) {
                 if (!recorded && attempt > 1) {
                     // An earlier try may have been written, its answer lost: that try released the lease.
                     log.info?.(
-                        { cardId: entry.id, channel },
-                        'a release card was recorded on a try whose answer was lost, or after its lease lapsed'
+                        { cardId: entry.id, ...named },
+                        `a ${noun} was recorded on a try whose answer was lost, or after its lease lapsed`
                     )
                 } else if (!recorded) {
                     log.warn(
-                        { cardId: entry.id, channel, target: entry.target },
-                        'a release card was sent after its lease lapsed; another card job may send it again'
+                        { cardId: entry.id, ...named, target: entry.target },
+                        `a ${noun} was sent after its lease lapsed; another card job may send it again`
                     )
                 }
                 return
@@ -444,14 +569,14 @@ export function cardDelivery(options: CardDeliveryOptions) {
      * Gives the card back, trying the write again as `record` does: a mark left behind says that a post
      * which never left may be there, and that card would not be sent.
      */
-    async function giveBack(scope: { orgId: string }, id: string, holder: string) {
+    async function giveBack(scope: { orgId: string }, { id, cardKey }: CardMessageRow, holder: string) {
         for (let attempt = 1; ; attempt += 1) {
             try {
                 return await store.releaseCardMessage(scope, id, holder)
             } catch (error) {
                 if (attempt >= RECORD_ATTEMPTS) {
                     log.warn(
-                        { cardId: id, ...logFields(error) },
+                        { cardId: id, card: cardKey, ...logFields(error) },
                         'could not give a card back; its lease lapses on its own, and if it had marked a post, that post is then taken as sent'
                     )
                     return
@@ -462,5 +587,162 @@ export function cardDelivery(options: CardDeliveryOptions) {
         }
     }
 
-    return { channelCard, cardSender, underLease }
+    /** Sends to one channel: what it throws is that channel's failure alone. */
+    async function attempt(channel: string, send: () => Promise<Outcome>): Promise<Outcome> {
+        try {
+            return await send()
+        } catch (error) {
+            return error instanceof RepeatableUpdate
+                ? { kind: 'failed', channel, error: error.error, repeatable: true }
+                : { kind: 'failed', channel, error }
+        }
+    }
+
+    function logFailure(job: JobRow, channel: string, failure: JobFailure, error: unknown) {
+        log.warn(
+            { jobId: job.id, channel, ...failure, thrown: errorFields(error) },
+            `a ${noun} could not be sent to a channel`
+        )
+    }
+
+    /**
+     * The job's outcome from every channel's (09 D-09.34): each failure is logged; one that may pass is
+     * retried (channels already done skip on the retry); a channel another job holds is waited for without
+     * using up an attempt; one whose chat asked to slow down is moved to a job of its own, which waits so
+     * until `CARD_LIMITED_MS` after that first limit; one that will not pass fails the job for good once the
+     * others are done. With a channel waited for and
+     * one that will not pass, those waited for go to a job of their own: waiting uses up no attempt, so a job
+     * that waited would ask the channel that refused again on every look. A card that went out unrecorded is
+     * different: its lease is kept, so a job that waits does not send it again.
+     */
+    async function finish(job: JobRow, signal: AbortSignal, outcomes: Outcome[], unfinished: Unfinished) {
+        // Stopped (shutdown, out of time): what failed was cut short, not refused, so the job is stopped as
+        // told and tried again, not failed for good.
+        const wasCutShort = (outcome: Outcome) =>
+            outcome.kind === 'failed' &&
+            (outcome.error === signal.reason ||
+                (outcome.error instanceof ConnectorError && outcome.error.code === 'cancelled'))
+
+        if (signal.aborted && outcomes.some(wasCutShort)) {
+            // Tried again whatever else happened: the retry sends what was cut short. A card that went out
+            // unrecorded keeps its lease, which the retry cannot take; once it lapses, `lapsedSend` says what
+            // was being sent, and it is skipped.
+            // The rest is not reached: what failed for reasons of its own is said here.
+            for (const outcome of outcomes) {
+                if ((outcome.kind === 'failed' || outcome.kind === 'unrecorded') && !wasCutShort(outcome)) {
+                    logFailure(job, outcome.channel, failureOf(outcome.error), outcome.error)
+                }
+            }
+
+            throw signal.reason
+        }
+
+        const failed = outcomes.filter(
+            (outcome): outcome is Extract<Outcome, { error: unknown }> =>
+                outcome.kind === 'failed' || outcome.kind === 'unrecorded'
+        )
+        const failures = failed.map((outcome) => ({ ...outcome, failure: failureOf(outcome.error) }))
+
+        for (const { channel, failure, error } of failures) {
+            logFailure(job, channel, failure, error)
+        }
+
+        const said = failures.map(({ channel, failure }) => `${channel}: ${failure.message}`).join('; ')
+
+        const waitAsked = (error: unknown) =>
+            error instanceof ConnectorError ? (error.options.retryAfterMs ?? 0) : 0
+        const pauseOf = ({ error }: { error: unknown }) => Math.max(CARD_BUSY_RETRY_MS, waitAsked(error))
+
+        // A channel waits for its chat in a job of its own: a new card's, or the one it is moved to at its
+        // first limit. `limitedSince` on that job's payload is when that was.
+        const noted = (job.payload as { limitedSince?: unknown }).limitedSince
+        const since = typeof noted === 'number' ? noted : undefined
+        const own = unfinished.anew === true || since !== undefined
+        const now = clock.now().getTime()
+        const slowed = failures.filter(({ kind, error }) => kind === 'failed' && askedToSlowDown(error))
+        const limited = slowed.filter((each) => now + pauseOf(each) - (since ?? now) <= CARD_LIMITED_MS)
+
+        for (const each of own ? [] : limited) {
+            await store.enqueue({
+                id: derivedJobId(unfinished.type, job.id, `limited\n${each.channel}`),
+                orgId: job.orgId,
+                type: unfinished.type,
+                payload: { ...unfinished.payload([each.channel]), limitedSince: now },
+                runAt: new Date(now + pauseOf(each)),
+                priority: unfinished.priority,
+                onDuplicate: 'once'
+            })
+        }
+
+        // What is this job's to see to: a channel moved out is its new job's, attempts and all.
+        const others = failures.filter((each) => !limited.includes(each))
+        const retryable = others.filter(
+            (each) => !slowed.includes(each) && (each.failure.retryable || each.repeatable)
+        )
+        const retryAfterMs = Math.max(0, ...retryable.map(({ error }) => waitAsked(error)))
+
+        if (retryable.length > 0) {
+            const first = retryable[0]?.error
+
+            // None of these reached a platform: a post that may have is recorded as sent (mayHaveArrived),
+            // and failureOf keeps no retry for a connector error that may have been sent. A card that went out
+            // unrecorded is not sent again by the retry: its lease is kept, and once it lapses, what it was
+            // sending is known (`lapsedSend`), so the retry skips it.
+            throw new ConnectorError(
+                first instanceof ConnectorError ? first.code : 'unknown',
+                `The card could not be sent to ${retryable.length} channel(s) yet: ${said}`,
+                { retryable: true, sentToProvider: 'no', ...(retryAfterMs > 0 && { retryAfterMs }) },
+                first
+            )
+        }
+
+        const busy = outcomes.flatMap((outcome) => (outcome.kind === 'busy' ? [outcome.channel] : []))
+        const held = own ? limited : []
+        const again = new Date(now + (held.length > 0 ? Math.max(...held.map(pauseOf)) : CARD_BUSY_RETRY_MS))
+        const waiting = [...new Set([...busy, ...held.map(({ channel }) => channel)])]
+        const dead = others
+
+        // The hour of a new card's job starts here: it was queued before the chat was asked.
+        if (unfinished.anew && since === undefined && held.length > 0) {
+            const unnoted = 'could not note when a chat first asked a new card to wait'
+            await noteAfter(job, { refused: job.attempts, limitedSince: now }, unnoted)
+        }
+
+        // Only a new card's job ends so, and it has one channel: nothing else of it is kept waiting.
+        if (unfinished.moved && outcomes.some((outcome) => outcome.kind === 'moved')) {
+            throw new DeferJob(again, unfinished.moved)
+        }
+
+        if (waiting.length > 0 && !dead.some((failure) => failure.kind === 'failed')) {
+            throw new DeferJob(again, held.length > 0 ? 'The chat asked to slow down.' : unfinished.busy)
+        }
+
+        if (dead.length > 0) {
+            if (waiting.length > 0) {
+                await store.enqueue({
+                    id: ids.next(),
+                    orgId: job.orgId,
+                    type: unfinished.type,
+                    payload: unfinished.payload(waiting),
+                    runAt: again,
+                    priority: unfinished.priority
+                })
+            }
+
+            const unrecorded = dead.find((failure) => failure.kind === 'unrecorded')
+            const late =
+                slowed.length > limited.length
+                    ? ' The chat still asks to slow down, and the next try would be over an hour after it first did, so the card is not sent.'
+                    : ''
+
+            // The code and the cause are of one channel: a card out and unrecorded matters most.
+            throw new PermanentJobError(
+                unrecorded ? 'card_not_recorded' : 'card_not_sent',
+                `The card could not be sent or recorded: ${said}${late}`,
+                (unrecorded ?? dead[0])?.error
+            )
+        }
+    }
+
+    return { channelCard, cardSender, underLease, attempt, finish }
 }
