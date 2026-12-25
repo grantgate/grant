@@ -29,7 +29,7 @@ import {
     uuidv7Generator,
     versionSortKey
 } from '@grantgate/core'
-import { type JobRow, openSqlite, type Store } from '@grantgate/db'
+import { type CardLease, type CardRecord, type JobRow, openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createJobRunner, DeferJob } from './jobs.ts'
 import { capturedLog, DRIVER, driverError, SECRET } from './leak.fixtures.ts'
@@ -66,6 +66,8 @@ describe('release cards', () => {
     let failNext: Error | undefined
     let failUpdate: Error | undefined
     let manifest: NotifierManifest
+    /** What the card jobs of this test waited for, in place of the time itself. */
+    let waits: number[]
     const warnings: string[] = []
     const logged: object[] = []
 
@@ -74,6 +76,7 @@ describe('release cards', () => {
         dir = mkdtempSync(join(tmpdir(), 'grant-cards-'))
         store = openSqlite(join(dir, 'grant.db'))
         sent = []
+        waits = []
         warnings.length = 0
         logged.length = 0
         failNext = undefined
@@ -267,6 +270,14 @@ describe('release cards', () => {
         expect(updated?.status).toBe(status)
     }
 
+    const noWait = () => {
+        const own = waits
+
+        return async (ms: number) => {
+            own.push(ms)
+        }
+    }
+
     const handler = (
         notifierFor: (connection: { id: string }) => CardNotifier | undefined = (connection) =>
             notifierOf(connection.id),
@@ -277,6 +288,7 @@ describe('release cards', () => {
             notifierFor: (connection) => notifierFor(connection),
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: {
                 warn: (fields, message) => {
@@ -288,33 +300,42 @@ describe('release cards', () => {
             ...more
         })
 
-    const storeOver = (overrides: Partial<ReleaseCardOptions['store']>): ReleaseCardOptions['store'] => ({
-        getRelease: (...args) => store.getRelease(...args),
-        getProject: (...args) => store.getProject(...args),
-        getPublished: (...args) => store.getPublished(...args),
-        getConnection: (...args) => store.getConnection(...args),
-        leaseCardMessage: (...args) => store.leaseCardMessage(...args),
-        releaseCardMessage: (...args) => store.releaseCardMessage(...args),
-        markCardSend: (...args) => store.markCardSend(...args),
-        recordCardMessage: (...args) => store.recordCardMessage(...args),
-        enqueue: (...args) => store.enqueue(...args),
-        hasOpenJob: (...args) => store.hasOpenJob(...args),
-        amendJob: (...args) => store.amendJob(...args),
-        ...overrides
-    })
+    const storeOver = (overrides: Partial<ReleaseCardOptions['store']>): ReleaseCardOptions['store'] => {
+        const own = store
+
+        return {
+            getRelease: (...args) => own.getRelease(...args),
+            getProject: (...args) => own.getProject(...args),
+            getPublished: (...args) => own.getPublished(...args),
+            getConnection: (...args) => own.getConnection(...args),
+            leaseCardMessage: (...args) => own.leaseCardMessage(...args),
+            releaseCardMessage: (...args) => own.releaseCardMessage(...args),
+            markCardSend: (...args) => own.markCardSend(...args),
+            recordCardMessage: (...args) => own.recordCardMessage(...args),
+            enqueue: (...args) => own.enqueue(...args),
+            hasOpenJob: (...args) => own.hasOpenJob(...args),
+            amendJob: (...args) => own.amendJob(...args),
+            ...overrides
+        }
+    }
 
     /** A handler over the store with some of its calls replaced. */
-    const handlerOver = (overrides: Partial<ReleaseCardOptions['store']>) =>
+    const handlerOver = (
+        overrides: Partial<ReleaseCardOptions['store']>,
+        more: Partial<ReleaseCardOptions> = {}
+    ) =>
         releaseCardHandler({
             store: storeOver(overrides),
             notifierFor: (connection) => notifierOf(connection.id),
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: {
                 warn: (_fields, message) => warnings.push(message),
                 info: (_fields, message) => warnings.push(message)
-            }
+            },
+            ...more
         })
 
     const job = (releaseId: string, attempts = 1): JobRow => ({
@@ -353,6 +374,7 @@ describe('release cards', () => {
                     notifierFor: (connection) => card(connection.id),
                     baseUrl: BASE,
                     clock,
+                    wait: noWait(),
                     ids,
                     log: captured.log
                 })
@@ -476,7 +498,9 @@ describe('release cards', () => {
 
         expect(row.lastError?.message).toContain('releases: Google Chat is down.')
         expect(entries[0]).toMatchObject({ ...DRIVER, msg: expect.stringContaining('give a card back') })
-    }, 20_000)
+        // Five tries, each wait twice the one before.
+        expect(waits).toEqual([200, 400, 800, 1600])
+    })
 
     it('logs by class a route that fails with something other than an expression error', async () => {
         await publish((document) => {
@@ -531,6 +555,7 @@ describe('release cards', () => {
             },
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: captured.log
         })
@@ -900,6 +925,7 @@ describe('release cards', () => {
             },
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: { warn: (_fields, message) => warnings.push(message) }
         })
@@ -1100,6 +1126,7 @@ describe('release cards', () => {
         })
 
         await run(release, flaky)
+        expect(waits).toEqual([200])
         expect(sent).toHaveLength(1)
         expect(await cards(release)).toMatchObject([
             { platformRef: { name: 'spaces/AAA/messages/1' }, seq: 1 }
@@ -1107,15 +1134,22 @@ describe('release cards', () => {
 
         // Never recorded: the job fails for good instead of posting the card again.
         const second = await announce('ready', 'v1.4.3')
+        let tries = 0
         const broken = handlerOver({
-            recordCardMessage: () => Promise.reject(new Error('database is locked'))
+            recordCardMessage: () => {
+                tries += 1
+                return Promise.reject(new Error('database is locked'))
+            }
         })
+        waits.length = 0
 
         await expect(run(second, broken)).rejects.toMatchObject({
             code: 'card_not_recorded',
             message: expect.stringContaining('could not be recorded')
         })
         expect(sent).toHaveLength(2)
+        expect(tries).toBe(5)
+        expect(waits).toEqual([200, 400, 800, 1600])
     })
 
     it('skips a card job queued over a day ago', async () => {
@@ -1146,17 +1180,7 @@ describe('release cards', () => {
         let limited = true
         // releases: posted, then its record fails every try. oncall: refused for now, before it reached Chat.
         const notify = releaseCardHandler({
-            store: {
-                getRelease: (...args) => store.getRelease(...args),
-                getProject: (...args) => store.getProject(...args),
-                getPublished: (...args) => store.getPublished(...args),
-                getConnection: (...args) => store.getConnection(...args),
-                leaseCardMessage: (...args) => store.leaseCardMessage(...args),
-                releaseCardMessage: (...args) => store.releaseCardMessage(...args),
-                markCardSend: (...args) => store.markCardSend(...args),
-                enqueue: (...args) => store.enqueue(...args),
-                hasOpenJob: (...args) => store.hasOpenJob(...args),
-                amendJob: (...args) => store.amendJob(...args),
+            store: storeOver({
                 recordCardMessage: (scope, entry) => {
                     if (entry.target === 'spaces/AAA' && refusedRecords > 0) {
                         refusedRecords -= 1
@@ -1165,7 +1189,7 @@ describe('release cards', () => {
 
                     return store.recordCardMessage(scope, entry)
                 }
-            },
+            }),
             notifierFor: () => ({
                 ...chat,
                 notifier: {
@@ -1185,6 +1209,7 @@ describe('release cards', () => {
             }),
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: { warn: (_fields, message) => warnings.push(message) }
         })
@@ -1326,6 +1351,7 @@ describe('release cards', () => {
             },
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: captured.log
         })
@@ -1418,8 +1444,7 @@ describe('release cards', () => {
         await tryAs(3)
 
         expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
-        // Two runs wait through the record's retries.
-    }, 20_000)
+    })
 
     const gone = () =>
         new ConnectorError('not_found', 'The message is gone', { retryable: false, sentToProvider: 'yes' })
@@ -1462,8 +1487,7 @@ describe('release cards', () => {
 
             await run(release, notify)
             expect(sent).toHaveLength(before + 1)
-        },
-        20_000
+        }
     )
 
     it.each(['first card', 'replacement'] as const)(
@@ -1530,7 +1554,7 @@ describe('release cards', () => {
         await run(release)
 
         expect(ops()).toEqual(['post', 'post'])
-    }, 20_000)
+    })
 
     it('holds the card for a full term from the moment it posts', async () => {
         await publish()
@@ -1572,6 +1596,7 @@ describe('release cards', () => {
             },
             baseUrl: BASE,
             clock,
+            wait: noWait(),
             ids,
             log: { warn: () => {} }
         })
@@ -1614,7 +1639,7 @@ describe('release cards', () => {
         await run(release)
 
         expect(ops()).toEqual(['post', 'post'])
-    }, 20_000)
+    })
 
     it.each(['first card', 'replacement'] as const)(
         'still sends a %s the platform refused when giving the card back failed once',
@@ -1679,7 +1704,7 @@ describe('release cards', () => {
             code: 'card_not_recorded',
             cause: { code: 'card_not_recorded' }
         })
-    }, 20_000)
+    })
 
     it('stops as told when the job is stopped, so it is tried again rather than failed', async () => {
         await publish()
@@ -1731,20 +1756,49 @@ describe('release cards', () => {
         await publish()
         const release = await announce()
         const calls: number[] = []
-        const slow = handlerOver({
-            recordCardMessage: (...args) => {
-                calls.push(performance.now())
-                return calls.length < 3
-                    ? Promise.reject(new Error('database is locked'))
-                    : store.recordCardMessage(...args)
-            }
-        })
+        const slow = handlerOver(
+            {
+                recordCardMessage: (...args) => {
+                    calls.push(performance.now())
+                    return calls.length < 3
+                        ? Promise.reject(new Error('database is locked'))
+                        : store.recordCardMessage(...args)
+                }
+            },
+            // The timer the job uses when it is given no wait.
+            { wait: undefined }
+        )
 
         await run(release, slow)
         expect(calls).toHaveLength(3)
         // 200 ms, then 400 ms: a timer never fires early.
         expect((calls[1] as number) - (calls[0] as number)).toBeGreaterThanOrEqual(190)
         expect((calls[2] as number) - (calls[1] as number)).toBeGreaterThanOrEqual(390)
+    })
+
+    it('leaves no hash of what another job sent on a card that it sends to', async () => {
+        await publish()
+        const release = await announce()
+        await run(release)
+        // As the run card job records the card it shares with the release.
+        const [card] = await cards(release)
+        const other = { ...card, holder: 'run job', now, until: new Date(now.getTime() + 60_000) }
+        await store.leaseCardMessage({ orgId: org }, other as unknown as CardLease)
+        const record = { ...other, runId: ids.next(), renderHash: '1:of-the-run' }
+        await store.recordCardMessage({ orgId: org }, record as unknown as CardRecord)
+
+        // An edit that may have reached Chat, and is not recorded.
+        await setStatus(release, 'failed')
+        failUpdate = new ConnectorError('timeout', 'No answer.', {
+            retryable: true,
+            sentToProvider: 'unknown'
+        })
+        await expect(run(release)).rejects.toThrow()
+        expect(await cards(release)).toMatchObject([{ renderHash: null }])
+
+        await run(release)
+        expect(ops()).toEqual(['post', 'update'])
+        expect(await cards(release)).toMatchObject([{ renderHash: null, runId: null }])
     })
 
     it('says what was cut or left out of a card', async () => {
@@ -2528,8 +2582,7 @@ describe('release cards', () => {
             }
 
             expect(sent).toHaveLength(2)
-            // Each card forgotten costs the record's retries in real time.
-        }, 20_000)
+        })
 
         it.each([
             ['answers false', falsely],
@@ -2616,8 +2669,7 @@ describe('release cards', () => {
             await plain(release)
 
             expect(sent.map((item) => item.op)).toEqual(['post', 'post', 'post', 'post'])
-            // Two cards forgotten wait through the record's retries.
-        }, 20_000)
+        })
 
         it('does not edit the older card when a new one before it was never recorded', async () => {
             await publish()
@@ -2753,8 +2805,7 @@ describe('release cards', () => {
             await expect(work(await again(second))).rejects.toMatchObject(unrecorded)
 
             expect(sent).toHaveLength(1)
-            // Each card forgotten costs the record's retries in real time.
-        }, 20_000)
+        })
 
         it.each([
             { newCard: 'yes' },

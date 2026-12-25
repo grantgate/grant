@@ -22,8 +22,6 @@ const toRow = ({
     leaseBy: _by,
     leaseUntil: _until,
     leaseSend: _send,
-    runId: _run,
-    renderHash: _render,
     refusedHash: _refused,
     ...row
 }: Row): CardMessageRow => ({
@@ -77,7 +75,7 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
         async markCardSend(scope: OrgScope, id: string, holder: string, send: string | null, until: Date) {
             const updated = await db
                 .update(cardMessage)
-                .set({ leaseUntil: iso(until), ...(send !== null && { leaseSend: send }) })
+                .set({ leaseUntil: iso(until), renderHash: null, ...(send !== null && { leaseSend: send }) })
                 .where(
                     and(
                         eq(cardMessage.orgId, sameId(scope.orgId)),
@@ -104,6 +102,8 @@ export function createSqliteCardMessageStore(driver: SqliteDriver): CardMessageS
                     releaseVersion: record.releaseVersion,
                     releaseRevision: record.releaseRevision,
                     configRevisionId: record.configRevisionId,
+                    runId: record.runId ?? null,
+                    renderHash: record.renderHash ?? null,
                     seq: sql`${cardMessage.seq} + 1`,
                     leaseBy: null,
                     leaseUntil: null,

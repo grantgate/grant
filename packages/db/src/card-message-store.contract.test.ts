@@ -117,7 +117,7 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
         const fields = [
             'channelId channelMode connectionId configRevisionId cardKey createdAt id lapsedSend lastEvent orgId',
             'platformRef projectId releaseId releaseRevision releaseVersion seq target threadKey updateMode',
-            'updatedAt'
+            'updatedAt runId renderHash'
         ]
             .join(' ')
             .split(' ')
@@ -127,6 +127,31 @@ describe.each(harnesses)('CardMessageStore on %s', (_name, make) => {
 
         expect(Object.keys(leased ?? {}).sort()).toEqual(fields)
         expect(Object.keys(listed ?? {}).sort()).toEqual(fields)
+    })
+
+    scenario('keeps the run and the hash of what it recorded, until the next send', async () => {
+        const scope = { orgId: org }
+        const card = await store.leaseCardMessage(scope, lease('job-1'))
+        const id = card?.id as string
+        const run = ids.next()
+        const listed = () => store.listCardMessages(scope, project, `release:${release}`)
+        const soon = () => new Date(clock.now().getTime() + 60_000)
+
+        expect(card).toMatchObject({ runId: null, renderHash: null })
+        await store.recordCardMessage(scope, { ...record(id, 'job-1'), runId: run, renderHash: '1:def' })
+        expect(await listed()).toMatchObject([{ runId: run, renderHash: '1:def', seq: 1 }])
+
+        // Another holder's mark clears nothing.
+        await store.leaseCardMessage(scope, lease('job-2'))
+        expect(await store.markCardSend(scope, id, 'job-3', null, soon())).toBe(false)
+        expect(await listed()).toMatchObject([{ renderHash: '1:def' }])
+
+        // Cleared before an edit too, which marks nothing else: it may reach the channel and not be recorded.
+        expect(await store.markCardSend(scope, id, 'job-2', null, soon())).toBe(true)
+        expect(await listed()).toMatchObject([{ runId: run, renderHash: null }])
+
+        await store.recordCardMessage(scope, record(id, 'job-2'))
+        expect(await listed()).toMatchObject([{ runId: null, renderHash: null, seq: 2 }])
     })
 
     scenario('lets the holder take its own lease again', async () => {

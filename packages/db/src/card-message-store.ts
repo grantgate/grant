@@ -39,6 +39,14 @@ export interface CardMessageRow {
      * until a record.
      */
     lapsedSend: string | null
+    /** The run whose news the card shows; null while it shows its release's. */
+    runId: string | null
+    /**
+     * What was last sent and recorded, as the caller spells it (opaque to the store), so that a job may leave a
+     * card that says that already. Null when what the card shows is not known: every send clears it first
+     * (`markCardSend`), and only its record writes it.
+     */
+    renderHash: string | null
     createdAt: Date
     updatedAt: Date
 }
@@ -76,6 +84,9 @@ export interface CardRecord {
     releaseVersion: number
     releaseRevision: number
     configRevisionId: string
+    /** As `CardMessageRow` has them; null when left out. */
+    runId?: string | null
+    renderHash?: string | null
     now: Date
 }
 
@@ -89,6 +100,7 @@ export interface CardMessageStore {
      * Says what the holder is about to send, as the caller spells it (opaque to the store), and leases the
      * card to it until `until`. False when the lease is another's: the holder may then not send. `send` is
      * null for what is safe to send again, such as an edit: nothing is marked, and only the lease is kept.
+     * Either way what the card shows is from here on not known, and `renderHash` is cleared.
      */
     markCardSend(
         scope: OrgScope,
