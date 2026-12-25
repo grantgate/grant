@@ -27,6 +27,9 @@ import {
     parseTemplate,
     type Target
 } from '@grantgate/expression'
+import { executorIssues, isUnbound } from './executor-check.ts'
+import { executorFieldPolicy } from './executor-fields.ts'
+import type { ExecutorChecks } from './ports.ts'
 
 export interface ConfigCheckContext {
     /** The organization's connections by id: a reference to any other is an error (CFG-200). */
@@ -37,8 +40,14 @@ export interface ConfigCheckContext {
      * when checking an export whose placeholders are still to be bound (03 §21.3).
      */
     requireBound?: boolean
-    /** Warn instead of blocking transfer of an older freeze schedule that needs repair. */
-    allowLegacyFreezeCron?: boolean
+    /**
+     * The document is being exported or imported, not published: what only a draft needs to repair before
+     * publishing is a warning, so that it can be moved and repaired there. That is an older freeze schedule,
+     * what a connector finds, and a secret in an HTTP request setting that could hold one before (D-18).
+     */
+    transfer?: boolean
+    /** What the connectors say of their executors' settings; without it they are not asked. */
+    executorChecks?: ExecutorChecks
 }
 
 export interface ConfigCheck {
@@ -66,8 +75,10 @@ function* expressionsOf(config: ProjectConfig): Generator<{
     context: ContextId
     /** A template, rendered for this target; absent for a CEL condition. */
     target?: Target
-    /** Whether `secrets.*` may appear (D-18: only HTTP headers and auth). */
+    /** Whether `secrets.*` may appear (D-18: only HTTP headers, `auth.secret` and `auth.username`). */
     secrets?: boolean
+    /** Findings a document published before them may hold, so a transfer only warns of these. */
+    held?: readonly string[]
 }> {
     for (const [t, type] of config.releaseTypes.entries()) {
         for (const [f, field] of type.fields.entries()) {
@@ -131,15 +142,15 @@ function* expressionsOf(config: ProjectConfig): Generator<{
 
         yield* mappingTemplates(action.mapping, at('mapping'))
 
-        // Which fields take which target, and which may hold secrets, comes from the connector (CFG-502).
-        // Until then every string is checked as text, and only an HTTP request may read secrets.
+        // Every string is a template, judged as a run renders it (07 §11.6, D-18). What each setting must hold
+        // is for the connector to say (executor-check.ts).
+        // A request published before could read a secret anywhere and have any path.
+        const held = action.executor.kind === 'http.request' ? ['TPL-120', 'TPL-131'] : []
+
         for (const leaf of stringLeaves(action.executor.config, at('executor', 'config'))) {
-            yield {
-                ...leaf,
-                context: 'executor.config',
-                target: 'text',
-                secrets: action.executor.kind === 'http.request'
-            }
+            const policy = executorFieldPolicy(action.executor.kind, leaf.pointer.slice(4))
+
+            yield { ...leaf, context: 'executor.config', ...policy, held }
         }
 
         for (const [status, title] of Object.entries(action.result.titles)) {
@@ -199,9 +210,8 @@ function* mappingTemplates(
 }
 
 /**
- * Checks a document the way publish does. Executor `config` templates are parsed and checked as text; its
- * shape, and which of its fields may hold secrets, come from the connector of the action's connection
- * (CFG-502, 11) and are checked once connections exist.
+ * Checks a document the way publish does. Executor `config` templates are checked as a run renders them; what
+ * the settings must hold is checked by the connector of each action's kind, when one is given.
  */
 export function checkConfig(document: unknown, context: ConfigCheckContext): ConfigCheck {
     const parsed = parseConfig(document)
@@ -215,17 +225,26 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
     }
 
     const config = parsed.config
+    const requireBound = context.requireBound ?? true
     const issues = [
         ...parsed.issues,
         ...validateReferences(config, {
             connections: context.connections,
             guardrails: context.guardrails,
-            requireBound: context.requireBound ?? true,
-            allowLegacyFreezeCron: context.allowLegacyFreezeCron ?? false
+            requireBound,
+            allowLegacyFreezeCron: context.transfer ?? false
         })
     ]
-    const add = (pointer: Segment[], found: Issue) =>
-        issues.push(configIssue(config, found.code, pointer, found.message, undefined, found.severity))
+    /** What stops publishing but not a transfer. */
+    const repairable = new Set<ConfigIssue>()
+    /** Records an issue. One `forDraft` is only warned of in a transfer: the new draft is to repair it. */
+    const report = (issue: ConfigIssue, forDraft = false) => {
+        issues.push(issue)
+
+        if (forDraft) repairable.add(issue)
+    }
+    const add = (pointer: Segment[], found: Issue, forDraft = false) =>
+        report(configIssue(config, found.code, pointer, found.message, undefined, found.severity), forDraft)
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
@@ -242,11 +261,12 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
             add(expression.pointer, found)
         }
 
-        if (template.ast) {
+        // Read as text, a value still to be bound would be judged for what it is not.
+        if (template.ast && (requireBound || !isUnbound(expression.source))) {
             for (const found of checkTemplate(template.ast, expression.context, expression.target, {
                 secrets: expression.secrets ?? false
             })) {
-                add(expression.pointer, found)
+                add(expression.pointer, found, expression.held?.includes(found.code))
             }
         }
     }
@@ -267,6 +287,11 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         }
     }
 
+    // Last: a connector is not to repeat what has been said above.
+    for (const issue of executorIssues(config, context.executorChecks ?? new Map(), issues, requireBound)) {
+        report(issue, true)
+    }
+
     if (jsonByteLength(config) > LIMITS.documentBytes) {
         issues.push(
             configIssue(
@@ -279,7 +304,10 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
         )
     }
 
-    return { config, ...split(issues) }
+    const moved = (issue: ConfigIssue): ConfigIssue =>
+        context.transfer && repairable.has(issue) ? { ...issue, severity: 'warning' } : issue
+
+    return { config, ...split(issues.map(moved)) }
 }
 
 export type PreparedPublish =
@@ -302,7 +330,7 @@ export function preparePublish(
     published: unknown,
     context: ConfigCheckContext & { requireApprovalForProtectedScope: boolean }
 ): PreparedPublish {
-    const checked = checkConfig(document, { ...context, allowLegacyFreezeCron: false })
+    const checked = checkConfig(document, { ...context, transfer: false })
 
     if (!checked.config || checked.errors.length > 0) {
         return { ok: false, errors: checked.errors, warnings: checked.warnings }

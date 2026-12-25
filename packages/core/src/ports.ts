@@ -2,11 +2,13 @@
 // Port interfaces. Adapters live in apps/* and packages/db; core never imports them (09 §5.2).
 
 import type {
+    ExecutorKind,
     Permission,
     ReleaseEventType,
     ReleaseSourceKind,
     ReleaseStatus,
     RerunPolicy,
+    ResultMode,
     RunEventType,
     RunStatus
 } from '@grantgate/config-model'
@@ -456,3 +458,23 @@ export interface ApiTokens {
     kindOf(token: string): ApiTokenKind | null
     hash(token: string): Promise<string>
 }
+
+/** One action's executor, as its connector is asked about it. */
+export interface ExecutorInput {
+    config: unknown
+    mappingKeys: readonly string[]
+    /** Absent when the document's mode is not one the kind supports, which is already reported. */
+    resultMode?: ResultMode
+}
+
+export interface ExecutorFinding {
+    /** `executor.<kind>.*`: it becomes the issue's code. */
+    code: string
+    severity: 'error' | 'warning'
+    message: string
+    /** From the action's executor, such as `config.ref`; or `mapping`, for the action's mapping. */
+    path?: string
+}
+
+/** Each connector's pure check of one action, by executor kind. It needs no connection. */
+export type ExecutorChecks = ReadonlyMap<ExecutorKind, (input: ExecutorInput) => readonly ExecutorFinding[]>

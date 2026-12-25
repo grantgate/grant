@@ -98,14 +98,14 @@ describe('checkConfig', () => {
             }
         })
         const issue = { code: 'CFG-109', path: 'environments[staging].policies.freeze[legacy].cron' }
-        const transfer = checkConfig(document, { ...context, allowLegacyFreezeCron: true })
+        const transfer = checkConfig(document, { ...context, transfer: true })
         expect(transfer.errors).toEqual([])
         expect(transfer.warnings).toContainEqual(expect.objectContaining(issue))
         expect(
             preparePublish(document, document, {
                 ...context,
                 requireApprovalForProtectedScope: true,
-                allowLegacyFreezeCron: true
+                transfer: true
             })
         ).toMatchObject({ ok: false, errors: [issue] })
     })
