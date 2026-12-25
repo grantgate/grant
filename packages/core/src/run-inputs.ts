@@ -18,7 +18,7 @@ type InputResult =
 
 const supported = new Set(['text', 'textarea', 'number', 'boolean', 'select', 'multiselect', 'datetime'])
 /** A field of any other kind is refused even when empty: an action that shows one cannot be run yet. */
-const inputSupported = (input: Input) => supported.has(input.type) && !input.options?.remote
+export const inputSupported = (input: Input) => supported.has(input.type) && !input.options?.remote
 const storable = (value: string) => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)
 const stepBase = (input: Input) => input.validation.min ?? 0
 const integerInput = (input: Input) =>

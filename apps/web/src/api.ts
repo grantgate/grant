@@ -329,6 +329,23 @@ export interface NewToken {
     expiresInDays: number
 }
 
+/** A field an action asks for, without what only the server works out. */
+export interface LinkInput {
+    key: string
+    label: string
+    type: string
+    help: string
+    required: boolean
+    /** Shown or not by a condition. */
+    conditional: boolean
+    /** A run can be started with it; the server refuses the others even when empty. */
+    supported: boolean
+    default: string | number | boolean | string[] | null
+    options: Array<{ value: string; label: string }>
+}
+
+export type RunInputs = Record<string, string | number | boolean | string[]>
+
 /** What a chat link opens (`GET /api/v1/links/{token}`): what was pressed, as it stands now. */
 export interface LinkView {
     link: { id: string; expiresAt: string }
@@ -339,7 +356,7 @@ export interface LinkView {
     /** The release's revision the card showed. */
     pressedRevision: number
     configRevisionId: string | null
-    action: { id: string; label: string; style: string } | null
+    action: { id: string; label: string; style: string; inputs: LinkInput[] } | null
     environment: { id: string; name: string; protected: boolean } | null
     outdated: 'release_changed' | 'action_unavailable' | 'config_invalid' | null
 }
@@ -352,6 +369,7 @@ export interface RunRequest {
     /** The published configuration's id. */
     rev: string
     reason?: string
+    inputs?: RunInputs
 }
 
 export interface RunSummary {

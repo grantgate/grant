@@ -34,7 +34,7 @@ const view = (patch: Partial<LinkView> = {}): LinkView => ({
     release: { id: 'r-1', tag: 'v1.2.0', version: '1.2.0', type: 'web', status: 'ready', revision: 3 },
     pressedRevision: 3,
     configRevisionId: 'c-1',
-    action: { id: 'ship', label: 'Ship', style: 'primary' },
+    action: { id: 'ship', label: 'Ship', style: 'primary', inputs: [] },
     environment: { id: 'production', name: 'Production', protected: true },
     outdated: null,
     ...patch
@@ -458,6 +458,273 @@ describe('confirming a chat link', () => {
 
         expect(container.textContent).toContain('This link has ended.')
         expect(button('Run Ship')).toBeUndefined()
+    })
+})
+
+describe('the fields an action asks for', () => {
+    const field = (key: string, type: string, patch: object = {}) => ({
+        key,
+        label: key,
+        type,
+        help: '',
+        required: false,
+        conditional: false,
+        supported: true,
+        default: null,
+        options: [] as Array<{ value: string; label: string }>,
+        ...patch
+    })
+    const options = [
+        { value: 'eu', label: 'Europe' },
+        { value: 'us', label: 'America' }
+    ]
+    const asking = (inputs: ReturnType<typeof field>[]) => {
+        server.link = {
+            status: 200,
+            body: view({
+                action: { id: 'ship', label: 'Ship', style: 'primary', inputs }
+            }) as unknown as Record<string, unknown>
+        }
+    }
+
+    async function choose(selector: string, value: string) {
+        const select = container.querySelector(selector) as HTMLSelectElement
+
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(select, value)
+            select.dispatchEvent(new Event('change', { bubbles: true }))
+        })
+    }
+
+    const sent = () => (posts()[0]?.body as { inputs?: unknown } | undefined)?.inputs
+    const tick = async (selector: string) =>
+        act(async () => (container.querySelector(selector) as HTMLInputElement).click())
+
+    it('sends each value as the type its field takes, and nothing for an empty one', async () => {
+        asking([
+            field('notes', 'textarea'),
+            field('title', 'text'),
+            field('copies', 'number'),
+            field('notify', 'boolean'),
+            field('region', 'select', { options }),
+            field('also', 'multiselect', { options }),
+            field('at', 'datetime'),
+            field('empty', 'text')
+        ])
+        await render()
+        await type('textarea[name="notes"]', 'Two fixes')
+        await type('input[name="title"]', 'Hotfix')
+        await type('input[name="copies"]', '3')
+        await choose('select[name="notify"]', 'false')
+        await choose('select[name="region"]', 'us')
+        await tick('input[name="also"][value="eu"]')
+        await type('input[name="at"]', '2026-12-31T09:30')
+        await press('Run Ship')
+
+        expect(sent()).toEqual({
+            notes: 'Two fixes',
+            title: 'Hotfix',
+            copies: 3,
+            notify: false,
+            region: 'us',
+            also: ['eu'],
+            at: new Date('2026-12-31T09:30').toISOString()
+        })
+    })
+
+    it('starts with the configured defaults, which can be cleared', async () => {
+        asking([
+            field('title', 'text', { default: 'Release' }),
+            field('copies', 'number', { default: 2 }),
+            field('notify', 'boolean', { default: true }),
+            field('also', 'multiselect', { options, default: ['us'] })
+        ])
+        await render()
+        await type('input[name="title"]', '')
+        await press('Run Ship')
+
+        expect(sent()).toEqual({
+            copies: 2,
+            notify: true,
+            also: ['us']
+        })
+    })
+
+    it('says beside each field what is wrong with it', async () => {
+        asking([field('title', 'text', { required: true, help: 'Shown on the card.' })])
+        server.runs = [
+            problem(422, 'validation.failed', 'Correct the listed inputs and retry.', {
+                errors: [
+                    {
+                        pointer: '/inputs/title',
+                        code: 'invalid_input',
+                        message: 'Enter a value for this required input.'
+                    }
+                ]
+            })
+        ]
+        await render()
+
+        expect(container.textContent).toContain('title (required)')
+        expect(container.textContent).toContain('Shown on the card.')
+        await press('Run Ship')
+
+        const input = container.querySelector('input[name="title"]') as HTMLInputElement
+        const note = container.querySelector(`[id="${input.getAttribute('aria-describedby')}"]`)
+
+        expect(input.getAttribute('aria-invalid')).toBe('true')
+        expect(note?.textContent).toContain('Enter a value for this required input.')
+    })
+
+    it('lists what is wrong with no field it shows', async () => {
+        asking([field('title', 'text')])
+        server.runs = [
+            problem(422, 'validation.failed', 'Correct the listed inputs and retry.', {
+                errors: [{ pointer: '/inputs/gone', message: 'Remove this input.' }]
+            })
+        ]
+        await render()
+        await press('Run Ship')
+
+        expect(container.textContent).toContain('/inputs/gone Remove this input.')
+    })
+
+    it('sends a configured moment as configured while it is left alone', async () => {
+        const configured = '2026-12-31T09:30:15.250+07:00'
+        const local = new Date(configured)
+        const two = (n: number) => String(n).padStart(2, '0')
+
+        asking([field('at', 'datetime', { default: configured })])
+        server.runs = [problem(422, 'validation.failed', 'Enter a reason.'), created]
+        await render()
+
+        expect((container.querySelector('input[name="at"]') as HTMLInputElement).value).toBe(
+            `${local.getFullYear()}-${two(local.getMonth() + 1)}-${two(local.getDate())}T${two(local.getHours())}:${two(local.getMinutes())}:15`
+        )
+        await press('Run Ship')
+        expect(sent()).toEqual({ at: configured })
+
+        await type('input[name="at"]', '2027-01-02T08:00')
+        await press('Run Ship')
+        expect((posts()[1]?.body as { inputs?: unknown } | undefined)?.inputs).toEqual({
+            at: new Date('2027-01-02T08:00').toISOString()
+        })
+    })
+
+    // The server refuses these even empty, so pressing Run could never start anything.
+    it.each([
+        ['of a type it cannot take', field('who', 'user', { supported: false })],
+        ['with choices loaded from elsewhere', field('who', 'select', { supported: false })],
+        ['required, with no choice to make', field('who', 'multiselect', { required: true })]
+    ])('offers no Run for an action with a field %s', async (_, one) => {
+        asking([one])
+        await render()
+
+        expect(container.textContent).toContain('This action cannot be run yet')
+        expect(container.textContent).toContain('cannot be filled in here yet')
+        expect(button('Run Ship')?.disabled).toBe(true)
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(posts()).toEqual([])
+    })
+
+    // The server takes a moment only with seconds and a zone, on a day that exists.
+    it.each(['2026-12-31T09:30', '2026-12-31', '2026-12-31T09:30Z', '2026-02-30T10:00:00Z'])(
+        'sends the configured %s as the control shows it',
+        async (configured) => {
+            asking([field('at', 'datetime', { default: configured })])
+            await render()
+
+            const shown = (container.querySelector('input[name="at"]') as HTMLInputElement).value
+
+            expect(shown).not.toBe('')
+            await press('Run Ship')
+            expect(sent()).toEqual({ at: new Date(shown).toISOString() })
+        }
+    )
+
+    it.each<[string, unknown]>([
+        ['yes', 'yes'],
+        ['1', 1],
+        ['a written true', 'true']
+    ])('takes a yes-or-no default of %s for none', async (_, configured) => {
+        asking([field('notify', 'boolean', { default: configured })])
+        await render()
+
+        expect((container.querySelector('select[name="notify"]') as HTMLSelectElement).value).toBe('')
+        await press('Run Ship')
+        expect(posts()[0]?.body).not.toHaveProperty('inputs')
+    })
+
+    // A browser takes a year of five digits; the clock of a page does not.
+    it('says beside the field that a moment cannot be read, and sends nothing until it can', async () => {
+        asking([field('at', 'datetime')])
+        await render()
+
+        const input = container.querySelector('input[name="at"]') as HTMLInputElement
+
+        // happy-dom drops such a value, so the control is made to hold what Chrome would.
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            get: () => '20261-12-31T09:30',
+            set: () => {}
+        })
+        await act(async () => {
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+
+        const note = container.querySelector(`[id="${input.getAttribute('aria-describedby')}"]`)
+
+        expect(input.getAttribute('aria-invalid')).toBe('true')
+        expect(note?.textContent).toContain('not a date and time')
+        expect(button('Run Ship')?.disabled).toBe(true)
+        await act(async () => container.querySelector('form')?.requestSubmit())
+        await settle()
+        expect(posts()).toEqual([])
+        expect(container.textContent).not.toContain('Invalid time value')
+
+        Reflect.deleteProperty(input, 'value')
+        await type('input[name="at"]', '2026-12-31T09:30')
+        await press('Run Ship')
+        expect(sent()).toEqual({ at: new Date('2026-12-31T09:30').toISOString() })
+    })
+
+    it('drops a choice that the action no longer offers', async () => {
+        const fields = (offered: typeof options) => [
+            field('region', 'select', { options: offered }),
+            field('also', 'multiselect', { options: offered }),
+            field('usual', 'multiselect', { options: offered, default: ['us'] })
+        ]
+
+        asking(fields(options))
+        server.runs = [problem(409, 'run.stale_revision', 'Reload the release.'), created]
+        await render()
+        await choose('select[name="region"]', 'us')
+        await tick('input[name="also"][value="us"]')
+        await tick('input[name="also"][value="eu"]')
+        asking(fields(options.slice(0, 1)))
+        await press('Run Ship')
+
+        expect(sent()).toEqual({ region: 'us', also: ['us', 'eu'], usual: ['us'] })
+        expect((container.querySelector('select[name="region"]') as HTMLSelectElement).value).toBe('')
+        await press('Run Ship')
+
+        expect((posts()[1]?.body as { inputs?: unknown } | undefined)?.inputs).toEqual({ also: ['eu'] })
+    })
+
+    it('says which fields it cannot take, and which apply only sometimes', async () => {
+        // Hidden, such a field is not asked for: the server decides.
+        asking([
+            field('who', 'user', { supported: false, conditional: true }),
+            field('extra', 'text', { conditional: true })
+        ])
+        await render()
+
+        expect(container.textContent).toContain('who cannot be filled in here yet')
+        expect(container.textContent).toContain('Leave empty if it does not apply.')
+        await press('Run Ship')
+
+        expect(posts()[0]?.body).not.toHaveProperty('inputs')
     })
 })
 

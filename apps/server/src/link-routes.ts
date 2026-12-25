@@ -2,6 +2,8 @@
 // What the confirm page shows for a chat link (08 §10.2). It reads and writes nothing, so opening, previewing
 // or prefetching a link starts nothing. The page confirms with `POST /api/v1/runs`.
 
+import type { Action } from '@grantgate/config-model'
+import { inputSupported } from '@grantgate/core'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { describe } from './api-docs.ts'
 import * as api from './link-routes.docs.ts'
@@ -31,6 +33,29 @@ const invalid = (c: Context) =>
         title: 'Link not valid',
         detail: 'This link does not open anything for you. Press the button on the card again, and open the link signed in with an account in the organization the card belongs to.'
     })
+
+/**
+ * A field as the page draws it. What only the server works out stays here: an expression, and the condition
+ * that shows a field. A conditional field gets no default, which would be refused while the field is hidden.
+ */
+function field(input: Action['inputs'][number]) {
+    const { key, label, type, help, required, visibleWhen, options, default: preset } = input
+    const conditional = visibleWhen !== null
+    // An object is an expression, or no default.
+    const literal = typeof preset !== 'object' || Array.isArray(preset)
+
+    return {
+        key,
+        label,
+        type,
+        help,
+        required,
+        conditional,
+        supported: inputSupported(input),
+        default: literal && !conditional && type !== 'secret' ? preset : null,
+        options: options?.remote ? [] : (options?.static ?? [])
+    }
+}
 
 export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
     const app = new Hono()
@@ -118,7 +143,12 @@ export function linkRoutes({ auth, store, tokens }: LinkRouteOptions): Hono {
             },
             pressedRevision: link.releaseRevision,
             configRevisionId: pressed.revisionId,
-            action: action && { id: action.id, label: action.label, style: action.style },
+            action: action && {
+                id: action.id,
+                label: action.label,
+                style: action.style,
+                inputs: action.inputs.map(field)
+            },
             environment: environment && {
                 id: environment.id,
                 name: environment.name,

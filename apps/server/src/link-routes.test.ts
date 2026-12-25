@@ -123,10 +123,77 @@ describe('opening a chat link', () => {
             },
             pressedRevision: 1,
             configRevisionId: revisionId,
-            action: { id: 'ship', label: 'Ship', style: 'primary' },
+            action: { id: 'ship', label: 'Ship', style: 'primary', inputs: [] },
             environment: { id: 'production', name: 'Production', protected: true },
             outdated: null
         })
+    })
+
+    it('describes the fields to fill in, without what only the server can work out', async () => {
+        const choices = [{ value: 'eu', label: 'Europe' }]
+
+        await publishConfig(fixture(), revisionId, [
+            {
+                ...ship,
+                inputs: [
+                    {
+                        key: 'notes',
+                        label: 'Notes',
+                        type: 'textarea',
+                        help: 'What changed.',
+                        default: 'none'
+                    },
+                    {
+                        key: 'region',
+                        label: 'Region',
+                        type: 'select',
+                        required: true,
+                        options: { static: choices }
+                    },
+                    { key: 'ticket', label: 'Ticket', type: 'text', default: { expr: 'release.tag' } },
+                    { key: 'extra', label: 'Extra', type: 'number', default: 2, visibleWhen: 'true' },
+                    { key: 'token', label: 'Token', type: 'secret', default: 'typed-into-the-config' },
+                    {
+                        key: 'team',
+                        label: 'Team',
+                        type: 'select',
+                        options: {
+                            remote: {
+                                url: 'https://api.acme.test/teams',
+                                itemsPath: 'items',
+                                valueField: 'id',
+                                labelField: 'name'
+                            }
+                        }
+                    }
+                ]
+            }
+        ])
+        const { action } = await json(await open(link().token, person().headers))
+        const field = {
+            help: '',
+            required: false,
+            conditional: false,
+            supported: true,
+            default: null,
+            options: []
+        }
+
+        expect((action as { inputs: unknown[] }).inputs).toEqual([
+            {
+                ...field,
+                key: 'notes',
+                label: 'Notes',
+                type: 'textarea',
+                help: 'What changed.',
+                default: 'none'
+            },
+            { ...field, key: 'region', label: 'Region', type: 'select', required: true, options: choices },
+            { ...field, key: 'ticket', label: 'Ticket', type: 'text' },
+            { ...field, key: 'extra', label: 'Extra', type: 'number', conditional: true },
+            { ...field, key: 'token', label: 'Token', type: 'secret', supported: false },
+            { ...field, key: 'team', label: 'Team', type: 'select', supported: false }
+        ])
     })
 
     it('starts nothing, however often it is opened or prefetched', async () => {

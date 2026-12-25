@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { ACTION_STYLES, RELEASE_STATUSES } from '@grantgate/config-model'
+import { ACTION_STYLES, INPUT_TYPES, RELEASE_STATUSES } from '@grantgate/config-model'
 import { z } from 'zod'
 import type { RouteDoc } from './api-docs.ts'
 
 const named = { id: z.string(), name: z.string() }
+
+/** An input of the action, as the confirm page draws it. */
+const input = z.strictObject({
+    key: z.string(),
+    label: z.string(),
+    type: z.enum(INPUT_TYPES),
+    help: z.string(),
+    required: z.boolean(),
+    /** Shown only for some values of the others. */
+    conditional: z.boolean(),
+    supported: z.boolean(),
+    default: z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]).nullable(),
+    options: z.array(z.strictObject({ value: z.string(), label: z.string() }))
+})
 
 export const pressed = z.strictObject({
     link: z.strictObject({ id: z.string(), expiresAt: z.iso.datetime() }),
@@ -22,7 +36,14 @@ export const pressed = z.strictObject({
     /** The release's revision when the button was posted. */
     pressedRevision: z.int(),
     configRevisionId: z.string().nullable(),
-    action: z.strictObject({ id: z.string(), label: z.string(), style: z.enum(ACTION_STYLES) }).nullable(),
+    action: z
+        .strictObject({
+            id: z.string(),
+            label: z.string(),
+            style: z.enum(ACTION_STYLES),
+            inputs: z.array(input)
+        })
+        .nullable(),
     environment: z.strictObject({ ...named, protected: z.boolean() }).nullable(),
     outdated: z.enum(['release_changed', 'action_unavailable', 'config_invalid']).nullable()
 })

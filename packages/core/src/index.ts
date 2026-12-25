@@ -188,6 +188,7 @@ export {
 } from './run-callback.ts'
 export { finishedRunCardTiming } from './run-card-timing.ts'
 export {
+    inputSupported,
     inputsActivation,
     type RunInputIssue,
     type RunInputValue,
