@@ -29,7 +29,7 @@ import { LOCK_SECONDS, type RunStore } from '@grantgate/db'
 import { type ConnectorRuntimeOptions, connectorContext } from './connector-runtime.ts'
 import { MODULES, registryOf } from './connectors.ts'
 import { errorFields, logFields } from './error-text.ts'
-import { DeferJob, type JobHandler, PermanentJobError, wait } from './jobs.ts'
+import { DeferJob, JOB_TIMEOUT_MS, type JobHandler, PermanentJobError, wait } from './jobs.ts'
 import {
     type DispatchPreflight,
     type DispatchPreflightReads,
@@ -72,31 +72,55 @@ type Verdict = Extract<DispatchPreflight, { kind: 'send' }>
 /** `done`: nothing left for this job. `again`: what was judged moved, so judge it anew. */
 type Step = 'done' | 'again'
 
+/**
+ * Why a claimed run is not to be sent after all, or nothing. Besides the job's signal, the claim's age is
+ * judged by the database's clock: a paused machine wakes with its timers where they stood, so the signal may
+ * not have fired though the job's time is long over, and the run may since have been cancelled by hand. It is
+ * judged once, before the connector has the run: that makes sending a cancelled run much less likely,
+ * not impossible.
+ */
+async function whyNotToSend(claimedAt: Date, now: () => Promise<Date>, signal: AbortSignal) {
+    const age = await now().then(
+        (at) => at.getTime() - claimedAt.getTime(),
+        () => Number.NaN
+    )
+    const unsent = (code: 'cancelled' | 'timeout' | 'unavailable', why: string) =>
+        new ConnectorError(code, why, {
+            retryable: true,
+            sentToProvider: 'no',
+            ...(code !== 'cancelled' && {
+                hint: 'Check how long Grant’s database and the provider take to answer, then request the run again.'
+            })
+        })
+
+    // The signal is asked after the read, so that a stop during it is seen.
+    if (signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError')
+        return unsent('cancelled', 'Grant stopped before it sent this run.')
+    if (signal.aborted || age >= JOB_TIMEOUT_MS)
+        return unsent(
+            'timeout',
+            'The time a job has ran out before this run could be sent, so nothing was sent.'
+        )
+    if (Number.isNaN(age))
+        return unsent(
+            'unavailable',
+            'The database did not say how long this run had waited to be sent, so nothing was sent.'
+        )
+    return undefined
+}
+
 function targetOf(
     executor: Executor,
     built: Extract<BuiltDispatch, { ok: true }>,
     signal: AbortSignal,
+    now: () => Promise<Date>,
     seen: Watch,
     warn: (withheld: string[]) => void
 ): DispatchTarget {
     return {
-        async dispatch(token) {
-            if (signal.aborted) {
-                const late = (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
-                throw new ConnectorError(
-                    late ? 'timeout' : 'cancelled',
-                    late
-                        ? 'The time a job has ran out before this run could be sent, so nothing was sent.'
-                        : 'Grant stopped before it sent this run.',
-                    {
-                        retryable: true,
-                        sentToProvider: 'no',
-                        ...(late && {
-                            hint: 'Check how long Grant’s database and the provider take to answer, then request the run again.'
-                        })
-                    }
-                )
-            }
+        async dispatch(token, claimedAt) {
+            const refusal = await whyNotToSend(claimedAt, now, signal)
+            if (refusal) throw refusal
 
             const request = built.request(token)
             seen.add(token)
@@ -315,11 +339,17 @@ export function runDispatchHandler({
                 },
                 {
                     runId,
-                    target: targetOf(executor, built, signal, seen, (withheld) =>
-                        log.warn(
-                            { runId, withheld },
-                            'part of what the provider answered is not kept: it may quote a credential, or cannot be stored'
-                        )
+                    target: targetOf(
+                        executor,
+                        built,
+                        signal,
+                        () => store.databaseTime(),
+                        seen,
+                        (withheld) =>
+                            log.warn(
+                                { runId, withheld },
+                                'part of what the provider answered is not kept: it may quote a credential, or cannot be stored'
+                            )
                     ),
                     attempt: facts.attempt,
                     stopping,

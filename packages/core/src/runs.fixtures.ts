@@ -177,13 +177,18 @@ export function memoryRuns(clock: Clock): MemoryRuns {
 
             const finishedAt = (run.finishedAt ?? run.updatedAt).getTime()
             const active = run.status === 'queued' || run.status === 'running'
-            if (!active && clock.now().getTime() > finishedAt + EVENTS_GRACE_MS) return 'late'
+            const { note, links, afterCancel } = input
+            if (afterCancel && run.status !== 'cancelled') return 'refused'
+            if (!afterCancel && !active && clock.now().getTime() > finishedAt + EVENTS_GRACE_MS) return 'late'
 
-            const { note, links } = input
-            const payload = { ...(note !== undefined && { note }), ...(links !== undefined && { links }) }
+            const payload = {
+                ...(afterCancel?.status && { status: afterCancel.status }),
+                ...(note !== undefined && { note }),
+                ...(links !== undefined && { links })
+            }
             events.push({
                 runId: run.id,
-                type: 'callback_event',
+                type: afterCancel?.status ? 'late_update' : 'callback_event',
                 actor: 'run_token',
                 payload,
                 at: clock.now()

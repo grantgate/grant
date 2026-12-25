@@ -20,7 +20,7 @@ export async function appendSqliteCallbackEvent(
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { deadline, payload } = evidence
+    const { deadline, payload, type, afterCancel } = evidence
     // SQLite keeps 'now' still while a statement runs, so one statement has one sample.
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const current = sql`${sqliteCallbackScope(evidence)} AND ${at} < ${deadline}`
@@ -34,13 +34,15 @@ export async function appendSqliteCallbackEvent(
         ORDER BY audit.id DESC LIMIT 1)`
     const completion = sql`NULLIF(MIN(${finished}, COALESCE(${audited}, ${finished})), '')`
     const since = sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${at}, ${`-${EVENTS_GRACE_MS / 1000} seconds`})`
+    // A run cancelled while it might still have been working is reported to however late.
+    const open = afterCancel ? sql`run.status = 'cancelled'` : sql`(${active} OR ${completion} >= ${since})`
     try {
         const [added] = await driver.atomic([
             (db) =>
                 db.run(sql`
                     INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
-                    SELECT org_id, id, 'callback_event', ${payload}, 'run_token', ${at}
-                    FROM run WHERE ${current} AND (${active} OR ${completion} >= ${since})`)
+                    SELECT org_id, id, ${type}, ${payload}, 'run_token', ${at}
+                    FROM run WHERE ${current} AND ${open}`)
         ])
         if (added === 1) return 'added'
         // Nothing was written, so this separate read only chooses the answer.

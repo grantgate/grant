@@ -56,8 +56,12 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
 Accepted requests are queued or await approval. Approval requests expire; queued runs do not dispatch to CI and
 hold their configured lock until someone cancels them. A run that has not been sent to a
 provider can be cancelled with `POST /api/v1/runs/{runId}/cancel`, by the person who asked for it, a project
-admin or an organization owner or admin. Run event and result callbacks, run
-action buttons in the dashboard and chat, break-glass, and a project role management page are not available.
-Project configuration approval is already available; it is separate from approving a run.
+admin or an organization owner or admin. The same request cancels a run that Grant may have sent but cannot
+tell whether it started, once you have checked your CI or provider: add `"confirmMayStillBeRunning": true` to
+the body, 60 seconds or more after Grant began sending it. The run may still be working. Run event and result
+callbacks, run action buttons in the dashboard and chat, break-glass, and a project role management page are
+not available. Once run callbacks are available, a report that a cancelled run's workflow sends will be noted
+on the run, which stays cancelled. Project configuration approval is already available; it is separate from
+approving a run.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

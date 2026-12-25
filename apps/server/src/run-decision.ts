@@ -23,6 +23,7 @@ import {
     calendarAt,
     decideRunApproval,
     type IdGenerator,
+    IN_FLIGHT_GRACE_MS,
     matchesActionTarget,
     type RunApprovalDecision
 } from '@grantgate/core'
@@ -422,16 +423,16 @@ const needsCancel: Problem = {
     ),
     permission: 'run.cancel'
 }
-const maybeSent =
-    'Grant may already have sent it to your provider, so it can no longer be cancelled here. Check your CI or provider, and stop it there if it must not go ahead.'
+const confirmFirst =
+    'Grant may already have sent it to your provider and cannot tell whether it started. Check your CI or provider, and stop it there if it must not go ahead. To cancel it here all the same, which frees its lock, send the cancellation with "confirmMayStillBeRunning": true: it may still be working.'
 const ended = 'It has already ended, so there is nothing to cancel.'
 /** Why a run that is not cancelled already cannot be, by its status. */
 const cancelStep: Record<RunStatus, string> = {
     created: 'It has not reached approval yet. Send the cancellation again in a moment.',
     // These three are refused only once a dispatch has claimed the run.
-    awaiting_approval: maybeSent,
-    blocked: maybeSent,
-    queued: maybeSent,
+    awaiting_approval: confirmFirst,
+    blocked: confirmFirst,
+    queued: confirmFirst,
     running: 'It was sent to your provider. Stop it in your CI or provider.',
     succeeded: ended,
     rejected: ended,
@@ -443,16 +444,26 @@ const cancelStep: Record<RunStatus, string> = {
     timed_out: 'It may still be running or have succeeded. Check your CI or provider.'
 }
 
+/** When the run was claimed to be sent; where that cannot be read, when it was last written. */
+function claimedAt({ executorState, updatedAt }: StoredRunDetail): number {
+    const at = Date.parse(String(executorState?.dispatchedAt))
+    return Number.isFinite(at) ? at : updatedAt.getTime()
+}
+
 /**
  * Judge a signed-in person's wish to cancel a run (12 §12.3). Permission comes before the status, so someone
  * who may not cancel learns nothing of where the run stands. There is no step-up: cancelling loosens nothing.
  * The write checks all of the evidence again. Retries follow evaluateRunDecision.
+ *
+ * A run marked as possibly sent is cancelled only when the person says it may still be working, and only once
+ * the send itself is over: a claim older than IN_FLIGHT_GRACE_MS, longer than the job that made it lives.
  */
 export async function evaluateRunCancellation(
     store: RunCancellationReads,
     { orgId, session }: OrgAccess,
     runId: string,
-    comment: string | null
+    comment: string | null,
+    mayStillBeRunning = false
 ): Promise<RunCancellationEvaluation> {
     const userId = session.user.id
     const found = await findRunInOrg(store, orgId, runId)
@@ -468,16 +479,22 @@ export async function evaluateRunCancellation(
     if (!requester && !orgWide && !roles.length) return refused(needsCancel)
     if (run.status === 'cancelled') return { kind: 'cancelled', run }
     const cancellable = (CANCELLABLE_RUN_STATUSES as readonly RunStatus[]).includes(run.status)
-    if (!cancellable || run.dispatchUncertain)
-        return refused({
+    const notNow = (step: string) =>
+        refused({
             ...refusal(
                 409,
                 'run.invalid_transition',
                 'Run cannot be cancelled',
-                `The run is ${run.status}. ${cancelStep[run.status]}`
+                `The run is ${run.status}. ${step}`
             ),
             run: runView(run)
         })
+    if (!cancellable || (run.dispatchUncertain && !mayStillBeRunning)) return notNow(cancelStep[run.status])
+    const over = claimedAt(run) + IN_FLIGHT_GRACE_MS
+    if (run.dispatchUncertain && now.getTime() < over)
+        return notNow(
+            `Grant may still be sending it. Send the cancellation again after ${new Date(over).toISOString()}.`
+        )
 
     const validUntil = sessionValidUntil(session, false)
     if (validUntil === undefined || !(now.getTime() < validUntil)) return refused(cancellationSessionChanged)
@@ -502,7 +519,9 @@ export async function evaluateRunCancellation(
                 roles: member.projectRoles
             },
             qualifyingRoles: requester || orgWide ? null : roles,
-            comment
+            comment,
+            // Said of a run that was never claimed, it changes nothing.
+            ...(run.dispatchUncertain && { mayStillBeRunning })
         }
     }
 }

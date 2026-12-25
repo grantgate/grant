@@ -327,7 +327,7 @@ describe('workflow_dispatch with a callback, end to end', () => {
         const again = await workflowReports(0, ['finish', '--status', 'success'])
 
         expect(again.code).toBe(0)
-        expect(again.output).toContain('Grant kept the earlier result: Run #1 is failed.')
+        expect(again.output).toContain('Grant did not change the run: Run #1 is failed.')
         expect((await store.getRunDetail(runId))?.status).toBe('failed')
     })
 

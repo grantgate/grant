@@ -10,7 +10,7 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { dispatchRun, parseVersion, runLocks, versionSortKey } from '@grantgate/core'
+import { CANCELLED_UNCONFIRMED, dispatchRun, parseVersion, runLocks, versionSortKey } from '@grantgate/core'
 import Database from 'better-sqlite3'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -5624,8 +5624,112 @@ describe.each(harnesses)('run admission on %s', (dialect, make) => {
             expect(await cancel(run)).toBe(true)
         })
 
+        /** A queued run as a dispatch claim leaves it: marked as possibly sent, with its token's hash. */
+        async function claimed() {
+            const run = await held('queued')
+            const claim = {
+                id: run.id,
+                from: ['queued' as const],
+                to: 'queued' as const,
+                now: run.now,
+                patch: {
+                    dispatchUncertain: true,
+                    callbackTokenHash: 'a'.repeat(64),
+                    nextReconcileAt: run.now
+                }
+            }
+            expect(await store.transition(claim)).toBe(true)
+            return { ...run, version: 2 }
+        }
+        const confirmed = { mayStillBeRunning: true }
+
+        it('cancels a run marked as possibly sent only when told it may still be running', async () => {
+            const run = await claimed()
+            const next = { ...press(), lockKey: run.lockKey }
+            expect(await cancel(run)).toBe(false)
+            expect(await cancel(run, { mayStillBeRunning: false })).toBe(false)
+            expect(await store.createRun(next)).toMatchObject({ created: false, reason: 'locked' })
+            expect(await cancel(run, { ...confirmed, comment: 'Checked the target' })).toBe(true)
+            expect(await store.getRunDetail(run.id)).toMatchObject({
+                status: 'cancelled',
+                version: 3,
+                dispatchUncertain: false,
+                nextReconcileAt: null,
+                // Kept, so that the workflow can still report.
+                callbackTokenHash: 'a'.repeat(64),
+                result: { error: { code: CANCELLED_UNCONFIRMED } }
+            })
+            expect((await store.listRunEvents(run.id)).at(-1)).toMatchObject({
+                type: 'status_changed',
+                fromStatus: 'queued',
+                toStatus: 'cancelled',
+                actor: `user:${userId}`,
+                payload: {
+                    cancelReason: 'requester',
+                    confirmedMayStillBeRunning: true,
+                    comment: 'Checked the target'
+                }
+            })
+            expect(await jobsOf(run.id)).toMatchObject([
+                { status: 'dead', lastError: { message: expect.stringContaining('was not known') } }
+            ])
+            expect(await cancel(run, { ...confirmed, runVersion: 3 })).toBe(false)
+            expect(await store.listRunEvents(run.id)).toHaveLength(2)
+            expect(await store.createRun(next)).toMatchObject({ created: true })
+        })
+
+        it.each(['queued', 'blocked', 'awaiting_approval'] as const)(
+            'takes no confirmation for a %s run that is not marked as possibly sent',
+            async (status) => {
+                const run = await held(status)
+                expect(await cancel(run, confirmed)).toBe(false)
+                expect((await store.getRun(run.id))?.status).toBe(status)
+                expect(await store.listRunEvents(run.id)).toHaveLength(1)
+                expect(await cancel(run)).toBe(true)
+            }
+        )
+
+        it.each<[string, Partial<Transition>, string]>([
+            ['a report that it started', { to: 'running', patch: { dispatchUncertain: false } }, 'running'],
+            ['a report of its end', { to: 'succeeded', patch: { dispatchUncertain: false } }, 'succeeded'],
+            ['a claim given back', { to: 'queued', patch: { dispatchUncertain: false } }, 'queued']
+        ])('loses a confirmed cancellation to %s', async (_what, change, status) => {
+            const run = await claimed()
+            const settle = { id: run.id, from: ['queued' as const], to: 'running' as const, now: run.now }
+            expect(await store.transition({ ...settle, ...change })).toBe(true)
+            expect(await cancel(run, confirmed)).toBe(false)
+            expect((await store.getRun(run.id))?.status).toBe(status)
+            expect(await store.listRunEvents(run.id)).toHaveLength(1)
+        })
+
+        it('lets one of two confirmed cancellations at once win', async () => {
+            const run = await claimed()
+            const results = await Promise.all(
+                [cancel(run, confirmed), cancel(run, confirmed)].map((write) =>
+                    write.catch((error: { code?: string }) => error.code)
+                )
+            )
+            expect(results.filter((result) => result === true)).toHaveLength(1)
+            expect(await store.listRunEvents(run.id)).toHaveLength(2)
+        })
+
         describe.runIf(dialect === 'postgres')('under contention', () => {
             const locks = lockWaits(() => (store.authDatabase.db as PgDb).$client)
+
+            it('loses a confirmed cancellation to a write that settles the run first', async () => {
+                const run = await claimed()
+                const holder = await locks.connect()
+                await holder.client.query('BEGIN')
+                await holder.client.query(
+                    `UPDATE run SET status = 'running', dispatch_uncertain = false, version = version + 1
+                     WHERE id = $1`,
+                    [run.id]
+                )
+                await expect(cancel(run, confirmed)).rejects.toMatchObject({ code: 'run.busy' })
+                await holder.client.query('COMMIT')
+                expect(await cancel(run, confirmed)).toBe(false)
+                expect(await store.listRunEvents(run.id)).toHaveLength(1)
+            })
 
             it('writes nothing while a claim holds the run, and loses once it commits', async () => {
                 const run = await held('queued')

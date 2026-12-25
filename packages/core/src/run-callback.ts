@@ -20,6 +20,12 @@ export const EVENTS_GRACE_MS = 15 * 60_000
 export const isStorableText = (value: string): boolean =>
     !value.includes('\u0000') && !/[\uD800-\uDFFF]/u.test(value)
 
+/**
+ * The result code of a run a person cancelled while Grant did not know whether it was sent: it may have been
+ * working then, and may still report.
+ */
+export const CANCELLED_UNCONFIRMED = 'cancelled_unconfirmed'
+
 /** A hash no token matches, so a missing run costs the same work as a wrong token. */
 const NO_HASH = '0'.repeat(64)
 
@@ -58,7 +64,13 @@ export interface CallbackResultEvidence {
  * Trusted evidence for a guarded event append. No version and no status: a log line stays valid when the run
  * moves on, so the store judges the current row.
  */
-export type CallbackEventEvidence = Omit<CallbackResultEvidence, 'version' | 'from' | 'to'>
+export type CallbackEventEvidence = Omit<CallbackResultEvidence, 'version' | 'from' | 'to'> & {
+    /**
+     * Set for a run cancelled as {@link CANCELLED_UNCONFIRMED}: the store then adds to a cancelled run only,
+     * however long ago it ended. With `status`, what `finish` reported, kept as `late_update`.
+     */
+    afterCancel?: { status?: CallbackStatus }
+}
 
 /** `late`: the credential still matches, but the run finished longer ago than {@link EVENTS_GRACE_MS}. */
 export type CallbackEventOutcome = 'added' | 'late' | 'refused'
@@ -81,8 +93,10 @@ export interface GuardedCallbackResults {
     commitCallbackResult(input: CallbackResultEvidence): Promise<boolean>
     /**
      * Adds one `callback_event` if the credential, scope and deadline still match the current run and, on the
-     * database clock, the run is unfinished or within its grace. Writes nothing unless it answers `added`.
-     * A thrown error is as for `commitCallbackResult`: `code: 'run.busy'` when it rolled back.
+     * database clock, the run is unfinished or within its grace. With `afterCancel` the run must be cancelled
+     * instead, with no grace to run out, and a reported status makes the event a `late_update`. Writes nothing
+     * unless it answers `added`. A thrown error is as for `commitCallbackResult`: `code: 'run.busy'` when it
+     * rolled back.
      */
     appendCallbackEvent(input: CallbackEventEvidence): Promise<CallbackEventOutcome>
 }
@@ -276,6 +290,9 @@ const lostDispatch = (run: RunDetail) =>
 
 type CallbackFrom = CallbackResultEvidence['from']
 
+const cancelledUnconfirmed = (run: RunDetail) =>
+    run.status === 'cancelled' && run.result?.error?.code === CANCELLED_UNCONFIRMED
+
 /** The status `finish` records `to` from, or undefined when the run takes no such result. */
 function finishable(run: RunDetail, to: CallbackStatus): CallbackFrom | undefined {
     if (run.status === 'queued' || run.status === 'running') {
@@ -331,6 +348,7 @@ export async function finishRunByCallback(
         if (!credentialValid(run, now)) return unauthenticated
         const from = finishable(run, input.status)
 
+        if (!from && cancelledUnconfirmed(run)) return noteFinish(ports, run, input.status, details)
         if (!from) {
             return conflict(
                 run,
@@ -427,6 +445,7 @@ export async function finishRunByCallback(
     }
 
     // The run read after the last refused write may already be final.
+    if (cancelledUnconfirmed(run)) return noteFinish(ports, run, input.status, details)
     if (!finishable(run, input.status)) return conflict(run, RECORDED_FIRST)
 
     return {
@@ -437,25 +456,57 @@ export async function finishRunByCallback(
     }
 }
 
+/**
+ * What `finish` reports for a run cancelled while it might still have been working. The run stays cancelled,
+ * holding no lock, and the report is kept on it rather than dropped. The same report sent again, as after a 503
+ * whose write had landed, is noted again: two notes of one report change nothing, and none would lose it.
+ */
+async function noteFinish(
+    ports: CallbackPorts,
+    run: GuardedRunDetail,
+    status: CallbackStatus,
+    details: EventInput
+): Promise<CallbackResult> {
+    const noted = await addReport(ports, run, details, status)
+    if (!noted.ok) return noted
+
+    return conflict(
+        run,
+        'It was cancelled while it might still have been working, and stays cancelled. What you reported is noted on it.'
+    )
+}
+
 export async function appendRunEventByCallback(
     ports: CallbackPorts,
     run: AuthenticatedRun,
     input: EventInput
 ): Promise<CallbackResult> {
+    return addReport(ports, run, input)
+}
+
+/** One `callback_event`, or with `finished` the `late_update` of a `finish` that came after a cancellation. */
+async function addReport(
+    ports: CallbackPorts,
+    run: GuardedRunDetail,
+    input: EventInput,
+    finished?: CallbackStatus
+): Promise<CallbackResult> {
+    const operation = finished ? 'finish' : 'events'
+    const afterCancel = cancelledUnconfirmed(run) ? { ...(finished && { status: finished }) } : undefined
     // Recheck the observed deadline after reading the body.
-    const now = await databaseNow(ports, 'events', run.id)
+    const now = await databaseNow(ports, operation, run.id)
     if (!now) return unchecked
     if (!tokenIsLive(run.callbackTokenExpiresAt, now)) return unauthenticated
 
     // The store judges the grace as it writes. A finish time nobody can read has none.
-    const active = run.status === 'queued' || run.status === 'running'
+    const active = run.status === 'queued' || run.status === 'running' || afterCancel !== undefined
     if (!active && !Number.isFinite(timestamp(run.finishedAt ?? run.updatedAt))) {
         return conflict(run, 'Its finish time is invalid. Ask an administrator to check the run record.')
     }
 
     const { id: runId, orgId, projectId, releaseId, guardedCallbackDeadline: expiresAt } = run
     const refused = (): CallbackError => {
-        report(ports, { kind: 'refused', operation: 'events', runId })
+        report(ports, { kind: 'refused', operation, runId })
         return unauthenticated
     }
     // A deadline the store cannot compare exactly guards nothing.
@@ -470,19 +521,25 @@ export async function appendRunEventByCallback(
             releaseId,
             hash: run.callbackTokenHash ?? '',
             expiresAt,
+            ...(afterCancel && { afterCancel }),
             ...redactedDetails(input)
         })
     } catch (error) {
         const rolledBack = (error as { code?: unknown } | null)?.code === 'run.busy'
 
-        report(ports, { kind: 'unconfirmed', operation: 'events', runId, error })
+        const unconfirmed =
+            operation === 'finish'
+                ? `Grant could not confirm that it noted the reported result on run #${run.number}. Send it again; it may then be noted twice.`
+                : `Grant could not confirm that it added the event to run #${run.number}. Send it again; it may then appear twice.`
+
+        report(ports, { kind: 'unconfirmed', operation, runId, error })
         return {
             ok: false,
             status: 503,
             code: 'run.busy',
             detail: rolledBack
                 ? `Run #${run.number} was busy. Nothing was recorded; send it again.`
-                : `Grant could not confirm that it added the event to run #${run.number}. Send it again; it may then appear twice.`
+                : unconfirmed
         }
     }
 

@@ -101,8 +101,15 @@ asked for the run can cancel it, as can project admins and organization owners a
 only their own runs. It takes a signed-in session and a matching `Origin`, and an optional `{"comment": "…"}`.
 It works even when the release or the configuration has changed or the environment is frozen, and needs no
 recent sign-in. A run past its approval deadline that has not expired yet ends as cancelled. Sending it again
-returns the cancelled run. A run that was sent, or may have been, returns `409 run.invalid_transition`: check
-your CI or provider and stop it there.
+returns the cancelled run. A run that was sent returns `409 run.invalid_transition`: stop it in your CI or
+provider.
+
+So does a run that Grant may have sent but cannot tell whether it started. To cancel such a run, first check
+your CI or provider, then add `"confirmMayStillBeRunning": true` to the body. Grant accepts that 60 seconds or
+more after it began sending the run, and until then answers 409 with the time to try again. The cancellation
+releases the run's lock, though the run may still be working: stop it in your provider if it must not go ahead.
+Once run callbacks are available, a report its workflow sends afterwards will be noted on the run, which stays
+cancelled.
 
 ## Development
 

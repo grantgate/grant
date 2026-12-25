@@ -122,13 +122,16 @@ describe('grant run finish', () => {
         ).toMatchObject({ code: 1, err: 'The run token is missing, wrong or expired.' })
     })
 
-    it('does not fail the step when Grant already has a result', async () => {
+    it.each([
+        'Run #4 is succeeded. Its result was already recorded, so this one was ignored.',
+        'Run #4 is cancelled. It stays cancelled. What you reported is noted on it.'
+    ])('does not fail the step when the run takes no result: %s', async (detail) => {
         expect(
             await cli(
                 ['run', 'finish', '--status', 'failure'],
-                answering(409, { code: 'run.invalid_transition', detail: 'Run #4 is succeeded.' })
+                answering(409, { code: 'run.invalid_transition', detail })
             )
-        ).toMatchObject({ code: 0, err: 'Grant kept the earlier result: Run #4 is succeeded.' })
+        ).toMatchObject({ code: 0, err: `Grant did not change the run: ${detail}` })
     })
 
     it.each([
@@ -190,7 +193,7 @@ describe('grant run finish', () => {
 })
 
 describe('grant run event', () => {
-    it('warns, without claiming a result was kept, when the run takes no more events', async () => {
+    it('warns that the event was not added when the run takes no more events', async () => {
         const result = await cli(
             ['run', 'event', '--note', 'late'],
             answering(409, {
@@ -203,7 +206,7 @@ describe('grant run event', () => {
             code: 0,
             err: 'Warning: Grant did not add the event: Run #4 finished more than 15 minutes ago and takes no more events.'
         })
-        expect(result.err).not.toContain('kept the earlier result')
+        expect(result.err).not.toContain('did not change the run')
     })
 
     it('adds a note', async () => {

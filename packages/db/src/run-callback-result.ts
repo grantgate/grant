@@ -111,7 +111,14 @@ function prepareDetails({ note, links }: CallbackEventEvidence): Omit<RunResult,
 /** Validate and capture the values of an event append. */
 export function prepareCallbackEvent(input: CallbackEventEvidence) {
     const credential = prepareCredential(input)
-    return credential && { ...credential, payload: JSON.stringify(prepareDetails(input)) }
+    const status = input.afterCancel?.status
+    if (!credential || (status !== undefined && !CALLBACK_STATUSES.includes(status))) return undefined
+    return {
+        ...credential,
+        afterCancel: input.afterCancel !== undefined,
+        type: status === undefined ? 'callback_event' : 'late_update',
+        payload: JSON.stringify({ ...(status !== undefined && { status }), ...prepareDetails(input) })
+    }
 }
 
 /** Validate and capture the values before acquiring a database lock. */

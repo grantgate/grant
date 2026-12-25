@@ -7,7 +7,6 @@ import { sqliteApprovalHistoryMatches } from './run-approval-history.ts'
 import { sqliteApprovalSessionCurrent } from './run-approval-session.ts'
 import { isSqliteBusy, sqliteCode } from './run-callback-result.ts'
 import {
-    CANCELLED_JOB_ERROR,
     type EvaluatedApproval,
     type EvaluatedCancellation,
     type EvaluatedCompletion,
@@ -180,7 +179,11 @@ export async function commitSqliteRunCancellation(
     const prepared = prepareRunCancellation(scope, input)
     if (!prepared) return false
     const { orgId, runId, projectId, runVersion, status, requesterActorId } = prepared
-    const { session, access, qualifyingRoles, actor, jobKey, payload } = prepared
+    const { session, access, qualifyingRoles, actor, jobKey, payload, unconfirmed, result, jobError } =
+        prepared
+    const settled = unconfirmed
+        ? sql`, dispatch_uncertain = 0, next_reconcile_at = NULL, result = ${result}`
+        : sql``
     const token = crypto.randomUUID()
     const won = sql`id = ${runId} AND op_token = ${token}`
     // Unlike a vote, this must also free the lock of a run with imported times.
@@ -190,9 +193,10 @@ export async function commitSqliteRunCancellation(
             (db) =>
                 db.run(sql`
                     UPDATE run SET status = 'cancelled', finished_at = ${finished}, updated_at = ${finished},
-                                   version = version + 1, op_token = ${token}
+                                   version = version + 1, op_token = ${token}${settled}
                     WHERE id = ${runId} AND org_id = ${orgId} AND project_id = ${projectId}
-                        AND status = ${status} AND version = ${runVersion} AND dispatch_uncertain = 0
+                        AND status = ${status} AND version = ${runVersion}
+                        AND dispatch_uncertain = ${unconfirmed ? 1 : 0}
                         AND actor_id = ${requesterActorId}
                         AND EXISTS (SELECT 1 FROM project WHERE id = ${projectId} AND org_id = ${orgId})
                         AND ${sqliteApprovalSessionCurrent(session)}
@@ -206,7 +210,7 @@ export async function commitSqliteRunCancellation(
             (db) =>
                 db.run(sql`
                     UPDATE job SET status = 'dead', finished_at = run.finished_at, updated_at = run.finished_at,
-                                   last_error = ${CANCELLED_JOB_ERROR}
+                                   last_error = ${jobError}
                     FROM run WHERE run.id = ${runId} AND run.op_token = ${token}
                         AND job.dedupe_key = ${jobKey} AND job.status = 'pending'`)
         ])

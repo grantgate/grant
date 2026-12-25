@@ -454,8 +454,9 @@ export async function runCli(
             error.code === 'run.invalid_transition'
         ) {
             if (command === 'run finish') {
-                // The result is already known (the provider's webhook may have won): not this step's failure.
-                io.err(`Grant kept the earlier result: ${error.message}`)
+                // The run takes no result any more (the provider's webhook may have won, or a person cancelled
+                // it): not this step's failure. The message says which.
+                io.err(`Grant did not change the run: ${error.message}`)
                 return 0
             }
 
