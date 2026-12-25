@@ -82,6 +82,36 @@ describe('the run cards of the example projects', () => {
         expect(shown(server.messages[0]).buttons).toContain('Run log')
     })
 
+    it('says a run of the Thai example in Thai, in Grant’s words and the action’s own', async () => {
+        await released('acme-shop', 'web-v1.4.2')
+        await running()
+
+        expect(shown(server.messages[0])).toMatchObject({
+            title: 'Deploy ขึ้น Production: web-v1.4.2',
+            facts: { เริ่มโดย: 'Owner' }
+        })
+        await endAtGitHub()
+
+        expect(shown(server.messages[0])).toMatchObject({
+            title: 'Deploy เว็บสำเร็จ: web-v1.4.2',
+            facts: { ขอโดย: 'Owner' }
+        })
+        expect(outcome()).toContain('acme/shop web-v1.4.2: Deploy เว็บสำเร็จ')
+        expect(outcome()).toContain('สั่งโดย owner@acme.test')
+    })
+
+    it('tells what happens next after a hand-over of the Thai example, in Thai', async () => {
+        await released('acme-shop', 'mobile-v2.0.1')
+        await running()
+
+        await endAtGitHub()
+
+        expect(shown(server.messages[0])).toMatchObject({
+            title: 'ส่งต่องาน OTA แล้ว: mobile-v2.0.1',
+            facts: { ขั้นต่อไป: 'Build service ทำงานต่อจากตรงนี้ ติดตามผลบิลด์และการรีวิวของ store ได้ที่นั่น' }
+        })
+    })
+
     it('edits that card when the run ends, and tells it in a new message, in the action’s words', async () => {
         await released('acme-app', 'v1.3.1')
         await running()
