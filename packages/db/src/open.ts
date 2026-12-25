@@ -16,9 +16,11 @@ import { createPgConnectionStore } from './pg-connection-store.ts'
 import { createPgProjectRoleStore } from './pg-project-role-store.ts'
 import { createPgReleaseStore } from './pg-release-store.ts'
 import { createPgRunDecisionStore } from './pg-run-decision.ts'
+import { createPgRunWorkStore } from './pg-run-work.ts'
 import { createPgSetupStore } from './pg-setup-store.ts'
 import { createPgStore } from './pg-store.ts'
 import type { RunDecisionStore } from './run-decision.ts'
+import type { RunWorkStore } from './run-work.ts'
 import { pgAuthSchema } from './schema/pg-auth.ts'
 import { sqliteAuthSchema } from './schema/sqlite-auth.ts'
 import { createSqliteApiTokenStore } from './sqlite-api-token-store.ts'
@@ -109,7 +111,7 @@ export interface PgOptions {
 export async function openPg(
     url: string,
     { onError = (error) => console.error('postgres pool error', error) }: PgOptions = {}
-): Promise<GuardedCallbackResultStore & Store & RunDecisionStore> {
+): Promise<GuardedCallbackResultStore & Store & RunDecisionStore & RunWorkStore> {
     const pool = new Pool({ connectionString: url, max: 10 })
 
     // Without a listener, an error on an idle client is an unhandled 'error' event and kills the process.
@@ -122,6 +124,7 @@ export async function openPg(
         return {
             ...createPgStore(db),
             ...createPgRunDecisionStore(db),
+            ...createPgRunWorkStore(db),
             ...createPgReleaseStore(db),
             ...createPgConfigStore(db),
             ...createPgSetupStore(db),

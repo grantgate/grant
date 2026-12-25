@@ -7,8 +7,8 @@ const projectRunKey = (projectId: string) => sql`hashtextextended('run:' || ${pr
 
 /**
  * Taken before any row lock by run admission, replay approval expiry, run approval, rejection and
- * cancellation, the dispatch claim, release writes and whoever records a new success: `transition`, and the
- * callback writer, which only tries.
+ * cancellation, a person's tick, the dispatch claim, release writes and whoever records a new success:
+ * `transition`, and the callback writer, which only tries.
  * Admission reads the succeeded history under it for the rerun rules, and release writes whether a release
  * was deployed, so a success, even a late one of a run holding no action lock, cannot commit between read
  * and write. Release writers also need it because admission must not hold a release row while waiting for
