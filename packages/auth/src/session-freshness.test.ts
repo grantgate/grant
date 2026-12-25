@@ -13,7 +13,7 @@ const session = (expiresAt = at(SESSION.idleSeconds * 1000)): AuthSession => ({
         emailVerified: true,
         isInstanceAdmin: false
     },
-    session: { id: 'session', createdAt: at(0), expiresAt, activeOrganizationId: null }
+    session: { id: 'session', createdAt: at(0), expiresAt, activeOrganizationId: null, passkeyAt: null }
 })
 
 describe('isFresh', () => {

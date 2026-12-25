@@ -44,7 +44,8 @@ export function fakeAuth(
                         id: 's',
                         createdAt,
                         expiresAt: expiresAt(createdAt),
-                        activeOrganizationId: person.active
+                        activeOrganizationId: person.active,
+                        passkeyAt: null
                     }
                 },
                 headers: responseHeaders
