@@ -105,7 +105,7 @@ function storable(envelope: unknown, document: unknown): ConfigIssue[] {
 
 /**
  * `readExport`, then the publish checks and storage checks. Placeholders can still be unbound
- * (04 §17.2 step 2), and legacy freeze expressions warn so an imported draft can repair them.
+ * (04 §17.2 step 2), and what only stops publishing warns, so that an imported draft can repair it.
  */
 export function readImport(
     envelope: unknown,
@@ -125,7 +125,7 @@ export function readImport(
               ...CHECK_CONTEXT,
               connections,
               requireBound: false,
-              allowLegacyFreezeCron: true
+              transfer: true
           })
         : { errors: [], warnings: [] }
     const rooted = [...checked.errors, ...checked.warnings].map((issue) =>

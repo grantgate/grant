@@ -8,7 +8,7 @@ An HTTP connection is for anything that starts a deploy with a request: a webhoo
 script behind a proxy.
 
 You can create and test one today. Running an action is not wired in yet: queued runs do not send the
-request, and publishing does not check an action's `http.request` settings.
+request, and publishing checks only the templates, secrets and `path` of an action's `http.request` settings.
 
 ## Create a connection
 
@@ -45,7 +45,7 @@ request, and publishing does not check an action's `http.request` settings.
 | `includeGrantContext` | `true`    | Sends `X-Grant-Context`. The `callback` result mode needs it.                        |
 | `retryOnConnectError` | `true`    | Tries again when the request certainly never left.                                   |
 
-Secrets are used in `headers` and `auth` only, never in the path or the body.
+Secrets are used in `headers`, `auth.secret` and `auth.username` only, never in the path or the body.
 
 A `path` cannot leave the base URL's own path. Before the `?`, Grant refuses `.` and `..` segments however
 they are encoded, encoded control characters, and percent-encoded bytes that are not UTF-8.

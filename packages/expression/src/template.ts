@@ -472,7 +472,7 @@ export function checkTemplate(
                 issues.push(
                     issue(
                         'TPL-120',
-                        `Secrets cannot be used here; reference them only in HTTP headers and auth`,
+                        `Secrets cannot be used here; reference them only in HTTP headers, auth.secret and auth.username`,
                         part.range
                     )
                 )
