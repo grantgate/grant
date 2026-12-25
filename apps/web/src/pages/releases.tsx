@@ -216,19 +216,42 @@ export function ProjectNav({
     )
 }
 
+/** A project's name, and the project of the URL it was read for. */
+interface Named {
+    project: string
+    name: string
+}
+
+/** The project's name as its published configuration has it. */
+function publishedName(config: PublishedConfig | null | undefined) {
+    const { name } = (config?.document.project ?? {}) as { name?: unknown }
+
+    return typeof name === 'string' && name !== '' ? name : undefined
+}
+
 export function Releases() {
     const { project } = useParams({ from: '/projects/$project/releases' })
+    // The list reads the name, since the URL may hold the project's id, as a link from chat does.
+    const [named, setNamed] = useState<Named>()
 
     return (
-        <OrgGate title={`Releases of ${project}`} wide>
+        <OrgGate title={named?.project === project ? `Releases of ${named.name}` : 'Releases'} wide>
             {(_me, organization) => (
-                <ReleaseList key={project} project={project} organization={organization} />
+                <ReleaseList key={project} project={project} organization={organization} onName={setNamed} />
             )}
         </OrgGate>
     )
 }
 
-function ReleaseList({ project, organization }: { project: string; organization: PinnedOrganization }) {
+function ReleaseList({
+    project,
+    organization,
+    onName
+}: {
+    project: string
+    organization: PinnedOrganization
+    onName: (named: Named) => void
+}) {
     const search = useSearch({ from: '/projects/$project/releases' })
     const navigate = useNavigate({ from: '/projects/$project/releases' })
     const { id: org, client, stopped } = organization
@@ -251,6 +274,12 @@ function ReleaseList({ project, organization }: { project: string; organization:
     useEffect(() => {
         setTyped(search.q ?? '')
     }, [search.q])
+    const name = publishedName(config.data)
+
+    useEffect(() => {
+        if (name) onName({ project, name })
+    }, [name, project, onName])
+
     const types = releaseTypesOf(config.data)
     const items = releases.data?.pages.flatMap((page) => page.items) ?? []
     // The type column says nothing when there is one type (05 §5.2), or one is chosen.
