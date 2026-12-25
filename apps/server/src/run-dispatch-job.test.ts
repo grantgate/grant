@@ -122,7 +122,7 @@ describe('a provider that asks to wait', () => {
         await deliver()
         expect(sends('github')).toBe(2)
         expect(await run(runId)).toMatchObject({ status: 'running' })
-        expect((await eventsOf(runId)).filter(([type]) => type === 'dispatch_attempt')).toEqual([
+        expect((await eventsOf(runId)).filter(([type]) => type === 'dispatch_attempt')).toMatchObject([
             ['dispatch_attempt', { attempt: 1 }],
             ['dispatch_attempt', { attempt: 2 }]
         ])
@@ -233,5 +233,33 @@ describe('a job with nothing to send', () => {
         expect(await job()).toMatchObject({ status: 'dead', lastError: { code: 'invalid_payload' } })
         // There is no run for its lines to name.
         logs.length = 0
+    })
+})
+
+describe('what a claim keeps for a later lookup', () => {
+    const claimOf = async (runId: string) =>
+        (await eventsOf(runId)).find(([type]) => type === 'dispatch_attempt')?.[1]
+
+    it('is the request that is sent, without its token, its mapped values or anyone’s name', async () => {
+        const runId = await queuedFor('github')
+        await deliver()
+
+        const lookup = (await claimOf(runId))?.lookup
+
+        expect(lookup).toMatchObject({
+            run: { id: runId, actor: { label: '' } },
+            action: { id: 'ship' },
+            config: { repo: 'acme/app', workflow: 'deploy.yml' }
+        })
+        expect(lookup).not.toHaveProperty('grantContext')
+        expect(lookup).not.toHaveProperty('mapping')
+        expect(JSON.stringify(lookup)).not.toContain(issued[0])
+    })
+
+    it('is nothing for an executor that cannot look for a run', async () => {
+        const runId = await queuedFor('http')
+        await deliver()
+
+        expect(await claimOf(runId)).toEqual({ attempt: 1 })
     })
 })

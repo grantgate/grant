@@ -2,7 +2,12 @@
 // What of a connector's words may be kept or said of a run (13 §8). A provider can answer with what it was
 // sent, so each log line, failure and accepted answer is looked through for the run's credentials first.
 
-import { type ConnectorContext, ConnectorError, type DispatchResult } from '@grantgate/connector-sdk'
+import {
+    type ConnectorContext,
+    ConnectorError,
+    type DispatchResult,
+    type ExternalRef
+} from '@grantgate/connector-sdk'
 import { type DispatchAccepted, isStorableText } from '@grantgate/core'
 
 /** How far into a value a credential is looked for. What is deeper, a cycle included, counts as quoting one. */
@@ -183,17 +188,8 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
         : error.amended({ sentToProvider, retryable: again })
 }
 
-/**
- * What an accepted call leaves on the run, without what quotes a credential or cannot be stored, and the
- * names of what was left out. Leaving something out never makes the call less accepted: a connector that
- * named the provider's run still has a reference recorded, with this run's id where the provider's cannot be
- * kept.
- */
-export function acceptedOf(
-    { externalRef, state, completed, needsCorrelation }: DispatchResult,
-    runId: string,
-    seen: Watch
-): { accepted: DispatchAccepted; withheld: string[] } {
+/** Cuts what a provider answered down to what may be stored, noting the name of what it leaves out. */
+function sift(seen: Watch) {
     const withheld = new Set<string>()
     /** A part of the answer as it will be stored. Undefined, and `name` noted, where it may not be. */
     const keep = (name: string, value: unknown): unknown => {
@@ -223,24 +219,52 @@ export function acceptedOf(
             return {}
         }
     }
-    // The run's own id is no credential, even where a short secret is found in it.
-    const id =
-        externalRef && (externalRef.id === runId ? runId : keep('externalRef.id', externalRef.id) || runId)
-    const url = externalRef?.url ? keep('externalRef.url', externalRef.url) : undefined
+    /** The provider's reference to a run, with no `id` where the provider's may not be kept. */
+    const reference = ({ id, url, data }: ExternalRef, runId: string) => {
+        // The run's own id is no credential, even where a short secret is found in it.
+        const keptId = id === runId ? runId : (keep('externalRef.id', id) as string | undefined)
+        const keptUrl = url ? (keep('externalRef.url', url) as string | undefined) : undefined
+
+        return {
+            id: keptId,
+            ...(keptUrl !== undefined && { url: keptUrl }),
+            ...(data && { data: entries('externalRef.data', data) as Record<string, string | number> })
+        }
+    }
+
+    return { withheld, entries, reference }
+}
+
+/**
+ * What an accepted call leaves on the run, without what quotes a credential or cannot be stored, and the
+ * names of what was left out. Leaving something out never makes the call less accepted: a connector that
+ * named the provider's run still has a reference recorded, with this run's id where the provider's cannot be
+ * kept.
+ */
+export function acceptedOf(
+    { externalRef, state, completed, needsCorrelation }: DispatchResult,
+    runId: string,
+    seen: Watch
+): { accepted: DispatchAccepted; withheld: string[] } {
+    const { withheld, entries, reference } = sift(seen)
+    const ref = externalRef && reference(externalRef, runId)
     const accepted: DispatchAccepted = {
         ...(completed && { completed }),
         ...(needsCorrelation && { needsCorrelation }),
-        ...(externalRef && {
-            externalRef: {
-                id: id as string,
-                ...(url !== undefined && { url: url as string }),
-                ...(externalRef.data && {
-                    data: entries('externalRef.data', externalRef.data) as Record<string, string | number>
-                })
-            }
-        }),
+        ...(ref && { externalRef: { ...ref, id: ref.id || runId } }),
         ...(state && { state: entries('state', state) })
     }
 
     return { accepted, withheld: [...withheld] }
+}
+
+/**
+ * The reference to a run that a lookup found, as it may be stored, and the names of what was left out. No
+ * reference where the id may not be kept: there is nothing then to know the provider's run by.
+ */
+export function foundRefOf(found: ExternalRef, runId: string, seen: Watch) {
+    const { withheld, reference } = sift(seen)
+    const { id, ...rest } = reference(found, runId)
+
+    return { ref: id ? { id, ...rest } : undefined, withheld: [...withheld] }
 }
