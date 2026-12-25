@@ -102,9 +102,37 @@ describe('the example projects', () => {
         ])
     })
 
+    it('refuses a tag no release type takes, and posts nothing', async () => {
+        const project = await server.install('acme-shop')
+        const refused = await project.announce({ tag: 'v1.4.2' })
+        const problem = await json(refused)
+
+        await server.postCards()
+
+        expect(refused.status).toBe(422)
+        expect(problem.code).toBe('release.no_matching_type')
+        // What to do about it: the tags the project takes.
+        expect(JSON.stringify(problem)).toContain('web-v')
+        expect(JSON.stringify(problem)).toContain('mobile-v')
+        expect(server.messages).toEqual([])
+    })
+
+    it.each([
+        ['web-v1.4.2', 'web', 'A web build is ready'],
+        ['mobile-v1.4.2', 'mobile', 'A mobile release is ready']
+    ])('takes %s of one repository to its %s release type', async (tag, type, title) => {
+        const { release } = await released('acme-shop', { tag })
+
+        expect(release.type).toBe(type)
+        expect(shown(server.messages[0])).toMatchObject({ title, subtitle: `acme/shop · ${tag}` })
+    })
+
     it.each<[Example, string, string | null]>([
         ['acme-app', 'v1.3.0', 'build'],
-        ['acme-app', 'v1.3.1', 'update']
+        ['acme-app', 'v1.3.1', 'update'],
+        ['acme-shop', 'mobile-v2.0.0', 'build'],
+        ['acme-shop', 'mobile-v2.0.1', 'update'],
+        ['acme-shop', 'web-v2.0.0', null]
     ])('recommends for %s %s by its published rules: %s', async (name, tag, recommended) => {
         const { project, release } = await released(name, { tag })
         const published = await server.store.getPublished(project.projectId)
