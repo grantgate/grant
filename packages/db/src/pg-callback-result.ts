@@ -51,7 +51,7 @@ function failed(error: unknown, what: 'result' | 'start'): false {
 export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackResult): Promise<boolean> {
     const evidence = prepareCallbackResult(input)
     if (!evidence) return false
-    const { runId, orgId, projectId, version, from, to, deadline, type, result, payload } = evidence
+    const { runId, orgId, projectId, version, from, to, deadline, type, result, payload, actor } = evidence
     const { credential, owner, releaseOwner, owned } = pgCallbackScope(evidence)
     const before = sql`${credential} AND ${owned} AND version = ${version} AND status COLLATE "C" = ${from}
         AND created_at >= timestamptz '0001-01-01 00:00:00+00'
@@ -85,7 +85,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
                 const matchingAudit = sql`audit.run_id = ${runId}::uuid AND audit.org_id = ${orgId}::uuid
                     AND audit.type COLLATE "C" = ${type} AND audit.from_status COLLATE "C" = ${from}
                     AND audit.to_status COLLATE "C" = ${to}
-                    AND audit.actor COLLATE "C" = 'run_token'`
+                    AND audit.actor COLLATE "C" = ${actor}`
                 const history = await tx.execute<{ count: string }>(sql`
                     SELECT count(*)::text AS count FROM run_event AS audit WHERE ${matchingAudit}`)
                 const previousCount = history.rows[0]?.count
@@ -124,7 +124,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
                     AND started_at <= finished_at AND created_at <= finished_at`
                 const event = await tx.execute<{ id: string }>(sql`
                     INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                    SELECT org_id, id, ${type}, ${from}, ${to}, ${payload}::jsonb, 'run_token', ${recordedAt}
+                    SELECT org_id, id, ${type}, ${from}, ${to}, ${payload}::jsonb, ${actor}, ${recordedAt}
                     FROM run WHERE ${after} RETURNING id::text AS id`)
                 const eventId = event.rows[0]?.id
                 if (eventId === undefined) throw inconsistent
@@ -150,7 +150,7 @@ export async function commitPgCallbackResult(db: PgDb, input: EvaluatedCallbackR
 export async function commitPgCallbackStart(db: PgDb, input: CallbackStartEvidence): Promise<boolean> {
     const evidence = prepareCallbackStart(input)
     if (!evidence) return false
-    const { runId, version, started, links, deadline, payload } = evidence
+    const { runId, version, started, links, deadline, payload, actor } = evidence
     const { credential, owner, releaseOwner, owned } = pgCallbackScope(evidence)
     const before = sql`${credential} AND ${owned} AND version = ${version} AND status COLLATE "C" = 'queued'
         AND dispatch_uncertain
@@ -192,7 +192,7 @@ export async function commitPgCallbackStart(db: PgDb, input: CallbackStartEviden
                 if (recordedAt === undefined) throw refused
                 const event = await tx.execute<{ id: string }>(sql`
                     INSERT INTO run_event (org_id, run_id, type, from_status, to_status, payload, actor, created_at)
-                    SELECT org_id, id, 'status_changed', 'queued', 'running', ${payload}::jsonb, 'run_token',
+                    SELECT org_id, id, 'status_changed', 'queued', 'running', ${payload}::jsonb, ${actor},
                         ${recordedAt}::timestamptz
                     FROM run WHERE id = ${runId}::uuid RETURNING id::text AS id`)
                 if (!event.rows.length) throw inconsistent

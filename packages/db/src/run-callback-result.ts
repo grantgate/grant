@@ -7,6 +7,7 @@ import {
     type CallbackResultEvidence,
     type CallbackStartEvidence,
     isStorableText,
+    type ReportedBy,
     type RunResult
 } from '@grantgate/core'
 import { isUuid } from './config-store.ts'
@@ -110,17 +111,51 @@ function prepareDetails({ note, links }: CallbackEventEvidence): Omit<RunResult,
     return details
 }
 
+/**
+ * Who a write is recorded as, and what its payload says of them: the run's token unless another reporter is
+ * named. Their words are stored as given, so they are checked as a note is.
+ */
+function reporterOf(by: ReportedBy | undefined) {
+    if (by === undefined) return { actor: 'run_token', said: undefined }
+    const { source, report, takenSince, status, title, requestedBy } = by
+    const words = [report, title ?? '', requestedBy ?? '']
+    if (
+        source !== 'legacy_shim' ||
+        !CALLBACK_STATUSES.includes(status) ||
+        !words.every((word) => typeof word === 'string' && isStorableText(word))
+    ) {
+        throw new Error('Who reported a result must be named in valid Unicode text without NUL.')
+    }
+    const said = {
+        source,
+        report,
+        status,
+        ...(title !== undefined && { title }),
+        ...(requestedBy !== undefined && { requestedBy })
+    }
+    // Throws for a time that is none, as the writers that compare it must.
+    const since = Date.prototype.toISOString.call(takenSince)
+    return { actor: `system:${source}`, said, told: { report, since } }
+}
+
 /** Validate and capture the values of an event append. */
 export function prepareCallbackEvent(input: CallbackEventEvidence) {
     const credential = prepareCredential(input)
     const late = input.afterCancel?.status
     const status = late ?? input.reported
     if (!credential || (status !== undefined && !CALLBACK_STATUSES.includes(status))) return undefined
+    const { actor, said, told } = reporterOf(input.by)
     return {
         ...credential,
+        actor,
+        told,
         afterCancel: input.afterCancel !== undefined,
         type: late === undefined ? 'callback_event' : 'late_update',
-        payload: JSON.stringify({ ...(status !== undefined && { status }), ...prepareDetails(input) })
+        payload: JSON.stringify({
+            ...(status !== undefined && { status }),
+            ...prepareDetails(input),
+            ...said
+        })
     }
 }
 
@@ -150,12 +185,15 @@ export function prepareCallbackStart(input: CallbackStartEvidence) {
     )
         return undefined
     const { links } = prepareDetails(input)
+    const { actor, said } = reporterOf(input.by)
     return {
         ...credential,
+        actor,
         version,
         started,
         links: links?.length ? JSON.stringify(links) : undefined,
-        payload: JSON.stringify({ source: 'callback' })
+        // Without the report: a start alone does not take it, its note or result does.
+        payload: JSON.stringify({ source: said?.source ?? 'callback' })
     }
 }
 
@@ -175,18 +213,22 @@ export function prepareCallbackResult(input: EvaluatedCallbackResult) {
     )
         return undefined
     const result: RunResult = { conclusion: to, ...prepareDetails(input) }
+    const { actor, said } = reporterOf(input.by)
     const payload = JSON.stringify({
         source: 'callback',
+        ...said,
         ...(result.note !== undefined && { note: result.note }),
         ...(result.links !== undefined && { links: result.links })
     })
     // The full validated result remains visible on the run; keep the audit row bounded.
+    const kept = said && { report: said.report, status: said.status }
     const auditPayload =
         new TextEncoder().encode(payload).length <= 16_000
             ? payload
-            : JSON.stringify({ source: 'callback', detailsOmitted: true })
+            : JSON.stringify({ source: said?.source ?? 'callback', ...kept, detailsOmitted: true })
     return {
         ...credential,
+        actor,
         version,
         from,
         to,

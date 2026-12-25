@@ -206,9 +206,12 @@ export {
     endedByProvider,
     type FinishInput,
     finishRunByCallback,
+    finishRunByReport,
     type GuardedCallbackResults,
     type GuardedRunDetail,
-    isStorableText
+    isStorableText,
+    noteRunByReport,
+    type ReportedBy
 } from './run-callback.ts'
 export {
     builtAgain,

@@ -27,7 +27,7 @@ export async function appendSqliteCallbackEvent(
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { deadline, payload, type, afterCancel } = evidence
+    const { runId, deadline, payload, type, afterCancel, actor, told } = evidence
     // SQLite keeps 'now' still while a statement runs, so one statement has one sample.
     const at = sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
     const current = sql`${sqliteCallbackScope(evidence)} AND ${at} < ${deadline}`
@@ -43,19 +43,26 @@ export async function appendSqliteCallbackEvent(
     const since = sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${at}, ${`-${EVENTS_GRACE_MS / 1000} seconds`})`
     // A run cancelled while it might still have been working is reported to however late.
     const open = afterCancel ? sql`run.status = 'cancelled'` : sql`(${active} OR ${completion} >= ${since})`
+    // Whether the run has the report of `by` already, asked in the statement that would add it.
+    const taken = told
+        ? sql`EXISTS (SELECT 1 FROM run_event AS told WHERE told.run_id = ${runId}
+            AND json_extract(told.payload, '$.report') = ${told.report} AND told.created_at >= ${told.since})`
+        : sql`0`
     try {
         const [added] = await driver.atomic([
             (db) =>
                 db.run(sql`
                     INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
-                    SELECT org_id, id, ${type}, ${payload}, 'run_token', ${at}
-                    FROM run WHERE ${current} AND ${open}`)
+                    SELECT org_id, id, ${type}, ${payload}, ${actor}, ${at}
+                    FROM run WHERE ${current} AND ${open} AND NOT ${taken}`)
         ])
         if (added === 1) return 'added'
         // Nothing was written, so this separate read only chooses the answer.
-        const [row] = await driver.db.all<{ late: number }>(sql`
-            SELECT EXISTS (SELECT 1 FROM run WHERE ${current} AND NOT (${active})
-                AND ${completion} < ${since}) AS late`)
+        const [row] = await driver.db.all<{ there: number; late: number }>(sql`
+            SELECT EXISTS (SELECT 1 FROM run WHERE ${current} AND ${taken}) AS there,
+                EXISTS (SELECT 1 FROM run WHERE ${current} AND NOT (${active})
+                    AND ${completion} < ${since}) AS late`)
+        if (row?.there) return 'added'
         return row?.late ? 'late' : 'refused'
     } catch (error) {
         const code = sqliteCode(error)

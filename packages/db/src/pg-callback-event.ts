@@ -24,7 +24,7 @@ export async function appendPgCallbackEvent(
 ): Promise<CallbackEventOutcome> {
     const evidence = prepareCallbackEvent(input)
     if (!evidence) return 'refused'
-    const { deadline, payload, type, afterCancel } = evidence
+    const { runId, deadline, payload, type, afterCancel, actor, told } = evidence
     const { credential, owned } = pgCallbackScope(evidence)
     const active = sql`(run.status COLLATE "C" IN ('queued', 'running'))`
     // The audit event of the current status holds the real completion sample: a guarded finish can push
@@ -38,9 +38,11 @@ export async function appendPgCallbackEvent(
         return await db.transaction(
             async (tx): Promise<CallbackEventOutcome> => {
                 await limitWriteWaits(tx)
-                // Shared, so events do not block each other, while the row cannot change before the commit.
+                // Shared, so events do not block each other, while the row cannot change before the commit. One
+                // report that must not be added twice is written by one at a time, to see the one before it.
+                const lock = told ? sql`FOR NO KEY UPDATE` : sql`FOR SHARE`
                 const locked = await tx.execute<{ id: string }>(
-                    sql`SELECT id FROM run WHERE ${credential} FOR SHARE`
+                    sql`SELECT id FROM run WHERE ${credential} ${lock}`
                 )
                 if (!locked.rows.length) return 'refused'
                 // One sample, taken after any lock wait, for every check and for created_at.
@@ -58,12 +60,20 @@ export async function appendPgCallbackEvent(
                     ? sql`run.status COLLATE "C" = 'cancelled'`
                     : sql`(${active} OR (${completion} >= ${since}
                         AND ${completion} < timestamptz '10000-01-01 00:00:00+00'))`
+                const taken = told
+                    ? sql`EXISTS (SELECT 1 FROM run_event AS told WHERE told.run_id = ${runId}::uuid
+                        AND told.payload ->> 'report' = ${told.report}
+                        AND told.created_at >= ${told.since}::timestamptz)`
+                    : sql`FALSE`
                 const written = await tx.execute<{ id: string }>(sql`
                     INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at)
-                    SELECT org_id, id, ${type}::text, ${payload}::jsonb, 'run_token', ${at}
-                    FROM run WHERE ${current} AND ${open}
+                    SELECT org_id, id, ${type}::text, ${payload}::jsonb, ${actor}::text, ${at}
+                    FROM run WHERE ${current} AND ${open} AND NOT ${taken}
                     RETURNING id`)
                 if (written.rows.length) return 'added'
+                const there = await tx.execute<{ id: string }>(sql`
+                    SELECT id FROM run WHERE ${current} AND ${taken}`)
+                if (there.rows.length) return 'added'
                 const late = await tx.execute<{ id: string }>(sql`
                     SELECT id FROM run WHERE ${current} AND NOT ${active} AND ${completion} < ${since}
                         AND ${completion} >= timestamptz '0001-01-01 00:00:00+00'`)

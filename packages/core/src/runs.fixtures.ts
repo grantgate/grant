@@ -59,6 +59,13 @@ export function memoryRuns(clock: Clock): MemoryRuns {
             : undefined
     }
 
+    /** The actor and payload of what a guarded writer writes, as the stores make them. */
+    const written = (by: CallbackEventEvidence['by'], payload: Record<string, unknown>) => {
+        const { takenSince: _since, ...said } = by ?? {}
+
+        return { actor: by ? `system:${by.source}` : 'run_token', payload: { ...payload, ...said } }
+    }
+
     const repo: MemoryRuns = {
         runs,
         events,
@@ -165,12 +172,11 @@ export function memoryRuns(clock: Clock): MemoryRuns {
                 type: input.from === 'queued' || input.from === 'running' ? 'status_changed' : 'late_update',
                 fromStatus: input.from,
                 toStatus: input.to,
-                actor: 'run_token',
-                payload: {
+                ...written(input.by, {
                     source: 'callback',
                     ...(note !== undefined && { note }),
                     ...(links !== undefined && { links })
-                },
+                }),
                 at: now
             })
             return true
@@ -198,8 +204,8 @@ export function memoryRuns(clock: Clock): MemoryRuns {
                 type: 'status_changed',
                 fromStatus: 'queued',
                 toStatus: 'running',
-                actor: 'run_token',
-                payload: { source: 'callback' },
+                actor: input.by ? `system:${input.by.source}` : 'run_token',
+                payload: { source: input.by?.source ?? 'callback' },
                 at: now
             })
             return true
@@ -223,8 +229,7 @@ export function memoryRuns(clock: Clock): MemoryRuns {
             events.push({
                 runId: run.id,
                 type: afterCancel?.status ? 'late_update' : 'callback_event',
-                actor: 'run_token',
-                payload,
+                ...written(input.by, payload),
                 at: clock.now()
             })
             return 'added'
