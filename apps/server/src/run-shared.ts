@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // What starting a run, deciding on one and sending one must judge and answer alike.
 
+import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import type { Action, Environment, ProjectConfig, ProjectRole } from '@grantgate/config-model'
 import {
     type ActionRuleEffects,
@@ -114,6 +115,17 @@ export function projectRolesOf(held: readonly ProjectRole[], orgAdmin: boolean):
     }
     if (roles.size) roles.add('viewer')
     return [...roles]
+}
+
+/** Whether a member may run the action now: `action.run`, from any role of theirs, and its run list. */
+export function mayRunAction(
+    action: Pick<Action, 'guards'>,
+    member: { orgRole: string; projectRoles: readonly ProjectRole[]; verifiedEmail: string | null }
+) {
+    const org = permissionsOfOrgRole(member.orgRole)
+    if (!org.has('action.run') && !permissionsOfProjectRoles(member.projectRoles).has('action.run'))
+        return false
+    return inRunList(action, projectRolesOf(member.projectRoles, org.has('org.manage')), member.verifiedEmail)
 }
 
 /** Whether the action's run list names someone with these roles and this verified email. */

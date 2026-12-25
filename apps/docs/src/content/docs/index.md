@@ -37,8 +37,8 @@ Grant is a pre-alpha, self-hosted dashboard for managing releases and deploys on
   and no run. If something the save needs stays busy, Grant tries three times and then returns
   `503 run.access_unavailable` without creating a run; send the same request with the same idempotency key again.
   If the database's clock is behind the server's and has not reached the start of a new sign-in, starting,
-  approving, rejecting or cancelling a run returns `503 auth.clock_skew`: try again in a few seconds, and
-  synchronise the two clocks.
+  approving, rejecting, cancelling or ticking a run returns `503 auth.clock_skew`: try again in a
+  few seconds, and synchronise the two clocks.
   If Grant finds an authorized replay before checking a new request, it returns the existing run without
   repeating these checks.
   Freeze windows, freeze dates and business hours are enforced when a run is requested, by the database's clock.
@@ -63,5 +63,13 @@ callbacks, run action buttons in the dashboard and chat, break-glass, and a proj
 not available. Once run callbacks are available, a report that a cancelled run's workflow sends will be noted
 on the run, which stays cancelled. Project configuration approval is already available; it is separate from
 approving a run.
+
+The route for working through a checklist is in place, ahead of the job that will start a checklist run.
+`POST /api/v1/runs/{runId}/checklist` with `{"itemId": "…", "checked": true}` ticks an item of a
+`manual.checklist` run, or unticks it with `false`, and records who did it and when. It needs a signed-in
+session and an `Origin` matching the Grant instance. The checklist's `completedBy` says who may use it:
+`runners`, the default, is anyone who may run the action now; `requester` is the person who asked for the
+run, while they may still run the action; a list of project roles admits whoever holds one. A tick is still
+taken after the run's time limit, until something ends the run. Nothing can be ticked in an archived project.
 
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

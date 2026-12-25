@@ -12,6 +12,7 @@ import {
     openPg,
     openSqlite,
     type RunDecisionStore,
+    type RunWorkStore,
     type Store
 } from '@grantgate/db'
 import { serve } from '@hono/node-server'
@@ -70,7 +71,7 @@ if (privateAccess.length > 0) {
     log.warn({ allowPrivate: privateAccess }, 'egress to these private destinations is allowed')
 }
 
-type ServerStore = Store & GuardedCallbackResultStore & RunDecisionStore
+type ServerStore = Store & GuardedCallbackResultStore & RunDecisionStore & RunWorkStore
 
 /** `file:/data/grant.db` is SQLite; `postgres://…` is Postgres (09 §16.1). */
 async function openStore(url: string): Promise<ServerStore> {
@@ -210,6 +211,7 @@ async function webApp() {
             },
             runStart: { store, clock, ids, log },
             runDecisions: { store, clock, ids, log },
+            runWork: { store, clock, log },
             tokens: {
                 ports: {
                     apiTokens: store,

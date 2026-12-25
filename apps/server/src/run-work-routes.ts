@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: Apache-2.0
+// Tick an item of a running checklist, as a signed-in person (09 §13.4, .plan/11 §19).
+
+import type { Clock } from '@grantgate/core'
+import type { RunWorkStore } from '@grantgate/db'
+import { type Context, Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { z } from 'zod'
+import { readBody } from './body.ts'
+import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
+import { cursorUuid } from './paging.ts'
+import { problem } from './problem.ts'
+import { rateLimit } from './rate-limit.ts'
+import { runNotFound } from './run-decision.ts'
+import { commitCode } from './run-decision-routes.ts'
+import { clockSkewAnswer, recheckAccess, runView } from './run-shared.ts'
+import {
+    evaluateRunWork,
+    progressOf,
+    type RunWorkEvaluation,
+    type RunWorkReads,
+    type RunWorkRequest,
+    workSessionChanged
+} from './run-work.ts'
+import { UNSTORABLE } from './unstorable.ts'
+
+export interface RunWorkRouteOptions {
+    auth: OrgAuth
+    store: RunWorkReads & Pick<RunWorkStore, 'commitChecklistTick'>
+    clock: Clock
+    log?: { error(fields: object, message: string): void }
+}
+
+/** Writes tried for one request, whether each lost to contention or found stale evidence. */
+const MAX_ATTEMPTS = 3
+
+const text = (max: number) =>
+    z
+        .string()
+        .min(1)
+        .max(max)
+        .refine((value) => !UNSTORABLE.test(value), 'Send valid text.')
+const tickBody = z.strictObject({ itemId: text(100), checked: z.boolean() })
+
+const className = (error: unknown) => (error instanceof Error ? error.constructor.name : typeof error)
+
+type Ready = Extract<RunWorkEvaluation, { kind: 'ready' }>
+/** One write of what was judged: false when the evidence no longer matched, so judge again. */
+type Commit = (orgId: string, ready: Ready) => Promise<boolean>
+
+export function runWorkRoutes({ auth, store, clock, log }: RunWorkRouteOptions) {
+    const app = new Hono()
+    // A checklist has up to 30 items, ticked one by one.
+    const rate = rateLimit({ max: 120, windowMs: 60_000, clock })
+    const retry = (c: Context, code: string, title: string, detail: string) =>
+        problem(c, { status: 503, code, title, detail }, { 'retry-after': '1' })
+
+    const answer = (c: Context, { run, checklist }: Pick<Ready, 'run' | 'checklist'>) =>
+        c.json({ run: runView(run), ...(checklist && { checklist: progressOf(checklist, run) }) })
+
+    /** The run as it is now, for a write known to be stored. */
+    const recorded = async (c: Context, ready: Ready) => {
+        try {
+            const run = await store.getRunDetail(ready.run.id)
+            if (run) return answer(c, { run, checklist: ready.checklist })
+        } catch (error) {
+            log?.error(
+                { runId: ready.run.id, errorName: className(error) },
+                'could not read a run after a write on it'
+            )
+        }
+        return retry(
+            c,
+            'run.work_recorded',
+            'Recorded, run not read',
+            'What you sent is recorded. Send it again to see the run.'
+        )
+    }
+
+    /** Judge and write for one request, at most MAX_ATTEMPTS times. */
+    const settle = async (
+        c: Context,
+        first: OrgAccess,
+        runId: string,
+        request: RunWorkRequest,
+        commit: Commit
+    ) => {
+        let access = first
+        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+            let judged: RunWorkEvaluation
+            try {
+                // Someone who lost access since the last attempt learns nothing more about the run.
+                if (attempt > 0) {
+                    const renewed = await recheckAccess(c, auth, first, workSessionChanged)
+                    if (!renewed.ok) return renewed.response
+                    access = renewed.access
+                }
+                judged = await evaluateRunWork(store, access, runId, request)
+            } catch (error) {
+                log?.error(
+                    { runId, errorName: className(error) },
+                    'could not read the evidence for work on a run'
+                )
+                return retry(
+                    c,
+                    'run.snapshot_unavailable',
+                    'Could not check the run',
+                    'This request recorded nothing. Send it again.'
+                )
+            }
+            if (judged.kind === 'refused') return problem(c, judged.problem)
+            if (judged.kind === 'moved') continue
+            try {
+                if (await commit(access.orgId, judged)) return recorded(c, judged)
+            } catch (error) {
+                // run.busy rolled back completely. Anything else may have been written; sending it again is
+                // safe, as a tick that is stored changes nothing.
+                if ((error as { code?: unknown }).code !== 'run.busy') {
+                    log?.error(
+                        { runId, code: commitCode(error), errorName: className(error) },
+                        'a write on a run failed with an unknown outcome'
+                    )
+                    return retry(
+                        c,
+                        'run.write_unconfirmed',
+                        'Could not confirm the write',
+                        'It may or may not be recorded. Send it again to find out; it is never recorded twice.'
+                    )
+                }
+            }
+        }
+        log?.error({ runId }, 'gave up on work on a run after repeated contention or changes')
+        const skewed = await clockSkewAnswer(c, store, access.session)
+        if (skewed) return skewed
+        return retry(
+            c,
+            'run.busy',
+            'The run is busy',
+            'This request recorded nothing, because the run kept changing, or the database is busy. Send it again.'
+        )
+    }
+
+    /** Who is asking, how often, and no more of a body than any of these routes takes. */
+    const limit = bodyLimit({
+        maxSize: 64 * 1024,
+        onError: (c) =>
+            problem(c, {
+                status: 413,
+                code: 'request.too_large',
+                title: 'Body too large',
+                detail: 'Send no more than 64 KB.'
+            })
+    })
+    async function asked<T>(
+        c: Context,
+        schema: z.ZodType<T>,
+        send: string,
+        then: (access: OrgAccess, runId: string, body: T) => Promise<Response>
+    ): Promise<Response> {
+        const allowed = await orgAccess(c, auth)
+        if (!allowed.ok) return allowed.response
+        if (!rate.take(allowed.access.session.user.id))
+            return problem(
+                c,
+                {
+                    status: 429,
+                    code: 'rate_limited',
+                    title: 'Too many changes to runs',
+                    detail: 'You can send up to 120 changes to running runs per minute. Wait a minute, then retry.'
+                },
+                { 'retry-after': '60' }
+            )
+        const judged = async () => {
+            const body = await readBody(c, schema)
+            if (!body.ok)
+                return problem(c, {
+                    status: 422,
+                    code: 'validation.failed',
+                    title: 'Invalid request',
+                    detail: send,
+                    errors: body.issues
+                })
+            const runId = cursorUuid(c.req.param('runId'))
+            return runId ? then(allowed.access, runId, body.value) : problem(c, runNotFound)
+        }
+        let response: Response | undefined
+        const tooLarge = await limit(c, async () => {
+            response = await judged()
+        })
+
+        return tooLarge ?? (response as Response)
+    }
+
+    app.post('/:runId/checklist', (c) =>
+        asked(c, tickBody, 'Send {"itemId": "…", "checked": true or false}.', (access, runId, tick) =>
+            settle(c, access, runId, { kind: 'tick', ...tick }, async (orgId, { evidence }) => {
+                const written = await store.commitChecklistTick({ orgId }, { ...evidence, ...tick })
+                return written !== 'stale'
+            })
+        )
+    )
+
+    return app
+}
