@@ -10,7 +10,7 @@ import {
     SCHEMA_VERSION,
     summarizeChanges
 } from '@grantgate/config-model'
-import { parseVersion, uuidv7Generator, versionSortKey } from '@grantgate/core'
+import { parseVersion, RUN_NAMES, uuidv7Generator, versionSortKey } from '@grantgate/core'
 import { openSqlite } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.ts'
@@ -307,6 +307,35 @@ describe('run dispatch snapshot', () => {
             environment: { id: 'staging', name: 'Staging' }
         })
         expect(await readRunDispatchSnapshot(store, { orgId: ids.next() }, run.id)).toBeUndefined()
+    })
+
+    // Publishing refuses a name these lack (core condition-names.ts), so they must hold no other.
+    it('gives the visibleWhen of an input no name of actor, action or inputs that publishing lacks', async () => {
+        const namespaces = {
+            actor: Object.keys((RUN_NAMES.actor as { keys: object }).keys),
+            action: Object.keys((RUN_NAMES.action as { keys: object }).keys),
+            inputs: ['actor', 'not_actor', 'action', 'not_action', 'inputs', 'not_inputs']
+        }
+        // Each is shown where it holds or where it does not: one that fails shows both.
+        const inputs = Object.entries(namespaces).flatMap(([name, keys]) => {
+            const closed = `${name}.all(k, k in ${JSON.stringify(keys)})`
+
+            return [
+                { key: name, label: name, type: 'text', visibleWhen: closed },
+                { key: `not_${name}`, label: name, type: 'text', visibleWhen: `!${closed}` }
+            ]
+        })
+        await publish({ action: { inputs } })
+
+        const response = await start(person('owner'), {
+            inputs: Object.fromEntries(inputs.map(({ key }) => [key, 'x']))
+        })
+
+        expect(response.status).toBe(422)
+        const { errors } = (await response.json()) as { errors: Array<{ pointer: string }> }
+        expect(errors.map(({ pointer }) => pointer)).toEqual(
+            Object.keys(namespaces).map((name) => `/inputs/not_${name}`)
+        )
     })
 
     it('does not store secret input keys in the admitted run', async () => {
