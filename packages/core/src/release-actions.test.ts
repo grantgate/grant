@@ -77,7 +77,8 @@ const release = {
     fields: {},
     revision: 3,
     createdAt: NOW,
-    supersededBy: null
+    supersededBy: null,
+    authors: []
 } as unknown as ReleaseRecord
 const project = { id: '0193d1f2-0000-7000-8000-0000000000b1', slug: 'web', name: 'Web' }
 

@@ -21,7 +21,18 @@ export interface ReleaseAnnouncement {
     /** The CI run's attempt (GITHUB_RUN_ATTEMPT): tells a re-run from a late result. */
     attempt?: number
     fields?: Record<string, unknown>
+    /**
+     * Who wrote the release. Left out, a release of the same commit keeps the authors it has; `[]` clears
+     * them. Grant keeps no email address.
+     */
+    authors?: ReleaseAuthor[]
     [key: string]: unknown
+}
+
+export interface ReleaseAuthor {
+    name: string
+    login?: string | null
+    commits?: number
 }
 
 export type AnnounceOutcome = 'created' | 'unchanged' | 'updated' | 'status_changed' | 'reannounced'
@@ -40,6 +51,8 @@ export interface AnnouncedRelease {
         status: string
         revision: number
         fields: Record<string, unknown>
+        /** The most commits first. */
+        authors: Array<{ name: string; login: string | null; commits: number }>
     }
     warnings: Array<{ field: string; message: string }>
 }

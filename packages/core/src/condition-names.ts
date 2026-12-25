@@ -84,10 +84,10 @@ const EVENT_KEYS = ['type', 'status', 'release', ...EVENT_PARTS]
 const isPart = (name: Segment) => typeof name === 'string' && EVENT_PARTS.includes(name)
 /** The values of the catalog that are no text: numbers, bools and times. */
 const NOT_TEXT =
-    /^(release\.(revision|createdAt|changesTruncated|version\.(major|minor|patch)|deployments\..+\.(runNumber|finishedAt))|environment\.(order|protected|frozen|locked|withinBusinessHours))$/
+    /^(release\.(revision|createdAt|changesTruncated|authors\.\d+\.commits|version\.(major|minor|patch)|deployments\..+\.(runNumber|finishedAt))|environment\.(order|protected|frozen|locked|withinBusinessHours))$/
 /** The texts that are never null; any other is ruled out as null before it is looked in. */
 const ALWAYS_TEXT =
-    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
+    /^(release\.(id|tag|type|typeName|status|source|version\.(raw|scheme)|authors\.\d+\.name|fields\..+)|project\.(id|slug|name|vars\..+)|environment\.(id|name)|action\..+|actor\.(id|name|source|roles\.\d+)|event\.(type|status))$/
 /** The input types whose values are text. */
 const TEXT_INPUTS = new Set(['text', 'textarea', 'select'])
 const IDENTIFIER = /^[A-Za-z_]\w*$/
@@ -103,7 +103,6 @@ export const factShapes = (environments: ProjectConfig['environments']): Record<
     changes: { list: 'open' },
     changesTruncated: 'value',
     changedPaths: { list: 'value' },
-    authors: { list: 'open' },
     pullRequests: { list: 'open' },
     deployments: {
         keys: Object.fromEntries(

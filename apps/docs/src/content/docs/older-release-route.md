@@ -50,6 +50,7 @@ curl -fsS https://grant.acme.example/internal/release -H 'content-type: applicat
 | `artifact`    | the field named for that release type. With no field that takes it, a good build is refused and a failed one is recorded without it |
 | `commit_sha`  | the commit                                                                                                                          |
 | `release_url` | the release's link, `https` only                                                                                                    |
+| `authors`     | who wrote the release: `{ name, commits }` for each, `login` besides. No email address is kept                                      |
 
 A failed build is recorded even when part of the payload cannot be used. Left out, with a line in the server
 log, are: an `artifact` with no field that can hold it; a `release_url` that is not a usable `https` link; an
@@ -65,7 +66,13 @@ A good build is refused for any of these.
 A field of the release type may also read `tag`, `commit`, `url` and `status`, as from the API. A release
 that waits for a required field is answered `"ok": false`, and its card comes when an announcement sends it.
 
-`changes`, `authors` and `run_url` are accepted and not kept yet: the card does not show them.
+`changes` and `run_url` are accepted and not kept yet: the card does not show them.
+
+The card lists `authors`, the most commits first. A list that is empty, or names nobody, changes nothing. A
+different list for the same commit of a release already built is a new build, as another field value is, on a
+release type that takes re-announcements: runs of the release that have not started expire. The first list a
+release is told is added without a new build. Where the type takes no re-announcements, a release keeps the
+authors it has, and the rest of the announcement is taken.
 
 As with the older bot, every announcement that is taken posts a new card, one with nothing new included, in
 each channel the release is routed to. A card shows the release as it is when it is posted, so two

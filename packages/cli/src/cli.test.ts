@@ -360,7 +360,11 @@ describe('grant release announce', () => {
                 '--field',
                 'image=registry.example.com/web:2.0.0',
                 '--field',
-                'notes=a=b'
+                'notes=a=b',
+                '--author',
+                'Ann Lee=3',
+                '--author',
+                ' Bo '
             ],
             answering(201, announced('created', { status: 'building' }), seen),
             github
@@ -377,7 +381,8 @@ describe('grant release announce', () => {
                 url: 'https://ci.example.com/1',
                 status: 'building',
                 attempt: 3,
-                fields: { image: 'registry.example.com/web:2.0.0', notes: 'a=b' }
+                fields: { image: 'registry.example.com/web:2.0.0', notes: 'a=b' },
+                authors: [{ name: 'Ann Lee', commits: 3 }, { name: 'Bo' }]
             }
         })
     })
@@ -478,6 +483,11 @@ describe('grant release announce', () => {
             [['--set', 'a=1', '--set', 'a.b=2'], '--set a is given twice.'],
             [['--set', 'a.b=1', '--set', 'a=2'], '--set a is given twice.'],
             [['--field', '__proto__=x'], '--field __proto__ cannot be a field key.'],
+            [['--set', 'authors=Ann'], 'Set authors with --author <name>[=<commits>], not --set.'],
+            [['--author', '=3'], '--author takes <name> or <name>=<commits>'],
+            [['--author', 'Ann=many'], '--author takes <name> or <name>=<commits>'],
+            [['--author', 'Ann=12345678'], '--author takes <name> or <name>=<commits>'],
+            [['--author', 'Ann=1', '--author', 'Ann'], '--author Ann is given twice'],
             [['--attempt', '2147483648'], '--attempt must be a whole number from 1 to 2147483647']
         ]
 

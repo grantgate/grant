@@ -25,6 +25,8 @@ export const release = z.strictObject({
     status: z.enum(RELEASE_STATUSES),
     revision: z.int(),
     fields: z.record(z.string(), fieldValue),
+    /** The most commits first; empty when no announce said. */
+    authors: z.array(z.strictObject({ name: z.string(), login: z.string().nullable(), commits: z.int() })),
     readyAt: z.iso.datetime().nullable(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime()

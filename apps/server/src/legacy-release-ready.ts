@@ -32,8 +32,8 @@ const PER_PROJECT_PER_MINUTE = 30
 /** Who a release and its events say announced it. */
 export const LEGACY_ACTOR = 'system:legacy_shim'
 
-/** The old payload's texts, with the most each may be, and its lists. Changes, authors and the build link
- * are checked and not stored: nothing holds them yet. */
+/** The old payload's texts, with the most each may be, and its lists. Changes and the build link are checked
+ * and not stored: nothing holds them yet. */
 const TEXTS = { artifact: 2000, commit_sha: 100, release_url: 2000, run_url: 2000 }
 const LISTS = ['changes', 'authors']
 
@@ -185,6 +185,8 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
 
         const commit = text(given.commit_sha)
         let url = text(given.release_url)?.trim() || undefined
+        // An empty list is what a pipeline that found nobody sends: it takes no authors away.
+        let authors = Array.isArray(given.authors) && given.authors.length > 0 ? given.authors : undefined
         /** The fields, by key, that the announcement goes without: a failed build's only. */
         const without = new Set<string>()
         const announce = () =>
@@ -197,6 +199,7 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
                 tag,
                 commitSha: commit ?? null,
                 url: url ?? null,
+                ...(authors && { authors }),
                 status,
                 // What a field may read by the names the API's announcement has (03 §7.5).
                 payload: { tag, ...(commit && { commit }), ...(url && { url }), status, ...placed },
@@ -220,20 +223,41 @@ export function legacyReleaseReady({ store, releases, log }: LegacyReleaseReadyO
             result = await announce()
         }
 
+        const rejected = () => !result.ok && result.error.code === 'release.reannounce_rejected'
+        // Other authors are another build, which a type that takes no re-announcements refuses. This route took
+        // them without keeping them, and still takes the announcement: the release keeps the ones it has. They
+        // are left out only where that makes the difference.
+        const retryWithoutAuthors = async () => {
+            if (!authors || !rejected()) return
+
+            const sent = authors
+            authors = undefined
+            const retried = await announce()
+
+            if (!retried.ok && retried.error.code === 'release.reannounce_rejected') {
+                authors = sent
+                return
+            }
+
+            result = retried
+            leftOut.push({
+                field: 'authors',
+                message: 'The authors were left out: this release type takes no re-announcements.'
+            })
+        }
+
+        await retryWithoutAuthors()
+
         // A type that takes no re-announcements refuses another build. A field that reads the status makes
         // the same commit look like one, so its failure is sent once more with no field at all.
-        if (
-            status === 'failed' &&
-            !result.ok &&
-            result.error.code === 'release.reannounce_rejected' &&
-            match.ok
-        ) {
+        if (status === 'failed' && rejected() && match.ok) {
             for (const { key } of match.type.fields) without.add(key)
             leftOut.push({
                 field: 'fields',
                 message: 'Every field value was left out: this release type takes no re-announcements.'
             })
             result = await announce()
+            await retryWithoutAuthors()
         }
 
         // Others kept writing the release: nothing was taken, and the same request can be sent again.

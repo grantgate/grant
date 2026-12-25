@@ -360,7 +360,9 @@ describe('where a run’s event is routed', () => {
         "event.release.source != 'api'",
         'event.release.url == null',
         "event['release']['status'] == 'ready'",
-        '!has(event.release.url)'
+        '!has(event.release.url)',
+        'size(event.release.authors) == 0',
+        "!event.release.authors.exists(a, a.login == 'ann')"
     ])('does not match %s once the release was built again, and still tells the default channel', (when) => {
         expect(channelsFor(routes({ when }), rebuilt)).toMatchObject({
             channels: [{ id: 'releases' }],

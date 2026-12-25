@@ -143,6 +143,7 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
                 supersededBy: null,
                 buildAttempt: null,
                 enrichedAt: null,
+                authors: [],
                 updatedAt: input.createdAt,
                 rowVersion: 1,
                 buildPending: false
@@ -500,6 +501,34 @@ describe.each(harnesses)('ReleaseStore on %s', (dialect, make) => {
             status: 'superseded',
             supersededBy: calver.id
         })
+    })
+
+    scenario('keeps the authors of a release, and changes them when told', async () => {
+        const authors = [{ name: 'Ann “Lee” 😀', login: 'ann', commits: 3 }]
+        const told = release('v1.0.0', { authors })
+        const untold = release('v1.1.0')
+
+        await create(told)
+        await create(untold)
+        expect((await store.getRelease(scope, told.id))?.authors).toEqual(authors)
+        expect((await store.getRelease(scope, untold.id))?.authors).toEqual([])
+
+        const next = [{ name: 'Bo', login: null, commits: 0 }]
+        const written = await store.updateRelease(
+            scope,
+            { id: told.id, expected: await readNow(told.id), set: { authors: next }, now: clock.now() },
+            { events: [], jobs: [] }
+        )
+
+        expect(written?.authors).toEqual(next)
+
+        const cleared = await store.updateRelease(
+            scope,
+            { id: told.id, expected: await readNow(told.id), set: { authors: [] }, now: clock.now() },
+            { events: [], jobs: [] }
+        )
+
+        expect(cleared?.authors).toEqual([])
     })
 
     it('refuses ids that are not UUIDs on every dialect', async () => {

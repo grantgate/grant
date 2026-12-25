@@ -534,7 +534,7 @@ describe('a position in a list', () => {
     it.each([
         'event.release.changes[0].sha == "x"',
         'event.release.succeededEnvironments[0] == "staging"',
-        'event.release.authors[0].name == "x"'
+        'event.release.pullRequests[0].title == "x"'
     ])('is an error where a release event always has the list empty: %s', (route) => {
         expect(findings({ route })).toEqual(['error EXP-112'])
         expect(messages({ route })[0]).toContain('A release event always has an empty')
@@ -749,6 +749,22 @@ describe('`in` on what may hold null', () => {
 
     it('says nothing of a map that is always there', () => {
         expect(found({ shown: '"image" in release.fields && "id" in environment' })).toEqual([])
+    })
+})
+
+describe('the authors of a release', () => {
+    it('are a fact Grant records, to a rule and to a route', () => {
+        const shared = 'release.authors.exists(a, a.commits > 2 && a.name == "Ann")'
+
+        expect(found({ rule: shared })).toEqual([])
+        expect(found({ shown: 'size(release.authors) > 1' })).toEqual([])
+        expect(found({ route: 'event.release.authors.exists(a, a.login == "ann")' })).toEqual([])
+    })
+
+    it('carry no email, and a login that may be null', () => {
+        expect(findings({ rule: 'release.authors[0].email == "x"' })).toEqual(['error EXP-112'])
+        expect(findings({ rule: 'release.authors[0].login.startsWith("a")' })).toEqual(['warning EXP-121'])
+        expect(findings({ rule: 'release.authors[0].name.startsWith("a")' })).toEqual([])
     })
 })
 

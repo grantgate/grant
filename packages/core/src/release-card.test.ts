@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { plainText, renderCard } from '@grantgate/card-model'
 import { type ProjectConfig, parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
 import { describe, expect, it } from 'vitest'
 import type { ReleaseRecord } from './ports.ts'
@@ -57,6 +58,7 @@ const release = (overrides: Partial<ReleaseRecord> = {}): ReleaseRecord => ({
     orgId: '0193d1f2-0000-7000-8000-0000000000o1',
     projectId: '0193d1f2-0000-7000-8000-0000000000p1',
     releaseTypeId: 'web',
+    authors: [],
     tag: 'v1.4.2',
     version: {
         scheme: 'semver',
@@ -517,6 +519,40 @@ describe('release cards', () => {
                 now: new Date('2026-12-11T10:00:00Z')
             })
         ).toMatchObject({ status: 'failed', urls: { openInGrant: expect.any(String) } })
+    })
+
+    it('lists who wrote the release on the default card, with credentials in a name hidden', () => {
+        const config = configOf()
+        const token = `ghp_${'a'.repeat(36)}`
+        const channel = config.channels[0] as ProjectConfig['channels'][0]
+        const input = releaseCardInput({
+            release: release({
+                authors: [
+                    { name: 'Ann <b>Lee</b>', login: 'ann', commits: 3 },
+                    { name: `Bo ${token}`, login: null, commits: 0 }
+                ]
+            }),
+            config,
+            project,
+            event: 'release.ready',
+            channel,
+            revision: 7,
+            baseUrl: 'https://grant.example.com',
+            now: new Date('2026-12-11T10:00:00Z')
+        })
+        const card = renderCard(selectCardTemplate(config, 'release.ready', channel, 'web'), input)
+        const lists = card.blocks.filter((block) => block.type === 'list')
+
+        expect(input.lists?.authors).toEqual([
+            { name: 'Ann <b>Lee</b>', commits: 3 },
+            { name: expect.not.stringContaining(token), commits: 0 }
+        ])
+        expect(JSON.stringify(input)).not.toContain(token)
+        // A name is text, never markup, and one with no commits counted stands alone.
+        expect(lists.map((block) => block.items.map(plainText))).toContainEqual([
+            'Ann <b>Lee</b> · 3 commits',
+            expect.not.stringContaining('commit')
+        ])
     })
 
     it('carries what is recommended, with a credential in a rule’s reason hidden', () => {

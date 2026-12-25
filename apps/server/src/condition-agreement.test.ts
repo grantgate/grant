@@ -191,6 +191,7 @@ function release(type: string, status: ReleaseStatus, sent: Record<string, unkno
         status,
         source: 'api',
         fields,
+        authors: [],
         revision: 1,
         configRevisionId: 'revision',
         announcedBy: 'token:ci',

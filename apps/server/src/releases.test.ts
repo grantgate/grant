@@ -265,6 +265,7 @@ describe('POST /api/v1/projects/{project}/releases', () => {
                     image: 'registry.acme.test/web:1.2.3',
                     artifact: 'https://cdn.acme.test/web-1.2.3.tgz'
                 },
+                authors: [],
                 readyAt: now.toISOString(),
                 createdAt: now.toISOString(),
                 updatedAt: now.toISOString()
@@ -324,6 +325,85 @@ describe('POST /api/v1/projects/{project}/releases', () => {
             hint: 'Expected a tag like v*.',
             details: { expected: [{ type: 'web', pattern: 'v*' }] }
         })
+    })
+
+    it('keeps the authors it is sent, and no email address anywhere', async () => {
+        const { token } = await issue()
+        const body = {
+            tag: 'v3.0.0',
+            authors: [
+                { name: 'Bo <bo@acme.test>', commits: 1 },
+                { name: 'Ann', login: 'ann', commits: 6, email: 'ann@acme.test' }
+            ]
+        }
+        const response = await announce(token, body)
+
+        expect(response.status).toBe(201)
+
+        const answer = (await response.json()) as { release: { id: string } }
+
+        expect(answer).toMatchObject({
+            release: {
+                authors: [
+                    { name: 'Ann', login: 'ann', commits: 6 },
+                    { name: 'Bo', login: null, commits: 1 }
+                ]
+            },
+            warnings: [{ field: 'authors' }, { field: 'authors' }]
+        })
+
+        const events = await store.listReleaseEvents({ orgId: org }, answer.release.id)
+        const kept = await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')
+
+        expect(JSON.stringify([answer, events, kept])).not.toContain('acme.test')
+        // Left out, they stay; an empty list is a change to none.
+        expect(await (await announce(token, { tag: 'v3.0.0' })).json()).toMatchObject({
+            outcome: 'unchanged',
+            release: { authors: [{ name: 'Ann' }, { name: 'Bo' }] }
+        })
+        expect(await (await announce(token, { tag: 'v3.0.0', authors: [] })).json()).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, authors: [] }
+        })
+    })
+
+    it('announces a release with more authors than it keeps, and says so', async () => {
+        const { token } = await issue()
+        const authors = Array.from({ length: 101 }, (_, at) => ({ name: `a${at}`, commits: at }))
+        const response = await announce(token, { tag: 'v3.0.0', authors })
+
+        expect(response.status).toBe(201)
+
+        const answer = (await response.json()) as { release: { authors: unknown[] }; warnings: unknown }
+
+        expect(answer.release.authors).toHaveLength(100)
+        expect(answer.warnings).toEqual([{ field: 'authors', message: expect.stringContaining('only') }])
+    })
+
+    it('refuses authors of the wrong shape, pointing at each, and keeps none', async () => {
+        const { token } = await issue()
+        const cases: Array<[unknown, string]> = [
+            ['Ann', '/authors'],
+            [['Ann'], '/authors/0'],
+            [[{ login: 'ann' }], '/authors/0/name'],
+            [[{ name: 'a'.repeat(201) }], '/authors/0/name'],
+            [[{ name: 'Ann', login: 7 }], '/authors/0/login'],
+            [[{ name: 'Ann', commits: -1 }], '/authors/0/commits'],
+            [[{ name: 'Ann', commits: 1.5 }], '/authors/0/commits'],
+            [Array.from({ length: 1001 }, () => ({ name: 'Ann' })), '/authors']
+        ]
+
+        for (const [authors, pointer] of cases) {
+            const response = await announce(token, { tag: 'v3.0.0', authors })
+
+            expect(response.status, pointer).toBe(422)
+            expect(await response.json()).toMatchObject({
+                code: 'validation.failed',
+                errors: [{ pointer }]
+            })
+        }
+
+        expect(await store.findRelease({ orgId: org }, project, 'web', 'v3.0.0')).toBeUndefined()
     })
 
     it('refuses a body of the wrong shape, with a pointer to each problem', async () => {

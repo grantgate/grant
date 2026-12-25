@@ -1229,3 +1229,135 @@ describe('races', () => {
         })
     })
 })
+
+describe('the authors of a release', () => {
+    const ann = { name: 'Ann', login: 'ann', commits: 3 }
+    const bo = { name: 'Bo', login: null, commits: 1 }
+
+    it('are kept as an announce names them, and read by a field that asks for the list', async () => {
+        const s = setup()
+        const who = { ...artifact, key: 'who', type: 'json', required: false, from: 'authors' } as const
+        const releaseTypes = [{ ...mobile, fields: [artifact, who] }]
+        const authors = [
+            { name: 'Bo', commits: 1 },
+            { ...ann, email: 'ann@acme.test' }
+        ]
+        const result = await s.announce({
+            releaseTypes,
+            authors,
+            payload: { fields: { artifact: 'app.aab' }, authors }
+        })
+
+        expect(result).toMatchObject({
+            ok: true,
+            release: { authors: [ann, bo], fields: { who: [ann, bo] } },
+            warnings: [{ field: 'authors' }]
+        })
+        expect(JSON.stringify([s.releases.releases, s.releases.writes])).not.toContain('acme.test')
+    })
+
+    it('are kept when the same commit leaves them out, and dropped for another commit', async () => {
+        const s = setup()
+
+        await s.announce({ authors: [ann] })
+        expect(await s.announce()).toMatchObject({ outcome: 'unchanged', release: { authors: [ann] } })
+        expect(await s.announce({ commitSha: 'abcdef1234' })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, authors: [] }
+        })
+    })
+
+    it.each([
+        ['has no name', [{ name: '', commits: 0 }]],
+        ['is no entry', ['Ann']],
+        ['is an address only', [{ name: 'ann@buildhost' }]]
+    ])('stay when nothing in the list sent can be kept: each %s', async (_, sent) => {
+        const s = setup()
+
+        await s.announce({ authors: [ann] })
+        expect(await s.announce({ authors: sent })).toMatchObject({
+            ok: true,
+            outcome: 'unchanged',
+            release: { revision: 1, authors: [ann] },
+            warnings: expect.arrayContaining([expect.objectContaining({ field: 'authors' })])
+        })
+    })
+
+    it('compare a field that stored the list as it was sent as the list would be kept', async () => {
+        const s = setup()
+        const who = { ...artifact, key: 'who', type: 'json', required: false, from: 'authors' } as const
+        const releaseTypes = [{ ...lifecycle({ reannounce: 'reject' }), fields: [artifact, who] }]
+        const sent = [{ name: 'Bo' }, { name: 'Ann', email: 'ann@acme.test', commits: 3 }]
+        const payload = { fields: { artifact: 'app.aab' }, authors: sent }
+
+        // As stored before authors were kept: the field took the body's list, and the release none.
+        await s.announce({ releaseTypes, payload })
+        expect(await s.announce({ releaseTypes, payload, authors: sent })).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            release: { revision: 1, authors: [{ name: 'Ann' }, { name: 'Bo' }] }
+        })
+        // The field is written as kept, in place: its address is gone.
+        expect(JSON.stringify(s.stored())).not.toContain('acme.test')
+        // A list that says other than that one is still another build.
+        expect(
+            await s.announce({ releaseTypes, payload: { ...payload, authors: [ann] }, authors: [ann] })
+        ).toMatchObject({ ok: false, error: { code: 'release.reannounce_rejected' } })
+    })
+
+    it('make a new revision of a finished release when the list changes or is cleared', async () => {
+        const s = setup()
+
+        await s.announce({ authors: [ann, bo] })
+        expect(await s.announce({ authors: [bo, ann] })).toMatchObject({ outcome: 'unchanged' })
+        expect(await s.announce({ authors: [ann] })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 2, authors: [ann] }
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBe('release_changed')
+        expect(await s.announce({ authors: [] })).toMatchObject({
+            outcome: 'reannounced',
+            release: { revision: 3, authors: [] }
+        })
+    })
+
+    it('are refused like a field where the type takes no re-announcement', async () => {
+        const s = setup()
+        const releaseTypes = [lifecycle({ reannounce: 'reject' })]
+
+        await s.announce({ releaseTypes, authors: [ann] })
+        expect(await s.announce({ releaseTypes, authors: [bo] })).toMatchObject({
+            ok: false,
+            error: { code: 'release.reannounce_rejected' }
+        })
+        expect(s.stored().authors).toEqual([ann])
+    })
+
+    it('are written in place the first time a finished release is told them', async () => {
+        const s = setup()
+        const releaseTypes = [lifecycle({ reannounce: 'reject' })]
+
+        await s.announce({ releaseTypes })
+        expect(await s.announce({ releaseTypes, authors: [ann] })).toMatchObject({
+            ok: true,
+            outcome: 'updated',
+            release: { revision: 1, authors: [ann] }
+        })
+        expect(s.releases.writes[1]?.update?.expireOpenRuns).toBeUndefined()
+        // The event says that they changed, and nobody's name.
+        expect(s.write(1).events).toEqual([
+            { type: 'fields_updated', payload: { changed: ['authors'] }, actor: 'token:ci' }
+        ])
+        expect(s.jobs(1)).toContain('notify.card')
+    })
+
+    it('are replaced in place while the release is still building', async () => {
+        const s = setup()
+
+        await s.announce({ authors: [ann], status: 'building' })
+        expect(await s.announce({ authors: [bo], status: 'building' })).toMatchObject({
+            outcome: 'updated',
+            release: { revision: 1, authors: [bo] }
+        })
+    })
+})

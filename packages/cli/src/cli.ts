@@ -84,6 +84,7 @@ const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', r
         'url',
         'attempt',
         'field',
+        'author',
         'set'
     ]
 }
@@ -92,7 +93,7 @@ const COMMAND_OPTIONS: Record<'run finish' | 'run event' | 'release announce', r
 const MAX_ATTEMPT = 2_147_483_647
 
 /** The body keys `release announce` has options for: `--set` leaves them to those. */
-const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'fields']
+const OWN_KEYS = ['tag', 'type', 'commit', 'ref', 'url', 'status', 'attempt', 'fields', 'authors']
 /** Keys that would reach an object's prototype rather than become data. */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -171,6 +172,8 @@ Commands:
   release announce --tag <tag> [--project <id|slug>] [--type <id>] [--commit <sha>]
                    [--ref <ref>] [--status building|ready|failed] [--url <url>]
                    [--attempt <n>] [--field <key>=<value>]... [--set <path>=<value>]...
+                   [--author <name>[=<commits>]]...
+                     --author names one author of the release, with their number of commits.
                      --set puts a value elsewhere in the body, for a field read from there.
                      Announce a release. Reads GRANT_URL, GRANT_TOKEN (a project CI token)
                      and GRANT_PROJECT. On GitHub Actions, on the push of a tag, the tag,
@@ -219,6 +222,33 @@ function parseFields(values: string[] | undefined): Record<string, string> | und
     return fields
 }
 
+/** `--author <name>[=<commits>]`, each author once: two of one name would read as two people. */
+function parseAuthors(values: string[] | undefined): ReleaseAnnouncement['authors'] {
+    if (!values || values.length === 0) {
+        return undefined
+    }
+
+    const authors: NonNullable<ReleaseAnnouncement['authors']> = []
+
+    for (const value of values) {
+        const at = value.lastIndexOf('=')
+        const name = (at < 0 ? value : value.slice(0, at)).trim()
+        const commits = at < 0 ? undefined : value.slice(at + 1)
+
+        if (name === '' || (commits !== undefined && !/^\d{1,6}$/.test(commits))) {
+            usageError(`--author takes <name> or <name>=<commits>, not "${value}".`)
+        }
+
+        if (authors.some((author) => author.name === name)) {
+            usageError(`--author ${name} is given twice: name each author once, as <name>=<commits>.`)
+        }
+
+        authors.push({ name, ...(commits !== undefined && { commits: Number(commits) }) })
+    }
+
+    return authors
+}
+
 /**
  * `--set path=value`: a value anywhere else in the body, for a field whose `from` reads it there
  * (`--set artifact.url=https://…`). Each path is set once, and none sits inside another.
@@ -240,7 +270,9 @@ function parseSets(values: string[] | undefined): Record<string, unknown> {
             usageError(
                 first === 'fields'
                     ? `Set fields with --field <key>=<value>, not --set ${value.slice(0, at)}.`
-                    : `Set ${first} with --${first}, not --set.`
+                    : first === 'authors'
+                      ? 'Set authors with --author <name>[=<commits>], not --set.'
+                      : `Set ${first} with --${first}, not --set.`
             )
         }
 
@@ -315,6 +347,7 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
     // Like the commit: this run's page is the release's build only when this run pushed its tag.
     const url = option('url') ?? (fromRun ? runUrl : undefined)
     const fields = parseFields(values.field as string[] | undefined)
+    const authors = parseAuthors(values.author as string[] | undefined)
 
     return {
         ...parseSets(values.set as string[] | undefined),
@@ -325,7 +358,8 @@ function announcementOf(values: Options, env: Record<string, string | undefined>
         ...(url && { url }),
         ...(status !== undefined && { status: status as AnnounceStatus }),
         ...(attemptText !== undefined && { attempt: Number(attemptText) }),
-        ...(fields && { fields })
+        ...(fields && { fields }),
+        ...(authors && { authors })
     }
 }
 
@@ -430,6 +464,7 @@ export async function runCli(
                 url: { type: 'string' },
                 attempt: { type: 'string' },
                 field: { type: 'string', multiple: true },
+                author: { type: 'string', multiple: true },
                 set: { type: 'string', multiple: true }
             }
         })
