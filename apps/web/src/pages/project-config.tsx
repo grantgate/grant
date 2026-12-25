@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // A project's configuration (09 §13.3, 03 §19): what is published, and the one shared draft written as a
-// JSON document, checked, published, or sent for approval when it touches a protected environment
+// JSON document, checked, published, or sent for approval when it can affect a protected environment
 // (12 §17). The builder screens of 04 replace the JSON editor later; this page is how a project gets its
 // first published configuration until then.
 
@@ -895,7 +895,7 @@ function DraftForm(props: {
                         <p role="status">
                             No errors.
                             {check.requiresApproval &&
-                                ' It touches a protected environment, so publishing it waits for someone else to approve.'}
+                                ' It can affect a protected environment, so publishing it waits for someone else to approve.'}
                         </p>
                     )}
                     <Issues title="Errors" issues={check.errors} />
@@ -953,7 +953,7 @@ function Pending(props: {
             <h2 className="text-xl font-semibold">Waiting for approval</h2>
             <p>
                 {summary?.touchesProtected
-                    ? 'It touches a protected environment, so someone who can publish and did not write it approves it'
+                    ? 'It can affect a protected environment, so someone who can publish and did not write it approves it'
                     : 'Someone else who can publish approves it'}
                 {summary &&
                     ` (${summary.added} added, ${summary.removed} removed, ${summary.changed} changed)`}
