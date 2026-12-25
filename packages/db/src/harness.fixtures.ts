@@ -67,6 +67,29 @@ function sqliteHarness(): Harness {
     }
 }
 
+/**
+ * Miniflare's test proxy runs a synchronous call such as `prepare()` on a helper thread: this thread blocks
+ * in `Atomics.wait` until the helper stores 1 and then notifies. Under load this thread can see the 1 before
+ * the notify has run. The late notify then wakes the next call while it has no answer yet: the proxy fails
+ * its `message?.id === id` assertion, and every later call reads the answer of the call before it.
+ * So a waiter that is woken with the value unchanged has nothing to read, and goes back to sleep.
+ */
+function ignoreLateNotifies() {
+    const wait = Atomics.wait
+
+    Atomics.wait = ((array: Int32Array, index: number, value: number, timeout?: number) => {
+        let result = wait(array, index, value, timeout)
+
+        while (result === 'ok' && timeout === undefined && Atomics.load(array, index) === value) {
+            result = wait(array, index, value, timeout)
+        }
+
+        return result
+    }) as typeof Atomics.wait
+}
+
+ignoreLateNotifies()
+
 function d1Harness(): Harness {
     const mf = new Miniflare({
         modules: true,
