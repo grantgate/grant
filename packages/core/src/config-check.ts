@@ -285,8 +285,11 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
+            // What a condition means is checked more closely than when some were published, so the new draft
+            // is to repair those. One that does not parse, or uses what is not allowed (EXP-130), was never
+            // taken.
             for (const found of compileCel(expression.source, expression.context).issues) {
-                add(expression.pointer, found)
+                add(expression.pointer, found, ['EXP-120', 'EXP-121', 'EXP-122'].includes(found.code))
             }
             const { place, source } = expression
 

@@ -55,6 +55,15 @@ describe('ReDoS corpus', () => {
         expect(cutOff(() => evaluateCel(must(program), { release: { authors } })).value).toBe(false)
     })
 
+    it('routes matches() through RE2 however it is bracketed and laid out', () => {
+        const { program } = compileCel(
+            '((release.tag)) // ) .matches\r\n . matches ( "(a+)+$" )',
+            'rule.when'
+        )
+        const tag = `${'a'.repeat(5_000)}!`
+        expect(cutOff(() => evaluateCel(must(program), { release: { tag } })).value).toBe(false)
+    })
+
     it('runs glob patterns through RE2 too', () => {
         const { program } = compileCel(`pathsChanged("${'**a'.repeat(20)}")`, 'rule.when')
         const changedPaths = [`${'a'.repeat(5_000)}!`]
