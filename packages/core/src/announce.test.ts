@@ -2,7 +2,14 @@
 // Release ingest (.plan/09 §7.1) and re-announce semantics (.plan/10 §14), against an in-memory repository.
 
 import { describe, expect, it } from 'vitest'
-import { type AnnounceInput, announceRelease, MAX_ANNOUNCE_ATTEMPTS, newCardJobKey } from './announce.ts'
+import {
+    type AnnounceInput,
+    announceRelease,
+    MAX_ANNOUNCE_ATTEMPTS,
+    matchTag,
+    matchTagByType,
+    newCardJobKey
+} from './announce.ts'
 import type { ReleaseRecord, ReleaseWrite } from './ports.ts'
 import { keptChanges } from './release-changes.ts'
 import { memoryReleases, releaseType } from './releases.fixtures.ts'
@@ -56,6 +63,86 @@ function setup() {
         announce: (overrides?: Partial<AnnounceInput>) => announceRelease(ports, input(overrides))
     }
 }
+
+describe('the release type a tag would get', () => {
+    const releaseTypes = [mobile]
+    const read = (overrides: Partial<Parameters<typeof matchTag>[0]> = {}) =>
+        matchTag({ releaseTypes, source: { kind: 'api' }, tag: 'mobile-v1.4.2', ...overrides })
+
+    it('gives the type and the version an announcement of the tag would store', async () => {
+        const s = setup()
+        await s.announce()
+
+        expect(read()).toMatchObject({ ok: true, type: { id: 'mobile' }, version: s.stored().version })
+    })
+
+    it('refuses what an announcement refuses, in the same words', async () => {
+        const announced = await setup().announce({ tag: 'desktop-v1.0.0' })
+
+        expect(read({ tag: 'desktop-v1.0.0' })).toEqual({
+            ok: false,
+            error: announced.ok ? undefined : announced.error
+        })
+    })
+})
+
+describe('the same, a release type at a time', () => {
+    const types = [
+        releaseType('mobile', { pattern: 'mobile-v*' }),
+        releaseType('every', { pattern: '*-v*', branches: ['main'] }),
+        releaseType('web', { pattern: 'web-v*', branches: ['release/*'] }),
+        releaseType('plain', { pattern: 'plain-*' }),
+        {
+            ...releaseType('hand', { pattern: '*' }),
+            detection: { sources: [{ kind: 'manual' as const, conclusion: ['success' as const] }] }
+        }
+    ]
+    const broken = [...types, releaseType('bad', { syntax: 'regex', pattern: 'x(' })]
+
+    it.each<[string, Partial<Parameters<typeof matchTag>[0]>]>([
+        ['one type takes the tag', { tag: 'web-v1.0.0', ref: 'refs/heads/release/1' }],
+        ['two take it', { tag: 'mobile-v1.0.0' }],
+        ['the branch leaves one of two', { tag: 'mobile-v1.0.0', ref: 'refs/heads/dev' }],
+        ['no branch of those that match', { tag: 'web-v1.0.0', ref: 'refs/heads/dev' }],
+        ['no version in it', { tag: 'plain-thing' }],
+        ['no pattern matches', { tag: 'nothing' }],
+        ['no type takes the source', { tag: 'mobile-v1.0.0', source: { kind: 'scm_tag' } }],
+        ['only a manual type does', { tag: '1.2.3', source: { kind: 'manual' } }],
+        ['a named type', { tag: 'mobile-v1.0.0', typeId: 'mobile' }],
+        ['a named type that does not take it', { tag: 'nothing', typeId: 'web' }],
+        ['a type there is not', { tag: 'mobile-v1.0.0', typeId: 'desktop' }],
+        ['a tag with a control character', { tag: 'v\u0001' }],
+        ['a ref that cannot be kept', { tag: 'mobile-v1.0.0', ref: 'x\u0000' }],
+        ['a type that cannot be read', { releaseTypes: broken, tag: 'mobile-v1.0.0' }],
+        ['there is no type', { releaseTypes: [], tag: 'mobile-v1.0.0' }],
+        ['there is no type and the tag is not one', { releaseTypes: [], tag: ' v1' }]
+    ])('answers as matchTag does when %s', async (_name, asked) => {
+        const input = { releaseTypes: types, source: { kind: 'api' as const }, tag: '', ...asked }
+
+        const { taken, each } = await matchTagByType(input, async () => {})
+
+        expect(taken).toEqual(matchTag(input))
+        expect(each).toEqual(
+            input.releaseTypes.map(({ id }) => ({ id, match: matchTag({ ...input, typeId: id }) }))
+        )
+    })
+
+    it('lets the caller run something before each type, which can stop it', async () => {
+        let paced = 0
+        const input = { releaseTypes: types, source: { kind: 'api' as const }, tag: 'mobile-v1.0.0' }
+
+        await matchTagByType(input, async () => {
+            paced += 1
+        })
+
+        expect(paced).toBe(types.length)
+        await expect(
+            matchTagByType(input, async () => {
+                throw new Error('out of time')
+            })
+        ).rejects.toThrow('out of time')
+    })
+})
 
 describe('a first announce', () => {
     it('creates a ready release with its version, fields and card (US-035)', async () => {

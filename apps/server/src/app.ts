@@ -48,6 +48,7 @@ import { type RunStartOptions, runStartRoutes } from './run-start.ts'
 import { type RunWorkRouteOptions, runWorkRoutes } from './run-work-routes.ts'
 import { runCallbackRoutes } from './runs.ts'
 import { setupRoutes } from './setup.ts'
+import { tagTestRoutes } from './tag-test.ts'
 import { type TokenRouteOptions, tokenRoutes } from './tokens.ts'
 
 export interface AppOptions {
@@ -320,6 +321,8 @@ export function createApp(options: AppOptions): Hono {
                     log
                 })
             )
+
+            app.route('/api/v1/projects', tagTestRoutes({ auth: identity.auth, store, roles: store, clock }))
 
             if (identity.projects.releases) {
                 app.route(

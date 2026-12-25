@@ -234,6 +234,10 @@ function regex(tag: string, pattern: string): ReleaseVersion | undefined {
     return hasEmpty(version.prerelease) ? undefined : version
 }
 
+/** What the named groups of a regex version pattern read from a tag; no other scheme has groups to name. */
+export const versionCaptures = (tag: string, spec: VersionSpec) =>
+    spec.scheme === 'regex' ? re2Groups(tag, spec.pattern) : undefined
+
 /** The version in `tag`, or undefined when the tag does not carry one of this scheme. */
 export function parseVersion(tag: string, spec: VersionSpec): ReleaseVersion | undefined {
     switch (spec.scheme) {

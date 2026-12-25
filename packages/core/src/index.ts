@@ -25,6 +25,8 @@ export {
     announceRelease,
     channelCardJobKey,
     MAX_ANNOUNCE_ATTEMPTS,
+    matchTag,
+    matchTagByType,
     newCardJobKey,
     RELEASE_CARD_JOB
 } from './announce.ts'
@@ -182,7 +184,13 @@ export {
     type TagSource,
     type TypeMatch
 } from './release-type.ts'
-export { parseVersion, type ReleaseVersion, VersionFormatError, versionSortKey } from './release-version.ts'
+export {
+    parseVersion,
+    type ReleaseVersion,
+    VersionFormatError,
+    versionCaptures,
+    versionSortKey
+} from './release-version.ts'
 export {
     decideRunApproval,
     type RunApprovalDecision,
