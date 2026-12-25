@@ -66,6 +66,32 @@ export const history = z.strictObject({
 
 export const oneRevision = z.strictObject({ ...listed, document })
 
+/** A revision that was compared; null where nothing is published. */
+export const comparedSide = z
+    .strictObject({
+        revisionId: z.string(),
+        status: z.enum(REVISION_STATUSES),
+        number: z.int().nullable(),
+        /** Of the draft: the version that was compared, as GET …/config/draft answers it. */
+        draftVersion: z.int().optional()
+    })
+    .nullable()
+
+/** A change as 03 §19.4 writes it. `path` names list items by identity, such as `actions[ship].label`. */
+export const change = z.discriminatedUnion('op', [
+    z.strictObject({ op: z.literal('add'), path: z.string(), value: z.unknown() }),
+    z.strictObject({ op: z.literal('remove'), path: z.string() }),
+    z.strictObject({ op: z.literal('replace'), path: z.string(), from: z.unknown(), to: z.unknown() }),
+    z.strictObject({
+        op: z.literal('reorder'),
+        path: z.string(),
+        from: z.array(z.string()),
+        to: z.array(z.string())
+    })
+])
+
+export const compared = z.strictObject({ from: comparedSide, to: comparedSide, changes: z.array(change) })
+
 export const checked = z.union([
     z.strictObject({
         valid: z.literal(true),
@@ -152,6 +178,26 @@ export const revision: RouteDoc = {
     caller: 'member',
     answers: { 200: oneRevision },
     errors: { 403: ['auth.forbidden'], 404: ['not_found'], 503: ['config.revision_unavailable'] }
+}
+
+const sideNames = '"published", "draft", or the revisionId of a published or superseded revision'
+
+export const diff: RouteDoc = {
+    id: 'diffConfig',
+    summary: 'What changes from one configuration to another: by default, what publishing the draft would.',
+    caller: 'member',
+    answers: { 200: compared },
+    query: [
+        { name: 'from', description: `${sideNames}. "published" unless given.` },
+        { name: 'to', description: `${sideNames}. "draft" unless given.` }
+    ],
+    errors: {
+        403: ['auth.forbidden'],
+        404: ['config.no_draft', 'not_found'],
+        409: ['config.unreadable'],
+        422: ['config.invalid'],
+        503: ['config.revision_unavailable']
+    }
 }
 
 export const restoreDraft: RouteDoc = {

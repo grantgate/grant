@@ -747,6 +747,344 @@ describe('projects and their configuration over HTTP', () => {
         })
     })
 
+    describe('GET …/config/diff', () => {
+        const path = '/web/config/diff'
+        const read = async (who: Who, query = '') =>
+            (await (await call(who, 'GET', `${path}${query}`)).json()) as {
+                from: unknown
+                to: unknown
+                changes: Array<{ op: string; path: string }>
+            }
+        /** Revision 1 named One, then revision 2 named Two. */
+        async function twice(who: Who) {
+            await create(who)
+            const first = await published(who, named('One'), null)
+            const second = await published(who, named('Two'), first)
+            return { first, second }
+        }
+
+        it('shows what publishing the draft would change, by default', async () => {
+            const owner = person('owner')
+            const { second } = await twice(owner)
+            const opened = await write(owner, named('Three'), undefined, 'web', second)
+            const { id } = (await opened.json()) as { id: string }
+
+            const response = await call(owner, 'GET', path)
+
+            expect(response.status).toBe(200)
+            expect(response.headers.get('cache-control')).toBe('no-store')
+            // Only what was changed: neither side shows the defaults the other has filled in.
+            expect(await response.json()).toEqual({
+                from: { revisionId: second, status: 'published', number: 2 },
+                to: { revisionId: id, status: 'draft', number: null, draftVersion: 1 },
+                changes: [{ op: 'replace', path: 'project.name', from: 'Two', to: 'Three' }]
+            })
+        })
+
+        it('compares any two revisions of the history, either way round', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+
+            expect(await read(owner, `?from=${first}&to=published`)).toEqual({
+                from: { revisionId: first, status: 'superseded', number: 1 },
+                to: { revisionId: second, status: 'published', number: 2 },
+                changes: [{ op: 'replace', path: 'project.name', from: 'One', to: 'Two' }]
+            })
+            expect((await read(owner, `?from=${second}&to=${first}`)).changes).toEqual([
+                { op: 'replace', path: 'project.name', from: 'Two', to: 'One' }
+            ])
+            expect((await read(owner, '?to=published')).changes).toEqual([])
+        })
+
+        it('writes each kind of change as 03 §19.4 does, naming list items by identity', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const vars = (...keys: string[]) => keys.map((key) => ({ key, value: key.toLowerCase() }))
+            const before = documentOf('web', (document) => {
+                document.variables = vars('A', 'B')
+                document.secrets = [{ name: 'OLD_KEY' }]
+            })
+            const revisionId = await published(owner, before, null)
+            const after = documentOf('web', (document) => {
+                document.variables = vars('B', 'A')
+                document.actions[0].label = 'Deliver'
+                document.channels = [{ id: 'team', kind: 'slack', connection: ids.next(), target: 'C1' }]
+            })
+            await write(owner, after, undefined, 'web', revisionId)
+
+            const { changes } = await read(owner)
+
+            expect(changes).toContainEqual({
+                op: 'replace',
+                path: 'actions[ship].label',
+                from: 'Ship',
+                to: 'Deliver'
+            })
+            expect(changes).toContainEqual({
+                op: 'reorder',
+                path: 'variables',
+                from: ['A', 'B'],
+                to: ['B', 'A']
+            })
+            expect(changes).toContainEqual({ op: 'remove', path: 'secrets[OLD_KEY]' })
+            expect(changes).toContainEqual({
+                op: 'add',
+                path: 'channels[team]',
+                value: expect.objectContaining({ id: 'team', target: 'C1' })
+            })
+            expect(changes).toHaveLength(4)
+        })
+
+        it('compares with nothing where nothing is published', async () => {
+            const owner = person('owner')
+            await create(owner)
+            await write(owner, documentOf())
+
+            const compared = await read(owner)
+
+            expect(compared.from).toBeNull()
+            expect(compared.changes.map(({ op, path }) => `${op} ${path}`)).toEqual(
+                expect.arrayContaining(['add project', 'add environments', 'add actions'])
+            )
+        })
+
+        it('compares the revision that waits for approval', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            await write(owner, withProduction(), undefined, 'web', first)
+            expect((await publish(owner, await tagOf(owner))).status).toBe(202)
+
+            const compared = await read(owner)
+
+            expect(compared.to).toMatchObject({ status: 'pending_approval', number: null })
+            expect(compared.changes.map(({ path }) => path)).toContain('environments[production]')
+        })
+
+        it('says there is no draft, or that the draft cannot be read', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const none = await call(owner, 'GET', path)
+            expect(none.status).toBe(404)
+            expect(await none.json()).toMatchObject({ code: 'config.no_draft' })
+
+            await write(owner, { schemaVersion: SCHEMA_VERSION, project: { slug: 'web', name: 'Web' } })
+            const unread = await call(owner, 'GET', path)
+
+            expect(unread.status).toBe(422)
+            expect(await unread.json()).toMatchObject({
+                code: 'config.invalid',
+                errors: expect.arrayContaining([expect.objectContaining({ path: 'environments' })])
+            })
+        })
+
+        it('answers 404 for anything that is not this project’s history', async () => {
+            const owner = person('owner')
+            await create(owner)
+            const first = await published(owner, documentOf(), null)
+            await write(owner, documentOf(), undefined, 'web', first)
+            const { id: draftId } = (await (await call(owner, 'GET', '/web/config/draft')).json()) as {
+                id: string
+            }
+            await create(owner, 'another')
+            await write(owner, documentOf('another'), undefined, 'another')
+            const theirs = await call(owner, 'GET', '/another/config/draft')
+            const published2 = await call(
+                owner,
+                'POST',
+                '/another/config/publish',
+                { acknowledgeWarnings: true },
+                { 'if-match': theirs.headers.get('etag') as string }
+            )
+            const { revisionId: elsewhere } = (await published2.json()) as { revisionId: string }
+            const stranger = person('owner')
+            const otherOrg = ids.next()
+            people.set(stranger.id, { id: stranger.id, active: otherOrg, roles: { [otherOrg]: 'owner' } })
+
+            // A revision of another project, the draft by its id, an id of no revision, and no id at all.
+            for (const ref of [elsewhere, draftId, ids.next(), 'latest']) {
+                for (const side of ['from', 'to']) {
+                    const response = await call(owner, 'GET', `${path}?${side}=${ref}`)
+
+                    expect([ref, response.status, await codeOf(response)]).toEqual([ref, 404, 'not_found'])
+                }
+            }
+            // Another organization has no such project, whatever it names it by.
+            expect(await codeOf(await call(stranger, 'GET', `${path}?from=${first}`))).toBe('not_found')
+            await call(stranger, 'POST', '', { slug: 'web', name: 'Web' })
+            const across = await call(stranger, 'GET', `${path}?from=${first}&to=published`)
+            expect([across.status, await codeOf(across)]).toEqual([404, 'not_found'])
+        })
+
+        it('shows nothing to someone who may not configure the project', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            await write(owner, named('Secret plan'), undefined, 'web', second)
+            const member = person('member')
+
+            for (const query of ['', `?from=${first}&to=${second}`, '?to=published', `?from=${ids.next()}`]) {
+                const response = await call(member, 'GET', `${path}${query}`)
+                const text = await response.text()
+
+                expect([response.status, JSON.parse(text).code]).toEqual([403, 'auth.forbidden'])
+                expect(text).not.toContain('Secret plan')
+            }
+            expect((await call({ headers: {} }, 'GET', path)).status).toBe(401)
+        })
+
+        it('says a newer Grant wrote a revision, or that one may have', async () => {
+            const owner = person('owner')
+            const { first } = await twice(owner)
+            const stored = (await store.getRevision(first)) as RevisionRow
+            const unread = async (document: Record<string, unknown>) => {
+                app = build({ getRevision: async () => ({ ...stored, document }) })
+                const response = await call(owner, 'GET', `${path}?from=${first}&to=${first}`)
+
+                expect(response.status).toBe(409)
+                return response.json()
+            }
+
+            expect(await unread({ schemaVersion: 999 })).toMatchObject({
+                code: 'config.unreadable',
+                detail: expect.stringContaining('schemaVersion 999 is newer'),
+                hint: 'Upgrade Grant, or compare other revisions.'
+            })
+            const mayBe = {
+                code: 'config.unreadable',
+                detail: expect.stringContaining('This server cannot read what is stored'),
+                hint: expect.stringMatching(/A newer Grant may have written it.*administrator/)
+            }
+            const [environment] = (stored.document as { environments: object[] }).environments
+
+            // A field or a value a later release added under the same schemaVersion, and damage.
+            expect(await unread({ ...(stored.document as object), addedLater: true })).toMatchObject(mayBe)
+            expect(
+                await unread({
+                    ...(stored.document as object),
+                    environments: [{ ...environment, color: 'addedLater' }]
+                })
+            ).toMatchObject(mayBe)
+            expect(await unread({ schemaVersion: SCHEMA_VERSION, project: 'web' })).toMatchObject(mayBe)
+        })
+
+        it('logs a failed read without its words, and leaves a fault in comparing as one', async () => {
+            const owner = person('owner')
+            const { first } = await twice(owner)
+            const logged: Array<[object, string]> = []
+            const log: ErrorLog = { error: (fields, message) => logged.push([fields, message]) }
+            app = build(
+                {
+                    getRevision: async () => {
+                        throw new Error('SELECT document FROM the-test')
+                    }
+                },
+                undefined,
+                log
+            )
+            const failed = await call(owner, 'GET', `${path}?to=published`)
+
+            expect(failed.status).toBe(503)
+            expect(await failed.json()).toMatchObject({
+                code: 'config.revision_unavailable',
+                title: 'Could not load what to compare'
+            })
+            expect(logged).toEqual([[expect.any(Object), 'what to compare could not be read']])
+            expect(JSON.stringify(logged)).not.toContain('the-test')
+
+            // Read, and then not what anything here can walk.
+            const stored = (await store.getRevision(first)) as RevisionRow
+            const broken = new Proxy(
+                {},
+                {
+                    get: () => {
+                        throw new Error('test fault')
+                    }
+                }
+            )
+            app = build({ getRevision: async () => ({ ...stored, document: broken }) }, undefined, log)
+
+            expect((await call(owner, 'GET', `${path}?to=published`)).status).toBe(500)
+            expect(logged.at(-1)?.[1]).toBe('a request failed without being handled')
+        })
+
+        it.each(['findProject', 'projectRolesOf'] as const)(
+            'can be asked again when %s fails before anything is compared',
+            async (method) => {
+                const owner = person('owner')
+                await create(owner)
+                const logged: string[] = []
+                app = build(
+                    {
+                        [method]: async () => {
+                            throw new Error('SELECT role FROM the-test')
+                        }
+                    },
+                    undefined,
+                    { error: (fields, message) => logged.push(`${JSON.stringify(fields)} ${message}`) }
+                )
+                const failed = await call(owner, 'GET', path)
+
+                expect([failed.status, await codeOf(failed)]).toEqual([503, 'config.revision_unavailable'])
+                expect(logged).toEqual([expect.stringContaining('what to compare could not be read')])
+                expect(logged.join()).not.toContain('the-test')
+            }
+        )
+
+        /** The app, whose first read of the project is from before revision 2 was published. */
+        function behind(first: string, overrides: Partial<Store> = {}) {
+            const reads = { project: 0 }
+            app = build({
+                findProject: async (orgId, ref) => {
+                    const row = await store.findProject(orgId, ref)
+                    reads.project += 1
+                    return row && reads.project === 1 ? { ...row, publishedRevisionId: first } : row
+                },
+                ...overrides
+            })
+            return reads
+        }
+
+        it.each(['', '?from=draft&to=published'])(
+            'reads again when a publish lands between what is published and the draft (%s)',
+            async (query) => {
+                const owner = person('owner')
+                const { first, second } = await twice(owner)
+                await write(owner, named('Three'), undefined, 'web', second)
+                const reads = behind(first)
+
+                const compared = await read(owner, query)
+
+                expect(query ? compared.to : compared.from).toMatchObject({ revisionId: second })
+                expect(compared.changes).toEqual([expect.objectContaining({ path: 'project.name' })])
+                expect(JSON.stringify(compared.changes)).not.toContain('One')
+                expect(reads.project).toBe(2)
+            }
+        )
+
+        it('compares a draft that really is older than what is published, reading twice and no more', async () => {
+            const owner = person('owner')
+            const { first, second } = await twice(owner)
+            await write(owner, named('Three'), undefined, 'web', second)
+            const reads = { project: 0 }
+            app = build({
+                findProject: async (orgId, ref) => {
+                    reads.project += 1
+                    return store.findProject(orgId, ref)
+                },
+                getOpenRevision: async (projectId) => {
+                    const row = await store.getOpenRevision(projectId)
+                    return row && { ...row, baseRevisionId: first }
+                }
+            })
+
+            expect(await read(owner)).toMatchObject({
+                from: { revisionId: second },
+                changes: [{ op: 'replace', path: 'project.name', from: 'Two', to: 'Three' }]
+            })
+            expect(reads.project).toBe(2)
+        })
+    })
+
     describe('validate and publish', () => {
         it('checks the draft or a document, and says what publishing it would need', async () => {
             const owner = person('owner')
