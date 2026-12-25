@@ -37,6 +37,7 @@ import type { ConnectionStore } from './connection-store.ts'
 import type { ProjectRoleStore } from './project-role-store.ts'
 import type { RunWriteSession } from './run-approval-session.ts'
 import type { EvaluatedCallbackResult } from './run-callback-result.ts'
+import type { RunReadStore } from './run-reads.ts'
 import type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 
 export type RunSource = 'web' | 'chat' | 'api' | 'agent'
@@ -575,6 +576,7 @@ export interface AuthDatabase {
 
 /** Every repository of one database, sharing its connection. */
 export type Store = RunStore &
+    RunReadStore &
     ReleaseStore &
     ConfigStore &
     SetupRepository &

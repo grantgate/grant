@@ -54,6 +54,15 @@ export type {
     RunCompletion,
     RunDecisionStore
 } from './run-decision.ts'
+export type {
+    ListedRun,
+    RunDecisionRow,
+    RunEventPage,
+    RunListQuery,
+    RunReadStore,
+    RunRef,
+    ViewedRun
+} from './run-reads.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type {
     EvaluatedFinish,

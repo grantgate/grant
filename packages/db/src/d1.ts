@@ -11,6 +11,7 @@ import { createSqliteConfigStore } from './sqlite-config-store.ts'
 import { createSqliteConnectionStore } from './sqlite-connection-store.ts'
 import { createSqliteProjectRoleStore } from './sqlite-project-role-store.ts'
 import { createSqliteReleaseStore } from './sqlite-release-store.ts'
+import { createSqliteRunReadStore } from './sqlite-run-reads.ts'
 import { createSqliteSetupStore } from './sqlite-setup-store.ts'
 import {
     createSqliteStore,
@@ -36,6 +37,15 @@ export type {
     RunCompletion,
     RunDecisionStore
 } from './run-decision.ts'
+export type {
+    ListedRun,
+    RunDecisionRow,
+    RunEventPage,
+    RunListQuery,
+    RunReadStore,
+    RunRef,
+    ViewedRun
+} from './run-reads.ts'
 export type { EvaluatedReplayExpiry } from './run-replay-expiry.ts'
 export type {
     EvaluatedFinish,
@@ -86,6 +96,7 @@ export function openD1(binding: D1Database): GuardedCallbackResultStore & Store 
     return {
         ...createSqliteStore(driver),
         ...createSqliteReleaseStore(driver),
+        ...createSqliteRunReadStore(driver),
         ...createSqliteConfigStore(driver),
         ...createSqliteSetupStore(driver),
         ...createSqliteApiTokenStore(driver),

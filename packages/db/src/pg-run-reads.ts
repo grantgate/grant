@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// RunReadStore on Postgres (.plan/10 §14). Ids are uuid columns here: anything else is not found, as on SQLite
+// and D1.
+
+import type { RunStatus } from '@grantgate/config-model'
+import type { ExternalRunRef, RunResult } from '@grantgate/core'
+import { and, asc, desc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { isUuid } from './config-store.ts'
+import type { PgDb } from './pg-store.ts'
+import {
+    approvalsGiven,
+    isEventCursor,
+    isRunNumber,
+    type ListedRun,
+    namesNothing,
+    type RunDecisionRow,
+    type RunListQuery,
+    type RunReadStore,
+    type RunRef
+} from './run-reads.ts'
+import { approval, project, release, run, runEvent } from './schema/pg.ts'
+import { authUser } from './schema/pg-auth.ts'
+import type { RunEventRow, RunSource } from './store.ts'
+
+const listed = {
+    id: run.id,
+    number: run.number,
+    status: run.status,
+    projectId: run.projectId,
+    projectSlug: project.slug,
+    projectName: project.name,
+    actionId: run.actionId,
+    environmentId: run.environmentId,
+    releaseId: run.releaseId,
+    releaseTag: release.tag,
+    releaseVersion: release.version,
+    actorId: run.actorId,
+    source: run.source,
+    configRevisionId: run.configRevisionId,
+    approvalsRequired: run.approvalsRequired,
+    approvalsGiven,
+    dispatchUncertain: run.dispatchUncertain,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
+    updatedAt: run.updatedAt,
+    expiresAt: run.expiresAt
+}
+const viewed = {
+    ...listed,
+    releaseRevision: run.releaseRevision,
+    currentReleaseRevision: release.revision,
+    commitSha: release.commitSha,
+    inputs: run.inputs,
+    reason: run.reason,
+    timeoutAt: run.timeoutAt,
+    externalRef: run.externalRef,
+    result: run.result,
+    executorState: run.executorState
+}
+
+const inItsProject = and(eq(project.id, run.projectId), eq(project.orgId, run.orgId))
+const itsRelease = and(
+    eq(release.id, run.releaseId),
+    eq(release.projectId, run.projectId),
+    eq(release.orgId, run.orgId)
+)
+
+function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
+    const text = (key: keyof typeof listed) => row[key] as string
+    const optional = (key: keyof typeof listed) => row[key] as string | null
+    const date = (key: keyof typeof listed) => row[key] as Date | null
+
+    return {
+        id: text('id'),
+        number: row.number as number,
+        status: text('status') as RunStatus,
+        project: { id: text('projectId'), slug: text('projectSlug'), name: text('projectName') },
+        actionId: text('actionId'),
+        environmentId: optional('environmentId'),
+        release: {
+            id: text('releaseId'),
+            tag: optional('releaseTag'),
+            version: (row.releaseVersion as { raw: string } | null)?.raw ?? null
+        },
+        actorId: text('actorId'),
+        source: text('source') as RunSource,
+        configRevisionId: optional('configRevisionId'),
+        approvalsRequired: row.approvalsRequired as number,
+        approvalsGiven: row.approvalsGiven as number,
+        dispatchUncertain: row.dispatchUncertain as boolean,
+        createdAt: row.createdAt as Date,
+        startedAt: date('startedAt'),
+        finishedAt: date('finishedAt'),
+        updatedAt: row.updatedAt as Date,
+        expiresAt: date('expiresAt')
+    }
+}
+
+/** What the list asks of a run's row. */
+function matching(orgId: string, query: RunListQuery): SQL | undefined {
+    const { after } = query
+
+    return and(
+        eq(run.orgId, orgId),
+        ...(query.projectId === undefined
+            ? // Written out, so that the partial index of the waiting runs serves it.
+              [sql`run.status = 'awaiting_approval' AND run.expires_at IS NOT NULL`]
+            : [
+                  eq(run.projectId, query.projectId),
+                  query.statuses && inArray(run.status, [...query.statuses]),
+                  query.actionId === undefined ? undefined : eq(run.actionId, query.actionId),
+                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId)
+              ]),
+        ...(after
+            ? [
+                  // The first line is what lets the index start at the cursor.
+                  sql`run.created_at <= ${after.createdAt.toISOString()}`,
+                  or(sql`run.created_at < ${after.createdAt.toISOString()}`, sql`run.id < ${after.id}`)
+              ]
+            : [])
+    )
+}
+
+const referred = (ref: RunRef) =>
+    'id' in ref ? eq(run.id, ref.id) : and(eq(run.projectId, ref.projectId), eq(run.number, ref.number))
+
+export function createPgRunReadStore(db: PgDb): RunReadStore {
+    return {
+        async listRuns({ orgId }, query) {
+            const ids = [orgId, query.projectId, query.after?.id].filter((id) => id !== undefined)
+            if (!ids.every(isUuid) || namesNothing(query)) return []
+            const rows = await db
+                .select(listed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(matching(orgId, query))
+                .orderBy(desc(run.createdAt), desc(run.id))
+                .limit(query.limit)
+
+            return rows.map(toListed)
+        },
+
+        async viewRun({ orgId }, ref) {
+            const known = 'id' in ref ? isUuid(ref.id) : isUuid(ref.projectId) && isRunNumber(ref.number)
+            if (!isUuid(orgId) || !known) return undefined
+            const [row] = await db
+                .select(viewed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(and(eq(run.orgId, orgId), referred(ref)))
+                .limit(1)
+
+            return (
+                row && {
+                    ...toListed(row),
+                    releaseRevision: row.releaseRevision,
+                    currentReleaseRevision: row.currentReleaseRevision,
+                    commitSha: row.commitSha,
+                    inputs: row.inputs,
+                    reason: row.reason,
+                    timeoutAt: row.timeoutAt,
+                    externalRef: row.externalRef as ExternalRunRef | null,
+                    result: row.result as RunResult | null,
+                    executorState: row.executorState as Record<string, unknown> | null
+                }
+            )
+        },
+
+        async listRunDecisions({ orgId }, runId) {
+            if (!isUuid(orgId) || !isUuid(runId)) return []
+            const rows = await db
+                .select({
+                    approverId: approval.approverId,
+                    kind: approval.kind,
+                    decision: approval.decision,
+                    comment: approval.comment,
+                    source: approval.source,
+                    createdAt: approval.createdAt
+                })
+                .from(approval)
+                .where(
+                    and(
+                        eq(approval.orgId, orgId),
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, runId)
+                    )
+                )
+                .orderBy(asc(approval.createdAt), asc(approval.id))
+
+            return rows as RunDecisionRow[]
+        },
+
+        async readRunEvents({ orgId }, runId, page) {
+            const after = 'after' in page ? page.after : undefined
+            if (!isUuid(orgId) || !isUuid(runId) || (after !== undefined && !isEventCursor(after))) return []
+            const rows = await db
+                .select()
+                .from(runEvent)
+                .where(
+                    and(
+                        eq(runEvent.orgId, orgId),
+                        eq(runEvent.runId, runId),
+                        after === undefined ? undefined : gt(runEvent.id, after)
+                    )
+                )
+                .orderBy('last' in page ? desc(runEvent.id) : asc(runEvent.id))
+                .limit('last' in page ? page.last : page.limit)
+            if ('last' in page) rows.reverse()
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as RunEventRow['type'],
+                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+                toStatus: row.toStatus as RunEventRow['toStatus'],
+                payload: row.payload as Record<string, unknown>
+            }))
+        },
+
+        async listUserNames(ids) {
+            const wanted = [...new Set(ids.filter(isUuid))]
+            if (!wanted.length) return []
+
+            return db
+                .select({ id: authUser.id, name: authUser.name })
+                .from(authUser)
+                .where(inArray(authUser.id, wanted))
+        }
+    }
+}

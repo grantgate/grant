@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// RunReadStore on SQLite, shared by better-sqlite3 and D1 (.plan/10 §14). Nothing here may import Node APIs:
+// the D1 entry bundles this file for Workers.
+
+import type { RunStatus } from '@grantgate/config-model'
+import type { ExternalRunRef, RunResult } from '@grantgate/core'
+import { type AnyColumn, and, asc, desc, eq, gt, inArray, or, type SQL, sql } from 'drizzle-orm'
+import { isUuid, sameId } from './config-store.ts'
+import {
+    approvalsGiven,
+    isEventCursor,
+    isRunNumber,
+    type ListedRun,
+    namesNothing,
+    type RunDecisionRow,
+    type RunListQuery,
+    type RunReadStore,
+    type RunRef
+} from './run-reads.ts'
+import { approval, project, release, run, runEvent } from './schema/sqlite.ts'
+import { authUser } from './schema/sqlite-auth.ts'
+import type { SqliteDriver } from './sqlite-store.ts'
+import type { RunEventRow, RunSource } from './store.ts'
+
+/** D1 takes 100 bound values in a query. */
+const MAX_BOUND_IDS = 90
+
+const listed = {
+    id: run.id,
+    number: run.number,
+    status: run.status,
+    projectId: run.projectId,
+    projectSlug: project.slug,
+    projectName: project.name,
+    actionId: run.actionId,
+    environmentId: run.environmentId,
+    releaseId: run.releaseId,
+    releaseTag: release.tag,
+    releaseVersion: release.version,
+    actorId: run.actorId,
+    source: run.source,
+    configRevisionId: run.configRevisionId,
+    approvalsRequired: run.approvalsRequired,
+    approvalsGiven,
+    dispatchUncertain: run.dispatchUncertain,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
+    updatedAt: run.updatedAt,
+    expiresAt: run.expiresAt
+}
+const viewed = {
+    ...listed,
+    releaseRevision: run.releaseRevision,
+    currentReleaseRevision: release.revision,
+    commitSha: release.commitSha,
+    inputs: run.inputs,
+    reason: run.reason,
+    timeoutAt: run.timeoutAt,
+    externalRef: run.externalRef,
+    result: run.result,
+    executorState: run.executorState
+}
+
+const inItsProject = and(eq(project.id, run.projectId), eq(project.orgId, run.orgId))
+const itsRelease = and(
+    eq(release.id, run.releaseId),
+    eq(release.projectId, run.projectId),
+    eq(release.orgId, run.orgId)
+)
+
+/**
+ * The organization of a row, kept off the indexes that lead with it: with no statistics, which Grant never
+ * gathers, SQLite would read all of an organization's rows through one instead of the few through another.
+ */
+const ofOrg = (column: AnyColumn, orgId: string) => sql`+${column} = ${orgId}`
+
+const date = (value: string | null) => (value === null ? null : new Date(value))
+
+/** Null for none, and for text no JSON reader takes. */
+function json<T>(value: string | null): T | null {
+    if (value === null) return null
+    try {
+        return JSON.parse(value) as T
+    } catch {
+        return null
+    }
+}
+
+function toListed(row: Record<keyof typeof listed, unknown>): ListedRun {
+    const text = (key: keyof typeof listed) => row[key] as string
+    const optional = (key: keyof typeof listed) => row[key] as string | null
+
+    return {
+        id: text('id'),
+        number: row.number as number,
+        status: text('status') as RunStatus,
+        project: { id: text('projectId'), slug: text('projectSlug'), name: text('projectName') },
+        actionId: text('actionId'),
+        environmentId: optional('environmentId'),
+        release: {
+            id: text('releaseId'),
+            tag: optional('releaseTag'),
+            version: json<{ raw: string }>(optional('releaseVersion'))?.raw ?? null
+        },
+        actorId: text('actorId'),
+        source: text('source') as RunSource,
+        configRevisionId: optional('configRevisionId'),
+        approvalsRequired: row.approvalsRequired as number,
+        approvalsGiven: row.approvalsGiven as number,
+        dispatchUncertain: row.dispatchUncertain as boolean,
+        createdAt: new Date(text('createdAt')),
+        startedAt: date(optional('startedAt')),
+        finishedAt: date(optional('finishedAt')),
+        updatedAt: new Date(text('updatedAt')),
+        expiresAt: date(optional('expiresAt'))
+    }
+}
+
+/** What the list asks of a run's row. */
+function matching(orgId: string, query: RunListQuery): SQL | undefined {
+    const { after } = query
+    const at = after?.createdAt.toISOString()
+
+    return and(
+        ofOrg(run.orgId, orgId),
+        ...(query.projectId === undefined
+            ? // Written out, so that the partial index of the waiting runs serves it.
+              [sql`run.status = 'awaiting_approval' AND run.expires_at IS NOT NULL`]
+            : [
+                  eq(run.projectId, sameId(query.projectId)),
+                  query.statuses && inArray(run.status, [...query.statuses]),
+                  query.actionId === undefined ? undefined : eq(run.actionId, query.actionId),
+                  query.environmentId === undefined ? undefined : eq(run.environmentId, query.environmentId)
+              ]),
+        ...(after
+            ? [
+                  // The first line is what lets the index start at the cursor.
+                  sql`run.created_at <= ${at}`,
+                  or(sql`run.created_at < ${at}`, sql`run.id < ${sameId(after.id)}`)
+              ]
+            : [])
+    )
+}
+
+const referred = (ref: RunRef) =>
+    'id' in ref
+        ? eq(run.id, sameId(ref.id))
+        : and(eq(run.projectId, sameId(ref.projectId)), eq(run.number, ref.number))
+
+export function createSqliteRunReadStore({ db }: SqliteDriver): RunReadStore {
+    return {
+        async listRuns({ orgId }, query) {
+            // As on Postgres, where ids are uuids: anything else is no cursor.
+            if ((query.after && !isUuid(query.after.id)) || namesNothing(query)) return []
+            const rows = await db
+                .select(listed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(matching(orgId, query))
+                .orderBy(desc(run.createdAt), desc(run.id))
+                .limit(query.limit)
+
+            return rows.map(toListed)
+        },
+
+        async viewRun({ orgId }, ref) {
+            if (!('id' in ref) && !isRunNumber(ref.number)) return undefined
+            const [row] = await db
+                .select(viewed)
+                .from(run)
+                .innerJoin(project, inItsProject)
+                .leftJoin(release, itsRelease)
+                .where(and(eq(run.orgId, orgId), referred(ref)))
+                .limit(1)
+
+            return (
+                row && {
+                    ...toListed(row),
+                    releaseRevision: row.releaseRevision,
+                    currentReleaseRevision: row.currentReleaseRevision,
+                    commitSha: row.commitSha,
+                    inputs: json(row.inputs),
+                    reason: row.reason,
+                    timeoutAt: date(row.timeoutAt),
+                    externalRef: json<ExternalRunRef>(row.externalRef),
+                    result: json<RunResult>(row.result),
+                    executorState: json<Record<string, unknown>>(row.executorState)
+                }
+            )
+        },
+
+        async listRunDecisions({ orgId }, runId) {
+            const rows = await db
+                .select({
+                    approverId: approval.approverId,
+                    kind: approval.kind,
+                    decision: approval.decision,
+                    comment: approval.comment,
+                    source: approval.source,
+                    createdAt: approval.createdAt
+                })
+                .from(approval)
+                .where(
+                    and(
+                        ofOrg(approval.orgId, orgId),
+                        eq(approval.subjectType, 'run'),
+                        eq(approval.subjectId, sameId(runId))
+                    )
+                )
+                .orderBy(asc(approval.createdAt), asc(approval.id))
+
+            return rows.map((row) => ({
+                ...(row as Omit<RunDecisionRow, 'createdAt'>),
+                createdAt: new Date(row.createdAt)
+            }))
+        },
+
+        async readRunEvents({ orgId }, runId, page) {
+            const after = 'after' in page ? page.after : undefined
+            if (after !== undefined && !isEventCursor(after)) return []
+            const rows = await db
+                .select()
+                .from(runEvent)
+                .where(
+                    and(
+                        eq(runEvent.orgId, orgId),
+                        eq(runEvent.runId, sameId(runId)),
+                        after === undefined ? undefined : gt(runEvent.id, after)
+                    )
+                )
+                .orderBy('last' in page ? desc(runEvent.id) : asc(runEvent.id))
+                .limit('last' in page ? page.last : page.limit)
+            if ('last' in page) rows.reverse()
+
+            return rows.map(({ orgId: _org, ...row }) => ({
+                ...row,
+                type: row.type as RunEventRow['type'],
+                fromStatus: row.fromStatus as RunEventRow['fromStatus'],
+                toStatus: row.toStatus as RunEventRow['toStatus'],
+                payload: JSON.parse(row.payload) as Record<string, unknown>,
+                createdAt: new Date(row.createdAt)
+            }))
+        },
+
+        async listUserNames(ids) {
+            const wanted = [...new Set(ids.filter(isUuid).map(sameId))]
+            const names: { id: string; name: string }[] = []
+            for (let start = 0; start < wanted.length; start += MAX_BOUND_IDS) {
+                names.push(
+                    ...(await db
+                        .select({ id: authUser.id, name: authUser.name })
+                        .from(authUser)
+                        .where(inArray(authUser.id, wanted.slice(start, start + MAX_BOUND_IDS))))
+                )
+            }
+
+            return names
+        }
+    }
+}
