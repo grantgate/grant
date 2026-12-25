@@ -51,6 +51,8 @@ export const announce: RouteDoc = {
             'config.unreadable',
             'project.archived',
             'project.not_published',
+            // Only a release made by hand is answered with it: the route for that shares this path.
+            'release.exists',
             'release.reannounce_rejected',
             'release.withdrawn'
         ],

@@ -99,6 +99,7 @@ export interface AnnounceError {
         | 'release.invalid_fields'
         | 'release.missing_fields'
         | 'release.reannounce_rejected'
+        | 'release.exists'
         | 'release.withdrawn'
         | 'release.contended'
     status: 409 | 422 | 503
@@ -424,6 +425,11 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         )
     }
     const scope = { orgId: input.orgId }
+    // A release a person creates in Grant (03 §7.2 `manual`): the form asks for each field by its key, not by
+    // where CI puts it in an announce, and creating is all it does. It never makes another build of a release,
+    // and writes one only while that is still building and nothing but the form has announced it.
+    const byHand = input.source.kind === 'manual'
+    const defs = byHand ? type.fields.map(({ from: _, ...def }) => def) : type.fields
     const supersedes = (next: ReleaseStatus) => next === 'ready' && type.lifecycle.supersede
 
     /**
@@ -445,7 +451,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
         const storedRef = ref ?? same?.ref ?? null
         const storedUrl = url ?? same?.url ?? null
         const resolved = resolveFields(
-            type.fields,
+            defs,
             payload,
             {
                 tag: input.tag,
@@ -464,7 +470,9 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 status: 422,
                 // A sentence, so that the hint after it reads as another.
                 message: `${resolved.issues.map((issue) => issue.message).join('; ')}.`,
-                hint: 'Fix the field values and announce again.',
+                hint: byHand
+                    ? 'Fix the field values and create the release again.'
+                    : 'Fix the field values and announce again.',
                 details: { issues: resolved.issues }
             })
         }
@@ -494,18 +502,20 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                     code: 'release.missing_fields',
                     status: 422,
                     message: `Required fields are missing: ${resolved.missing.join(', ')}.`,
-                    hint: `Send them (${resolved.missing
-                        .map((key) => {
-                            // Where the value goes: `--field key=…`, or the body path the field's `from` reads.
-                            const from = type.fields.find((def) => def.key === key)?.from
+                    hint: byHand
+                        ? `Fill in ${resolved.missing.join(', ')}, then create the release again.`
+                        : `Send them (${resolved.missing
+                              .map((key) => {
+                                  // Where the value goes: `--field key=…`, or the body path the field's `from` reads.
+                                  const from = type.fields.find((def) => def.key === key)?.from
 
-                            return from && from !== `fields.${key}`
-                                ? `${key} at ${from} in the announce body (CLI: --set ${from}=…)`
-                                : `--field ${key}=…`
-                        })
-                        .join(
-                            '; '
-                        )}), announce it as building first, or set the release type to become ready when its fields are complete.`,
+                                  return from && from !== `fields.${key}`
+                                      ? `${key} at ${from} in the announce body (CLI: --set ${from}=…)`
+                                      : `--field ${key}=…`
+                              })
+                              .join(
+                                  '; '
+                              )}), announce it as building first, or set the release type to become ready when its fields are complete.`,
                     details: { missing: resolved.missing }
                 })
             }
@@ -514,12 +524,56 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
             warnings.push(
                 ...resolved.missing.map((field) => ({
                     field,
-                    message: `${field} is required before the release can be ready: it stays building until an announce sends it`
+                    message: `${field} is required before the release can be ready: it stays building until ${byHand ? 'you create it again with it' : 'an announce sends it'}`
                 }))
             )
         }
 
         return { ok: true, fields, given: resolved.given, status, warnings }
+    }
+
+    const exists = (release: ReleaseRecord) =>
+        fail({
+            code: 'release.exists',
+            status: 409,
+            message: `${input.tag} is already a ${type.name} release, and it is ${release.status}.`,
+            hint:
+                release.source === 'manual'
+                    ? 'A release is created once. Tag a new version for another build.'
+                    : 'CI announced it, so CI decides what becomes of it. Tag a new version for another build.',
+            details: { releaseId: release.id, status: release.status, source: release.source }
+        })
+
+    /**
+     * What a send by hand says of a release that is there. Only what it gives counts, never what it leaves out
+     * or a default: `differs` where that is not the stored value, `adds` where nothing is stored in its place.
+     */
+    function heard(release: ReleaseRecord) {
+        const only = resolveFields(
+            defs.map((def) => ({ ...def, default: null })),
+            payload,
+            {}
+        )
+        const given = [
+            ...(commitSha
+                ? [{ held: release.commitSha, same: sameCommit(release.commitSha, commitSha) }]
+                : []),
+            ...(ref ? [{ held: release.ref, same: ref === release.ref }] : []),
+            ...(url ? [{ held: release.url, same: url === release.url }] : []),
+            ...only.given.map((key) => {
+                const held = stored(release.fields, key)
+                // As sent where the field has since stopped taking it: it may still be the value stored.
+                const value = only.fields[key] ?? (input.payload.fields as Record<string, unknown>)[key]
+
+                return { held, same: compared(key, held) === compared(key, value as FieldValue) }
+            })
+        ]
+
+        return {
+            differs: given.some(({ held, same }) => held !== null && !same),
+            adds: given.some(({ held }) => held === null),
+            warnings: only.warnings
+        }
     }
 
     for (let attempt = 0; attempt < MAX_ANNOUNCE_ATTEMPTS; attempt += 1) {
@@ -533,6 +587,17 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 message: `${input.tag} was withdrawn and cannot be announced again.`,
                 hint: 'Tag a new version instead.'
             })
+        }
+
+        if (byHand && existing) {
+            const { differs, adds, warnings } = heard(existing)
+            // The form writes to a release only while it is building and only the form has announced it.
+            const mine = existing.source === 'manual' && existing.status === 'building'
+            // A send asks for a ready release: one that lost its place to a newer one was that, too.
+            const made = existing.status === 'ready' || existing.status === 'superseded'
+
+            if (differs || (!mine && (adds || !made))) return exists(existing)
+            if (!mine) return { ok: true, outcome: 'unchanged', release: existing, warnings }
         }
 
         // What the caller asks for, before a missing field lowers ready to building: the checks below read
@@ -833,7 +898,7 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                 })
             }
 
-            const updated = Object.keys(set).filter(
+            let updated = Object.keys(set).filter(
                 (key) =>
                     ![
                         'status',
@@ -848,6 +913,18 @@ export async function announceRelease(ports: AnnouncePorts, input: AnnounceInput
                         'versionSort'
                     ].includes(key)
             )
+
+            // A release made by hand is no longer the form's once an announce from elsewhere writes to it, and
+            // while it is building also after one that brings nothing new.
+            const takenOver =
+                !byHand &&
+                existing.source === 'manual' &&
+                (existing.status === 'building' || statusChanged || buildFinished || updated.length > 0)
+
+            if (takenOver) {
+                set = { ...set, source: input.source.kind, announcedBy: input.actor }
+                updated = ['source', ...updated]
+            }
 
             if (!statusChanged && !buildFinished && updated.length === 0) {
                 // Same tag, commit, fields, link and status: nothing to do, no new card (10 §14).
