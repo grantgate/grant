@@ -153,23 +153,65 @@ describe('validateHttpRequest', () => {
         expect(codes({ headers: Object.fromEntries(names.map((name) => [name, '1'])) })).toEqual([])
     })
 
-    // A token and the header's name can be pasted into each other's place, so the name is never repeated.
-    it.each([
-        ['X Env', 'a character HTTP does not allow'],
-        ['Authorization: Bearer sentinel', 'a character HTTP does not allow'],
-        ['ghp_sentinel token', 'a character HTTP does not allow'],
-        ['(sentinel)', 'a character HTTP does not allow'],
-        ['sentinel'.repeat(20), 'longer than 100 characters']
-    ])('says which header name is wrong by its place: %j', (name, said) => {
+    // A token and the header's name can be pasted into each other's place, and a token is often a valid name.
+    // A stored document may order its keys anew, so the length helps to tell which one is meant.
+    it.each<[string, object, string]>([
+        ['X Env', { 'X Env': '1' }, 'a character HTTP does not allow'],
+        ['Authorization: Bearer sentinel', { 'Authorization: Bearer sentinel': '1' }, 'does not allow'],
+        ['(sentinel)', { '(sentinel)': '1' }, 'does not allow'],
+        ['sentinel'.repeat(20), { ['sentinel'.repeat(20)]: '1' }, 'longer than 100'],
+        ['ghp_sentinel', { ghp_sentinel: 7 }, 'must be text of at most 8 KB'],
+        ['GHP_SENTINEL', { ghp_sentinel: '1', GHP_SENTINEL: '1' }, 'written twice']
+    ])('says which header is wrong without its name: %j', (name, headers, said) => {
+        const written = { 'X-Ok': '1', ...headers }
         const [issue] = validateHttpRequest({
-            config: { headers: { 'X-Ok': '1', [name]: '1' } },
+            config: { headers: written },
+            mappingKeys: [],
+            resultMode: 'manual'
+        })
+        const place = Object.keys(written).indexOf(name) + 1
+
+        expect(issue?.message).toContain(`Header ${place} of headers (a name of ${name.length} characters)`)
+        expect(issue?.message).toContain(said)
+        expect(issue?.message).not.toMatch(/sentinel|X Env|Authorization/i)
+    })
+
+    it.each(['X-Grant-ghp_sentinel', 'Proxy-ghp_sentinel'])(
+        'does not repeat a name that Grant keeps for itself: %s',
+        (name) => {
+            const said = (config: object) =>
+                validateHttpRequest({ config, mappingKeys: [], resultMode: 'manual' }).map(
+                    (issue) => [issue.code, issue.message] as const
+                )
+
+            expect(said({ headers: { 'X-Ok': '1', [name]: '1' } })).toEqual([
+                [
+                    'executor.http.reserved_header',
+                    `Header 2 of headers (a name of ${name.length} characters) is set by Grant. Remove it from headers.`
+                ]
+            ])
+            expect(said({ auth: { type: 'header', name, secret: '{{ secrets.T }}' } })).toEqual([
+                [
+                    'executor.http.reserved_header',
+                    'auth.name names a header that Grant sets itself. Choose another header.'
+                ]
+            ])
+        }
+    )
+
+    it('does not repeat a name that auth and headers both set', () => {
+        const [issue] = validateHttpRequest({
+            config: {
+                headers: { ghp_sentinel: '1' },
+                auth: { type: 'header', name: 'ghp_sentinel', secret: '{{ secrets.T }}' }
+            },
             mappingKeys: [],
             resultMode: 'manual'
         })
 
-        expect(issue?.message).toContain('Header 2 of headers')
-        expect(issue?.message).toContain(said)
-        expect(issue?.message).not.toMatch(/sentinel|X Env|Authorization|ghp/)
+        expect(issue?.code).toBe('executor.http.auth_header_conflict')
+        expect(issue?.message).toContain('Header 1 of headers (a name of 12 characters)')
+        expect(issue?.message).not.toContain('sentinel')
     })
 
     it('returns issues for any JSON value, in every field', () => {
@@ -272,6 +314,10 @@ describe('HTTP settings with templates', () => {
         ['a header', { headers: { 'X-Release': '{{ release.tag }}' } }],
         ['a credential', { auth: { type: 'basic', username: '{{ project.vars.USER }}', secret } }],
         ['part of a link label', { links: [{ label: '{{ release.tag }} logs', pointer: '/logs' }] }],
+        ['part of a pointer', { runRef: { pointer: '/a/{{ inputs.x }}', urlPointer: '/{{ inputs.y }}' } }],
+        // What a filter is given is not pointer text.
+        ['a pointer with a default', { runRef: { pointer: '/a/{{ inputs.x | default("~") }}' } }],
+        ['a link with a default', { links: [{ label: 'L', pointer: '/{{ inputs.x | default("~") }}' }] }],
         // A template counts as one character, whatever is written before it.
         ['a label at its limit', { links: [{ label: `${'x'.repeat(98)}%{{ inputs.x }}`, pointer: '/u' }] }]
     ])('takes a template for %s', (_, config) => {
@@ -319,6 +365,27 @@ describe('HTTP settings with templates', () => {
         expect(issues[0]?.message).toContain(`A secret cannot be used in ${setting}.`)
     })
 
+    // What a template gives is not known yet: the dispatch judges what it renders to.
+    it.each([
+        { runRef: { pointer: '{{ project.vars.ID }}' } },
+        { runRef: { pointer: '/id', urlPointer: '{{ inputs.pointer }}/url' } },
+        { links: [{ label: 'Logs', pointer: '{{ project.vars.P }}' }] },
+        { runRef: { pointer: '/a~{{ inputs.n }}' } },
+        { links: [{ label: 'Logs', pointer: '/a~{{ inputs.n }}/b' }] },
+        { path: '/a%{{ inputs.code }}' },
+        { path: '/a%4{{ inputs.code }}' },
+        // The template finishes a character of two, three or four bytes.
+        { path: '/a?q=%E0%B8%{{ inputs.code }}' },
+        { path: '/a?q=%C3{{ inputs.code }}' },
+        { path: '/a?q=%E0%B8{{ inputs.code }}' },
+        { path: '/a?q=%F0%9F%9{{ inputs.code }}' },
+        // What a template begins may be any start of a pointer, a `~` included.
+        { runRef: { pointer: '{{ project.vars.BASE }}b' } },
+        { runRef: { pointer: '{{ project.vars.BASE }}1/x~0' } }
+    ])('takes what a template may complete: %j', (config) => {
+        expect(found(config)).toEqual([])
+    })
+
     it.each<[object, string]>([
         [{ path: 'deploys/{{ release.tag }}' }, 'invalid_path'],
         // The leading `/` of a URL's path is literal (07 §11.6).
@@ -326,8 +393,16 @@ describe('HTTP settings with templates', () => {
         [{ path: '/a b/{{ release.tag }}' }, 'invalid_path'],
         [{ path: '{{ project.vars.BASE }}/../admin' }, 'invalid_path'],
         [{ path: `{{ project.vars.BASE }}/${secret}` }, 'invalid_path'],
-        [{ runRef: { pointer: '{{ inputs.id }}' } }, 'invalid_run_ref'],
-        [{ runRef: { pointer: '/a~{{ inputs.x }}' } }, 'invalid_run_ref']
+        [{ runRef: { pointer: 'id/{{ inputs.x }}' } }, 'invalid_run_ref'],
+        [{ runRef: { pointer: '/a~2{{ inputs.x }}' } }, 'invalid_run_ref'],
+        [{ runRef: { pointer: `{{ inputs.id }}/${secret}` } }, 'invalid_run_ref'],
+        [{ path: '/a%zz{{ inputs.x }}' }, 'invalid_path'],
+        [{ path: '/a%{{ inputs.x }}/../admin' }, 'invalid_path'],
+        // Whole characters before the open escape are judged: here `../`, which no run can send.
+        [{ path: '/%2e%2e%2f%{{ inputs.code }}' }, 'invalid_path'],
+        [{ path: '/%2e%2e%2f%C3{{ inputs.code }}' }, 'invalid_path'],
+        [{ runRef: { pointer: '{{ project.vars.BASE }}/a~2b' } }, 'invalid_run_ref'],
+        [{ links: [{ label: 'Logs', pointer: '{{ project.vars.BASE }}/a~' }] }, 'invalid_links']
     ])('refuses %j, whatever its templates give', (config, code) => {
         expect(codes(config, { resultMode: 'manual' })).toEqual([code])
     })

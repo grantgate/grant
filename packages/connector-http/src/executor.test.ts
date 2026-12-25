@@ -207,11 +207,24 @@ describe('the request', () => {
 
     it.each([
         ['a literal secret', { auth: { type: 'bearer', secret: 'typed' } }, {}, /refer to a secret/],
-        ['a header Grant sets', { headers: { Host: 'evil.example' } }, {}, /Host/],
+        ['a header Grant sets', { headers: { Host: 'evil.example' } }, {}, /Header 1 of headers/],
+        // Braces a run renders are text: not a template to fill in.
+        [
+            'a rendered pointer that is none',
+            { runRef: { pointer: '/{{a~b}}' } },
+            {},
+            /runRef needs a JSON Pointer/
+        ],
+        [
+            'a rendered link pointer that is none',
+            { links: [{ label: 'L', pointer: '/{{~}}' }] },
+            {},
+            /links takes/
+        ],
         ['a path off the base', { path: '/../admin' }, {}, /path/],
         ['a secret in the path', { path: secret() }, {}, /path/],
-        ['a line break from an input', { headers: { 'X-N': 'a\r\nX-Evil: 1' } }, {}, /X-N/],
-        ['text outside Latin-1', { headers: { 'X-N': 'สวัสดี' } }, {}, /X-N/],
+        ['a line break from an input', { headers: { 'X-N': 'a\r\nX-Evil: 1' } }, {}, /Header 1 of headers/],
+        ['text outside Latin-1', { headers: { 'X-N': 'สวัสดี' } }, {}, /Header 1 of headers/],
         ['a secret with a line break', { auth: { type: 'bearer', secret: secret('BROKEN') } }, {}, /BROKEN/],
         ['an empty secret', { auth: { type: 'bearer', secret: secret('EMPTY') } }, {}, /EMPTY/],
         [
@@ -246,7 +259,13 @@ describe('the request', () => {
             {},
             /colon/
         ],
-        ['a secret a header cannot carry', { headers: { 'X-N': secret('THAI') } }, {}, /X-N/],
+        ['a secret a header cannot carry', { headers: { 'X-N': secret('THAI') } }, {}, /Header 1 of headers/],
+        [
+            'a secret auth’s header cannot carry',
+            { auth: { type: 'header', name: 'X-Key', secret: secret('THAI') } },
+            {},
+            /The header auth\.name names cannot be sent/
+        ],
         [
             'a link label with an invisible character',
             { links: [{ label: 'a\u202e', pointer: '/u' }] },

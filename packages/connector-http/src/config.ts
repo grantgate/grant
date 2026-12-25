@@ -44,15 +44,29 @@ export const isPlain = (value: unknown): value is Record<string, unknown> =>
     value !== null &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value))
 
-/** A template as written: every interpolation that reads no secret is a placeholder. */
-const written: Read = (value) =>
-    typeof value === 'string'
-        ? templatePieces(value).map((piece) => {
-              if (typeof piece === 'string') return piece
+/**
+ * What a template may complete at the end of a text: a `%` or `~` escape, and the bytes before it that begin
+ * a UTF-8 character of two, three or four and do not end it. Whole characters are not part of it.
+ */
+const OPEN_ESCAPE =
+    /(?:(?:%(?:c[2-9a-f]|d[0-9a-f])|%e[0-9a-f](?:%[89ab][0-9a-f])?|%f[0-4](?:%[89ab][0-9a-f]){0,2})(?:%[0-9a-f]?)?|%[0-9a-f]?|~)$/i
 
-              return piece.secret ? { secret: '' } : 'x'
-          })
-        : undefined
+/**
+ * A template as written: every interpolation that reads no secret is a placeholder. An escape that one may
+ * complete is left out, for the dispatch to judge.
+ */
+const written: Read = (value) => {
+    if (typeof value !== 'string') return undefined
+
+    const pieces = templatePieces(value)
+
+    // Text stands first and last, so every text but the last has an interpolation after it.
+    return pieces.map((piece, at) => {
+        if (typeof piece !== 'string') return piece.secret ? { secret: '' } : 'x'
+
+        return at < pieces.length - 1 ? piece.replace(OPEN_ESCAPE, '') : piece
+    })
+}
 
 const refersToSecret = (parts: Part[] | undefined) => parts?.some((part) => typeof part !== 'string') ?? false
 
@@ -92,11 +106,18 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$/
 const RESERVED =
     /^(?:host|content-length|content-type|content-encoding|content-range|transfer-encoding|accept-encoding|range|connection|keep-alive|upgrade|te|trailer|expect|proxy-.*|idempotency-key|user-agent|traceparent|tracestate|x-grant-.*)$/i
 
-/** Which header is wrong, by its place: the name itself may be a value pasted where the name belongs. */
-function badName(name: string, place: number) {
-    const problem = name.length > 100 ? 'longer than 100 characters' : 'with a character HTTP does not allow'
+/**
+ * A header said without its name, which may be a value pasted where the name belongs. The length helps to tell
+ * which one is meant, as a stored document may order its keys anew.
+ */
+export const headerAt = (name: string, place: number) =>
+    `Header ${place} of headers (a name of ${name.length} characters)`
 
-    return `Header ${place} of headers has a name ${problem}. Use letters, digits and !#$%&'*+.^_\`|~- only, as in X-Request-Source.`
+function badName(name: string, place: number) {
+    const problem =
+        name.length > 100 ? 'is longer than 100 characters' : 'holds a character HTTP does not allow'
+
+    return `${headerAt(name, place)} ${problem}. Use letters, digits and !#$%&'*+.^_\`|~- only, as in X-Request-Source.`
 }
 
 /** The header that auth sets, if it sets one. */
@@ -107,7 +128,7 @@ const headerOf = (auth: Auth) => {
 }
 
 /** Headers whose value is a credential. */
-const CREDENTIAL = /^(?:authorization|proxy-authorization|cookie)$/i
+const CREDENTIAL = /^(?:authorization|cookie)$/i
 const AUTH_KEYS = ['type', 'secret', 'username', 'name']
 const NO_SECRET =
     'auth.secret must refer to a secret, such as {{ secrets.API_TOKEN }}: the configuration holds none.'
@@ -115,9 +136,21 @@ const NO_SECRET =
 /** RFC 6901, naming something inside the answer. */
 const POINTER = /^(?:\/(?:[^~/]|~[01])*)+$/
 
-/** A secret is read only for headers and auth (D-18). */
-const isPointer = (value: unknown): value is string =>
-    typeof value === 'string' && POINTER.test(value) && plainText(written(value)) !== undefined
+/**
+ * Judged as `read` gives it. As written, that leaves out what its templates hold, such as what a filter is
+ * given, and what a template gives is for the dispatch to judge. A secret is read only for headers and auth
+ * (D-18).
+ */
+function isPointer(value: unknown, read: Read): value is string {
+    const text = plainText(read(value))
+
+    if (text === undefined) return false
+
+    const [first, ...more] = read === written ? templatePieces(value as string) : []
+
+    // A template that begins it may give its `/` and more: what follows is judged as after one.
+    return POINTER.test(first === '' && more.length > 0 ? `/${text}` : text)
+}
 
 function successOf(success: unknown): HttpConfig['success'] | undefined {
     if (success !== undefined && !isPlain(success)) return undefined
@@ -179,7 +212,8 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     }
 
     const headers: HttpConfig['headers'] = []
-    const names = new Set<string>()
+    /** Where each name is first written, without its case. */
+    const names = new Map<string, number>()
 
     if (raw.headers !== undefined && !isPlain(raw.headers)) {
         error('invalid_header', 'config.headers', 'headers must be a map of names to values.')
@@ -191,20 +225,22 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         if (!HEADER_NAME.test(name)) {
             error('invalid_header', 'config.headers', badName(name, at + 1))
         } else if (RESERVED.test(name)) {
-            error('reserved_header', 'config.headers', `${name} is set by Grant. Remove it from headers.`)
+            const told = headerAt(name, at + 1)
+
+            error('reserved_header', 'config.headers', `${told} is set by Grant. Remove it from headers.`)
         } else if (names.has(name.toLowerCase())) {
-            error('invalid_header', 'config.headers', `The header ${name} is written twice. Keep one.`)
+            error('invalid_header', 'config.headers', `${headerAt(name, at + 1)} is written twice. Keep one.`)
         } else if (!parts || !headerText(literal(parts))) {
             error(
                 'invalid_header',
                 'config.headers',
-                `The header ${name} must be text of at most 8 KB, without line breaks, control characters or characters outside Latin-1.`
+                `${headerAt(name, at + 1)} must be text of at most 8 KB, without line breaks, control characters or characters outside Latin-1.`
             )
         } else {
             headers.push([name, parts])
         }
 
-        names.add(name.toLowerCase())
+        if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), at + 1)
     }
 
     let auth: Auth = { type: 'none' }
@@ -255,7 +291,9 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
 
             error('invalid_auth', 'config.auth', said(name, 'auth.name', usual))
         } else if (RESERVED.test(name)) {
-            error('reserved_header', 'config.auth', `${name} is set by Grant. Choose another header.`)
+            const usual = 'auth.name names a header that Grant sets itself. Choose another header.'
+
+            error('reserved_header', 'config.auth', usual)
         } else {
             auth = { type, name, secret }
         }
@@ -266,13 +304,16 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     }
 
     const authHeader = headerOf(auth)
+    const clash = authHeader === undefined ? undefined : names.get(authHeader.toLowerCase())
 
-    if (authHeader && names.has(authHeader.toLowerCase())) {
-        error(
-            'auth_header_conflict',
-            'config.auth',
-            `Both auth and headers set ${authHeader}. Remove it from one of them.`
-        )
+    if (clash !== undefined) {
+        // `authorization` is Grant's own word for bearer and basic; a name written in auth is not repeated.
+        const said =
+            auth.type === 'header'
+                ? `${headerAt(auth.name, clash)} is set by auth too`
+                : 'Both auth and headers set authorization'
+
+        error('auth_header_conflict', 'config.auth', `${said}. Remove it from one of them.`)
     }
 
     const contentType = raw.contentType ?? 'json'
@@ -307,14 +348,18 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
     if (raw.runRef !== undefined) {
         const { pointer, urlPointer } = isPlain(raw.runRef) ? raw.runRef : {}
 
-        if (isPointer(pointer) && (urlPointer === undefined || isPointer(urlPointer))) {
+        if (isPointer(pointer, read) && (urlPointer === undefined || isPointer(urlPointer, read))) {
             runRef = { pointer, ...(urlPointer !== undefined && { urlPointer }) }
         } else {
-            const wrong = [pointer, urlPointer].filter((each) => !isPointer(each))
+            const secret = [pointer, urlPointer].some((each) => refersToSecret(read(each)))
             const usual =
                 'runRef needs a JSON Pointer such as /id in pointer, and may have one in urlPointer.'
 
-            error('invalid_run_ref', 'config.runRef', said(wrong, 'runRef', usual))
+            error(
+                'invalid_run_ref',
+                'config.runRef',
+                secret ? `A secret cannot be used in runRef. ${usual}` : usual
+            )
         }
     }
 
@@ -326,7 +371,7 @@ export function readConfig(input: unknown, read: Read): { config: HttpConfig; is
         // Stored with the run, so the same characters are refused as in what is kept of an answer.
         const fits = text && text.length <= 100 && !HIDDEN.test(text)
 
-        return fits && isPointer(pointer) ? [{ label: text, pointer }] : []
+        return fits && isPointer(pointer, read) ? [{ label: text, pointer }] : []
     })
 
     if (
