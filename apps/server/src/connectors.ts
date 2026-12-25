@@ -4,12 +4,19 @@
 // A connector joins here once it has a module that does something with a connection. The manual checklist
 // needs no connection, so it is not offered.
 
-import type { OrgConnection } from '@grantgate/config-model'
+import type { ExecutorKind, OrgConnection } from '@grantgate/config-model'
 import { github } from '@grantgate/connector-github'
 import { googleChat } from '@grantgate/connector-google-chat'
 import { http } from '@grantgate/connector-http'
-import type { ConnectorManifest, ConnectorModule } from '@grantgate/connector-sdk'
+import {
+    type ConnectorManifest,
+    type ConnectorModule,
+    classNameOf,
+    type ExecutorValidator
+} from '@grantgate/connector-sdk'
+import type { ExecutorChecks } from '@grantgate/core'
 import type { ConnectionStore } from '@grantgate/db'
+import { consoleLog, type ErrorLog } from './app-error.ts'
 
 export type ConnectorRegistry = ReadonlyMap<string, ConnectorManifest>
 
@@ -24,6 +31,43 @@ export const MODULES: ReadonlyMap<string, ConnectorModule> = new Map(
 export const CONNECTORS: ConnectorRegistry = registryOf(
     [...MODULES.values()].map((module) => module.manifest)
 )
+
+let checkLog: ErrorLog = consoleLog
+
+/** Where a check that throws is logged: Grant's logger, once there is one. */
+export const logExecutorChecksTo = (log: ErrorLog) => {
+    checkLog = log
+}
+
+/**
+ * Core answers a check that throws with CFG-502 and keeps nothing of what was thrown, so the operator's trace
+ * is left here: the class name only, as a message may quote the settings.
+ */
+const traced =
+    (kind: string, check: ExecutorValidator): ExecutorValidator =>
+    (input) => {
+        try {
+            return check(input)
+        } catch (error) {
+            checkLog.error({ kind, errorName: classNameOf(error) }, 'an executor settings check failed')
+            throw error
+        }
+    }
+
+export const executorChecks = (modules: Iterable<ConnectorModule>): ExecutorChecks =>
+    new Map(
+        [...modules].flatMap((module) =>
+            (Object.entries(module.validators ?? {}) as [ExecutorKind, ExecutorValidator][]).map(
+                ([kind, check]) => [kind, traced(kind, check)] as const
+            )
+        )
+    )
+
+/**
+ * What the offered connectors check of an action's settings (CFG-502). A kind none of them declares, such as
+ * the manual checklist, is checked by the configuration model alone.
+ */
+export const EXECUTOR_CHECKS = executorChecks(MODULES.values())
 
 /**
  * What a connection of this kind can be used as. A kind no longer offered (its connector was removed) can be

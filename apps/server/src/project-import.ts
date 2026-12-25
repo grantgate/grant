@@ -386,6 +386,10 @@ export function importRoutes(options: ImportRouteOptions) {
         // The draft as written, not read back: someone may already have changed it.
         const draft = { id: draftId, draftVersion: 1 }
 
+        // The draft as publishing will judge it, at its own paths: what an import takes but publishing
+        // refuses, a connection not chosen yet included, is for the new draft to put right.
+        const publishing = checkConfig(document, { ...CHECK_CONTEXT, connections })
+
         return c.json(
             {
                 project: { id: projectId, ...body.value.project },
@@ -399,7 +403,9 @@ export function importRoutes(options: ImportRouteOptions) {
                     document
                 },
                 unboundConnections: bound.unboundConnections,
-                secrets: read.envelope.secrets.map((secret) => secret.name)
+                secrets: read.envelope.secrets.map((secret) => secret.name),
+                errors: publishing.errors,
+                warnings: publishing.warnings
             },
             201,
             { etag: etagOf(draft) }

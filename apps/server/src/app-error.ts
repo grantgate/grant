@@ -13,7 +13,7 @@ export interface ErrorLog {
     error(fields: object, message: string): void
 }
 
-const consoleLog: ErrorLog = {
+export const consoleLog: ErrorLog = {
     error: (fields, message) => console.error(JSON.stringify({ ...fields, msg: message }))
 }
 
