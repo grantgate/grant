@@ -107,8 +107,8 @@ const rerunRefused: Problem = {
  * A failed commit has its SQLite code or SQLSTATE only in the store's message, and none at all from D1.
  */
 const COMMIT_CODE =
-    /^Could not commit the run (?:approval|rejection|cancellation) \((SQLITE_[A-Z0-9_]+|SQLSTATE [0-9A-Z]{5})\)/
-const commitCode = (error: unknown) =>
+    /^Could not commit the run (?:approval|rejection|cancellation|checklist tick|result) \((SQLITE_[A-Z0-9_]+|SQLSTATE [0-9A-Z]{5})\)/
+export const commitCode = (error: unknown) =>
     error instanceof Error ? COMMIT_CODE.exec(error.message)?.[1] : undefined
 const className = (error: unknown) => (error instanceof Error ? error.constructor.name : typeof error)
 

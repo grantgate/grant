@@ -6,7 +6,6 @@
 // minute the calendar answered for. It does not hold the requester's access, or what a rule or `visibleWhen` that reads
 // `now` would answer later in that minute.
 
-import { permissionsOfOrgRole, permissionsOfProjectRoles } from '@grantgate/auth'
 import { type Action, EXECUTOR_CAPABILITIES, parseConfig } from '@grantgate/config-model'
 import {
     actionAvailability,
@@ -37,14 +36,7 @@ import { CONNECTORS, type ConnectorRegistry, orgConnectionOf } from './connector
 import { logFields } from './error-text.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
 import { type RunDispatchSnapshot, readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
-import {
-    asksApproval,
-    calendarHold,
-    inRunList,
-    projectRolesOf,
-    runRuleContext,
-    timeWindowOf
-} from './run-shared.ts'
+import { asksApproval, calendarHold, mayRunAction, runRuleContext, timeWindowOf } from './run-shared.ts'
 
 export type DispatchPreflightReads = Pick<ConfigStore, 'getProject' | 'getRevision'> &
     Pick<ConnectionStore, 'getConnection'> &
@@ -164,10 +156,7 @@ async function requesterMayRun(
     // Read at `now`, so that a role expired by then is not among them.
     const [member] = await store.listApprovalCandidates(scope, projectId, now, userId)
     if (member?.userId !== userId) return false
-    const held = member.projectRoles
-    const permissions = permissionsOfOrgRole(member.orgRole)
-    if (!permissions.has('action.run') && !permissionsOfProjectRoles(held).has('action.run')) return false
-    return inRunList(action, projectRolesOf(held, permissions.has('org.manage')), member.verifiedEmail)
+    return mayRunAction(action, member)
 }
 
 async function judge(
