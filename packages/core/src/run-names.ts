@@ -3,7 +3,7 @@
 // `mapping` and a checklist's words with. Publishing judges the names of a template by this list, so a test
 // renders each namespace and fails when the two differ.
 
-import type { Action } from '@grantgate/config-model'
+import type { Action, ProjectConfig } from '@grantgate/config-model'
 
 /**
  * What a name holds when a run renders it. `value` is a value, or null, which renders as empty. An
@@ -83,3 +83,86 @@ const unrecordedUnder = (keys: Readonly<Record<string, RunName>>, prefix: string
 export const UNRECORDED_RELEASE_FACTS: ReadonlySet<string> = new Set(
     unrecordedUnder(RUN_NAMES.release.keys, '')
 )
+
+/**
+ * What a condition finds under a name above, and under the release facts Grant does not record yet: the
+ * type of its value, which is null besides where it may be unset. A name with no type here holds what the
+ * project chooses (a JSON field), so nothing is said of it.
+ */
+export type ValueType =
+    | 'string'
+    | 'number'
+    | 'bool'
+    | 'timestamp'
+    | { list: ValueType }
+    /** A map; `keys` types what stands under those of its keys that are known, and `*` under any other. */
+    | { keys: Readonly<Record<string, ValueType>> }
+
+const typed = (names: string, type: ValueType) =>
+    Object.fromEntries(names.split(' ').map((name) => [name, type]))
+const map = (keys: Readonly<Record<string, ValueType>> = {}) => ({ keys })
+
+const releaseType = map({
+    ...typed('id tag type typeName status source url buildUrl', 'string'),
+    revision: 'number',
+    createdAt: 'timestamp',
+    version: map({
+        ...typed('raw scheme prerelease build', 'string'),
+        ...typed('major minor patch', 'number')
+    }),
+    commit: map(typed('sha shortSha branch message', 'string')),
+    // By release type: see `FIELD_VALUE_TYPES`.
+    fields: map(),
+    ...typed('changes authors pullRequests', { list: map() }),
+    changesTruncated: 'bool',
+    ...typed('changedPaths succeededEnvironments', { list: 'string' }),
+    deployments: map({ '*': map({ status: 'string', runNumber: 'number', finishedAt: 'timestamp' }) })
+})
+
+/** By namespace of a condition; `inputs` is by the action's own inputs (`RUN_INPUT_TYPES`). */
+export const NAMESPACE_TYPES: Readonly<Record<string, ValueType>> = {
+    release: releaseType,
+    project: map({ ...typed('id slug name timezone', 'string'), vars: map({ '*': 'string' }) }),
+    environment: map({
+        ...typed('id name freezeReason lockReason', 'string'),
+        order: 'number',
+        ...typed('protected frozen locked withinBusinessHours', 'bool')
+    }),
+    action: map(typed('id label style executorKind', 'string')),
+    actor: map({
+        ...typed('id email name orgRole source', 'string'),
+        ...typed('roles groups', { list: 'string' })
+    }),
+    now: 'timestamp',
+    // A release event has no environment, action, run or actor: they are null there.
+    event: map({ type: 'string', status: 'string', release: releaseType })
+}
+
+/** By input type; null where a condition never holds a value. */
+export const RUN_INPUT_TYPES: Readonly<Record<Action['inputs'][number]['type'], ValueType | null>> = {
+    text: 'string',
+    textarea: 'string',
+    number: 'number',
+    boolean: 'bool',
+    select: 'string',
+    multiselect: { list: 'string' },
+    datetime: 'timestamp',
+    release: map(typed('id tag', 'string')),
+    environment: map(typed('id name', 'string')),
+    user: map(typed('id email name', 'string')),
+    secret: null
+}
+
+/** By the type of a custom field, as `resolveFields` stores it; null where it is the project's own. */
+export const FIELD_VALUE_TYPES: Readonly<
+    Record<ProjectConfig['releaseTypes'][number]['fields'][number]['type'], ValueType | null>
+> = {
+    text: 'string',
+    url: 'string',
+    number: 'number',
+    enum: 'string',
+    image_ref: 'string',
+    // Stored as text, in one form.
+    datetime: 'string',
+    json: null
+}

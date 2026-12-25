@@ -8,7 +8,7 @@ import type { ASTNode } from '@marcbachmann/cel-js'
 import { compileCel, parseCel } from './cel.ts'
 import type { ContextId } from './contexts.ts'
 
-type Segment = string | number
+export type Segment = string | number
 
 /** `refused` is a name whose every look fails, `has()` too; `has()` of one that is `never` there is false. */
 export type Presence = 'always' | 'sometimes' | 'never' | 'refused'
@@ -90,7 +90,7 @@ interface Facts {
 const ALL = -1n
 const NOTHING: Facts = { truth: 0n, falsity: 0n, trueWithout: 0n, falseWithout: 0n }
 
-type Node = { op: string; args: unknown }
+export type Node = { op: string; args: unknown }
 
 /** Functions that evaluate all they are given: an argument that fails, fails the call. */
 const STRICT = new Set(
@@ -99,14 +99,14 @@ const STRICT = new Set(
     )
 )
 const STRICT_OPERATORS = new Set(['==', '!=', '<', '<=', '>', '>=', '+', '-', '*', '/', '%', 'in', '-_'])
-const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
+export const COMPREHENSIONS = new Set(['all', 'exists', 'exists_one', 'filter', 'map'])
 
 const join = (a: Reads, b: Reads): Reads => (a === undefined ? b : b === undefined ? a : [a, b])
 
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && 'op' in value
 
 /** The nodes in a node's arguments, however they are listed. */
-const childrenOf = (value: unknown): Node[] =>
+export const childrenOf = (value: unknown): Node[] =>
     isNode(value) ? [value] : Array.isArray(value) ? value.flatMap(childrenOf) : []
 
 /** A key written out, so that `a["b"]` reads the name `a.b`. A key worked out is no name. */
@@ -118,7 +118,7 @@ function keyOf(node: Node): Segment | undefined {
 }
 
 /** `a.b["c"]` as what it is taken from, `a`, and the steps taken: `b`, `c`. */
-function chainOf(node: Node) {
+export function chainOf(node: Node) {
     const steps: Segment[] = []
     let from = node
 

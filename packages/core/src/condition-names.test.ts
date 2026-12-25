@@ -139,7 +139,10 @@ const checked = (change: Change, transfer = false) =>
 const found = (change: Change) => {
     const { errors, warnings } = checked(change)
 
-    return [...errors, ...warnings].filter(({ code }) => /^(CFG-209|CFG-210|EXP-)/.test(code))
+    // EXP-120 is a warning of the types compared, which condition-types.test.ts is about.
+    return [...errors, ...warnings.filter(({ code }) => code !== 'EXP-120')].filter(({ code }) =>
+        /^(CFG-209|CFG-210|EXP-)/.test(code)
+    )
 }
 const findings = (change: Change) => found(change).map(({ severity, code }) => `${severity} ${code}`)
 const messages = (change: Change) => found(change).map(({ message }) => message)

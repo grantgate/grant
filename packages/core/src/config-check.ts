@@ -33,6 +33,7 @@ import {
 } from '@grantgate/expression'
 import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
+import { conditionTypeCheck } from './condition-types.ts'
 import { executorIssues, isUnbound } from './executor-check.ts'
 import { executorFieldPolicy } from './executor-fields.ts'
 import type { ExecutorChecks } from './ports.ts'
@@ -280,19 +281,22 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
     const names = runNameCheck(config)
     const conditionNames = conditionNameCheck(config)
     const conditionNulls = conditionNullCheck(config)
+    const conditionTypes = conditionTypeCheck(config)
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
             for (const found of compileCel(expression.source, expression.context).issues) {
                 add(expression.pointer, found)
             }
+            const { place, source } = expression
+
             // A name a published document may hold from before, so the new draft is to repair it.
-            for (const found of expression.place ? conditionNames(expression.place, expression.source) : []) {
+            for (const found of place ? conditionNames(place, source) : []) {
                 add(expression.pointer, found, true)
             }
             // Advice only, which stops nothing.
-            const nulls = expression.place ? conditionNulls(expression.place, expression.source) : []
-            for (const found of nulls) add(expression.pointer, found)
+            const advice = place ? [...conditionNulls(place, source), ...conditionTypes(place, source)] : []
+            for (const found of advice) add(expression.pointer, found)
 
             continue
         }

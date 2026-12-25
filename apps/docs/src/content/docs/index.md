@@ -114,6 +114,11 @@ other than by its name, as in `dyn(environment).name`. A position in a list, suc
 only in a list a release event always has empty: refused where the condition cannot succeed with it, and
 warned of where nothing else in the condition looks at the list.
 
+A comparison between two types is warned of too, where the types are known: of names, of written values,
+and of what `size()`, `int()`, `timestamp()` and a few others answer. `release.version.major == "1"` is never
+true, as the major version is a number, so a rule written so never applies. A JSON field holds what the
+project sends, so nothing is said of it, nor of a comparison with `null`.
+
 A route that fails sends nowhere, and the default channel is then not used. The one exception is a route that
 could not have matched anyway, the values that are null being what they are: nothing is under a null, and
 neither `in` nor a comprehension can look in one. So `event.environment.id == "production"` of a release
