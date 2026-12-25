@@ -20,6 +20,8 @@ export interface FakeRepo {
     workflows: Record<string, FakeWorkflow>
     /** `main` unless given. */
     defaultBranch?: string
+    /** What the installation's owner has approved, for all its repositories: all the App asks for unless given. */
+    granted?: Readonly<Record<string, string>>
 }
 
 export interface FakeGitHubOptions {
@@ -27,6 +29,8 @@ export interface FakeGitHubOptions {
     clientId?: string
     /** `owner/name` → repo. */
     repos?: Record<string, FakeRepo>
+    /** What the App asks of an installation: Actions to read and write, with metadata, unless given. */
+    permissions?: Readonly<Record<string, string>>
     /** false behaves like a GitHub Enterprise Server without run details: dispatch answers 204. */
     returnRunDetails?: boolean
     /** An older server that refuses `return_run_details` as an unknown key (422). */
@@ -128,6 +132,23 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
     const repos = options.repos ?? {
         'acme/app': { installationId: 41, workflows: { 'deploy.yml': {} } }
     }
+    const asked = options.permissions ?? { actions: 'write', metadata: 'read' }
+    /** What the owner of an installation has approved: one thing, whichever of its repositories says it. */
+    const grantedTo = (installationId: number) => {
+        const said = Object.values(repos).flatMap((repo) =>
+            repo.installationId === installationId && repo.granted ? [repo.granted] : []
+        )
+
+        if (new Set(said.map((each) => JSON.stringify(Object.entries(each).sort()))).size > 1) {
+            throw new Error(
+                `The repositories of installation ${installationId} are granted different permissions. Give them the same, or set "granted" on one of them.`
+            )
+        }
+
+        return said[0] ?? asked
+    }
+    // A fake set up wrongly says so at once, not in the middle of a request.
+    for (const repo of Object.values(repos)) grantedTo(repo.installationId)
     const keys = (await crypto.subtle.generateKey(
         {
             name: 'RSASSA-PKCS1-v1_5',
@@ -385,8 +406,20 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
             const installations = [...new Set(Object.values(repos).map((repo) => repo.installationId))]
 
             return path === '/app'
-                ? json({ id: 1, slug: 'grant-fake', name: 'Grant (fake)', client_id: clientId })
-                : json(installations.map((id) => ({ id, account: { login: `account-${id}` } })))
+                ? json({
+                      id: 1,
+                      slug: 'grant-fake',
+                      name: 'Grant (fake)',
+                      client_id: clientId,
+                      permissions: asked
+                  })
+                : json(
+                      installations.map((id) => ({
+                          id,
+                          account: { login: `account-${id}` },
+                          permissions: grantedTo(id)
+                      }))
+                  )
         }
 
         if (installationMatch && request.method === 'GET') {
@@ -438,13 +471,29 @@ export async function fakeGitHub(options: FakeGitHubOptions = {}): Promise<FakeG
                 repositories?: string[]
                 permissions?: Record<string, string>
             }
+            const granted = grantedTo(installationId)
+            const level = (name: string) => PERMISSION_LEVEL[name as keyof typeof PERMISSION_LEVEL] ?? 0
+            const beyond = Object.entries(body.permissions ?? {}).some(
+                ([name, wanted]) => level(granted[name] ?? '') < level(wanted)
+            )
+
+            if (beyond) {
+                return json(
+                    {
+                        message: 'The permissions requested are not granted to this installation.',
+                        status: '422'
+                    },
+                    422
+                )
+            }
+
             const token = `ghs_fake${String(nextToken++).padStart(32, '0')}`
             const expiresAt = now().getTime() + 3600_000
 
             tokens.set(token, {
                 installationId,
                 ...(body.repositories && { repositories: body.repositories }),
-                permissions: body.permissions ?? { actions: 'write' },
+                permissions: body.permissions ?? { ...granted },
                 expiresAt
             })
 
