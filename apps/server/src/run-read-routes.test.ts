@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-// Listing runs over the API end to end. What the queries themselves select is in the store contract tests.
+// Reading runs over the API end to end. What the queries themselves select is in the store contract tests.
+import { documentHash, RUN_EVENT_TYPES } from '@grantgate/config-model'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
+    answer,
     appFor,
     approver,
     BASE,
+    clock,
     exec,
     ids,
+    orgId,
     person,
+    post,
     projectId,
     publish,
     releaseId,
     requester,
     rev,
+    rows,
     setUp,
     store,
     tearDown,
     waiting
 } from './run-decision.fixtures.ts'
+import { RUN_EVENTS_SHOWN } from './run-read-routes.ts'
 
 let app: ReturnType<typeof appFor>
 let logs: object[]
@@ -25,15 +32,17 @@ let logs: object[]
 // biome-ignore lint/suspicious/noExplicitAny: read loosely, the tests say which fields they expect.
 type Answer = Record<string, any>
 
-const get = async (user: string | undefined, query: string): Promise<Answer> => {
-    const response = await app.request(`${BASE}/api/v1/runs${query}`, {
+const read = async (user: string | undefined, path: string): Promise<Answer> => {
+    const response = await app.request(`${BASE}/api/v1${path}`, {
         headers: user ? { cookie: `__Host-grant_session=${user}` } : {}
     })
     const body = (await response.json()) as Answer
     return { ...body, http: response.status }
 }
 
+const get = (user: string | undefined, query: string) => read(user, `/runs${query}`)
 const list = (query = `?projectId=${projectId}`, user = approver) => get(user, query)
+const view = (runId: string, user = approver) => read(user, `/runs/${runId}`)
 const idsOf = (body: { items?: { id: string }[] }) => body.items?.map(({ id }) => id)
 
 /** As a run that has ended and freed its lock. */
@@ -234,5 +243,322 @@ describe('GET /api/v1/runs', () => {
             code: 'not_found'
         })
         expect(idsOf(await list('?status=awaiting_approval', stranger))).toEqual([])
+    })
+})
+
+/** An event of the run, as whatever wrote it left it. */
+const record = (runId: string, type: string, payload: object, actor = 'system') =>
+    exec(
+        'INSERT INTO run_event (org_id, run_id, type, payload, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        orgId,
+        runId,
+        type,
+        JSON.stringify(payload),
+        actor,
+        new Date().toISOString()
+    )
+
+/** Free text holding a credential, as a mistake leaves it. */
+const PASTED = 'Use xoxb-0123456789 once'
+const HIDDEN = 'Use [REDACTED:slack-token] once'
+
+/**
+ * A waiting run of an action with a text input and a secret one. Runs cannot be started with a secret input
+ * yet, so the admitted revision is rewritten, hash and all.
+ */
+async function waitingWithSecret() {
+    const inputs = ['region', 'key'].map((key) => ({ key, label: key.toUpperCase(), type: 'text' }))
+    await publish({ action: { inputs } })
+    const id = await waiting()
+    const [stored] = rows(`SELECT document FROM config_revision WHERE id = '${rev}'`)
+    const document = JSON.parse(stored?.document as string)
+    document.actions[0].inputs[1].type = 'secret'
+    exec(
+        'UPDATE config_revision SET document = ?, document_hash = ? WHERE id = ?',
+        JSON.stringify(document),
+        await documentHash(document),
+        rev
+    )
+    return id
+}
+
+const setRun = (runId: string, columns: Record<string, unknown>) =>
+    exec(
+        `UPDATE run SET ${Object.keys(columns)
+            .map((name) => `${name} = ?`)
+            .join(', ')} WHERE id = ?`,
+        ...Object.values(columns),
+        runId
+    )
+
+describe('GET /api/v1/runs/{runId}', () => {
+    it('shows a waiting run, its inputs and its events', async () => {
+        const id = await waitingWithSecret()
+        setRun(id, { inputs: JSON.stringify({ region: 'eu', key: 'never' }), reason: 'Ship it' })
+
+        expect(await view(id)).toEqual({
+            http: 200,
+            run: {
+                id,
+                number: 1,
+                status: 'awaiting_approval',
+                project: { id: projectId, slug: 'web', name: 'Web' },
+                action: { id: 'ship', label: 'Ship' },
+                environment: { id: 'staging', name: 'Staging', protected: false },
+                release: { id: releaseId, tag: 'v1.2.0', version: expect.any(String), commitSha: null },
+                requester: { id: requester, name: 'A' },
+                source: 'web',
+                createdAt: expect.any(String),
+                startedAt: null,
+                finishedAt: null,
+                updatedAt: expect.any(String),
+                expiresAt: expect.any(String),
+                approvals: { required: 1, recorded: 0 },
+                dispatchUncertain: false,
+                reason: 'Ship it',
+                inputs: [{ key: 'region', label: 'REGION', value: 'eu' }],
+                releaseRevision: 1,
+                releaseChanged: false,
+                executor: 'manual.checklist',
+                resultMode: 'manual',
+                timeoutAt: null,
+                external: null,
+                result: null
+            },
+            events: [
+                {
+                    id: expect.any(Number),
+                    type: 'status_changed',
+                    fromStatus: null,
+                    toStatus: 'awaiting_approval',
+                    actor: `user:${requester}`,
+                    by: { id: requester, name: 'A' },
+                    payload: {},
+                    createdAt: expect.any(String)
+                }
+            ],
+            olderEvents: false
+        })
+    })
+
+    it('is the same run by its number in its project', async () => {
+        const id = await waiting()
+        const byId = await view(id)
+
+        expect(await read(approver, '/projects/web/runs/1')).toEqual(byId)
+        expect(await read(approver, `/projects/${projectId}/runs/1`)).toEqual(byId)
+        expect(await view(id.toUpperCase())).toEqual(byId)
+    })
+
+    it('answers 404 alike for every run the person may not know of', async () => {
+        const id = await waiting()
+        const stranger = person('owner', { org: ids.next() })
+        const missing = {
+            http: 404,
+            type: expect.any(String),
+            title: 'Not found',
+            status: 404,
+            code: 'not_found',
+            detail: 'There is no such run in this organization.'
+        }
+
+        for (const path of [
+            `/runs/${ids.next()}`,
+            '/runs/nope',
+            '/projects/web/runs/2',
+            '/projects/web/runs/0',
+            '/projects/web/runs/01',
+            '/projects/web/runs/one',
+            '/projects/web/runs/99999999999',
+            '/projects/other/runs/1'
+        ])
+            expect(await read(approver, path), path).toMatchObject(missing)
+        expect(await view(id, stranger)).toMatchObject(missing)
+        expect(await read(stranger, '/projects/web/runs/1')).toMatchObject(missing)
+        expect(await read(stranger, `/projects/${projectId}/runs/1`)).toMatchObject(missing)
+        expect(await read(undefined, `/runs/${id}`)).toMatchObject({ http: 401 })
+        expect(await read(undefined, '/projects/web/runs/1')).toMatchObject({ http: 401 })
+    })
+
+    it('gives out nothing of a row, its events or its executor state that it was not made to', async () => {
+        const id = await waitingWithSecret()
+        // Every column of the row that can hold a marker holds one of its own, one added later too.
+        const kept = [
+            ...['id', 'org_id', 'project_id', 'release_id', 'action_id', 'environment_id', 'actor_id'],
+            ...['config_revision_id', 'status', 'source', 'created_at', 'updated_at'],
+            ...['inputs', 'external_ref', 'executor_state', 'result']
+        ]
+        const marked: Record<string, string> = {}
+        let year = 2100
+        for (const { name, type } of rows('PRAGMA table_info(run)') as { name: string; type: string }[]) {
+            if (type.toUpperCase() !== 'TEXT' || kept.includes(name)) continue
+            marked[name] = name.endsWith('_at') ? `${++year}-01-01T00:00:00.000Z` : `zz-column-${name}`
+        }
+        setRun(id, {
+            ...marked,
+            inputs: JSON.stringify({ region: 'zz-ok-input', key: 'zz-secret', other: 'zz-undeclared' }),
+            external_ref: JSON.stringify({
+                id: 'zz-ok-ref',
+                url: 'https://zz-ok-url.acme.test',
+                data: { repo: 'zz-ref-data' },
+                token: 'zz-ref-token'
+            }),
+            executor_state: JSON.stringify({
+                renderedText: { items: { a: 'zz-state-text' } },
+                ticks: { a: { by: 'zz-state-tick' } },
+                unexpected: 'zz-state-other'
+            }),
+            result: JSON.stringify({
+                conclusion: 'zz-ok-conclusion',
+                providerStatus: 'zz-ok-provider',
+                note: 'zz-ok-note',
+                links: [{ label: 'zz-ok-label', url: 'https://zz-ok-link.acme.test', extra: 'zz-link' }],
+                error: {
+                    code: 'zz-ok-code',
+                    message: 'zz-ok-message',
+                    hint: 'zz-ok-hint',
+                    providerStatus: 500,
+                    body: 'zz-error-body'
+                },
+                extra: 'zz-result'
+            })
+        })
+        for (const type of RUN_EVENT_TYPES)
+            record(id, type, {
+                extra: 'zz-payload',
+                errorName: 'zz-error-name',
+                lookup: { repo: 'zz-lookup' },
+                approvalId: 'zz-approval-id',
+                error: { body: 'zz-event-error' },
+                links: [{ label: 'x', url: 'x', extra: 'zz-event-link' }]
+            })
+
+        const body = JSON.stringify(await view(id))
+
+        expect([...new Set(body.match(/zz-[A-Za-z0-9_-]+/g))].toSorted()).toEqual(
+            [
+                'zz-column-reason',
+                'zz-ok-code',
+                'zz-ok-conclusion',
+                'zz-ok-hint',
+                'zz-ok-input',
+                'zz-ok-label',
+                'zz-ok-link',
+                'zz-ok-message',
+                'zz-ok-note',
+                'zz-ok-provider',
+                'zz-ok-ref',
+                'zz-ok-url'
+            ].toSorted()
+        )
+        // Of the row's times, only those a page shows.
+        const shown = ['expires_at', 'finished_at', 'started_at', 'timeout_at']
+        expect([...new Set(body.match(/21\d\d-01-01/g))].toSorted()).toEqual(
+            shown.map((name) => marked[name]?.slice(0, 10)).toSorted()
+        )
+        // The row did hold them.
+        expect(Object.keys(marked)).toEqual(
+            expect.arrayContaining(['callback_token_hash', 'lock_key', 'idempotency_key', 'request_hash'])
+        )
+    })
+
+    it('shows the vote that completes the quorum as the last of those required', async () => {
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        const second = person('admin')
+        const runId = await waiting()
+        const deciding = appFor({ runDecisions: { store, clock, ids } })
+        for (const user of [approver, second])
+            expect(await answer(post(deciding, user, `/${runId}/approve`, {}))).toMatchObject({ http: 200 })
+
+        const { events } = await view(runId)
+
+        expect(events.slice(1)).toMatchObject([
+            { type: 'approval', payload: { approvals: 1, required: 2 } },
+            { type: 'status_changed', toStatus: 'queued', payload: { approvals: 2, required: 2 } }
+        ])
+    })
+
+    it('says what each kind of event says', async () => {
+        const id = await waiting()
+        const error = { code: 'timeout', message: PASTED, hint: PASTED, providerStatus: 500 }
+        const links = [{ label: PASTED, url: 'https://ci.acme.test/1' }]
+        const written: [string, Record<string, unknown>][] = [
+            ['status_changed', { decision: 'rejected' }],
+            ['status_changed', { cancelReason: 'admin', confirmedMayStillBeRunning: true, comment: PASTED }],
+            ['status_changed', { source: 'callback', note: PASTED, links }],
+            ['status_changed', { error }],
+            ['status_changed', { providerStatus: 'success', reason: 'approval_expired' }],
+            ['dispatch_attempt', { attempt: 2 }],
+            ['dispatch_result', { externalRef: '42', afterResult: true }],
+            ['dispatch_result', { retry: true, code: 'rate_limited', stopped: true }],
+            ['dispatch_result', { uncertain: true, reason: 'timeout' }],
+            ['provider_update', { providerStatus: 'in_progress', note: PASTED }],
+            ['callback_event', { status: 'succeeded', note: PASTED, links }],
+            ['approval', { decision: 'approved', approvals: 1, required: 2 }],
+            ['checklist_item', { itemId: 'smoke', checked: true }],
+            ['late_update', { source: 'callback', detailsOmitted: true }],
+            ['error', { during: 'callback', code: 'CALLBACK_MISMATCH', reported: 'failed', provider: 'ok' }],
+            ['error', { during: 'status', code: 'network', message: PASTED, hint: PASTED }]
+        ]
+        for (const [type, payload] of written) record(id, type, payload, 'run_token')
+
+        const { events } = await view(id)
+
+        const expected = JSON.parse(JSON.stringify(written).replaceAll(PASTED, HIDDEN)) as typeof written
+        expect(
+            events.slice(1).map(({ type, payload }: { type: string; payload: object }) => [type, payload])
+        ).toEqual(expected)
+        expect(events[1]).toMatchObject({ actor: 'run_token', by: null })
+    })
+
+    it('redacts free text again as it reads it', async () => {
+        const id = await waitingWithSecret()
+        setRun(id, {
+            inputs: JSON.stringify({ region: PASTED }),
+            reason: PASTED,
+            result: JSON.stringify({ note: PASTED })
+        })
+
+        expect((await view(id)).run).toMatchObject({
+            reason: HIDDEN,
+            inputs: [{ key: 'region', value: HIDDEN }],
+            result: { note: HIDDEN }
+        })
+    })
+
+    it('shows no inputs when nothing says which were secret, and logs why', async () => {
+        const id = await waitingWithSecret()
+        setRun(id, { inputs: JSON.stringify({ region: 'eu', key: 'never' }) })
+        exec("UPDATE config_revision SET document_hash = 'x' || document_hash WHERE id = ?", rev)
+
+        const { run } = await view(id)
+
+        expect(run).toMatchObject({
+            action: { id: 'ship', label: 'ship' },
+            environment: { id: 'staging', name: 'staging', protected: null },
+            inputs: null,
+            executor: null,
+            resultMode: null
+        })
+        expect(logs).toHaveLength(1)
+    })
+
+    it('says when the release is no longer the one the run was asked for', async () => {
+        const id = await waiting()
+        exec('UPDATE release SET revision = 2 WHERE id = ?', releaseId)
+
+        expect((await view(id)).run).toMatchObject({ releaseRevision: 1, releaseChanged: true })
+    })
+
+    it('shows the latest events, and says that there are older ones', async () => {
+        const id = await waiting()
+        for (let i = 0; i < RUN_EVENTS_SHOWN; i++) record(id, 'checklist_item', { itemId: `${i}` })
+
+        const { events, olderEvents } = await view(id)
+
+        expect(olderEvents).toBe(true)
+        expect(events).toHaveLength(RUN_EVENTS_SHOWN)
+        expect(events.at(0).payload).toEqual({ itemId: '0' })
+        expect(events.at(-1).payload).toEqual({ itemId: `${RUN_EVENTS_SHOWN - 1}` })
     })
 })

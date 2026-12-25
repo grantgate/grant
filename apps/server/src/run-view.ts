@@ -2,8 +2,15 @@
 // What the API shows of a run (.plan/09 §13.4). Every view is built field by field, never by spreading a row,
 // and people are given by id and name: no answer carries an address.
 
-import { type ProjectConfig, parseConfig } from '@grantgate/config-model'
-import type { ConfigStore, ListedRun } from '@grantgate/db'
+import {
+    type Action,
+    type ProjectConfig,
+    parseConfig,
+    type RunEventType,
+    resultModeOf
+} from '@grantgate/config-model'
+import { type ExternalRunRef, redactSecrets } from '@grantgate/core'
+import type { ConfigStore, ListedRun, RunEventRow, ViewedRun } from '@grantgate/db'
 import { matchesRevisionHash } from './revision-hash.ts'
 
 export interface RunViewPorts {
@@ -95,5 +102,134 @@ export function runView(run: ListedRun, config: ProjectConfig | undefined, names
         // Every approval on record, also one whose approver may no longer give it.
         approvals: { required: run.approvalsRequired, recorded: run.approvalsGiven },
         dispatchUncertain: run.dispatchUncertain
+    }
+}
+
+/** Of an error Grant stored with a run or an event. */
+const ERROR_FIELDS = ['code', 'message', 'hint', 'providerStatus']
+const RESULT_FIELDS = ['conclusion', 'providerStatus', 'note', 'links', 'error']
+
+/** What each kind of event says, field by field. Nothing else of a payload goes out. */
+const EVENT_FIELDS: Record<RunEventType, readonly string[]> = {
+    status_changed: [
+        'source',
+        'decision',
+        // Of the vote that completes the quorum, which is this kind of event and not an `approval`.
+        'approvals',
+        'required',
+        'reason',
+        'cancelReason',
+        'confirmedMayStillBeRunning',
+        'comment',
+        'providerStatus',
+        'note',
+        'links',
+        'detailsOmitted',
+        'error'
+    ],
+    dispatch_attempt: ['attempt'],
+    dispatch_result: ['externalRef', 'afterResult', 'uncertain', 'reason', 'retry', 'code', 'stopped'],
+    provider_update: ['providerStatus', 'note'],
+    callback_event: ['status', 'note', 'links'],
+    approval: ['decision', 'approvals', 'required'],
+    checklist_item: ['itemId', 'checked'],
+    note: [],
+    link: [],
+    card_updated: [],
+    late_update: ['source', 'status', 'note', 'links', 'detailsOmitted'],
+    error: ['during', 'code', 'message', 'hint', 'reported', 'provider']
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** Text is free to hold a token pasted by mistake, so it is redacted as it is read too. */
+const scalar = (value: unknown) =>
+    typeof value === 'string'
+        ? redactSecrets(value)
+        : typeof value === 'number' || typeof value === 'boolean'
+          ? value
+          : undefined
+
+const linksView = (value: unknown) =>
+    Array.isArray(value)
+        ? value.filter(isRecord).map(({ label, url }) => ({ label: scalar(label), url: scalar(url) }))
+        : undefined
+
+/** The fields of `source` named in `fields`, and no others. */
+function pick(source: unknown, fields: readonly string[]): Record<string, unknown> {
+    if (!isRecord(source)) return {}
+
+    return Object.fromEntries(
+        fields.flatMap((field) => {
+            const value = source[field]
+            const shown =
+                field === 'links'
+                    ? linksView(value)
+                    : field === 'error'
+                      ? isRecord(value)
+                          ? pick(value, ERROR_FIELDS)
+                          : undefined
+                      : scalar(value)
+            return shown === undefined ? [] : [[field, shown]]
+        })
+    )
+}
+
+/** The inputs the action declares, in its order. A secret one is left out, its key too. */
+function inputsView(action: Action, stored: unknown) {
+    const values = isRecord(stored) ? stored : {}
+
+    return action.inputs.flatMap(({ key, label, type }) => {
+        if (type === 'secret' || !Object.hasOwn(values, key)) return []
+        const value = values[key]
+        return [{ key, label, value: Array.isArray(value) ? value.map(scalar) : (scalar(value) ?? null) }]
+    })
+}
+
+/** Where the run is at its provider. The connector's own `data` stays in. */
+const externalView = (ref: ExternalRunRef | null) =>
+    ref && { id: scalar(ref.id) ?? null, url: scalar(ref.url) ?? null }
+
+/** A run as its page shows it. */
+export function runDetail(run: ViewedRun, config: ProjectConfig | undefined, names: Names) {
+    const action = config?.actions.find(({ id }) => id === run.actionId)
+    const environment = config?.environments.find(({ id }) => id === run.environmentId)
+    const view = runView(run, config, names)
+
+    return {
+        ...view,
+        environment: view.environment && {
+            ...view.environment,
+            protected: environment?.protected ?? null
+        },
+        release: { ...view.release, commitSha: run.commitSha },
+        reason: run.reason === null ? null : redactSecrets(run.reason),
+        // Null, and not empty, when nothing says which were secret.
+        inputs: action ? inputsView(action, run.inputs) : null,
+        releaseRevision: run.releaseRevision,
+        // Approving is then refused.
+        releaseChanged: run.releaseRevision !== null && run.releaseRevision !== run.currentReleaseRevision,
+        executor: action?.executor.kind ?? null,
+        resultMode: action ? resultModeOf(action) : null,
+        timeoutAt: time(run.timeoutAt),
+        external: externalView(run.externalRef),
+        result: run.result && pick(run.result, RESULT_FIELDS)
+    }
+}
+
+export function runEventView(event: RunEventRow, names: Names) {
+    const account = accountOf(event.actor)
+
+    return {
+        id: event.id,
+        type: event.type,
+        fromStatus: event.fromStatus,
+        toStatus: event.toStatus,
+        actor: event.actor,
+        by: account === undefined ? null : personView(account, names),
+        // A type from a newer Grant says nothing but that it happened.
+        payload: pick(event.payload, EVENT_FIELDS[event.type] ?? []),
+        createdAt: event.createdAt.toISOString()
     }
 }

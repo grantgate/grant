@@ -259,7 +259,7 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
 
         // Before the run callbacks below, whose token check would otherwise answer a run's own path.
         if (identity.runReads) {
-            app.route('/api/v1/runs', runReadRoutes({ auth: identity.auth, ...identity.runReads }))
+            app.route('/api/v1', runReadRoutes({ auth: identity.auth, ...identity.runReads }))
         }
 
         // Before the run callbacks below, whose token check would otherwise answer this path.
