@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Reading runs over the API end to end. What the queries themselves select is in the store contract tests.
 import { documentHash, RUN_EVENT_TYPES } from '@grantgate/config-model'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
     answer,
     appFor,
@@ -9,6 +9,7 @@ import {
     BASE,
     clock,
     exec,
+    grant,
     ids,
     orgId,
     person,
@@ -20,6 +21,7 @@ import {
     rev,
     rows,
     setUp,
+    start,
     store,
     tearDown,
     waiting
@@ -54,7 +56,10 @@ beforeEach(async () => {
     logs = []
     const log = { error: (fields: object, message: string) => logs.push({ ...fields, message }) }
     // The run callbacks check a run token on their paths, which must not answer for a read.
-    app = appFor({ runReads: { store, log } }, { runs: {} as never })
+    app = appFor(
+        { runReads: { store, clock, ids, log }, runDecisions: { store, clock, ids, log } },
+        { runs: {} as never }
+    )
 })
 
 afterEach(tearDown)
@@ -118,8 +123,7 @@ describe('GET /api/v1/runs', () => {
                 runId: id,
                 projectId,
                 revisionId: rev,
-                message:
-                    'the revision a run was admitted with could not be verified, so its names are left out'
+                message: 'a revision a run is read with could not be verified, so nothing is taken from it'
             }
         ])
     })
@@ -323,7 +327,15 @@ describe('GET /api/v1/runs/{runId}', () => {
                 resultMode: 'manual',
                 timeoutAt: null,
                 external: null,
-                result: null
+                result: null,
+                approval: {
+                    required: 1,
+                    counting: 0,
+                    expiresAt: expect.any(String),
+                    decisions: [],
+                    approvers: { roles: ['approver'], named: 0, unsupportedGroups: 0 },
+                    mine: { canApprove: true, canReject: true, blocked: null }
+                }
             },
             events: [
                 {
@@ -560,5 +572,320 @@ describe('GET /api/v1/runs/{runId}', () => {
         expect(events).toHaveLength(RUN_EVENTS_SHOWN)
         expect(events.at(0).payload).toEqual({ itemId: '0' })
         expect(events.at(-1).payload).toEqual({ itemId: `${RUN_EVENTS_SHOWN - 1}` })
+    })
+})
+
+const approvalOf = async (runId: string, user = approver) => (await view(runId, user)).run.approval
+
+/** A waiting run whose environment has been given a calendar since it was admitted. */
+async function governed(calendar: object) {
+    const environment = { protected: false, policies: {} }
+    await publish({ environment })
+    const runId = await waiting()
+    await publish({ environment: { ...environment, policies: calendar } })
+    return runId
+}
+
+const since = (ms: number) => new Date(Date.now() - ms)
+const closed = { businessHours: { days: {}, outside: 'block' } }
+const freeze = () => ({
+    freezeDates: [
+        {
+            id: 'now',
+            reason: 'Release freeze',
+            start: since(30_000).toISOString(),
+            end: since(-3_600_000).toISOString()
+        }
+    ]
+})
+
+type Refusals = { approve: string | null; reject: string | null }
+type Case = [what: string, refused: Refusals, arrange: () => Promise<{ runId: string; user: string }>]
+
+const open = { approve: null, reject: null }
+const neither = (code: string) => ({ approve: code, reject: code })
+const notNow = (code: string) => ({ approve: code, reject: null })
+const asApprover = async (runId: Promise<string>) => ({ runId: await runId, user: approver })
+
+const cases: Case[] = [
+    ['an approver', open, () => asApprover(waiting())],
+    [
+        'the person who asked',
+        neither('approval.self_approval'),
+        async () => ({ runId: await waiting(), user: requester })
+    ],
+    [
+        'a member who may approve nothing',
+        neither('auth.forbidden'),
+        async () => ({ runId: await waiting(), user: person('member') })
+    ],
+    [
+        'an approver the action does not ask',
+        neither('approval.not_eligible'),
+        async () => {
+            const user = person('member')
+            await grant(user, ['approver'])
+            const approvals = { required: 1 }
+            await publish({ action: { guards: { approvals, approve: { roles: ['deployer'] } } } })
+            return { runId: await waiting(), user }
+        }
+    ],
+    ['a freeze', notNow('run.freeze_active'), () => asApprover(governed(freeze()))],
+    ['closed business hours', notNow('run.freeze_active'), () => asApprover(governed(closed))],
+    [
+        'a sign-in too old for a protected environment',
+        neither('auth.step_up_required'),
+        async () => {
+            await publish({ environment: { protected: true } })
+            return { runId: await waiting(), user: person('admin', { at: since(400_000) }) }
+        }
+    ],
+    [
+        'a release that was rebuilt',
+        neither('run.stale_revision'),
+        async () => {
+            const found = await asApprover(waiting())
+            exec('UPDATE release SET revision = 2 WHERE id = ?', releaseId)
+            return found
+        }
+    ],
+    [
+        'a deadline that has passed',
+        neither('approval.expired'),
+        async () => {
+            const found = await asApprover(waiting())
+            setRun(found.runId, { expires_at: since(1_000).toISOString() })
+            return found
+        }
+    ]
+]
+
+describe('the approval of a run', () => {
+    // What the page offers against what the route then does, each on a run of its own.
+    describe.each(['approve', 'reject'] as const)('offers to %s what POST takes', (verb) => {
+        it.each(cases)('for %s', async (_what, refused, arrange) => {
+            const { runId, user } = await arrange()
+            const blocked = refused.approve ?? refused.reject
+
+            expect((await approvalOf(runId, user)).mine).toEqual({
+                canApprove: !refused.approve,
+                canReject: !refused.reject,
+                blocked: blocked ? expect.objectContaining({ code: blocked }) : null
+            })
+            // A title, and nothing of what a POST says about the vote it did not record.
+            const said = JSON.stringify((await approvalOf(runId, user)).mine)
+            expect(said).not.toMatch(/"detail"|not recorded|send your|Approve the run again/)
+
+            const sent = await answer(post(app, user, `/${runId}/${verb}`, { comment: 'Checked' }))
+            expect([sent.http === 200, sent.code ?? null]).toEqual([!refused[verb], refused[verb]])
+        })
+    })
+
+    it('offers nothing more to someone who has decided, whose repeat records nothing', async () => {
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        person('admin')
+        const runId = await waiting()
+        const send = (verb: string) => answer(post(app, approver, `/${runId}/${verb}`, { comment: 'Fine' }))
+        await send('approve')
+
+        expect((await approvalOf(runId)).mine).toEqual({
+            canApprove: false,
+            canReject: false,
+            blocked: { code: 'approval.duplicate', title: 'You have already decided', decision: 'approved' }
+        })
+        expect(await send('reject')).toMatchObject({ http: 409, code: 'approval.duplicate' })
+        expect(await send('approve')).toMatchObject({ http: 200 })
+        expect((await approvalOf(runId)).decisions).toHaveLength(1)
+    })
+
+    it('lists who decided what, with the comment redacted, and offers nothing once decided', async () => {
+        const runId = await waiting()
+        await answer(post(app, approver, `/${runId}/reject`, { comment: 'Not now' }))
+        exec('UPDATE approval SET comment = ?', PASTED)
+
+        expect(await approvalOf(runId)).toEqual({
+            required: 1,
+            counting: null,
+            expiresAt: expect.any(String),
+            decisions: [
+                {
+                    by: { id: approver, name: 'A' },
+                    decision: 'rejected',
+                    kind: 'standard',
+                    counts: null,
+                    comment: HIDDEN,
+                    at: expect.any(String),
+                    source: 'web'
+                }
+            ],
+            approvers: null,
+            mine: null
+        })
+    })
+
+    it('tells the approvals that still count from those on record', async () => {
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        const second = person('admin')
+        const runId = await waiting()
+        for (const user of [approver, second])
+            expect(await answer(post(app, user, `/${runId}/approve`, {}))).toMatchObject({ http: 200 })
+        // Queued by now; put back to waiting, as a run whose second approval no longer counted would be.
+        setRun(runId, { status: 'awaiting_approval' })
+        exec("UPDATE auth_member SET role = 'member' WHERE user_id = ?", second)
+
+        const body = await view(runId, requester)
+
+        expect(body.run.approvals).toEqual({ required: 2, recorded: 2 })
+        expect(body.run.approval).toMatchObject({
+            counting: 1,
+            decisions: [
+                { by: { id: approver }, counts: true },
+                { by: { id: second }, counts: false }
+            ]
+        })
+    })
+
+    it('loads what both decisions are judged on once', async () => {
+        const runId = await waiting()
+        const reads = [
+            vi.spyOn(store, 'listApprovalCandidates'),
+            vi.spyOn(store, 'getRunDecisionRevision'),
+            vi.spyOn(store, 'getRelease'),
+            vi.spyOn(store, 'getRunAdmission')
+        ]
+
+        expect((await approvalOf(runId)).mine).toMatchObject({ canApprove: true, canReject: true })
+
+        expect(reads.map((read) => read.mock.calls.length)).toEqual([1, 1, 1, 1])
+        vi.restoreAllMocks()
+    })
+
+    it('says when a freeze ends, for whoever reads', async () => {
+        const runId = await governed(freeze())
+
+        expect((await approvalOf(runId)).mine.blocked).toEqual({
+            code: 'run.freeze_active',
+            title: 'The environment is frozen',
+            freezeReason: 'Release freeze',
+            freezeEndsAt: expect.any(String)
+        })
+    })
+
+    it('says whom the action asks, by role and by number, never by address', async () => {
+        const users = ['sam@acme.test', 'kim@acme.test', 'SAM@acme.test', 'kim@acme.test']
+        const approve = { roles: ['deployer'], users, groups: ['ops'] }
+        await publish({ action: { guards: { approvals: { required: 1 }, approve } } })
+        const runId = await waiting()
+
+        const body = await view(runId)
+
+        expect(body.run.approval.approvers).toEqual({
+            roles: ['deployer'],
+            named: 2,
+            unsupportedGroups: 1
+        })
+        expect(JSON.stringify(body)).not.toMatch(/@acme.test/i)
+    })
+
+    it('hides a credential in the reason of a freeze', async () => {
+        const reason = 'Stop, see xoxb-0123456789'
+        const freezeDates = freeze().freezeDates.map((dates) => ({ ...dates, reason }))
+        const runId = await governed({ freezeDates })
+
+        expect((await approvalOf(runId)).mine.blocked.freezeReason).toBe('Stop, see [REDACTED:slack-token]')
+    })
+
+    /** A run that needs two approvals, read by one approver while `vote` is the other's. */
+    async function twoNeeded() {
+        await publish({ action: { guards: { approvals: { required: 2 } } } })
+        const other = person('admin')
+        const runId = await waiting()
+        const deciding = appFor({ runDecisions: { store, clock, ids } })
+        const vote = async () =>
+            expect(await answer(post(deciding, other, `/${runId}/approve`, {}))).toMatchObject({ http: 200 })
+
+        return { runId, vote }
+    }
+
+    const consistent = {
+        run: {
+            approvals: { required: 2, recorded: 1 },
+            approval: {
+                counting: 1,
+                decisions: [{ counts: true }],
+                mine: { canApprove: true, canReject: true, blocked: null }
+            }
+        }
+    }
+
+    it('reads the answer again when a vote lands between the row and the list of votes', async () => {
+        const { runId, vote } = await twoNeeded()
+        const read = store.listRunDecisions
+        const spy = vi.spyOn(store, 'listRunDecisions').mockImplementationOnce(async (scope, id) => {
+            await vote()
+            return read.call(store, scope, id)
+        })
+
+        expect(await view(runId)).toMatchObject(consistent)
+        expect(spy).toHaveBeenCalledTimes(2)
+        vi.restoreAllMocks()
+    })
+
+    it('judges again when a vote lands between the two judgements', async () => {
+        const { runId, vote } = await twoNeeded()
+        const read = store.getRunDetail
+        let reads = 0
+        vi.spyOn(store, 'getRunDetail').mockImplementation(async (id) => {
+            // The second read is the rejection's, after the approval was judged.
+            if (++reads === 2) await vote()
+            return read.call(store, id)
+        })
+
+        expect(await view(runId)).toMatchObject(consistent)
+        vi.restoreAllMocks()
+    })
+
+    it('says a run kept changing, and counts nothing, when no look at it agrees', async () => {
+        const runId = await waiting()
+        const read = store.getRunDetail
+        let version = 1_000
+        vi.spyOn(store, 'getRunDetail').mockImplementation(async (id) => {
+            const run = await read.call(store, id)
+            return run && { ...run, version: version++ }
+        })
+
+        expect((await view(runId)).run.approval).toMatchObject({
+            counting: null,
+            mine: { canApprove: false, canReject: false, blocked: { code: 'run.busy' } }
+        })
+        vi.restoreAllMocks()
+    })
+
+    it('has nothing to say of a run that needs no approval', async () => {
+        await publish({ action: { guards: {} } })
+        const started = await answer(start())
+
+        expect(await approvalOf(started.run?.id as string)).toBeNull()
+    })
+
+    it('still shows the run when what may be decided cannot be judged, and logs it', async () => {
+        const runId = await waiting()
+        const broken = {
+            ...store,
+            getRunDecisionRevision: async () => {
+                throw new TypeError('lost')
+            }
+        }
+        const log = { error: (fields: object, message: string) => logs.push({ ...fields, message }) }
+        app = appFor({ runReads: { store: broken, clock, ids, log } })
+
+        expect((await approvalOf(runId)).mine).toMatchObject({
+            canApprove: false,
+            canReject: false,
+            blocked: { code: 'run.snapshot_unavailable' }
+        })
+        expect(logs).toEqual([
+            { runId, errorName: 'TypeError', message: 'could not judge what a person may decide on a run' }
+        ])
     })
 })

@@ -4,14 +4,18 @@
 // one run by its id or by its number in a project.
 
 import { RUN_STATUSES, type RunStatus } from '@grantgate/config-model'
-import type { ConfigStore, RunListQuery, RunReadStore, RunRef } from '@grantgate/db'
+import type { ConfigStore, RunListQuery, RunReadStore, RunRef, ViewedRun } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
-import { type OrgAuth, orgAccess } from './org-access.ts'
+import { type OrgAccess, type OrgAuth, orgAccess } from './org-access.ts'
 import { cursorTime, cursorUuid, readPage, writeCursor } from './paging.ts'
 import { problem } from './problem.ts'
+import type { RunDecisionReads } from './run-decision.ts'
+import { ATTEMPTS, type DecisionPorts, openApproval } from './run-mine.ts'
 import {
     accountOf,
     admittedConfigs,
+    approvalView,
+    approversView,
     type RunViewPorts,
     runDetail,
     runEventView,
@@ -21,8 +25,14 @@ import { UNSTORABLE } from './unstorable.ts'
 
 export interface RunReadOptions {
     auth: OrgAuth
-    store: Pick<RunReadStore, 'listRuns' | 'viewRun' | 'readRunEvents' | 'listUserNames'> &
-        Pick<ConfigStore, 'findProject' | 'getRevision'>
+    store: Pick<
+        RunReadStore,
+        'listRuns' | 'viewRun' | 'readRunEvents' | 'listRunDecisions' | 'listUserNames'
+    > &
+        Pick<ConfigStore, 'findProject'> &
+        RunDecisionReads
+    clock: DecisionPorts['clock']
+    ids: DecisionPorts['ids']
     log: RunViewPorts['log']
 }
 
@@ -84,7 +94,7 @@ const notFound = (c: Context, detail: string) =>
 /** One answer for every run the person may not know of. */
 const noRun = (c: Context) => notFound(c, 'There is no such run in this organization.')
 
-export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
+export function runReadRoutes({ auth, store, clock, ids, log }: RunReadOptions): Hono {
     const app = new Hono()
 
     const namesOf = async (actors: readonly string[]) => {
@@ -92,17 +102,65 @@ export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
         return new Map((await store.listUserNames(accounts)).map(({ id, name }) => [id, name]))
     }
 
-    async function answerRun(c: Context, orgId: string, ref: RunRef) {
+    /** For a run that waits. A read that fails hides the buttons and the count only. */
+    async function stillOpen(
+        access: OrgAccess,
+        run: ViewedRun,
+        configOf: ReturnType<typeof admittedConfigs>
+    ) {
+        try {
+            return await openApproval({ store, clock, ids }, access, run, configOf)
+        } catch (error) {
+            const errorName = error instanceof Error ? error.name : typeof error
+            log.error({ runId: run.id, errorName }, 'could not judge what a person may decide on a run')
+            const blocked = {
+                code: 'run.snapshot_unavailable',
+                title: 'Grant could not check what you may do with this run'
+            }
+            return { mine: { canApprove: false, canReject: false, blocked }, eligible: undefined }
+        }
+    }
+
+    async function answerRun(c: Context, access: OrgAccess, ref: RunRef, attempt = 1): Promise<Response> {
+        const { orgId } = access
         const run = await store.viewRun({ orgId }, ref)
         if (!run) return noRun(c)
         // One more than shown, to know whether older ones are left out.
         const events = await store.readRunEvents({ orgId }, run.id, { last: RUN_EVENTS_SHOWN + 1 })
         const shown = events.slice(-RUN_EVENTS_SHOWN)
-        const names = await namesOf([run.actorId, ...shown.map(({ actor }) => actor)])
-        const config = await admittedConfigs({ store, log }, orgId)(run)
+        const decisions = run.approvalsRequired ? await store.listRunDecisions({ orgId }, run.id) : []
+        const names = await namesOf([
+            run.actorId,
+            ...shown.map(({ actor }) => actor),
+            ...decisions.map(({ approverId }) => `user:${approverId}`)
+        ])
+        const configOf = admittedConfigs({ store, log }, orgId)
+        const config = await configOf(run)
+        const waiting = run.status === 'awaiting_approval'
+        let open = waiting && run.approvalsRequired > 0 ? await stillOpen(access, run, configOf) : undefined
+        // A vote recorded after the run was read is in the list and not in the row's count.
+        const agrees =
+            decisions.filter(({ kind, decision }) => kind === 'standard' && decision === 'approved')
+                .length === run.approvalsGiven
+        if (open === 'moved' || (open && !agrees)) {
+            // Read the whole answer again, so that its parts agree.
+            if (attempt < ATTEMPTS) return answerRun(c, access, ref, attempt + 1)
+            const blocked = { code: 'run.busy', title: 'The run kept changing while it was read' }
+            open = { mine: { canApprove: false, canReject: false, blocked }, eligible: undefined }
+        }
+        const approval =
+            run.approvalsRequired > 0
+                ? approvalView(run, decisions, names, {
+                      // A publish that changes whom a run asks expires the runs that wait, so the
+                      // revision it was admitted with still says it.
+                      approvers: waiting ? approversView(run, config) : null,
+                      mine: open?.mine ?? null,
+                      eligible: open?.eligible
+                  })
+                : null
 
         return c.json({
-            run: runDetail(run, config, names),
+            run: { ...runDetail(run, config, names), approval },
             events: shown.map((event) => runEventView(event, names)),
             olderEvents: events.length > RUN_EVENTS_SHOWN
         })
@@ -112,7 +170,7 @@ export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
         const allowed = await orgAccess(c, auth)
         if (!allowed.ok) return allowed.response
 
-        return answerRun(c, allowed.access.orgId, { id: c.req.param('runId') })
+        return answerRun(c, allowed.access, { id: c.req.param('runId') })
     })
 
     app.get('/projects/:project/runs/:number', async (c) => {
@@ -124,7 +182,7 @@ export function runReadRoutes({ auth, store, log }: RunReadOptions): Hono {
         const project = await store.findProject(orgId, c.req.param('project'))
         if (!project || !/^[1-9]\d{0,9}$/.test(number)) return noRun(c)
 
-        return answerRun(c, orgId, { projectId: project.id, number: Number(number) })
+        return answerRun(c, allowed.access, { projectId: project.id, number: Number(number) })
     })
 
     app.get('/runs', async (c) => {

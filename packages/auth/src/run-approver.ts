@@ -12,6 +12,18 @@ interface ApproverCandidate {
     verifiedEmail: string | null
 }
 
+/** Whom the configuration names to approve; undefined when it names nobody, and `approver` holders do. */
+export function runApproverPrincipals(
+    action: Pick<Action, 'guards'>,
+    environment: Pick<Environment, 'policies'> | null
+) {
+    const principals = action.guards.approve ?? environment?.policies.approvals.approvers
+    const named =
+        principals && (principals.roles.length || principals.users.length || principals.groups.length)
+
+    return named ? principals : undefined
+}
+
 /**
  * Evaluate a human candidate against the persisted run actor ID (e.g. `user:<id>`).
  * Team and service principals do not grant eligibility in this slice.
@@ -46,10 +58,8 @@ export function isRunApproverEligible(
     if (roles.has('project_admin')) roles.add('approver').add('builder').add('deployer')
     if (roles.size) roles.add('viewer')
 
-    const principals = action.guards.approve ?? envApproval?.approvers
-    if (!principals || !(principals.roles.length || principals.users.length || principals.groups.length)) {
-        return roles.has('approver')
-    }
+    const principals = runApproverPrincipals(action, environment)
+    if (!principals) return roles.has('approver')
 
     return (
         principals.roles.some((role) => roles.has(role)) ||
