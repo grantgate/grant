@@ -2,12 +2,13 @@
 // The connectors this server offers (.plan/11 §2), read from their manifests: which kinds of connection an
 // organization may create, and what each kind can be used as when a project's configuration is checked.
 // A connector joins here once it has a module that does something with a connection. The manual checklist
-// needs no connection, so it is not offered.
+// needs no connection, so it is not offered: only its settings check is taken from it.
 
 import type { ExecutorKind, OrgConnection } from '@grantgate/config-model'
 import { github } from '@grantgate/connector-github'
 import { googleChat } from '@grantgate/connector-google-chat'
 import { http } from '@grantgate/connector-http'
+import { validators as checklistValidators } from '@grantgate/connector-manual'
 import {
     type ConnectorManifest,
     type ConnectorModule,
@@ -54,7 +55,7 @@ const traced =
         }
     }
 
-export const executorChecks = (modules: Iterable<ConnectorModule>): ExecutorChecks =>
+export const executorChecks = (modules: Iterable<Pick<ConnectorModule, 'validators'>>): ExecutorChecks =>
     new Map(
         [...modules].flatMap((module) =>
             (Object.entries(module.validators ?? {}) as [ExecutorKind, ExecutorValidator][]).map(
@@ -64,10 +65,10 @@ export const executorChecks = (modules: Iterable<ConnectorModule>): ExecutorChec
     )
 
 /**
- * What the offered connectors check of an action's settings (CFG-502). A kind none of them declares, such as
- * the manual checklist, is checked by the configuration model alone.
+ * What the connectors check of an action's settings (CFG-502). A kind none of them checks is checked by the
+ * configuration model alone.
  */
-export const EXECUTOR_CHECKS = executorChecks(MODULES.values())
+export const EXECUTOR_CHECKS = executorChecks([...MODULES.values(), { validators: checklistValidators }])
 
 /**
  * What a connection of this kind can be used as. A kind no longer offered (its connector was removed) can be

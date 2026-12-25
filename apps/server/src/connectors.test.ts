@@ -89,8 +89,8 @@ describe('executor declarations', () => {
 })
 
 describe('the settings checks (CFG-502)', () => {
-    it('has one for every executor an offered connector declares, and for no other', () => {
-        const declared = [...CONNECTORS.values()].flatMap(
+    it('has one for every executor declared, the checklist that no connection offers included', () => {
+        const declared = KNOWN.flatMap(
             (manifest) => manifest.executors?.map((executor) => executor.kind) ?? []
         )
 

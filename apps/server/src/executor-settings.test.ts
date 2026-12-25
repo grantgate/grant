@@ -270,6 +270,71 @@ describe('executor settings over HTTP', () => {
         expect((await publish(owner, repaired)).status).toBe(200)
     })
 
+    const wordless = action('ship', {
+        kind: 'manual.checklist',
+        config: { items: [{ id: 'login', text: ' ' }] }
+    })
+    const unusable = 'executor.manual.unusable_checklist actions[ship].executor.config.items[login].text'
+
+    it('names the setting of a checklist no run could start, at validate, publish and approve', async () => {
+        const owner = person('owner')
+        const etag = await draft(owner, documentOf([wordless]))
+        const validated = await call(owner, 'POST', '/web/config/validate', {})
+        const refused = await publish(owner, etag)
+
+        expect(said(validated.body.errors)).toEqual([unusable])
+        expect([refused.status, refused.body.code]).toEqual([422, 'config.invalid'])
+        expect(said(refused.body.errors)).toEqual([unusable])
+
+        // Submitted by a Grant that did not check it, and approved by one that does.
+        const open = await call(owner, 'GET', '/web/config/draft')
+        const { id, draftVersion, document } = open.body
+        const { config } = parseConfig(document)
+
+        if (!config) throw new Error('The draft does not parse')
+
+        const summary = summarizeChanges(diffConfig({}, config), undefined, config)
+
+        expect(await store.requestApproval(id, draftVersion, summary, requestTime, owner)).toBe(true)
+
+        const pending = await call(owner, 'GET', '/web/config/draft')
+        const approved = await call(
+            person('admin'),
+            'POST',
+            `/web/config/revisions/${id}/approve`,
+            { acknowledgeWarnings: true },
+            pending.etag
+        )
+
+        expect([approved.status, approved.body.code]).toEqual([422, 'config.invalid'])
+        expect(said(approved.body.errors)).toEqual([unusable])
+    })
+
+    it('moves such a checklist with a warning, for the new draft to repair', async () => {
+        const owner = person('owner')
+
+        await alreadyPublished(documentOf([wordless]))
+        const exported = await call(owner, 'POST', '/web/export', {})
+        const checked = await call(owner, 'POST', '/import/check', { envelope: exported.body })
+        const inFile = unusable.replace(' ', ' document.')
+
+        expect([exported.status, exported.body.errors]).toEqual([200, undefined])
+        expect(checked.body.errors).toEqual([])
+        expect(said(checked.body.warnings)).toContain(inFile)
+
+        const imported = await call(owner, 'POST', '/import', {
+            envelope: exported.body,
+            project: { slug: 'moved', name: 'Moved' },
+            reviewedRisks: true
+        })
+
+        expect(imported.status).toBe(201)
+
+        const validated = await call(owner, 'POST', '/moved/config/validate', {})
+
+        expect(said(validated.body.errors)).toEqual([unusable])
+    })
+
     // A transfer repairs, a publish refuses: an import only makes a draft, which can hold mistakes.
     it('moves a published project that publishing would now refuse, for its new draft to repair', async () => {
         const owner = person('owner')

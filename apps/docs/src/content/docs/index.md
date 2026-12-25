@@ -82,4 +82,8 @@ than 2,000 characters once the credentials in it are hidden is cut there. A fini
 and a run token is refused with `400 auth.ambiguous`. A running checklist cannot be cancelled: it is finished
 as failed instead.
 
+The settings of a `manual.checklist` action are checked when a configuration is validated, published or
+approved: one that no run could be started with is refused, naming the setting. Importing and exporting only
+warn, so that the new draft can put it right.
+
 See the [README](https://github.com/grantgate/grant#readme) to run Grant from source.

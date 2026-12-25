@@ -2,7 +2,8 @@
 // The manual checklist connector (.plan/11 §19): what configuration may expect of `manual.checklist`, and how
 // a run reads its settings. It calls no provider and needs no connection, so the server offers none for it.
 
-import { type ConnectorManifest, SDK_VERSION } from '@grantgate/connector-sdk'
+import { type ConnectorManifest, type ConnectorModule, SDK_VERSION } from '@grantgate/connector-sdk'
+import { validateChecklist } from './checklist.ts'
 
 export {
     type Checklist,
@@ -14,6 +15,11 @@ export {
     MAX_ITEM_TEXT_LENGTH,
     readChecklist
 } from './checklist.ts'
+
+/** Publishing asks these (CFG-502). There is no module to make: a checklist has no connection. */
+export const validators: NonNullable<ConnectorModule['validators']> = {
+    'manual.checklist': validateChecklist
+}
 
 export const manifest: ConnectorManifest = {
     id: 'manual',

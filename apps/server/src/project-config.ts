@@ -904,8 +904,9 @@ export function configRoutes(options: ConfigRouteOptions): Hono {
                             .filter(
                                 (item) =>
                                     safe(item) &&
+                                    // Said once: a connector's finding there is about the same text.
                                     !(
-                                        item.code === issue.code &&
+                                        (item.code === issue.code || item.code.startsWith('executor.')) &&
                                         item.pointer.length === pointer.length &&
                                         item.pointer.every((part, index) => part === pointer[index])
                                     )

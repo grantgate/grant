@@ -3,13 +3,14 @@
 // request a run is sent with (`buildDispatchRequest`) to the connector.
 
 import { parseConfig, SCHEMA_VERSION } from '@grantgate/config-model'
+import { readChecklist } from '@grantgate/connector-manual'
 import { ConnectorError } from '@grantgate/connector-sdk'
 import { createTestContext, fakeGitHub } from '@grantgate/connector-sdk/testing'
 import { checkConfig, type ReleaseRecord } from '@grantgate/core'
 import { describe, expect, it } from 'vitest'
 import { MODULES } from './connectors.ts'
 import { CHECK_CONTEXT } from './project-config.ts'
-import { buildDispatchRequest, type DispatchFacts } from './run-dispatch-request.ts'
+import { buildDispatchRequest, type DispatchFacts, renderChecklist } from './run-dispatch-request.ts'
 
 const CONNECTION = '0193f2c4-0000-7000-8000-000000000001'
 const RUN = '0193d1f2-7a00-7000-8000-00000000c0de'
@@ -34,10 +35,15 @@ const vars = {
 }
 const secret = '{{ secrets.TOKEN }}'
 
-const executorKindOf = (kind: 'github' | 'http') =>
-    kind === 'github' ? 'github.workflow_dispatch' : 'http.request'
+const EXECUTOR_KIND = {
+    github: 'github.workflow_dispatch',
+    http: 'http.request',
+    manual: 'manual.checklist'
+} as const
+type Kind = keyof typeof EXECUTOR_KIND
+const executorKindOf = (kind: Kind) => EXECUTOR_KIND[kind]
 
-const documentOf = (kind: 'github' | 'http', config: object) => ({
+const documentOf = (kind: Kind, config: object) => ({
     schemaVersion: SCHEMA_VERSION,
     project: { slug: 'app', name: 'App' },
     environments: [{ id: 'staging', name: 'Staging' }],
@@ -56,13 +62,18 @@ const documentOf = (kind: 'github' | 'http', config: object) => ({
             id: 'ship',
             label: 'Ship',
             availability: { releaseTypes: ['web'], environments: ['staging'] },
-            executor: { connection: CONNECTION, kind: executorKindOf(kind), config }
+            // A checklist calls nothing, so it has no connection.
+            executor: {
+                ...(kind !== 'manual' && { connection: CONNECTION }),
+                kind: executorKindOf(kind),
+                config
+            }
         }
     ]
 })
 
 /** What publishing says of an action with these settings. */
-function published(kind: 'github' | 'http', config: object) {
+function published(kind: Kind, config: object) {
     const connections = new Map([
         [CONNECTION, { kind, capabilities: ['executor'], executorKinds: [executorKindOf(kind)] }]
     ])
@@ -73,7 +84,7 @@ function published(kind: 'github' | 'http', config: object) {
 }
 
 /** What the preflight would have judged, for a run of that action published as it is. */
-function factsOf(kind: 'github' | 'http', settings: object): DispatchFacts {
+function factsOf(kind: Kind, settings: object): DispatchFacts {
     const document = documentOf(kind, settings)
     const { config, issues } = parseConfig(document)
     const action = config?.actions[0]
@@ -299,5 +310,66 @@ describe('publish and dispatch on an action’s settings', () => {
     it.each(ONLY_PUBLISH_REFUSES)('only publishing refuses %s settings %j', async (kind, config) => {
         expect(published(kind, config)).not.toEqual([])
         expect(await sent(kind, config)).toBe(true)
+    })
+})
+
+const step = { id: 'login', text: 'Log in with a test account' }
+const thirty = Array.from({ length: 30 }, (_, index) => ({ id: `${index}`.padEnd(100, 'x'), text: 'x' }))
+/** A template longer than the limit as written, though what it renders is short. */
+const padded = `${'{{ release.tag | truncate(1) }}'.repeat(170)} done`
+
+const STARTABLE: object[] = [
+    {},
+    { items: [] },
+    { items: thirty, instructions: 'x'.repeat(5000) },
+    { items: [{ ...step, text: 'x'.repeat(5000), required: false }], completedBy: 'requester' },
+    { items: [step], completedBy: ['deployer', 'approver'], requireAllRequired: false },
+    {
+        instructions: 'Release **{{ release.tag }}** as [this run]({{ run.url }})',
+        items: [{ id: '{{ release.tag }}', text: 'Smoke test {{ release.tag }}' }]
+    }
+]
+
+const UNSTARTABLE: object[] = [
+    { completedby: 'requester' },
+    { instructions: 5 },
+    { instructions: 'x'.repeat(5001) },
+    { instructions: padded },
+    { instructions: 'a\u0000' },
+    { items: {} },
+    { items: [...thirty, step] },
+    { items: ['login'] },
+    { items: [{ ...step, optional: true }] },
+    { items: [{ text: 'x' }] },
+    { items: [{ ...step, id: 'x'.repeat(101) }] },
+    { items: [{ ...step, id: '__proto__' }] },
+    { items: [{ id: 'a' }] },
+    { items: [{ id: 'a', text: '  ' }] },
+    { items: [{ id: 'a', text: 'x'.repeat(5001) }] },
+    { items: [{ id: 'a', text: padded }] },
+    { items: [{ id: 'a', text: 'x\uD800' }] },
+    { items: [{ ...step, required: 'yes' }] },
+    { completedBy: 'anyone' },
+    { completedBy: [] },
+    { requireAllRequired: 0 }
+]
+
+/** As a checklist run is started: its settings read, then its words rendered (run-dispatch-job.ts). */
+function started(config: object) {
+    const facts = factsOf('manual', config)
+    const read = readChecklist(facts.snapshot.action.executor.config)
+
+    return read.ok && renderChecklist(facts, read.checklist).ok
+}
+
+describe('publish and start on a checklist’s settings', () => {
+    it.each(STARTABLE)('both take %j', (config) => {
+        expect(published('manual', config)).toEqual([])
+        expect(started(config)).toBe(true)
+    })
+
+    it.each(UNSTARTABLE)('both refuse %j', (config) => {
+        expect(published('manual', config)).not.toEqual([])
+        expect(started(config)).toBe(false)
     })
 })
