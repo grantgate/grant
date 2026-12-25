@@ -17,7 +17,7 @@ import { approvalHistoryParameters } from './run-approval-history.ts'
 import { approvalSessionParameters, type RunApprovalSession } from './run-approval-session.ts'
 import { projectAccessEvidence } from './run-replay-expiry.ts'
 import { lockHoldingList } from './schema/shared.ts'
-import { isTimeWindow, type ProjectAccessSnapshot, type RunAdmission } from './store.ts'
+import { isTimeWindow, type ProjectAccessSnapshot, type RunAdmission, runJobKey } from './store.ts'
 
 /** Internal commit input, assembled only after server-side eligibility and policy evaluation. */
 export interface EvaluatedVote {
@@ -436,7 +436,7 @@ export function prepareRunCancellation(scope: OrgScope, input: EvaluatedCancella
         requesterActorId,
         session,
         actor,
-        jobKey: `run:${runId}:dispatch`,
+        jobKey: runJobKey(runId, 'dispatch'),
         ...(input.mayStillBeRunning === true ? cancelledUnsure : { unconfirmed: false, result: null }),
         jobError: input.mayStillBeRunning === true ? CANCELLED_UNSURE_JOB_ERROR : CANCELLED_JOB_ERROR,
         payload: JSON.stringify({

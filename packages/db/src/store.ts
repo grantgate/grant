@@ -356,7 +356,10 @@ export interface DueRunQuery {
     limit: number
 }
 
-/** The dedupe key of a run's job: at most one of each is open at a time (.plan/09 §8.1). */
+/**
+ * The dedupe key of a run's job: at most one of each is open at a time (.plan/09 §8.1). Both `listDueRuns`
+ * queries spell it in SQL, which must match.
+ */
 export const runJobKey = (runId: string, job: 'dispatch' | 'reconcile') => `run:${runId}:${job}`
 
 export interface RunStore extends RunRepository {
