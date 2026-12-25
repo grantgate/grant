@@ -1757,6 +1757,26 @@ describe('POST /api/v1/runs', () => {
         expect(await store.listJobs()).toMatchObject([{ type: 'run.dispatch', payload: { runId: run.id } }])
     })
 
+    it('hides a token typed into the reason, and still replays the same request', async () => {
+        const owner = person('owner')
+        const token = `ghp_${'a'.repeat(36)}`
+        const headers = { 'idempotency-key': ids.next() }
+        const patch = { reason: `Fixing the build with ${token}` }
+        const response = await start(owner, patch, headers)
+        expect(response.status).toBe(201)
+        const { run } = await json(response)
+
+        expect(await store.getRunAdmission(scope, run.id)).toMatchObject({
+            reason: 'Fixing the build with [REDACTED:github-token]'
+        })
+        const replayed = await start(owner, patch, headers)
+        expect(replayed.status).toBe(200)
+        expect((await json(replayed)).run.id).toBe(run.id)
+        // Another token in the same place is another request, though both are stored alike.
+        const other = await start(owner, { reason: `Fixing the build with ghp_${'b'.repeat(36)}` }, headers)
+        expect(await json(other)).toMatchObject({ code: 'idempotency.mismatch' })
+    })
+
     it('holds rule-gated runs for approval without adding a dispatch job', async () => {
         person('admin')
         await publish({ rules: [operation({ requireApproval: ['ship'] })] })
