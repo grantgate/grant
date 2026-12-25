@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import {
     changeEntry,
+    isPlainLink,
     keptBuildUrl,
     keptChanges,
     MAX_CHANGE_ISSUES,
@@ -304,5 +305,31 @@ describe('the build link', () => {
         'https://%'
     ])('is nothing for %j', (value) => {
         expect(keptBuildUrl(value)).toBeNull()
+    })
+})
+
+describe('a plain link', () => {
+    it.each([
+        'https://ci.acme.test/runs/1?step=2#log',
+        'http://ci.acme.test:8080/a%20b',
+        'https://ci.acme.test/@scope/package',
+        'https://ci.acme.test/งาน/1'
+    ])('is one such as %j', (url) => {
+        expect(isPlainLink(url)).toBe(true)
+    })
+
+    it.each([
+        ['a user name and a password', 'https://sam:hunter2@ci.acme.test/1'],
+        ['a user name', 'https://sam@ci.acme.test/1'],
+        ['a space', 'https://ci.acme.test/a b'],
+        ['an angle bracket', 'https://ci.acme.test/<1>'],
+        ['a double quote', 'https://ci.acme.test/"1'],
+        ['a bidirectional override', 'https://ci.acme.test/\u202Egnp.exe'],
+        ['a zero-width space', 'https://ci.acme\u200B.test/1'],
+        ['a line break', 'https://ci.acme.test/1\n'],
+        ['half a character', 'https://ci.acme.test/\uD800'],
+        ['no address', 'runs/1']
+    ])('is not one with %s', (_, url) => {
+        expect(isPlainLink(url)).toBe(false)
     })
 })

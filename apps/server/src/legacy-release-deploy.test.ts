@@ -730,6 +730,12 @@ describe('a report with no run to go to', () => {
     it.each([
         ['too long for a link, which is not cut', `https://ci.acme.test/${'x'.repeat(2000)}`],
         ['with a password in it', 'https://sam:hunter2@ci.acme.test/1'],
+        ['with a space in it', 'https://ci.acme.test/a b'],
+        ['with an angle bracket in it', 'https://ci.acme.test/<1>'],
+        ['with a double quote in it', 'https://ci.acme.test/"1'],
+        ['with a bidirectional override in it', 'https://ci.acme.test/\u202Egnp.exe'],
+        ['with a zero-width space in it', 'https://ci.acme\u200B.test/1'],
+        ['with a line break in it', 'https://ci.acme.test/\n1'],
         ['that is no web address', 'ftp://ci.acme.test/1']
     ])('leaves out a run URL %s', async (_, url) => {
         await send({ status: 'success', run_url: url })

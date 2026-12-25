@@ -107,7 +107,8 @@ A pipeline reports how a deploy went. The release must be in Grant already: anno
 | `environment`  | the same for the environment, by id or name                                 |
 
 `action` and `environment` must be text; spaces around them are dropped. `run_url` is kept as a link when it
-is an `http` or `https` address with no user name or password in it.
+is an `http` or `https` address with no user name or password in it, and no white space, angle bracket, double
+quote or hidden character.
 
 ### Which run it goes to
 

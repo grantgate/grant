@@ -92,6 +92,10 @@ A `finish` may carry `note` and `links` too. Each server process takes 60 result
 events a minute for one run. Past that Grant answers `429` with `Retry-After`: the report was not recorded, so
 send it again after that time.
 
+A link in a report is left out, and the rest of the report taken, when it has a user name or a password in it,
+or white space, an angle bracket, a double quote or a hidden character, such as a bidirectional mark. The same
+holds for a report sent with `grant run finish`.
+
 A link or run address from an answer is kept only when it is `https` (or on the origin of an `http` base URL)
 and holds no backslash. Nothing is kept that holds a secret or the run token, the base URL's own host aside,
 so a short value kept as a secret, such as a user name, can cost you a link. When a value is missing or

@@ -1052,7 +1052,7 @@ describe('appendRunEventByCallback', () => {
             await event({
                 runId: 'r1',
                 token: 'tok-1',
-                links: [{ label: 'Log', url: 'u' }]
+                links: [{ label: 'Log', url: 'https://ci/2' }]
             })
         ).toMatchObject({ ok: true })
 
@@ -1063,7 +1063,7 @@ describe('appendRunEventByCallback', () => {
         })
         expect(runs.events.filter((e) => e.type === 'callback_event').map((e) => e.payload)).toEqual([
             { note: 'Building' },
-            { links: [{ label: 'Log', url: 'u' }] }
+            { links: [{ label: 'Log', url: 'https://ci/2' }] }
         ])
     })
 
@@ -1083,18 +1083,17 @@ describe('credentials in a report', () => {
         links: [
             { label: token, url: `https://ci:${token}@ci.acme.test/log` },
             { label: 'User', url: `https://${token}@ci.acme.test/log` },
-            { label: 'Path', url: `https://ci.acme.test/${token}/log` },
+            { label: token, url: `https://ci.acme.test/${token}/log` },
             { label: 'Query', url: `https://ci.acme.test/log?key=${token}&page=2` },
             { label: 'Fragment', url: `https://ci.acme.test/log#${token}` }
         ]
     }
     const marker = '[REDACTED:grant-token]'
+    // The two with a user in their address are left out.
     const redacted = {
         note: `tail: GRANT_TOKEN=${marker}`,
         links: [
-            { label: marker, url: `https://ci:${marker}@ci.acme.test/log` },
-            { label: 'User', url: `https://${marker}@ci.acme.test/log` },
-            { label: 'Path', url: `https://ci.acme.test/${marker}/log` },
+            { label: marker, url: `https://ci.acme.test/${marker}/log` },
             { label: 'Query', url: `https://ci.acme.test/log?key=${marker}&page=2` },
             { label: 'Fragment', url: `https://ci.acme.test/log#${marker}` }
         ]

@@ -18,6 +18,7 @@ import {
     finishRunByReport,
     hasUnsafeChars,
     type IdGenerator,
+    isPlainLink,
     joinReportedWords,
     keptName,
     MAX_TAG_LENGTH,
@@ -90,15 +91,14 @@ function nameGiven(value: unknown) {
     return typeof value === 'string' ? value.trim().slice(0, MAX_NAME) || undefined : null
 }
 
-/** A run URL as it is kept: what `finish` takes as a link, less one with a user name or password in it. */
+/** A run URL as it is kept: what `finish` takes as a link and keeps. */
 function keptLink(value: unknown) {
-    const given = linkUrl.safeParse(typeof value === 'string' ? value.trim() : value)
-    if (!given.success) return undefined
-    const { username, password } = new URL(given.data)
-    const link = redactSecrets(given.data)
+    const given = typeof value === 'string' ? value.trim() : ''
+    if (!isPlainLink(given) || !linkUrl.safeParse(given).success) return undefined
+    const link = redactSecrets(given)
 
     // A longer one would be broken by a cut.
-    return username || password || link.length > MAX_LINK_URL ? undefined : link
+    return link.length > MAX_LINK_URL ? undefined : link
 }
 
 /** What was reported, as it is kept and compared. */
