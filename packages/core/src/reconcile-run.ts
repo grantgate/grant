@@ -315,6 +315,10 @@ async function settle(
     return won ? { kind: status } : { kind: 'skipped', status: 'changed' }
 }
 
+/** Grant's own advice to look first, then the lookup's hint: only the hint where it gives that advice. */
+const lookFirst = (own: string, theirs: LookupError | undefined) =>
+    theirs?.hint && theirs.hintLooksFirst ? [theirs.hint] : [own, theirs?.hint]
+
 /** What an uncertain dispatch past its time limit is told: nothing says that it did not start. */
 function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
     const diagnostic = dispatchDiagnostic(run)
@@ -322,6 +326,10 @@ function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
         ? `Its last search for the run failed: ${lost.message}`
         : unsearchable && 'Its executor has no way to look for it.'
     const accepted = wasAccepted(run)
+    // A diagnostic has said already what is not known.
+    const unknown = diagnostic
+        ? 'Its time limit has passed.'
+        : 'Grant does not know whether this run was started, and its time limit has passed.'
 
     return {
         code: 'run_timed_out',
@@ -329,18 +337,18 @@ function unknownStart(run: RunDetail, { failed: lost, unsearchable }: Look) {
             diagnostic,
             accepted
                 ? 'The provider accepted this dispatch, but Grant could not find the run it started, and its time limit has passed.'
-                : 'Grant does not know whether this run was started, and its time limit has passed.',
+                : unknown,
             searched
         ]
             .filter(Boolean)
             .join(' '),
         hint: [
             diagnostic && 'Check the configured API URL.',
-            'Check the provider for a run before running the action again.',
+            ...lookFirst('Check the provider for a run before running the action again.', lost),
             accepted &&
                 !unsearchable &&
-                'Put grant:<run id> in the workflow’s run-name, so that Grant can find later runs.',
-            lost?.hint
+                !lost?.hint?.includes('grant:<run id>') &&
+                'Put grant:<run id> in the workflow’s run-name, so that Grant can find later runs.'
         ]
             .filter(Boolean)
             .join(' ')
@@ -378,7 +386,7 @@ function timeoutError(run: RunDetail, look: Look) {
         return {
             code,
             message: `This run passed its time limit, and Grant could not read its status: ${error.message}`,
-            hint: ['Check the run at the provider before running the action again.', error.hint]
+            hint: lookFirst('Check the run at the provider before running the action again.', error)
                 .filter(Boolean)
                 .join(' ')
         }

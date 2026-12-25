@@ -373,7 +373,10 @@ describe('SafeFetch', () => {
 
         expect(error).toMatchObject({
             message: 'The request to api.example.com failed unexpectedly.',
-            options: { hint: expect.stringMatching(/happened before you try again.*proxy/) }
+            options: {
+                hint: expect.stringMatching(/happened before you try again.*proxy/),
+                hintLooksFirst: true
+            }
         })
         expect((error as Error).cause).toBe(thrown)
     })

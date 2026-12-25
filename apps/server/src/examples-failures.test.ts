@@ -163,10 +163,12 @@ describe('a run that goes wrong, as the space is told', () => {
         expect(told().why[0]).toMatch(
             /^Grant does not know whether this run was started, and its time limit has passed\./
         )
-        expect(told().why[0]).toContain('Check the provider for a run before running the action again.')
+        // What to do is said once, in the search’s words.
+        expect(told().why[0]?.match(/before running the action again/g)).toHaveLength(1)
+        expect(told().why[0]).toContain('Check the repository’s Actions for the run')
     })
 
-    it('says, of a workflow that reports back, that it could not find the run it asked for', async () => {
+    it('says, of a workflow that reports back, that it does not know whether a run started', async () => {
         await released({ reports: 'deploy' })
         await lost()
 
@@ -175,7 +177,7 @@ describe('a run that goes wrong, as the space is told', () => {
         await server.tellRuns()
 
         expect(told().title).toBe('Web release failed: v1.4.2')
-        expect(told().why[0]).toContain('Grant could not find the run')
+        expect(told().why[0]).toContain('Grant does not know whether the provider started a run')
         expect(told().why[0]).toContain('Run the action again only if nothing started.')
     })
 })
@@ -225,6 +227,8 @@ describe('a press that starts nothing, as the person is told', () => {
         const answer = await server.pressInChat(button as NonNullable<typeof button>)
 
         expect(answer).toContain('This card is out of date: the release has changed since it was posted.')
+        // The card was updated in place, so the one pressed is the one that shows the new build.
+        expect(answer).not.toContain('Another card in this space')
         expect(answer).toMatch(/<https:[^|>]+\|Open the release>/)
     })
 

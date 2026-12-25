@@ -1023,7 +1023,7 @@ describe('dispatch errors', () => {
             const error = await dispatchError(executor.correlate(request(), ctx.clock.now()))
             expect(error).toMatchObject({
                 code: 'rate_limited',
-                options: { hint: expect.stringContaining('existing run') }
+                options: { hint: expect.stringContaining('existing run'), hintLooksFirst: true }
             })
             expect(error.options).not.toHaveProperty('retryAfterMs')
         }
@@ -1349,7 +1349,11 @@ describe('status, cancel and correlate', () => {
         await expect(executor.correlate?.(unmarked, ctx.clock.now())).rejects.toMatchObject({
             code: 'unknown',
             message: expect.stringContaining('carry no grant:<run id> marker'),
-            options: { retryable: false, hint: expect.stringContaining('before running the action again') }
+            options: {
+                retryable: false,
+                hint: expect.stringContaining('before running the action again'),
+                hintLooksFirst: true
+            }
         })
         // No search could answer, so none is made.
         expect(requests()).toEqual([])

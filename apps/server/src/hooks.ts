@@ -10,11 +10,12 @@ import {
     type InboundRequest,
     type InteractionContext,
     type InteractionReply,
+    type MessageRef,
     type NormalizedEvent,
     type Notifier
 } from '@grantgate/connector-sdk'
-import type { Clock } from '@grantgate/core'
-import type { ConnectionStore, InboundConnection } from '@grantgate/db'
+import { type Clock, releaseCardKey } from '@grantgate/core'
+import type { CardMessageStore, ConnectionStore, InboundConnection } from '@grantgate/db'
 import { type Context, Hono } from 'hono'
 import { type ReadinessOptions, type ReadinessReads, readiness } from './chat-readiness.ts'
 import type { ClientIp } from './client-ip.ts'
@@ -48,7 +49,10 @@ interface HookLog {
 }
 
 export interface HookOptions extends Pick<ReadinessOptions, 'auth' | 'readinessTimeoutMs'> {
-    store: Pick<ConnectionStore, 'getInboundConnection'> & PressedReads & ReadinessReads
+    store: Pick<ConnectionStore, 'getInboundConnection'> &
+        Pick<CardMessageStore, 'listCardMessages'> &
+        PressedReads &
+        ReadinessReads
     runtime: ConnectorRuntimeOptions
     tokens: LinkTokens
     /** GRANT_BASE_URL. */
@@ -96,12 +100,52 @@ const only = (text: string, link?: { label: string; url: string }): InteractionR
     ...(link && { link })
 })
 
+const sameMessage = (one: MessageRef, other: MessageRef) =>
+    Object.keys(one).length === Object.keys(other).length &&
+    Object.entries(one).every(([key, value]) => other[key] === value)
+
+/**
+ * Whether another message than the pressed one shows the release as it is now, where the press came from. A
+ * read that fails costs only that word of it.
+ */
+async function shownElsewhere(
+    { store, log }: HookOptions,
+    connection: InboundConnection,
+    { projectId, release }: { projectId: string; release: { id: string; revision: number } },
+    { channel, messageRef }: InteractionContext
+) {
+    // Without knowing which message was pressed, the one meant could be that one.
+    if (!messageRef) return false
+
+    try {
+        const cards = await store.listCardMessages(
+            { orgId: connection.orgId },
+            projectId,
+            releaseCardKey(release.id)
+        )
+        const current = cards.flatMap(({ target, releaseRevision, platformRef }) =>
+            target === channel && releaseRevision === release.revision && platformRef ? [platformRef] : []
+        )
+
+        return current.length > 0 && !current.some((ref) => sameMessage(ref, messageRef))
+    } catch (error) {
+        log.warn(
+            { connectionId: connection.id, ...errorFields(error) },
+            'could not read the cards of a release'
+        )
+        return false
+    }
+}
+
 /** What the person who pressed is told. Reads only. */
 async function answerPress(
-    { store, tokens, baseUrl, runActions, log }: HookOptions,
+    options: HookOptions,
     connection: InboundConnection,
-    button: Extract<NormalizedEvent, { type: 'interaction.button' }>['button']
+    button: Extract<NormalizedEvent, { type: 'interaction.button' }>['button'],
+    context: InteractionContext
 ): Promise<InteractionReply> {
+    const { store, tokens, baseUrl, runActions, log } = options
+
     // Before anything is read of the release: a card posted while runs were on keeps its buttons.
     if (!runActions) {
         return only('Runs are not turned on here, so nothing was started. Ask your Grant administrator.')
@@ -139,7 +183,13 @@ async function answerPress(
     const base = baseUrl.replace(/\/+$/, '')
 
     if (outdated || !action) {
-        return only(OUTDATED[outdated ?? 'action_unavailable'], {
+        const elsewhere =
+            outdated === 'release_changed' &&
+            (await shownElsewhere(options, connection, { projectId: project.id, release }, context))
+        const said = OUTDATED[outdated ?? 'action_unavailable']
+        const next = 'Another card in this space shows where this release stands now.'
+
+        return only(elsewhere ? `${said} ${next}` : said, {
             label: 'Open the release',
             url: `${base}/projects/${encodeURIComponent(project.slug)}/releases/${release.id}`
         })
@@ -310,15 +360,16 @@ export function hookRoutes(options: HookOptions & { clientIp: ClientIp }): Hono 
         }
         if (event?.type !== 'interaction.button') return c.json({})
 
-        return answer(c, notifier, await reply(connection, event.button), event.context)
+        return answer(c, notifier, await reply(connection, event.button, event.context), event.context)
     })
 
     async function reply(
         connection: InboundConnection,
-        button: Parameters<typeof answerPress>[2]
+        button: Parameters<typeof answerPress>[2],
+        context: InteractionContext
     ): Promise<InteractionReply> {
         try {
-            return await answerPress(options, connection, button)
+            return await answerPress(options, connection, button, context)
         } catch (error) {
             // Chat shows its own vague message for a failure: the person is told what to do instead.
             log.error(

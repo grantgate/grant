@@ -174,14 +174,19 @@ export function failureOf(error: unknown, signal: AbortSignal, seen: Watch) {
     const again = retryable || (signal.aborted && sentToProvider === 'no')
     const [code, message, advice] = [error.code, error.message, hint].map((each) => seen.quoted(each))
 
-    if (code || message || advice)
+    if (code || message || advice) {
+        const own = advice || hint === undefined
+
         return new ConnectorError(code ? 'unknown' : error.code, message ? WITHHELD : error.message, {
             sentToProvider,
             retryable: again,
-            hint: advice || hint === undefined ? WITHHELD_HINT : hint,
+            hint: own ? WITHHELD_HINT : hint,
+            // Grant's own hint here says to look first; the connector's says so where it did.
+            ...((own || error.options.hintLooksFirst) && { hintLooksFirst: true }),
             ...(providerStatus !== undefined && { providerStatus }),
             ...(retryAfterMs !== undefined && { retryAfterMs })
         })
+    }
 
     return again === retryable && sentToProvider === error.options.sentToProvider
         ? error

@@ -671,7 +671,12 @@ describe('dispatchRun', () => {
             message: expect.stringContaining(`HTTP ${status}`),
             hint: expect.stringContaining('API URL')
         })
-        if (status === 304) expect(run()?.result?.error?.message).not.toContain('redirected')
+        // What is not known is said once, by the diagnostic, and Grant is who searched.
+        const answer = status === 307 ? 'redirected the dispatch' : 'sent an unexpected dispatch response'
+        expect(run()?.result?.error?.message).toBe(
+            `The provider ${answer} (HTTP ${status}); Grant could not confirm whether it started a run. ` +
+                'Grant searched for the run and found none.'
+        )
     })
 
     it('does not replace a reference the run already has', async () => {

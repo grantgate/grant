@@ -73,9 +73,14 @@ export interface WorkflowDispatchConfig {
     includeGrantContext: boolean
 }
 
-/** A search that cannot answer. Searching again would not change that. */
+/** A search that cannot answer. Searching again would not change that. Its hint says to look first. */
 const inconclusive = (message: string, hint: string) =>
-    new ConnectorError('unknown', message, { retryable: false, sentToProvider: 'yes', hint })
+    new ConnectorError('unknown', message, {
+        retryable: false,
+        sentToProvider: 'yes',
+        hint,
+        hintLooksFirst: true
+    })
 
 const notSent = (message: string, hint?: string) =>
     new ConnectorError('invalid_request', message, {
@@ -783,7 +788,8 @@ export function workflowDispatchExecutor(ctx: ConnectorContext): Executor {
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'rate_limited') {
                     throw error.amended({
-                        hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.'
+                        hint: 'Wait for the rate limit, then look for the existing run in GitHub. Start another run only if nothing started.',
+                        hintLooksFirst: true
                     })
                 }
                 throw error

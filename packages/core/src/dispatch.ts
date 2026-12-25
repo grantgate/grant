@@ -58,6 +58,8 @@ interface DispatchFailure {
         retryAfterMs?: number
         providerStatus?: number
         hint?: string
+        /** Of `hint`: it says to look at the provider before anything is run again. */
+        hintLooksFirst?: boolean
     }
 }
 
@@ -608,6 +610,8 @@ export interface LookupError {
     code: string
     message: string
     hint?: string
+    /** Of `hint`: it says to look at the provider before anything is run again. */
+    hintLooksFirst?: boolean
     /** Of what is not a connector's failure: its class, which unlike its message is safe to keep. */
     errorName?: string
 }
@@ -623,12 +627,13 @@ export function lookupError(error: unknown): LookupError {
         }
     }
 
-    const { hint } = error.options
+    const { hint, hintLooksFirst } = error.options
 
     return {
         code: error.code,
         message: storedText(error.message, MAX_ERROR_TEXT),
-        ...(hint !== undefined && { hint: storedText(hint, MAX_ERROR_TEXT) })
+        ...(hint !== undefined && { hint: storedText(hint, MAX_ERROR_TEXT) }),
+        ...(hintLooksFirst === true && { hintLooksFirst })
     }
 }
 
@@ -648,9 +653,11 @@ export function dispatchDiagnostic(run: RunDetail): string | undefined {
     const status = run.executorState?.unexpectedStatus
     if (!isUnexpectedDispatchStatus(status)) return undefined
 
-    return isRedirectStatus(status)
-        ? `The provider redirected the dispatch (HTTP ${status}).`
-        : `The provider sent an unexpected dispatch response (HTTP ${status}); Grant could not confirm whether it started a run.`
+    const answer = isRedirectStatus(status)
+        ? 'redirected the dispatch'
+        : 'sent an unexpected dispatch response'
+
+    return `The provider ${answer} (HTTP ${status}); Grant could not confirm whether it started a run.`
 }
 
 /** Whether the provider accepted the run's dispatch without saying which run it started. */
@@ -745,9 +752,10 @@ export async function reconcileUncertainDispatch(
                     error: {
                         // The code under which a result the workflow reports later is still taken.
                         code: 'correlation_timeout',
-                        message: [diagnostic, 'Grant could not find the run the provider started.']
-                            .filter(Boolean)
-                            .join(' '),
+                        // A diagnostic has said already what is not known.
+                        message: diagnostic
+                            ? `${diagnostic} Grant searched for the run and found none.`
+                            : 'Grant does not know whether the provider started a run: Grant searched for one and found none.',
                         hint: diagnostic
                             ? 'Check the configured API URL and look for the run at the provider before retrying.'
                             : 'Check the provider for a run, and that the workflow’s run-name holds grant:<run id>. Run the action again only if nothing started.'

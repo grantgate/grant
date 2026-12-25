@@ -67,7 +67,9 @@ digits, `-` and `_`, starting with a letter or `_`. No two names may make the sa
 `grant_context` is JSON with the run's id and address, its callback URL and its run token. Turn
 `includeGrantContext` off only for a workflow that cannot declare it: the `callback` result mode then cannot
 be used, Grant cannot search for a lost run, and an older GitHub Enterprise Server, which does not say which
-run a dispatch started, is refused unless the result mode is `fire_and_forget`.
+run a dispatch started, is refused unless the result mode is `fire_and_forget`. With it off, chat also says
+nothing of a dispatch whose answer was lost, such as after a 5xx from GitHub, until the run passes its time
+limit (`result.timeout`).
 
 ```yaml
 on:

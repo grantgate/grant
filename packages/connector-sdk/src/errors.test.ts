@@ -43,6 +43,38 @@ describe('ConnectorError.fromResponse', () => {
         ).toBe('Do this.')
     })
 
+    // What the reconciler goes by, whatever the words: it adds no such advice to a hint that gives it.
+    it.each([
+        [409, true],
+        [500, true],
+        [302, true],
+        [401, false],
+        [404, false],
+        [429, false]
+    ])('marks whether its own hint for a %i says to look first', async (status, looks) => {
+        const own = await ConnectorError.fromResponse(response(status === 302 ? 302 : status), 'Status')
+        const given = await ConnectorError.fromResponse(response(status === 302 ? 302 : status), 'Status', {
+            hint: 'Do this.'
+        })
+
+        expect(own.options.hintLooksFirst === true).toBe(looks)
+        expect(given.options.hintLooksFirst).toBeUndefined()
+    })
+
+    it('keeps that mark with its hint, and drops it with a hint that takes its place', () => {
+        const first = new ConnectorError('unknown', 'First.', {
+            retryable: false,
+            sentToProvider: 'yes',
+            hint: 'Look first.',
+            hintLooksFirst: true
+        })
+
+        expect(first.amended({ retryable: true }).options.hintLooksFirst).toBe(true)
+        expect(first.amended({ hint: 'Set it again.' }).options).not.toHaveProperty('hintLooksFirst')
+        expect(first.amended({ hint: undefined }).options).not.toHaveProperty('hintLooksFirst')
+        expect(first.amended({ hint: 'Look.', hintLooksFirst: true }).options.hintLooksFirst).toBe(true)
+    })
+
     it('keeps the code and the cause of what is said anew', () => {
         const cause = new TypeError('bound-secret')
         const code: ConnectorErrorCode = 'unavailable'

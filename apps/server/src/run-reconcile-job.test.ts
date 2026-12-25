@@ -256,6 +256,9 @@ describe('a running run on GitHub', () => {
             status: 'timed_out',
             result: { error: { code: 'run_timed_out' } }
         })
+        // Where to look is said once, whether the words are the SDK's own or the job's.
+        const { hint } = (await run(runId)).result?.error ?? {}
+        expect(hint?.match(/check (there|the run at the provider)/gi)).toHaveLength(1)
     })
 
     it('notes a report that comes after it was timed out, and stays timed out', async () => {
@@ -678,7 +681,7 @@ describe('an uncertain dispatch', () => {
         expect(await run(runId)).toMatchObject({
             status: 'dispatch_failed',
             result: {
-                error: { code: 'correlation_timeout', message: expect.stringContaining('find the run') }
+                error: { code: 'correlation_timeout', message: expect.stringContaining('found none') }
             }
         })
         await startsAgain()

@@ -13,7 +13,7 @@ import {
     type FakeGoogleChat,
     fakeGoogleChat
 } from '@grantgate/connector-sdk/testing'
-import { uuidv7Generator } from '@grantgate/core'
+import { releaseCardKey, uuidv7Generator } from '@grantgate/core'
 import { openSqlite, type Store } from '@grantgate/db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app.ts'
@@ -267,6 +267,75 @@ describe('a button press', () => {
         expect(text).toContain('out of date')
         expect(text).toContain(why)
         expect(linkIn(text)).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+    })
+
+    /** A card of the release as posted to `target`, last sent from the release's `revision`. */
+    async function cardPosted(target: string, revision: number, message: string) {
+        const scope = { orgId }
+        const card = await store.leaseCardMessage(scope, {
+            id: ids.next(),
+            projectId,
+            channelId: 'releases',
+            cardKey: releaseCardKey(releaseId),
+            connectionId,
+            updateMode: 'in_place',
+            releaseId,
+            holder: 'card job',
+            now: clock.now(),
+            until: new Date(clock.now().getTime() + 60_000)
+        })
+        await store.recordCardMessage(scope, {
+            id: card?.id as string,
+            holder: 'card job',
+            connectionId,
+            updateMode: 'in_place',
+            target,
+            channelMode: 'app',
+            platformRef: { name: `${target}/messages/${message}` },
+            threadKey: null,
+            lastEvent: 'release.ready',
+            releaseVersion: 1,
+            releaseRevision: revision,
+            configRevisionId: revisionId,
+            now: clock.now()
+        })
+    }
+    const ELSEWHERE = 'Another card in this space shows where this release stands now.'
+
+    // The button that is pressed is on the message `spaces/AAAA/messages/m1`.
+    it.each([
+        ['points to another card of this space', 'spaces/AAAA', 2, '1', true],
+        ['says nothing of a card in another space', 'spaces/BBBB', 2, '1', false],
+        ['says nothing of a card that is still about the earlier build', 'spaces/AAAA', 1, '1', false],
+        ['does not point to the card that was pressed', 'spaces/AAAA', 2, 'm1', false]
+    ])('of an out-of-date card %s', async (_, target, revision, message, named) => {
+        sql('UPDATE release SET revision = 2').run()
+        await cardPosted(target, revision, message)
+
+        const { text } = await addonMessage(await send())
+
+        expect(text).toContain('has changed')
+        expect(text.includes(ELSEWHERE)).toBe(named)
+    })
+
+    it('still answers for an out-of-date card where the cards cannot be read', async () => {
+        sql('UPDATE release SET revision = 2').run()
+        await cardPosted('spaces/AAAA', 2, '1')
+        app = build({
+            store: {
+                ...store,
+                listCardMessages: async () => {
+                    throw new Error('the database is busy')
+                }
+            }
+        })
+
+        const { text } = await addonMessage(await send())
+
+        expect(text).toContain('has changed')
+        expect(linkIn(text)).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+        expect(text).not.toContain(ELSEWHERE)
+        expect(lines).toContainEqual(expect.objectContaining({ level: 'warn' }))
     })
 
     it('is refused on a connection of another organization than the release’s, and logged bare', async () => {
