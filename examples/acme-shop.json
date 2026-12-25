@@ -27,8 +27,9 @@
         "project": {
             "slug": "acme-shop",
             "name": "Acme Shop",
-            "description": "Web and mobile in one repository, told apart by the tag",
-            "defaultChannel": "releases"
+            "description": "Web and mobile in one repository, told apart by the tag, with cards in Thai",
+            "defaultChannel": "releases",
+            "timezone": "Asia/Bangkok"
         },
         "sources": [
             {
@@ -63,7 +64,7 @@
         "actions": [
             {
                 "id": "deploy-web",
-                "label": "Ship to production",
+                "label": "Deploy ขึ้น Production",
                 "style": "primary",
                 "availability": {
                     "releaseTypes": ["web"],
@@ -88,16 +89,16 @@
                     "mode": "provider_status",
                     "timeout": "2h",
                     "titles": {
-                        "succeeded": "Web release shipped",
-                        "failed": "Web release failed",
-                        "cancelled": "Web release cancelled",
-                        "timedOut": "Web release took too long"
+                        "succeeded": "Deploy เว็บสำเร็จ",
+                        "failed": "Deploy เว็บล้มเหลว",
+                        "cancelled": "ยกเลิก deploy เว็บแล้ว",
+                        "timedOut": "Deploy เว็บหมดเวลา"
                     }
                 }
             },
             {
                 "id": "update",
-                "label": "Send an over-the-air update",
+                "label": "ส่ง OTA update",
                 "style": "default",
                 "availability": {
                     "releaseTypes": ["mobile"],
@@ -126,17 +127,17 @@
                     "mode": "provider_status",
                     "timeout": "2h",
                     "titles": {
-                        "succeeded": "Update hand-over done",
-                        "failed": "Update hand-over failed",
-                        "cancelled": "Update hand-over cancelled",
-                        "timedOut": "Update hand-over took too long"
+                        "succeeded": "ส่งต่องาน OTA แล้ว",
+                        "failed": "ส่งต่องาน OTA ล้มเหลว",
+                        "cancelled": "ยกเลิกการส่งต่องาน OTA แล้ว",
+                        "timedOut": "ส่งต่องาน OTA หมดเวลา"
                     },
-                    "note": "The build service carries on from here. Follow the build and the store review there."
+                    "note": "Build service ทำงานต่อจากตรงนี้ ติดตามผลบิลด์และการรีวิวของ store ได้ที่นั่น"
                 }
             },
             {
                 "id": "build",
-                "label": "Build and submit to the stores",
+                "label": "บิลด์และส่งขึ้น store",
                 "style": "default",
                 "availability": {
                     "releaseTypes": ["mobile"],
@@ -165,12 +166,12 @@
                     "mode": "provider_status",
                     "timeout": "2h",
                     "titles": {
-                        "succeeded": "Build hand-over done",
-                        "failed": "Build hand-over failed",
-                        "cancelled": "Build hand-over cancelled",
-                        "timedOut": "Build hand-over took too long"
+                        "succeeded": "ส่งต่องานบิลด์แล้ว",
+                        "failed": "ส่งต่องานบิลด์ล้มเหลว",
+                        "cancelled": "ยกเลิกการส่งต่องานบิลด์แล้ว",
+                        "timedOut": "ส่งต่องานบิลด์หมดเวลา"
                     },
-                    "note": "The build service carries on from here. Follow the build and the store review there."
+                    "note": "Build service ทำงานต่อจากตรงนี้ ติดตามผลบิลด์และการรีวิวของ store ได้ที่นั่น"
                 }
             }
         ],
@@ -199,7 +200,9 @@
                 "connection": "${CONNECTION_GOOGLE_CHAT}",
                 "kind": "google_chat",
                 "target": "${CHAT_SPACE}",
-                "mode": "app"
+                "mode": "app",
+                "locale": "th",
+                "timezone": "Asia/Bangkok"
             },
             {
                 "id": "outcomes",
@@ -207,7 +210,9 @@
                 "connection": "${CONNECTION_GOOGLE_CHAT}",
                 "kind": "google_chat",
                 "target": "${CHAT_SPACE}",
-                "mode": "app"
+                "mode": "app",
+                "locale": "th",
+                "timezone": "Asia/Bangkok"
             }
         ],
         "routing": [
@@ -229,7 +234,7 @@
                 "blocks": [
                     {
                         "type": "header",
-                        "title": "A web build is ready",
+                        "title": "บิลด์เว็บพร้อมแล้ว",
                         "subtitle": "acme/shop · {{ release.tag }}"
                     },
                     {
@@ -244,13 +249,17 @@
                                 "label": "Commit",
                                 "value": "{{ release.commit.shortSha | default('-') }}",
                                 "mono": true
+                            },
+                            {
+                                "label": "ประกาศครั้งแรกเมื่อ",
+                                "value": "{{ release.createdAt | date('datetime') }}"
                             }
                         ]
                     },
-                    { "type": "list", "title": "Who made it", "source": "authors", "maxItems": 20 },
+                    { "type": "list", "title": "ผู้เขียน", "source": "authors", "maxItems": 20 },
                     {
                         "type": "collapsible",
-                        "title": "What changed",
+                        "title": "การเปลี่ยนแปลง",
                         "countSource": "changes",
                         "preview": 0,
                         "blocks": [
@@ -274,7 +283,7 @@
                 "blocks": [
                     {
                         "type": "header",
-                        "title": "A mobile release is ready",
+                        "title": "release ของแอปมือถือพร้อมแล้ว",
                         "subtitle": "acme/shop · {{ release.tag }}"
                     },
                     {
@@ -290,13 +299,17 @@
                                 "value": "{{ release.commit.shortSha | default('-') }}",
                                 "mono": true
                             },
-                            { "label": "Suggested", "value": "{{ recommendations | join }}" }
+                            {
+                                "label": "ประกาศครั้งแรกเมื่อ",
+                                "value": "{{ release.createdAt | date('datetime') }}"
+                            },
+                            { "label": "แนะนำ", "value": "{{ recommendations | join }}" }
                         ]
                     },
-                    { "type": "list", "title": "Who made it", "source": "authors", "maxItems": 20 },
+                    { "type": "list", "title": "ผู้เขียน", "source": "authors", "maxItems": 20 },
                     {
                         "type": "collapsible",
-                        "title": "What changed",
+                        "title": "การเปลี่ยนแปลง",
                         "countSource": "changes",
                         "preview": 0,
                         "blocks": [
@@ -320,7 +333,7 @@
                     { "type": "status" },
                     {
                         "type": "text",
-                        "text": "acme/shop {{ release.tag }}: {{ result.title }}\nAsked for by {{ run.requestedBy.email | default('someone unknown') }}."
+                        "text": "acme/shop {{ release.tag }}: {{ result.title }}\nสั่งโดย {{ run.requestedBy.email | default('ไม่ทราบชื่อ') }}"
                     },
                     { "type": "links", "items": ["run_log"] }
                 ]

@@ -119,8 +119,8 @@ describe('the example projects', () => {
     })
 
     it.each([
-        ['web-v1.4.2', 'web', 'A web build is ready'],
-        ['mobile-v1.4.2', 'mobile', 'A mobile release is ready']
+        ['web-v1.4.2', 'web', 'บิลด์เว็บพร้อมแล้ว'],
+        ['mobile-v1.4.2', 'mobile', 'release ของแอปมือถือพร้อมแล้ว']
     ])('takes %s of one repository to its %s release type', async (tag, type, title) => {
         const { release } = await released('acme-shop', { tag })
 
@@ -159,14 +159,16 @@ describe('the example projects', () => {
     it.each<[Example, string, string | undefined]>([
         ['acme-app', 'v1.3.0', 'Build and submit to the stores · Production'],
         ['acme-app', 'v1.3.1', 'Send an over-the-air update · Production'],
-        ['acme-shop', 'mobile-v2.0.0', 'Build and submit to the stores · Production'],
-        ['acme-shop', 'mobile-v2.0.1', 'Send an over-the-air update · Production'],
+        ['acme-shop', 'mobile-v2.0.0', 'บิลด์และส่งขึ้น store · Production'],
+        ['acme-shop', 'mobile-v2.0.1', 'ส่ง OTA update · Production'],
         // No rule speaks of the web: the card says nothing of it.
         ['acme-shop', 'web-v2.0.0', undefined]
     ])('names on the ready card of %s %s what its rules recommend: %s', async (name, tag, suggested) => {
         await released(name, { tag })
 
-        expect(shown(server.messages[0]).facts.Suggested).toBe(suggested)
+        // The Thai example labels it in Thai.
+        const label = name === 'acme-shop' ? 'แนะนำ' : 'Suggested'
+        expect(shown(server.messages[0]).facts[label]).toBe(suggested)
     })
 
     it.each<[Example, string]>([
@@ -183,8 +185,30 @@ describe('the example projects', () => {
         const sent = JSON.stringify(server.messages[0]?.body, null, 2)
             .replaceAll(release.id, '<release>')
             .replace(/"cardId": "[^"]*"/, '"cardId": "<card>"')
+            .replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}/g, '<time>')
 
         await expect(`${sent}\n`).toMatchFileSnapshot(`../__snapshots__/examples/${name}.ready.json`)
+    })
+
+    it('writes the Thai example’s ready card in Thai, with when it was first announced in Bangkok', async () => {
+        const { release } = await released('acme-shop', {
+            tag: 'web-v1.4.2',
+            commit: COMMIT,
+            authors: [{ name: 'Kim Park', commits: 1 }]
+        })
+        const stored = await server.store.getRelease({ orgId: server.orgId }, release.id)
+        // Bangkok is seven hours ahead of UTC all year.
+        const bangkok = new Date((stored?.createdAt.getTime() ?? 0) + 7 * 3_600_000)
+
+        expect(shown(server.messages[0])).toMatchObject({
+            title: 'บิลด์เว็บพร้อมแล้ว',
+            subtitle: 'acme/shop · web-v1.4.2',
+            facts: {
+                Commit: 'a1b2c3d4e',
+                ประกาศครั้งแรกเมื่อ: bangkok.toISOString().slice(0, 16).replace('T', ' ')
+            }
+        })
+        expect(JSON.stringify(server.messages[0]?.body)).toContain('ผู้เขียน')
     })
 
     it('lists who made a release and what changed', async () => {

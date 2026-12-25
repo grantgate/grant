@@ -1,11 +1,11 @@
 {
-  "fallbackText": "A mobile release is ready · acme/shop · mobile-v2.0.0",
+  "fallbackText": "release ของแอปมือถือพร้อมแล้ว · acme/shop · mobile-v2.0.0",
   "cardsV2": [
     {
       "cardId": "<card>",
       "card": {
         "header": {
-          "title": "A mobile release is ready",
+          "title": "release ของแอปมือถือพร้อมแล้ว",
           "subtitle": "acme/shop · mobile-v2.0.0"
         },
         "sections": [
@@ -27,8 +27,15 @@
               },
               {
                 "decoratedText": {
-                  "topLabel": "Suggested",
-                  "text": "Build and submit to the stores · Production",
+                  "topLabel": "ประกาศครั้งแรกเมื่อ",
+                  "text": "<time>",
+                  "wrapText": true
+                }
+              },
+              {
+                "decoratedText": {
+                  "topLabel": "แนะนำ",
+                  "text": "บิลด์และส่งขึ้น store · Production",
                   "wrapText": true
                 }
               },
