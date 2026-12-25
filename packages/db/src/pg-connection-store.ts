@@ -13,6 +13,7 @@ import {
     type ConnectionUpdate,
     connectionScope,
     type NewConnection,
+    pickInbound,
     type SealedSecretRow,
     type SecretMeta,
     untested
@@ -132,6 +133,20 @@ export function createPgConnectionStore(db: PgDb): ConnectionStore {
         },
 
         getConnection,
+
+        async getInboundConnection(given: string) {
+            if (!isUuid(given)) {
+                return undefined
+            }
+
+            const [row] = await db
+                .select()
+                .from(connection)
+                .where(eq(connection.id, sameId(given)))
+                .limit(1)
+
+            return row && pickInbound(toRow(row, []))
+        },
 
         async listConnectionKinds(scope: OrgScope) {
             if (!isUuid(scope.orgId)) {

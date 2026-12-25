@@ -31,6 +31,7 @@ export {
     type ConnectionUpdate,
     type ConnectionUpdateResult,
     connectionScope,
+    type InboundConnection,
     isConnectionNameClash,
     type NewConnection,
     type SealedSecretRow,

@@ -36,9 +36,13 @@ export interface ConnectorRuntimeOptions {
  */
 export const TEST_TIMEOUT_MS = 40_000
 
+/** How often the cache drops the expired entries that nothing asked for. */
+const SWEEP_MS = 60_000
+
 /** A per-process cache: tokens and the like, which a restart may lose (11 §5). */
 export function memoryKv(clock: Clock): Kv {
     const entries = new Map<string, { value: unknown; until: number }>()
+    let nextSweepAt = 0
 
     return {
         async get<T>(key: string) {
@@ -52,6 +56,17 @@ export function memoryKv(clock: Clock): Kv {
             return entry.value as T
         },
         async set(key, value, ttlSeconds) {
+            const now = clock.now().getTime()
+
+            // What nobody asks for again, such as a changed connection's, would otherwise stay for good.
+            if (now >= nextSweepAt) {
+                nextSweepAt = now + SWEEP_MS
+
+                for (const [stale, entry] of entries) {
+                    if (entry.until <= now) entries.delete(stale)
+                }
+            }
+
             // A lifetime that is not a positive number (an expiry a provider left out, read as NaN) is not
             // cached at all: kept, it would never expire.
             if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
@@ -59,7 +74,7 @@ export function memoryKv(clock: Clock): Kv {
                 return
             }
 
-            entries.set(key, { value, until: clock.now().getTime() + ttlSeconds * 1000 })
+            entries.set(key, { value, until: now + ttlSeconds * 1000 })
         },
         async delete(key) {
             entries.delete(key)
@@ -73,6 +88,49 @@ const scopedKv = (kv: Kv, prefix: string): Kv => ({
     set: (key, value, ttlSeconds) => kv.set(`${prefix}:${key}`, value, ttlSeconds),
     delete: (key) => kv.delete(`${prefix}:${key}`)
 })
+
+/** A connection's kv not asked for this long is forgotten: nothing shared through it runs near as long. */
+const IDLE_MS = 60 * 60_000
+
+interface Scope {
+    prefix: string
+    kv: Kv
+    askedAt: number
+}
+
+/** The kv of each connection's current version, for each kv it is a view of. */
+const scopes = new WeakMap<Kv, { byConnection: Map<string, Scope>; sweptAt: number }>()
+
+/**
+ * The same object for every call of one version of a connection: a connector finds what it is doing by it,
+ * such as a fetch of signing keys that requests arriving together share.
+ */
+function connectionKv(kv: Kv, connectionId: string, version: number, now: number): Kv {
+    const known = scopes.get(kv) ?? { byConnection: new Map<string, Scope>(), sweptAt: now }
+    scopes.set(kv, known)
+
+    // A deleted connection is never asked for again, so age is what drops it too.
+    if (now - known.sweptAt >= IDLE_MS) {
+        known.sweptAt = now
+
+        for (const [id, scope] of known.byConnection) {
+            if (now - scope.askedAt >= IDLE_MS) known.byConnection.delete(id)
+        }
+    }
+
+    // Each version of the connection caches apart: tokens signed with a key or for an address since
+    // changed (every change of config or secrets is a new version) are never sent with the new ones.
+    const prefix = `${connectionId}@${version}`
+    let scope = known.byConnection.get(connectionId)
+
+    if (scope?.prefix !== prefix) {
+        scope = { prefix, kv: scopedKv(kv, prefix), askedAt: now }
+        known.byConnection.set(connectionId, scope)
+    }
+
+    scope.askedAt = now
+    return scope.kv
+}
 
 export function connectorContext(
     options: ConnectorRuntimeOptions,
@@ -150,9 +208,12 @@ export function connectorContext(
             },
             getOptional: read
         },
-        // Each version of the connection caches apart: tokens signed with a key or for an address since
-        // changed (every change of config or secrets is a new version) are never sent with the new ones.
-        kv: scopedKv(options.kv, `${connection.id}@${connection.rowVersion ?? 0}`),
+        kv: connectionKv(
+            options.kv,
+            connection.id,
+            connection.rowVersion ?? 0,
+            options.clock.now().getTime()
+        ),
         log: options.log,
         clock: options.clock,
         crypto: connectorCrypto,
@@ -160,6 +221,15 @@ export function connectorContext(
         baseUrl,
         hookUrl: `${baseUrl}/hooks/${connection.id}`
     }
+}
+
+/** `log` for as long as `allow` says, asked at each line. */
+export function limitedLog(log: Logger, allow: () => boolean): Logger {
+    const when = (level: keyof Logger) => (message: string, fields?: Record<string, unknown>) => {
+        if (allow()) log[level](message, fields)
+    }
+
+    return { debug: when('debug'), info: when('info'), warn: when('warn'), error: when('error') }
 }
 
 export interface TestResult {

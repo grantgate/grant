@@ -45,6 +45,22 @@ export interface ConnectionRow {
     secrets: SecretMeta[]
 }
 
+/** What a request from a platform is checked and answered with: no secrets, not even their names. */
+export type InboundConnection = Pick<
+    ConnectionRow,
+    'id' | 'orgId' | 'kind' | 'name' | 'config' | 'status' | 'rowVersion'
+>
+
+export const pickInbound = (row: InboundConnection): InboundConnection => ({
+    id: row.id,
+    orgId: row.orgId,
+    kind: row.kind,
+    name: row.name,
+    config: row.config,
+    status: row.status,
+    rowVersion: row.rowVersion
+})
+
 export interface NewConnection {
     id: string
     orgId: string
@@ -86,6 +102,11 @@ export interface ConnectionStore {
     /** By name. */
     listConnections(scope: OrgScope): Promise<ConnectionRow[]>
     getConnection(scope: OrgScope, id: string): Promise<ConnectionRow | undefined>
+    /**
+     * By id alone, for `/hooks/{connectionId}`: the address names the connection, and nothing is known of
+     * its organization until it is read. Nothing else may read a connection without one.
+     */
+    getInboundConnection(id: string): Promise<InboundConnection | undefined>
     /** Each connection's id and kind only: what a configuration is checked against, without its secrets. */
     listConnectionKinds(scope: OrgScope): Promise<Array<{ id: string; kind: string }>>
     /** Throws a name clash (isConnectionNameClash) when the organization has a connection of that name. */

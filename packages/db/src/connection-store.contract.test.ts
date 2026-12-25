@@ -163,6 +163,27 @@ describe.each(harnesses)('ConnectionStore on %s', (_name, make) => {
         expect(await store.listConnections({ orgId: org })).toEqual([row])
     })
 
+    // A chat platform calls an address that holds the connection's id and nothing about its organization.
+    scenario('finds a connection by its id alone, without its secrets', async () => {
+        const input = connection({ kind: 'google_chat' })
+
+        await store.createConnection(input)
+        const found = {
+            id: input.id,
+            orgId: org,
+            kind: 'google_chat',
+            name: 'GitHub (acme)',
+            config: { appId: 12345, owner: 'acme' },
+            status: 'pending',
+            rowVersion: 1
+        }
+
+        expect(await store.getInboundConnection(input.id)).toEqual(found)
+        expect(await store.getInboundConnection(input.id.toUpperCase())).toEqual(found)
+        expect(await store.getInboundConnection(ids.next())).toBeUndefined()
+        expect(await store.getInboundConnection('not-a-uuid')).toBeUndefined()
+    })
+
     scenario('lists by name, each with only its own secrets, and only in its organization', async () => {
         const b = connection({ name: 'b', secrets: [sealed('TOKEN')] })
         const a = connection({ name: 'a', secrets: [] })

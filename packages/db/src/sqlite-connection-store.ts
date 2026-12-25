@@ -14,6 +14,7 @@ import {
     type ConnectionUpdate,
     connectionScope,
     type NewConnection,
+    pickInbound,
     type SealedSecretRow,
     type SecretMeta,
     untested
@@ -126,6 +127,16 @@ export function createSqliteConnectionStore(driver: SqliteDriver): ConnectionSto
     return {
         listConnections,
         getConnection,
+
+        async getInboundConnection(id: string) {
+            const [row] = await db
+                .select()
+                .from(connection)
+                .where(eq(connection.id, sameId(id)))
+                .limit(1)
+
+            return row && pickInbound(toRow(row, []))
+        },
 
         async listConnectionKinds(scope: OrgScope) {
             return db

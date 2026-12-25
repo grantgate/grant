@@ -65,3 +65,19 @@ describe('rateLimit', () => {
         expect(limit.size).toBe(1)
     })
 })
+
+describe('spent', () => {
+    it('says a client has no call left without counting one', () => {
+        let now = new Date('2026-12-10T10:00:00Z')
+        const limit = rateLimit({ max: 2, windowMs: 60_000, clock: { now: () => now } })
+
+        expect(limit.spent('203.0.113.1')).toBe(false)
+        limit.take('203.0.113.1')
+        expect([limit.spent('203.0.113.1'), limit.spent('203.0.113.1')]).toEqual([false, false])
+        expect(limit.take('203.0.113.1')).toBe(true)
+        expect(limit.spent('203.0.113.1')).toBe(true)
+        expect(limit.spent('203.0.113.2')).toBe(false)
+        now = new Date(now.getTime() + 60_000)
+        expect(limit.spent('203.0.113.1')).toBe(false)
+    })
+})
