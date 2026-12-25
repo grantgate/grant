@@ -3,10 +3,11 @@
 Anonymized projects in the export format. Each is tested: it imports, publishes, and posts its release cards
 (`apps/server/src/examples.test.ts`).
 
-| File            | What it shows                                                                                     |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `acme-web.json` | A web app released by tag, shipped with one button.                                               |
-| `acme-app.json` | A mobile app with two buttons, an update and a store build, and rules that recommend one of them. |
+| File             | What it shows                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------- |
+| `acme-web.json`  | A web app released by tag, shipped with one button.                                               |
+| `acme-app.json`  | A mobile app with two buttons, an update and a store build, and rules that recommend one of them. |
+| `acme-shop.json` | One repository with a web and a mobile release type, told apart by the tag.                       |
 
 To try one, open the dashboard's Import page and choose the file. It asks for a GitHub connection, a Google
 Chat connection and the space to post to.
