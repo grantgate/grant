@@ -90,7 +90,7 @@ export interface EvaluatedCancellation {
 export type RunCompletion = 'recorded' | 'stale' | 'rerun'
 
 /** What the person sent, as messages name it. */
-type Sent = 'approval' | 'rejection' | 'cancellation' | 'checklist tick'
+type Sent = 'approval' | 'rejection' | 'cancellation' | 'checklist tick' | 'result'
 
 /** The write lost to contention and is known to have rolled back completely. */
 export class RunDecisionBusyError extends Error {
@@ -169,7 +169,7 @@ const queue: Effect = (at) => ({
     event: sql`'status_changed', 'awaiting_approval', 'queued'`
 })
 
-const storableComment = (comment: unknown) =>
+export const storableComment = (comment: unknown) =>
     comment === null ||
     (typeof comment === 'string' &&
         !!comment.trim() &&

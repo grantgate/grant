@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// A person's tick of a running checklist run (.plan/11 §19), on every database.
+// A person's tick and finish of a running checklist run (.plan/11 §19), on every database.
 
 import {
     diffConfig,
@@ -16,7 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { clock, type Harness, harnesses, ids } from './harness.fixtures.ts'
 import { lockWaits } from './pg-lock.fixtures.ts'
 import type { PgDb } from './pg-store.ts'
-import type { EvaluatedRunWork, EvaluatedTick, RunWorkStore } from './run-work.ts'
+import type { EvaluatedFinish, EvaluatedRunWork, EvaluatedTick, RunWorkStore } from './run-work.ts'
 import type { GuardedCallbackResultStore, Store } from './store.ts'
 
 const orgId = `a${ids.next().slice(1)}`
@@ -198,6 +198,14 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
     const items = async () => (await read()).executorState?.items as Record<string, unknown>
     const tick = (itemId: string, checked = true, patch: Partial<EvaluatedTick> = {}, org = scope) =>
         store.commitChecklistTick(org, { ...work, itemId, checked, ...patch })
+    const finish = async (patch: Partial<EvaluatedFinish> = {}, org = scope) =>
+        store.commitRunFinish(org, {
+            ...work,
+            runVersion: (await read(patch.runId)).version,
+            to: 'succeeded',
+            note: null,
+            ...patch
+        })
     /** Another writer may hold the project for a moment: the answer then is to send it again. */
     async function sent<T>(write: () => Promise<T>): Promise<T> {
         for (let attempt = 1; ; attempt++) {
@@ -308,6 +316,7 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
         const before = await read()
 
         expect(await tick('login', true, patch, org)).toBe('stale')
+        expect(await finish(patch, org)).toBe(false)
 
         expect(await read()).toEqual(before)
         expect((await events()).filter(({ actor }) => actor === `user:${userId}`)).toEqual([])
@@ -318,23 +327,29 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
         store.transition({ id, from: ['running'], to, now: clock.now(), patch: { timeoutAt: past } })
 
     // What a person says beats a time limit that nothing has acted on yet.
-    it('takes a tick past the time limit, until the run is ended for it', async () => {
+    it('takes a tick and a finish past the time limit, until the run is ended for it', async () => {
         await move('running')
 
         expect(await tick('login')).toBe('recorded')
+        expect(await finish()).toBe(true)
 
         const ended = await runningRun()
         await move('timed_out', ended)
 
         expect(await tick('login', true, { runId: ended })).toBe('stale')
+        expect(await finish({ runId: ended })).toBe(false)
         expect(await read(ended)).toMatchObject({ status: 'timed_out' })
     })
 
-    it('takes no tick in an archived project', async () => {
+    // As a cancellation: a run and its lock can always be ended.
+    it('can still end a run of an archived project, which takes no more ticks', async () => {
         await execute(sql`UPDATE project SET archived_at = created_at WHERE id = ${projectId}`)
 
         expect(await tick('login')).toBe('stale')
         expect(await items()).toEqual({})
+
+        expect(await finish()).toBe(true)
+        expect(await read()).toMatchObject({ status: 'succeeded' })
     })
 
     // PostgreSQL reads who the person is once more after the write, and waits for no other writer for long.
@@ -356,6 +371,7 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
                         FOR EACH ROW EXECUTE FUNCTION break_work()`)
                 )
                 expect(await tick('login')).toBe('stale')
+                expect(await finish()).toBe(false)
             } finally {
                 await execute(sql`DROP TRIGGER IF EXISTS break_work ON run_event`)
                 await execute(sql`DROP FUNCTION break_work()`)
@@ -377,6 +393,7 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
                 const before = await read()
 
                 await expect(tick('login')).rejects.toMatchObject({ code: 'run.busy' })
+                await expect(finish()).rejects.toMatchObject({ code: 'run.busy' })
 
                 expect(await read()).toEqual(before)
                 expect(await events()).toEqual([])
@@ -394,10 +411,56 @@ describe.each(harnesses)('work on a checklist run on %s', (dialect, make) => {
         expect((await read(other)).executorState).toEqual({ statusCheck: {} })
     })
 
+    it('ends a run as the person says it went, with their note', async () => {
+        await tick('login')
+        const before = await read()
+
+        expect(await finish({ note: 'All good' })).toBe(true)
+
+        const after = await read()
+        expect(after).toMatchObject({
+            status: 'succeeded',
+            version: before.version + 1,
+            result: { conclusion: 'succeeded', note: 'All good' },
+            executorState: before.executorState,
+            nextReconcileAt: null,
+            finishedAt: expect.any(Date)
+        })
+        expect((await events()).at(-1)).toMatchObject({
+            type: 'status_changed',
+            fromStatus: 'running',
+            toStatus: 'succeeded',
+            actor: `user:${userId}`,
+            payload: { note: 'All good' }
+        })
+        expect(await finish({ to: 'failed' })).toBe(false)
+        expect(await tick('note')).toBe('stale')
+    })
+
+    it('ends one as failed without a note', async () => {
+        expect(await finish({ to: 'failed' })).toBe(true)
+
+        expect(await read()).toMatchObject({ status: 'failed', result: { conclusion: 'failed' } })
+        expect((await events()).at(-1)).toMatchObject({ toStatus: 'failed', payload: {} })
+    })
+
+    // What a success was judged from must still be what the run holds.
+    it('does not end a run written since it was read', async () => {
+        await tick('login')
+        const { version: judged } = await read()
+        await tick('login', false)
+
+        expect(await finish({ runVersion: judged })).toBe(false)
+
+        expect(await read()).toMatchObject({ status: 'running' })
+    })
+
     it('refuses what could never be stored', async () => {
         const before = await read()
 
         for (const id of ['', 'a\u0000', '\uD800']) expect(await tick(id)).toBe('stale')
+        for (const note of ['', '  ', 'x'.repeat(2001), 'a\u0000']) expect(await finish({ note })).toBe(false)
+        expect(await finish({ to: 'cancelled' as 'failed' })).toBe(false)
 
         expect(await read()).toEqual(before)
     })
