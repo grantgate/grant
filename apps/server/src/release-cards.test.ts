@@ -21,6 +21,7 @@ import {
 import { createTestClock, createTestContext, fakeGoogleChat } from '@grantgate/connector-sdk/testing'
 import {
     type NewRelease,
+    newCardJobKey,
     parseVersion,
     RELEASE_CARD_JOB,
     type ReleaseVersion,
@@ -65,6 +66,7 @@ describe('release cards', () => {
     let failUpdate: Error | undefined
     let manifest: NotifierManifest
     const warnings: string[] = []
+    const logged: object[] = []
 
     beforeEach(async () => {
         now = new Date('2026-12-11T10:00:00Z')
@@ -72,6 +74,7 @@ describe('release cards', () => {
         store = openSqlite(join(dir, 'grant.db'))
         sent = []
         warnings.length = 0
+        logged.length = 0
         failNext = undefined
         failUpdate = undefined
         manifest = {
@@ -274,7 +277,10 @@ describe('release cards', () => {
             clock,
             ids,
             log: {
-                warn: (_fields, message) => warnings.push(message),
+                warn: (fields, message) => {
+                    warnings.push(message)
+                    logged.push({ message, ...fields })
+                },
                 info: (_fields, message) => warnings.push(message)
             }
         })
@@ -289,6 +295,8 @@ describe('release cards', () => {
         markCardSend: (...args) => store.markCardSend(...args),
         recordCardMessage: (...args) => store.recordCardMessage(...args),
         enqueue: (...args) => store.enqueue(...args),
+        hasOpenJob: (...args) => store.hasOpenJob(...args),
+        amendJob: (...args) => store.amendJob(...args),
         ...overrides
     })
 
@@ -1132,6 +1140,8 @@ describe('release cards', () => {
                 releaseCardMessage: (...args) => store.releaseCardMessage(...args),
                 markCardSend: (...args) => store.markCardSend(...args),
                 enqueue: (...args) => store.enqueue(...args),
+                hasOpenJob: (...args) => store.hasOpenJob(...args),
+                amendJob: (...args) => store.amendJob(...args),
                 recordCardMessage: (scope, entry) => {
                     if (entry.target === 'spaces/AAA' && refusedRecords > 0) {
                         refusedRecords -= 1
@@ -2073,5 +2083,619 @@ describe('release cards', () => {
         expect((await store.listJobs()).filter((item) => item.type === RELEASE_CARD_JOB)).toMatchObject([
             { status: 'succeeded' }
         ])
+    })
+
+    describe('a job that asks for a new card', () => {
+        const later = (ms = 1000) => {
+            now = new Date(now.getTime() + ms)
+        }
+        const work = (item: JobRow, notify = handler()) =>
+            notify(item, { signal: new AbortController().signal })
+        const asking = (releaseId: string): JobRow => ({
+            ...job(releaseId),
+            payload: { releaseId, newCard: true }
+        })
+        /** A job that asks, run again: it is not on the queue here, and writes nothing on itself. */
+        const retryOf = (item: JobRow): JobRow => ({ ...item, attempts: item.attempts + 1 })
+        const rateLimited = () =>
+            new ConnectorError('rate_limited', 'Slow down.', { retryable: true, sentToProvider: 'no' })
+        const queued = async () => (await store.listJobs()).filter((item) => item.type === RELEASE_CARD_JOB)
+        /** Takes the card jobs that wait, as a worker does, but for those known. */
+        const take = async (but = new Set<string>()) =>
+            (await store.claimJobs('w1', 100, now, [RELEASE_CARD_JOB])).filter(({ id }) => !but.has(id))
+        const channelOf = (item: JobRow) => (item.payload as { channels: string[] }).channels[0]
+        /** Runs the asking job and the one it queues: the job then taken for each channel. */
+        const fanOut = async (asked: JobRow) => {
+            const before = new Set((await queued()).map(({ id }) => id))
+            await work(asked)
+            const [set] = await take(before)
+            await work(set as JobRow)
+            const children = await take(before.add((set as JobRow).id))
+
+            return Object.fromEntries(children.map((item) => [channelOf(item), item])) as Record<
+                'releases' | 'oncall',
+                JobRow
+            >
+        }
+        /** The job taken again, with what it noted: its attempt failed, or its process stopped. */
+        const again = async (item: JobRow) => {
+            const failure = { code: 'rate_limited', message: 'Slow down.', retryable: true }
+            const claim = { id: item.id, worker: 'w1', attempts: item.attempts }
+            await store.failJob(claim, failure, now, now)
+
+            return (await take()).find(({ id }) => id === item.id) as JobRow
+        }
+        /** Posts, and cannot record it; then long enough that its lease has lapsed. */
+        const forget = async (item: JobRow) => {
+            const forgetful = handlerOver({ recordCardMessage: () => Promise.reject(driverError()) })
+            await expect(work(item, forgetful)).rejects.toMatchObject({ code: 'card_not_recorded' })
+            later(10 * 60_000)
+        }
+        const unrecorded = { code: 'card_not_recorded' }
+        /** The runner's part, for what a test ran by hand: no job that was taken stays open. */
+        const done = async () => {
+            for (const { id, status, attempts } of await queued()) {
+                if (status === 'running') await store.completeJob({ id, worker: 'w1', attempts }, now)
+            }
+        }
+        /** A job that asks for none, once the jobs before it are closed. */
+        const plain = async (releaseId: string, notify = handler()) => {
+            await done()
+            await run(releaseId, notify)
+        }
+        /** Two jobs for the release's card in one channel. */
+        const twice = async (release: string) => ({
+            first: (await fanOut(asking(release))).releases,
+            second: (await fanOut(asking(release))).releases
+        })
+        /** The store's `amendJob`, failing in `how` way for the one note that writes `field`. */
+        const unnoted = (field: string, how: () => Promise<boolean>) =>
+            handlerOver({
+                amendJob: (id, attempts, payload, at) =>
+                    (payload as Record<string, unknown>)[field] === undefined
+                        ? store.amendJob(id, attempts, payload, at)
+                        : how()
+            })
+        const falsely = () => Promise.resolve(false)
+        const broken = () => Promise.reject(driverError())
+
+        it('lets a job that asks for none wait while a new card is on its way, so a build gets one', async () => {
+            await publish()
+            const release = await announce()
+            const other = await announce('ready', 'v1.5.0')
+            // As the announcement queued it.
+            const asked = asking(release)
+            await store.enqueue({
+                id: asked.id,
+                orgId: org,
+                type: RELEASE_CARD_JOB,
+                payload: asked.payload,
+                runAt: now,
+                dedupeKey: newCardJobKey(release, asked.id)
+            })
+            const waits = () => expect(run(release)).rejects.toBeInstanceOf(DeferJob)
+
+            // Queued, then each step of it.
+            await waits()
+            for (let step = 0; step < 2; step += 1) {
+                const [item] = await take()
+                await work(item as JobRow)
+                await done()
+                await waits()
+            }
+            const [child] = await take()
+            await waits()
+            expect(sent).toEqual([])
+            // Another release's card is not held up.
+            await run(other)
+            await work(child as JobRow)
+            await done()
+
+            await run(release)
+
+            expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+        })
+
+        it('posts on a retry when the note before a post landed and its answer was lost', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            const lost = handlerOver({
+                amendJob: async (id, attempts, payload, at) => {
+                    const noted = await store.amendJob(id, attempts, payload, at)
+                    if ((payload as { refused?: number }).refused === undefined) throw driverError()
+                    return noted
+                }
+            })
+            await expect(work(releases, lost)).rejects.toThrow()
+            expect(sent).toEqual([])
+
+            await work(await again(releases))
+
+            expect(sent).toHaveLength(1)
+        })
+
+        it.each(['in_place', 'thread'] as const)(
+            'posts though the card is there, in a channel that updates %s',
+            async (mode) => {
+                manifest = { ...manifest, supportsUpdate: mode === 'in_place' }
+                await publish()
+                const release = await announce()
+                await plain(release)
+                later()
+
+                await work((await fanOut(asking(release))).releases)
+
+                expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+                expect((await cards(release))[0]?.platformRef).toEqual({
+                    name: expect.stringMatching(/messages\/2$/)
+                })
+                // A job that asks for none finds its event there.
+                await plain(release)
+                expect(sent).toHaveLength(2)
+            }
+        )
+
+        it('updates the new card with a later event', async () => {
+            await publish()
+            const release = await announce()
+            await plain(release)
+            await work((await fanOut(asking(release))).releases)
+
+            later()
+            await setStatus(release, 'failed')
+            await plain(release)
+
+            expect(sent.at(-1)).toMatchObject({
+                op: 'update',
+                ref: { name: expect.stringMatching(/messages\/2$/) }
+            })
+        })
+
+        it('posts nothing itself, and queues one job a channel', async () => {
+            await publish(twoChannels)
+            const release = await announce()
+            await plain(release)
+            sent.length = 0
+
+            const channels = await fanOut(asking(release))
+
+            expect(sent).toEqual([])
+            // The one that holds the channels, and one a channel.
+            expect(await queued()).toHaveLength(3)
+            expect([channels.releases.payload, channels.oncall.payload]).toEqual([
+                { releaseId: release, newCard: true, channels: ['releases'] },
+                { releaseId: release, newCard: true, channels: ['oncall'] }
+            ])
+        })
+
+        it('adds nothing when it runs again, after a channel’s job is done too', async () => {
+            await publish(twoChannels)
+            const release = await announce()
+            const asked = asking(release)
+            const { releases, oncall } = await fanOut(asked)
+            await work(releases)
+            await store.completeJob({ id: releases.id, worker: 'w1', attempts: releases.attempts }, now)
+            const before = (await queued()).length
+
+            // As when its completion was lost, or the process stopped before it.
+            later()
+            await work(retryOf(asked))
+
+            expect(await queued()).toHaveLength(before)
+            await work(oncall)
+            expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+        })
+
+        it('posts once to each channel when one could not record its post', async () => {
+            await publish(twoChannels)
+            const release = await announce()
+            const { releases, oncall } = await fanOut(asking(release))
+            await forget(releases)
+            await work(oncall)
+
+            await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
+
+            expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+        })
+
+        it('ends as unrecorded while another channel is held, and that one waits by itself', async () => {
+            await publish(twoChannels)
+            const release = await announce()
+            await hold(release, 'oncall')
+            const { releases, oncall } = await fanOut(asking(release))
+
+            await forget(releases)
+            now = new Date(now.getTime() - 10 * 60_000)
+            await expect(work(oncall)).rejects.toBeInstanceOf(DeferJob)
+            expect(await queued()).toHaveLength(3)
+
+            later(10 * 60_000)
+            await work(oncall)
+            await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
+            expect(addresses()).toEqual(['spaces/AAA', 'spaces/BBB'])
+        })
+
+        it.each([
+            ['its status changed', (release: string) => setStatus(release, 'failed')],
+            ['it was rebuilt', (release: string) => setStatus(release, 'ready', { revision: 2 })],
+            [
+                'its channel moved',
+                () =>
+                    publish((document) => {
+                        document.channels[0].target = 'spaces/CCC'
+                    })
+            ]
+        ])('does not post again what may be there, though %s since', async (_, change) => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            await forget(releases)
+            await change(release)
+
+            await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
+
+            expect(sent).toHaveLength(1)
+        })
+
+        it('is done when it runs again after it recorded its card', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            await work(releases)
+
+            // As when its completion was lost, once and twice.
+            const second = await again(releases)
+            await work(second)
+            later()
+            await work(await again(second))
+
+            expect(sent).toHaveLength(1)
+        })
+
+        it.each([
+            ['answers false', falsely],
+            ['fails', broken]
+        ])('says the card may be there when the note that it recorded it %s', async (_, how) => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+
+            await work(releases, unnoted('recorded', how))
+
+            await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
+            expect(sent).toHaveLength(1)
+        })
+
+        it('ends as unrecorded every time it runs, and holds no card', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            await forget(releases)
+            const second = await again(releases)
+            await expect(work(second)).rejects.toMatchObject(unrecorded)
+
+            // As when the process stopped before the job was ended.
+            await expect(work(await again(second))).rejects.toMatchObject(unrecorded)
+            // Nobody holds the card: the next one asked for does not wait.
+            await work((await fanOut(asking(release))).releases)
+
+            expect(sent).toHaveLength(2)
+        })
+
+        it('posts on a retry what never went out, though the card of before is there', async () => {
+            await publish()
+            const release = await announce()
+            await plain(release)
+            const { releases } = await fanOut(asking(release))
+            failNext = rateLimited()
+            await expect(work(releases)).rejects.toThrow('Slow down.')
+
+            await work(await again(releases))
+
+            expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+        })
+
+        it('posts for each announcement, though another’s card went out after it asked', async () => {
+            await publish()
+            const release = await announce()
+            const { first, second } = await twice(release)
+
+            await work(first)
+            await work(second)
+
+            expect(sent).toHaveLength(2)
+        })
+
+        it.each(['leaseCardMessage', 'markCardSend'] as const)(
+            'posts on a retry after %s failed, though another job’s card went out in between',
+            async (call) => {
+                await publish()
+                const release = await announce()
+                const { first, second } = await twice(release)
+                await expect(work(first, handlerOver({ [call]: broken }))).rejects.toThrow()
+                await work(second)
+
+                await work(await again(first))
+
+                expect(sent).toHaveLength(2)
+            }
+        )
+
+        it('posts on a retry after a refusal whose lease was never given back', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            failNext = rateLimited()
+            // As when the process stopped between the refusal and giving the lease back.
+            await expect(work(releases, handlerOver({ releaseCardMessage: broken }))).rejects.toThrow(
+                'Slow down.'
+            )
+            later(10 * 60_000)
+
+            await work(await again(releases))
+
+            expect(sent).toHaveLength(1)
+        })
+
+        it('posts no more when two jobs in a row stopped before they could record', async () => {
+            await publish()
+            const release = await announce()
+            const { first, second } = await twice(release)
+            await forget(first)
+            await forget(second)
+
+            // Both claims have lapsed: the worker takes both again.
+            const taken = await take()
+            expect(taken.map(({ id }) => id)).toEqual(expect.arrayContaining([first.id, second.id]))
+            for (const item of taken.filter(({ id }) => id === first.id || id === second.id)) {
+                await expect(work(item)).rejects.toMatchObject(unrecorded)
+            }
+
+            expect(sent).toHaveLength(2)
+            // Each card forgotten costs the record's retries in real time.
+        }, 20_000)
+
+        it.each([
+            ['answers false', falsely],
+            ['fails', broken]
+        ])('posts nothing when the note before a post %s, and is tried again', async (_, how) => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+
+            await expect(work(releases, unnoted('posting', how))).rejects.toMatchObject({
+                options: { retryable: true }
+            })
+
+            expect(sent).toEqual([])
+            expect(warnings).toContain('a release card could not be sent to a channel')
+            await work(await again(releases))
+            expect(sent).toHaveLength(1)
+        })
+
+        it.each([
+            ['answers false', falsely],
+            ['fails', broken]
+        ])('keeps a refusal as the failure when its note %s, and then posts none', async (_, how) => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            failNext = rateLimited()
+
+            await expect(work(releases, unnoted('refused', how))).rejects.toThrow('Slow down.')
+
+            expect(warnings).toContain('could not note that a card was refused, so no retry posts it')
+            await expect(work(await again(releases))).rejects.toMatchObject(unrecorded)
+            expect(sent).toEqual([])
+        })
+
+        it('asks for its own card though another job’s may be there', async () => {
+            await publish()
+            const release = await announce()
+            await forget((await fanOut(asking(release))).releases)
+
+            await work((await fanOut(asking(release))).releases)
+
+            expect(sent).toHaveLength(2)
+        })
+
+        it('does not let a job that asks for none post what a new card may already show', async () => {
+            await publish()
+            const release = await announce()
+            await forget((await fanOut(asking(release))).releases)
+
+            await plain(release)
+
+            expect(sent).toHaveLength(1)
+        })
+
+        it('posts a later event though a new card before it was never recorded, and updates that one', async () => {
+            await publish()
+            const release = await announce()
+            await plain(release)
+            await forget((await fanOut(asking(release))).releases)
+
+            await setStatus(release, 'failed')
+            await plain(release)
+            later()
+            await setStatus(release, 'ready', { revision: 2 })
+            await plain(release)
+
+            // Not an edit of the first card, which would leave the second saying "ready" for good.
+            expect(sent.map((item) => item.op)).toEqual(['post', 'post', 'post', 'update'])
+            expect(sent.at(-1)).toMatchObject({ ref: { name: expect.stringMatching(/messages\/3$/) } })
+        })
+
+        it('still leaves the older card alone when the post that followed was lost too', async () => {
+            await publish()
+            const release = await announce()
+            await plain(release)
+            await forget((await fanOut(asking(release))).releases)
+            await setStatus(release, 'failed')
+            const forgetful = handlerOver({ recordCardMessage: () => Promise.reject(driverError()) })
+            await expect(plain(release, forgetful)).rejects.toMatchObject(unrecorded)
+            later(10 * 60_000)
+            await setStatus(release, 'ready', { revision: 2 })
+
+            await plain(release)
+
+            expect(sent.map((item) => item.op)).toEqual(['post', 'post', 'post', 'post'])
+            // Two cards forgotten wait through the record's retries.
+        }, 20_000)
+
+        it('does not edit the older card when a new one before it was never recorded', async () => {
+            await publish()
+            const release = await announce()
+            await plain(release)
+            await forget((await fanOut(asking(release))).releases)
+            // The same event of the same build, rendered by another configuration.
+            await publish()
+
+            await plain(release)
+
+            expect(sent.map((item) => item.op)).toEqual(['post', 'post'])
+        })
+
+        it('routes again when the release changes before its card is read', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            const moved = handlerOver({
+                leaseCardMessage: async (...args) => {
+                    await setStatus(release, 'failed')
+                    return store.leaseCardMessage(...args)
+                }
+            })
+
+            await expect(work(releases, moved)).rejects.toBeInstanceOf(DeferJob)
+            expect(sent).toEqual([])
+
+            // A deferral gives the attempt back.
+            await work(releases)
+            expect(sent).toHaveLength(1)
+        })
+
+        const noCard = 'a new release card was asked for, and the release has no card now: none is posted'
+
+        it('says so when the release has lost its card before it is read', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            const moved = handlerOver({
+                leaseCardMessage: async (...args) => {
+                    await setStatus(release, 'building')
+                    return store.leaseCardMessage(...args)
+                }
+            })
+
+            await work(releases, moved)
+
+            expect(sent).toEqual([])
+            expect(warnings).toContain(noCard)
+        })
+
+        it('says so when the release has no card when its job starts', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            await setStatus(release, 'building')
+
+            await work(releases)
+
+            expect(sent).toEqual([])
+            expect(logged).toContainEqual(
+                expect.objectContaining({ message: noCard, jobId: releases.id, releaseId: release })
+            )
+        })
+
+        it('keeps the channels of its first run, though the routing has changed since', async () => {
+            await publish()
+            const release = await announce()
+            const asked = asking(release)
+            await work(asked)
+            await publish(twoChannels)
+
+            // As when its completion was lost.
+            later()
+            await work(retryOf(asked))
+
+            const splitOf = (item: JobRow) => (item.payload as { split?: string[] }).split
+            const sets = (await take()).filter((item) => splitOf(item) !== undefined)
+            expect(sets.map(splitOf)).toEqual([['releases']])
+            await work(sets[0] as JobRow)
+            await work(retryOf(sets[0] as JobRow))
+            const children = (await take()).filter((item) => item.id !== sets[0]?.id)
+            expect(children.map(channelOf)).toEqual(['releases'])
+        })
+
+        it('says so when the release is no longer routed to its channel', async () => {
+            await publish(twoChannels)
+            const release = await announce()
+            const { oncall } = await fanOut(asking(release))
+            await publish()
+
+            await work(oncall)
+
+            expect(sent).toEqual([])
+            expect(logged).toContainEqual(
+                expect.objectContaining({
+                    message:
+                        'a new release card was asked for, and the release is no longer routed to this channel: none is posted',
+                    jobId: oncall.id,
+                    releaseId: release,
+                    channel: 'oncall'
+                })
+            )
+        })
+
+        it.each(['before its first attempt', 'between its attempts'])(
+            'posts on a retry after a refusal, though another job’s card went out %s',
+            async (when) => {
+                await publish()
+                const release = await announce()
+                const { first, second } = await twice(release)
+
+                if (when === 'before its first attempt') await work(first)
+                failNext = rateLimited()
+                await expect(work(second)).rejects.toThrow('Slow down.')
+                if (when === 'between its attempts') await work(first)
+                await work(await again(second))
+
+                expect(sent).toHaveLength(2)
+            }
+        )
+
+        it('does not take an older refusal for its last attempt', async () => {
+            await publish()
+            const release = await announce()
+            const { releases } = await fanOut(asking(release))
+            failNext = rateLimited()
+            await expect(work(releases)).rejects.toThrow('Slow down.')
+            const second = await again(releases)
+            await forget(second)
+
+            await expect(work(await again(second))).rejects.toMatchObject(unrecorded)
+
+            expect(sent).toHaveLength(1)
+            // Each card forgotten costs the record's retries in real time.
+        }, 20_000)
+
+        it.each([
+            { newCard: 'yes' },
+            { newCard: true, channels: ['releases', 'oncall'] },
+            { newCard: true, channels: [] },
+            { split: ['releases'] },
+            { newCard: true, split: 'releases' },
+            { newCard: true, split: [1] },
+            { newCard: true, channels: ['releases'], split: ['releases'] },
+            { newCard: true, channels: ['releases'], posting: '1' },
+            { newCard: true, channels: ['releases'], posting: 1, refused: '1' },
+            { newCard: true, channels: ['releases'], recorded: 'yes' }
+        ])('refuses a job that asks as %j', async (wrong) => {
+            await expect(work({ ...job('r'), payload: { releaseId: 'r', ...wrong } })).rejects.toMatchObject({
+                code: 'invalid_payload'
+            })
+        })
     })
 })
