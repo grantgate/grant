@@ -133,6 +133,7 @@ const runtime: ConnectorRuntimeOptions = {
     kv: memoryKv(clock)
 }
 const ids = uuidv7Generator(clock)
+const linkTokens = createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids })
 // One for the Test button and the health job, so in a process that runs both they never test the same
 // connection version at once (replicas apart each test on their own).
 const tester = createConnectionTester({
@@ -212,7 +213,15 @@ async function webApp() {
             },
             runStart: { store, clock, ids, log },
             runReads: { store, clock, ids, log },
-            links: { store, tokens: createLinkTokens({ masterKeys: config.GRANT_MASTER_KEY, clock, ids }) },
+            links: { store, tokens: linkTokens },
+            hooks: {
+                store,
+                runtime,
+                tokens: linkTokens,
+                baseUrl: config.GRANT_BASE_URL,
+                clock,
+                log: log.child({ component: 'hooks' })
+            },
             runDecisions: { store, clock, ids, log },
             runWork: { store, clock, log },
             tokens: {

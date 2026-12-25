@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: Apache-2.0
+// `POST /hooks/{connectionId}`: the real SQLite store and the Google Chat connector, against the fake Google
+// Chat, whose tokens are signed with real keys.
+
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ConnectorError, type SafeFetch } from '@grantgate/connector-sdk'
+import {
+    CHAT_SYSTEM_SIGNER,
+    createTestClock,
+    createTestContext,
+    type FakeGoogleChat,
+    fakeGoogleChat
+} from '@grantgate/connector-sdk/testing'
+import { uuidv7Generator } from '@grantgate/core'
+import { openSqlite, type Store } from '@grantgate/db'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp } from './app.ts'
+import { fakeAuth } from './auth.fixtures.ts'
+import { memoryKv } from './connector-runtime.ts'
+import { MAX_HOOK_BODY } from './hook-body.ts'
+import type { HookOptions } from './hooks.ts'
+import { publishConfig, readyRelease, ship } from './link.fixtures.ts'
+import { createLinkTokens } from './link-token.ts'
+
+const BASE = 'https://grant.test'
+const clock = createTestClock(new Date('2026-12-10T10:00:00Z'))
+const ids = uuidv7Generator(clock)
+const tokens = createLinkTokens({ masterKeys: [Buffer.alloc(32, 7).toString('base64')], clock, ids })
+const USER = { name: 'users/1001', displayName: 'Alice' }
+
+let dir: string
+let store: Store
+let chat: FakeGoogleChat
+let orgId: string
+let projectId: string
+let releaseId: string
+let revisionId: string
+let connectionId: string
+let lines: Array<{ level: string; message: string; fields?: unknown }>
+
+const fixture = () => ({ store, ids, now: clock.now(), orgId, projectId })
+const logged = () => JSON.stringify(lines)
+// biome-ignore lint/suspicious/noExplicitAny: the store exposes its database as unknown.
+const sql = (text: string) => (store.authDatabase.db as any).$client.prepare(text)
+
+async function connect(options: {
+    kind?: string
+    config?: Record<string, unknown>
+    org?: string
+    id?: string
+}) {
+    const id = options.id ?? ids.next()
+
+    await store.createConnection({
+        id,
+        orgId: options.org ?? orgId,
+        kind: options.kind ?? 'google_chat',
+        name: `Chat ${id}`,
+        config: options.config ?? { signer: chat.addonSigner },
+        connectorVersion: '0.0.0',
+        createdBy: ids.next(),
+        now: clock.now(),
+        secrets: []
+    })
+
+    return id
+}
+
+function build(overrides: Partial<HookOptions> = {}) {
+    const fetching = createTestContext({ clock, fakes: chat.servers, baseUrl: BASE }).http
+    const write = (level: string) => (fields: object, message: string) => {
+        lines.push({ level, message, fields })
+    }
+    const say = (level: string) => (message: string, fields?: Record<string, unknown>) => {
+        lines.push({ level, message, ...(fields && { fields }) })
+    }
+
+    return createApp({
+        version: 'test',
+        baseUrl: BASE,
+        identity: {
+            auth: fakeAuth(new Map()),
+            providers: [],
+            passkey: false,
+            setup: {
+                setup: store,
+                tokens: {
+                    issue: async () => ({ token: '', hash: '' }),
+                    isWellFormed: () => false,
+                    hash: async () => '',
+                    verify: async () => false
+                },
+                clock,
+                ids
+            },
+            clientIp: (c) => c.req.header('x-test-address') ?? '203.0.113.1',
+            hooks: {
+                store,
+                runtime: {
+                    store,
+                    vault: { open: () => '' },
+                    http: fetching,
+                    baseUrl: BASE,
+                    clock,
+                    log: { debug: say('debug'), info: say('info'), warn: say('warn'), error: say('error') },
+                    kv: memoryKv(clock)
+                },
+                tokens,
+                baseUrl: BASE,
+                clock,
+                log: { info: write('info'), warn: write('warn'), error: write('error') },
+                ...overrides
+            }
+        }
+    })
+}
+
+let app: ReturnType<typeof build>
+
+const button = (patch: Record<string, string> = {}) => ({
+    v: '1',
+    op: 'run',
+    releaseId,
+    releaseRevision: '1',
+    actionId: 'ship',
+    environmentId: 'production',
+    rev: '1',
+    ...patch
+})
+const addonToken = () =>
+    chat.idToken({ email: chat.addonSigner, email_verified: true, aud: `${BASE}/hooks/${connectionId}` })
+const pressed = (parameters: Record<string, string> = button()) =>
+    chat.addonEvent('button', { user: USER, parameters })
+
+interface Sent {
+    hook?: string
+    token?: string | null
+    body?: unknown
+    address?: string
+}
+
+/** What Chat would send, to the app. */
+async function send({ hook = connectionId, token, body = pressed(), address }: Sent = {}) {
+    const bearer = token === undefined ? await addonToken() : token
+
+    return app.request(`${BASE}/hooks/${hook}`, {
+        method: 'POST',
+        headers: {
+            'content-type': 'application/json',
+            ...(bearer !== null && { authorization: `Bearer ${bearer}` }),
+            ...(address && { 'x-test-address': address })
+        },
+        body: typeof body === 'string' ? body : JSON.stringify(body)
+    })
+}
+
+interface Message {
+    text: string
+    privateMessageViewer?: { name: string }
+}
+
+const addonMessage = async (response: Response) =>
+    (
+        (await response.json()) as {
+            hostAppDataAction: { chatDataAction: { createMessageAction: { message: Message } } }
+        }
+    ).hostAppDataAction.chatDataAction.createMessageAction.message
+const linkIn = (text: string) => /<(https:[^|>]+)\|/.exec(text)?.[1]
+
+beforeEach(async () => {
+    clock.set(new Date('2026-12-10T10:00:00Z'))
+    dir = mkdtempSync(join(tmpdir(), 'grant-hooks-'))
+    store = openSqlite(join(dir, 'grant.db'))
+    lines = []
+    orgId = ids.next()
+    projectId = ids.next()
+    connectionId = ids.next()
+    chat = await fakeGoogleChat({ hookUrl: `${BASE}/hooks/${connectionId}`, now: clock.now })
+    await store.createProject({ id: projectId, orgId, slug: 'web', name: 'Web', now: clock.now() })
+    revisionId = await publishConfig(fixture(), null)
+    releaseId = await readyRelease(fixture(), revisionId)
+    await connect({ id: connectionId })
+    app = build()
+})
+
+afterEach(async () => {
+    await store.close()
+    rmSync(dir, { recursive: true, force: true })
+})
+
+describe('a button press', () => {
+    it('is answered privately with a link to confirm exactly what was pressed, and starts nothing', async () => {
+        const response = await send()
+
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+
+        const message = await addonMessage(response)
+        const url = linkIn(message.text) as string
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(message.text).toContain('“Ship” for v1.2.0 on Production')
+        expect(url.startsWith(`${BASE}/l/`)).toBe(true)
+        expect(tokens.verify(url.slice(`${BASE}/l/`.length))).toMatchObject({
+            ok: true,
+            link: {
+                orgId,
+                projectId,
+                releaseId,
+                releaseRevision: 1,
+                actionId: 'ship',
+                environmentId: 'production'
+            }
+        })
+        expect(sql('SELECT (SELECT count(*) FROM run) + (SELECT count(*) FROM job) AS n').get().n).toBe(0)
+        expect(logged()).not.toContain(url.slice(`${BASE}/l/`.length))
+    })
+
+    it('is answered privately by a plain Chat app too', async () => {
+        const id = await connect({ config: { signer: CHAT_SYSTEM_SIGNER, audiences: ['123456789012'] } })
+        const response = await send({
+            hook: id,
+            token: await chat.systemToken(),
+            body: chat.chatAppEvent('CARD_CLICKED', { user: USER, parameters: button() })
+        })
+        const message = (await response.json()) as Message
+
+        expect(Object.keys(message).sort()).toEqual(['privateMessageViewer', 'text'])
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(linkIn(message.text)?.startsWith(`${BASE}/l/`)).toBe(true)
+    })
+
+    it.each<[string, () => Promise<unknown>, Record<string, string>, string]>([
+        ['a card without the release’s revision', async () => {}, { releaseRevision: '' }, 'has changed'],
+        [
+            'a release that changed',
+            async () => sql('UPDATE release SET revision = 2').run(),
+            {},
+            'has changed'
+        ],
+        [
+            'an action that is gone',
+            async () => publishConfig(fixture(), revisionId, [{ ...ship, id: 'other' }]),
+            {},
+            'not available'
+        ],
+        [
+            'a release the action no longer takes',
+            async () => sql("UPDATE release SET status = 'failed'").run(),
+            {},
+            'not available'
+        ]
+    ])('says %s makes the card out of date, with no link to confirm', async (_, change, patch, why) => {
+        await change()
+        const parameters: Record<string, string> = button(patch)
+
+        if (parameters.releaseRevision === '') delete parameters.releaseRevision
+
+        const { text, privateMessageViewer } = await addonMessage(await send({ body: pressed(parameters) }))
+
+        expect(privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(text).toContain('out of date')
+        expect(text).toContain(why)
+        expect(linkIn(text)).toBe(`${BASE}/projects/web/releases/${releaseId}`)
+    })
+
+    it('is refused on a connection of another organization than the release’s, and logged bare', async () => {
+        const other = await connect({ org: ids.next() })
+        const token = await chat.idToken({
+            email: chat.addonSigner,
+            email_verified: true,
+            aud: `${BASE}/hooks/${other}`
+        })
+        const message = await addonMessage(await send({ hook: other, token }))
+
+        expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+        expect(linkIn(message.text)).toBeUndefined()
+        expect(message.text).not.toContain('v1.2.0')
+        expect(lines).toContainEqual({
+            level: 'warn',
+            message: expect.any(String),
+            fields: { connectionId: other, reason: 'release_not_in_organization' }
+        })
+        expect(logged()).not.toContain(releaseId)
+    })
+
+    it('says that approving, rejecting and cancelling cannot be done from chat yet', async () => {
+        for (const op of ['approve', 'reject', 'cancel']) {
+            const message = await addonMessage(
+                await send({ body: pressed({ v: '1', op, runId: ids.next(), rev: '1' }) })
+            )
+
+            expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
+            expect(message.text).toContain('cannot')
+            expect(linkIn(message.text)).toBeUndefined()
+        }
+    })
+
+    it('tells the person to try again when Grant cannot read what was pressed', async () => {
+        app = build({
+            store: {
+                ...store,
+                getRelease: async () => {
+                    throw new Error(`the database is away, ${releaseId}`)
+                }
+            }
+        })
+        const message = await addonMessage(await send())
+
+        expect(message.text).toContain('Press the button again')
+        expect(lines).toContainEqual(expect.objectContaining({ level: 'error' }))
+        expect(logged()).not.toContain(releaseId)
+    })
+
+    it('answers a message or joining a space with nothing', async () => {
+        for (const kind of ['message', 'added', 'command'] as const) {
+            const response = await send({ body: chat.addonEvent(kind, { user: USER }) })
+
+            expect([response.status, await response.json()]).toEqual([200, {}])
+        }
+    })
+})
+
+describe('the hook route', () => {
+    /** A body that says whether anything read it. */
+    const watched = () => {
+        const pull = vi.fn((controller: ReadableStreamDefaultController<Uint8Array>) => {
+            controller.enqueue(new TextEncoder().encode('{}'))
+            controller.close()
+        })
+
+        return { pull, stream: new ReadableStream({ pull }, { highWaterMark: 0 }) }
+    }
+    const raw = (authorization: string | undefined, stream: ReadableStream) =>
+        app.request(
+            new Request(`${BASE}/hooks/${connectionId}`, {
+                method: 'POST',
+                headers: authorization ? { authorization } : {},
+                body: stream,
+                duplex: 'half'
+            } as RequestInit)
+        )
+
+    it('answers one 404 for a connection it does not serve', async () => {
+        const off = await connect({})
+
+        sql(`UPDATE connection SET status = 'disabled' WHERE id = '${off}'`).run()
+        const github = await connect({ kind: 'github', config: {} })
+        const answers = new Set<string>()
+
+        for (const hook of [ids.next(), 'not-an-id', off, github]) {
+            const response = await send({ hook })
+
+            expect(response.status).toBe(404)
+            answers.add(((await response.json()) as { detail: string }).detail)
+        }
+
+        expect(answers.size).toBe(1)
+        expect(logged()).not.toContain('not-an-id')
+    })
+
+    it('reads no byte of a request whose token does not pass', async () => {
+        for (const authorization of [undefined, 'Bearer not-a-jwt', `Bearer ${await chat.systemToken()}`]) {
+            const body = watched()
+            const response = await raw(authorization, body.stream)
+
+            expect(response.status).toBe(401)
+            expect(body.pull).not.toHaveBeenCalled()
+        }
+
+        expect(lines.filter((line) => line.message.includes('refused'))).toHaveLength(3)
+        expect(logged()).not.toContain('Bearer')
+    })
+
+    it('answers 503 when Google’s keys cannot be loaded, so that Chat may send again', async () => {
+        chat.failNext('jwks', { network: 'connect' })
+        const response = await send()
+
+        expect(response.status).toBe(503)
+        expect(response.headers.get('retry-after')).toBe('5')
+    })
+
+    it('gives up on a check that takes too long, with 503', async () => {
+        // As SafeFetch ends a request whose caller's time is up.
+        const stalled: SafeFetch = (_, init) =>
+            new Promise<Response>((_resolve, reject) =>
+                init?.signal?.addEventListener('abort', () =>
+                    reject(
+                        new ConnectorError('timeout', 'Google did not answer in time.', {
+                            retryable: true,
+                            sentToProvider: 'unknown'
+                        })
+                    )
+                )
+            )
+        const runtime = {
+            store,
+            vault: { open: () => '' },
+            http: stalled,
+            baseUrl: BASE,
+            clock,
+            log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+            kv: memoryKv(clock)
+        }
+
+        app = build({ runtime, timeoutMs: 20 })
+        expect((await send()).status).toBe(503)
+    })
+
+    it('answers 413 for a body over its limit, only once the token has passed', async () => {
+        const big = JSON.stringify({ ...pressed(), padding: 'x'.repeat(MAX_HOOK_BODY) })
+
+        expect((await send({ body: big })).status).toBe(413)
+        expect((await send({ body: big, token: 'not-a-jwt' })).status).toBe(401)
+    })
+
+    it('refuses a declared length over the limit without reading the body', async () => {
+        const body = watched()
+        const response = await app.request(
+            new Request(`${BASE}/hooks/${connectionId}`, {
+                method: 'POST',
+                headers: {
+                    authorization: `Bearer ${await addonToken()}`,
+                    'content-length': String(MAX_HOOK_BODY + 1)
+                },
+                body: body.stream,
+                duplex: 'half'
+            } as RequestInit)
+        )
+
+        expect(response.status).toBe(413)
+        expect(body.pull).not.toHaveBeenCalled()
+    })
+
+    it('answers 400 for an event it cannot read', async () => {
+        for (const body of ['{not json', pressed({ op: 'run' })]) {
+            const response = await send({ body })
+
+            expect(response.status).toBe(400)
+            expect(await response.json()).toMatchObject({ code: 'hook.unreadable' })
+        }
+    })
+
+    it('takes 600 verified requests a minute from a connection', async () => {
+        const token = await addonToken()
+        const body = chat.addonEvent('added', { user: USER })
+
+        for (let n = 0; n < 600; n++) expect((await send({ token, body })).status).toBe(200)
+
+        const response = await send({ token, body })
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        clock.advance(60_000)
+        expect((await send({ body })).status).toBe(200)
+    })
+
+    // Behind one proxy every request has one address, Google's with them.
+    it('never turns a verified request away for what others sent from the same address', async () => {
+        for (let n = 0; n < 60; n++) expect((await send({ token: 'junk' })).status).toBe(401)
+
+        const before = lines.length
+        const over = await send({ token: 'junk' })
+
+        expect(over.status).toBe(429)
+        expect(over.headers.get('retry-after')).toBe('60')
+        // Neither the route nor the connector writes a line for it.
+        expect(lines).toHaveLength(before)
+        expect((await send()).status).toBe(200)
+        expect((await send({ token: 'junk', address: '203.0.113.2' })).status).toBe(401)
+        clock.advance(60_000)
+        expect((await send({ token: 'junk' })).status).toBe(401)
+    })
+
+    it('says once that it stops logging refusals', async () => {
+        for (let n = 0; n < 70; n++) await send({ token: null })
+
+        expect(lines.filter((line) => line.message.includes('without a log line'))).toHaveLength(1)
+        expect(lines.filter((line) => line.message.includes('refused a request'))).toHaveLength(60)
+    })
+
+    it('keeps a 2001:db8::/64 apart from the next one', async () => {
+        for (let n = 0; n < 60; n++) await send({ token: null, address: '2001:db8:0:1::1' })
+
+        expect((await send({ token: null, address: '2001:db8:0:1::2' })).status).toBe(429)
+        expect((await send({ token: null, address: '2001:db8:0:2::1' })).status).toBe(401)
+    })
+
+    type Source = NonNullable<ConstructorParameters<typeof ReadableStream<Uint8Array>>[0]>
+    /** A verified request whose body is what `pull` makes of it. */
+    const verified = async (pull: NonNullable<Source['pull']>) =>
+        app.request(
+            new Request(`${BASE}/hooks/${connectionId}`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${await addonToken()}` },
+                body: new ReadableStream({ pull }, { highWaterMark: 0 }),
+                duplex: 'half'
+            } as RequestInit)
+        )
+    const written = (message: string) => lines.filter((line) => line.message.includes(message))
+
+    it('answers 408 when the body of a verified request does not arrive in time', async () => {
+        app = build({ timeoutMs: 100 })
+        const response = await verified(() => new Promise<void>(() => {}))
+
+        expect(response.status).toBe(408)
+        expect(await response.json()).toMatchObject({ code: 'hook.body_not_received' })
+    })
+
+    it('answers 400 for a sender that goes away mid-body, with a warning and no error', async () => {
+        const response = await verified((controller) => controller.error(new Error('aborted')))
+
+        expect(response.status).toBe(400)
+        expect(written('ended before its body arrived')).toEqual([
+            expect.objectContaining({ level: 'warn', fields: { connectionId } })
+        ])
+        expect(lines.filter((line) => line.level === 'error')).toEqual([])
+    })
+
+    it('counts a verified request before its body is read, one too large with it', async () => {
+        const big = JSON.stringify({ ...pressed(), padding: 'x'.repeat(MAX_HOOK_BODY) })
+        const token = await addonToken()
+
+        for (let n = 0; n < 600; n++) expect((await send({ token, body: big })).status).toBe(413)
+
+        const body = watched()
+        const response = await raw(`Bearer ${token}`, body.stream)
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('retry-after')).toBe('60')
+        expect(body.pull).not.toHaveBeenCalled()
+    })
+
+    it('fetches Google’s keys once for requests that arrive together', async () => {
+        const forged = `${(await addonToken()).split('.').slice(0, 2).join('.')}.c2lnbmF0dXJl`
+        const answers = await Promise.all(Array.from({ length: 20 }, () => send({ token: forged })))
+
+        expect(new Set(answers.map((response) => response.status))).toEqual(new Set([401]))
+        expect(chat.counts.jwks).toBe(1)
+    })
+
+    /** A runtime whose requests to Google are `http`, its connector's lines in `lines`. */
+    const reaching = (http: SafeFetch) => {
+        const say = (level: string) => (message: string) => void lines.push({ level, message })
+
+        return {
+            store,
+            vault: { open: () => '' },
+            http,
+            baseUrl: BASE,
+            clock,
+            log: { debug: say('debug'), info: say('info'), warn: say('warn'), error: say('error') },
+            kv: memoryKv(clock)
+        }
+    }
+
+    it('limits the lines written while Google’s keys cannot be loaded, and still answers 503', async () => {
+        const stalled: SafeFetch = async () => {
+            throw new ConnectorError('unavailable', 'Google is away.', {
+                retryable: true,
+                sentToProvider: 'unknown'
+            })
+        }
+        app = build({ runtime: reaching(stalled) })
+        const token = await addonToken()
+
+        for (let n = 0; n < 80; n++) expect((await send({ token })).status).toBe(503)
+
+        expect(written('could not check a request')).toHaveLength(60)
+        expect(written('signing keys could not be loaded')).toHaveLength(60)
+        expect(written('not logged for a minute')).toHaveLength(1)
+        clock.advance(60_000)
+        lines = []
+        await send()
+        expect(written('could not check a request')).toHaveLength(1)
+    })
+
+    it('caps the connector’s lines for a connection, however many addresses send', async () => {
+        app = build({
+            runtime: reaching(async () => {
+                throw new ConnectorError('unavailable', 'Google is away.', {
+                    retryable: true,
+                    sentToProvider: 'unknown'
+                })
+            })
+        })
+        const token = await addonToken()
+
+        for (let n = 0; n < 320; n++) await send({ token, address: `10.0.${n % 2}.${n % 250}` })
+
+        expect(written('signing keys could not be loaded')).toHaveLength(300)
+    })
+
+    it('answers 503 at once after Google did not answer in the time a request has', async () => {
+        // The request's 10 s and the fetch's 4 s, twenty times shorter.
+        const hanging = vi.fn<SafeFetch>(
+            (_, init) =>
+                new Promise<Response>((_resolve, reject) => {
+                    const end = () =>
+                        reject(
+                            new ConnectorError('timeout', 'No answer.', {
+                                retryable: true,
+                                sentToProvider: 'unknown'
+                            })
+                        )
+
+                    setTimeout(end, (init?.timeoutMs ?? 15_000) / 20)
+                    init?.signal?.addEventListener('abort', end)
+                })
+        )
+
+        app = build({ runtime: reaching(hanging), timeoutMs: 500 })
+        expect((await send()).status).toBe(503)
+        expect((await send()).status).toBe(503)
+        expect(hanging).toHaveBeenCalledTimes(1)
+    })
+
+    it('limits the connector’s own lines too when refused requests arrive together', async () => {
+        const forged = `${(await addonToken()).split('.').slice(0, 2).join('.')}.c2lnbmF0dXJl`
+
+        await Promise.all(Array.from({ length: 90 }, () => send({ token: forged })))
+
+        expect(written('Rejected a request')).toHaveLength(60)
+        expect(written('refused a request')).toHaveLength(60)
+    })
+})

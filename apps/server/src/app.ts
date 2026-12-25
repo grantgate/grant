@@ -21,6 +21,7 @@ import type { ClientIp } from './client-ip.ts'
 import { type ConnectionRouteOptions, connectionRoutes } from './connections.ts'
 import { type ConnectorRegistry, orgConnections } from './connectors.ts'
 import type { errorFields } from './error-text.ts'
+import { type HookOptions, hookRoutes } from './hooks.ts'
 import { confidential, type LinkRouteOptions, linkRoutes } from './link-routes.ts'
 import type { LoginProvider } from './login.ts'
 import { meRoutes } from './me.ts'
@@ -90,6 +91,8 @@ export interface AppOptions {
         runStart?: Omit<RunStartOptions, 'auth'>
         /** Reading runs (09 §13.4). */
         runReads?: Omit<RunReadOptions, 'auth'>
+        /** What chat platforms send (09 §7.3). */
+        hooks?: HookOptions
         /** The confirm page's reads of a chat link (08 §10.2). */
         links?: Omit<LinkRouteOptions, 'auth'>
         /** Deciding on runs that await approval (12 §14). */
@@ -209,6 +212,11 @@ export function createApp({ version, baseUrl, log, requestIds, runs, identity }:
             })
         )
         app.route('/api/v1/me', meRoutes(identity.auth))
+
+        // Outside /api/v1: no session is read here, and each request is checked by its connector.
+        if (identity.hooks) {
+            app.route('/hooks', hookRoutes({ ...identity.hooks, clientIp }))
+        }
 
         if (identity.projects) {
             const { store, clock, ids } = identity.projects
