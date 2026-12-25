@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The body of a request to a hook: read once, when the connector asks for it, never past a limit and never
-// past the time the request has (13 §5.2).
+// The body of a request from a stranger, to a hook or to the older release route: read once, when asked for,
+// never past a limit and never past the time the request has (13 §5.2).
 
 /** The most of a request's body that is read. */
 export const MAX_HOOK_BODY = 1024 * 1024
@@ -19,12 +19,20 @@ export class BodyNotReceived extends Error {
     }
 }
 
+export interface BodyLimits {
+    /** The most of the body that is read; a hook's by default. */
+    max?: number
+    /** Told of what the buffer is about to grow by; what it throws ends the read. */
+    take?: (bytes: number) => void
+}
+
 export function boundedBody(
     request: Request,
     /** Ends when the request's time is up, or its connection. */
     signal: AbortSignal,
     /** Runs once, before the first byte is taken; what it throws leaves the body unread. */
-    before: () => void = () => {}
+    before: () => void = () => {},
+    { max = MAX_HOOK_BODY, take }: BodyLimits = {}
 ): () => Promise<Uint8Array> {
     let read: Promise<Uint8Array> | undefined
 
@@ -33,7 +41,7 @@ export function boundedBody(
     const readAll = async () => {
         before()
 
-        if (Number(request.headers.get('content-length')) > MAX_HOOK_BODY) throw new BodyTooLarge()
+        if (Number(request.headers.get('content-length')) > max) throw new BodyTooLarge()
 
         const reader = request.body?.getReader()
         // Cancelling also ends a read that is waiting for the sender.
@@ -55,14 +63,22 @@ export function boundedBody(
 
                 const end = size + value.byteLength
 
-                if (end > MAX_HOOK_BODY) {
+                if (end > max) {
                     stop()
                     throw new BodyTooLarge()
                 }
 
                 if (end > body.length) {
-                    const room = Math.max(end, 2 * body.length, FIRST_ALLOCATION)
-                    const grown = Buffer.alloc(Math.min(room, MAX_HOOK_BODY))
+                    const room = Math.min(Math.max(end, 2 * body.length, FIRST_ALLOCATION), max)
+
+                    try {
+                        take?.(room - body.length)
+                    } catch (error) {
+                        stop()
+                        throw error
+                    }
+
+                    const grown = Buffer.alloc(room)
 
                     body.copy(grown, 0, 0, size)
                     body = grown
