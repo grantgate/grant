@@ -384,6 +384,11 @@ export interface ChatActor {
     emailAuthoritative?: true
     /** The proof of who this is could not be checked just now, as where the platform's keys did not load. */
     identityUnavailable?: true
+    /**
+     * Where a setting of the connection or of the app may be why `identityProven` is false: what an
+     * administrator checks, in Grant's own words, for the person who asked.
+     */
+    identityHint?: string
     /** Never used for authorization. */
     displayName?: string
 }

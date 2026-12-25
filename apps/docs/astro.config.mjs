@@ -14,7 +14,10 @@ export default defineConfig({
             },
             sidebar: [
                 { label: 'Start here', items: ['index', 'passkeys'] },
-                { label: 'Connectors', items: ['connectors/github', 'connectors/http'] },
+                {
+                    label: 'Connectors',
+                    items: ['connectors/github', 'connectors/google-chat', 'connectors/http']
+                },
                 { label: 'Chat', items: ['run-cards'] },
                 { label: 'Moving to Grant', items: ['older-release-route'] }
             ]

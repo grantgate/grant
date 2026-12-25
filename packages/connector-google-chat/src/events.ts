@@ -88,6 +88,12 @@ function parametersOf(...sources: unknown[]): Record<string, string> {
     return out
 }
 
+/** What an administrator checks, where an add-on's message proves no one. Said to who sent it. */
+const NO_EMAIL =
+    'Google Chat sent no email address with it: a Grant admin can check that the add-on asks for the scope to read the user’s email, and the connection’s “User token audiences”.'
+const AUDIENCE_NOT_ALLOWED =
+    'A Grant admin can check that “User token audiences” on the Google Chat connection holds the add-on’s OAuth client ID, as the Google Cloud console shows it.'
+
 /**
  * The add-on's user, with an email only from the user's ID token, and only when that token is for this
  * add-on (`aud` in `userTokenAudiences`) and for the same user as the event (`sub` = the id in
@@ -110,7 +116,7 @@ async function addonActor(
     }
 
     if (!userIdToken) {
-        return base
+        return { ...base, identityHint: NO_EMAIL }
     }
 
     let verified: Awaited<ReturnType<typeof verifyIdToken>>
@@ -132,28 +138,44 @@ async function addonActor(
 
     const claims = verified.ok ? verified.claims : {}
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
-    const problem = !verified.ok
-        ? verified.reason
-        : claims.email_verified !== true || typeof claims.email !== 'string' || claims.email === ''
-          ? 'email not verified'
-          : `users/${String(claims.sub)}` !== externalId
-            ? 'token is for another user'
-            : !audiences.some((aud) => typeof aud === 'string' && config.userTokenAudiences.includes(aud))
-              ? 'audience not allowed'
-              : undefined
-
-    if (problem) {
-        // The token's audience is not a secret, and it is the value to allow once it is known (20.7).
-        ctx.log.warn('The user ID token in a Google Chat event was not used; the actor has no email', {
-            reason: problem,
-            ...(verified.ok && { aud: claims.aud, allowed: config.userTokenAudiences })
-        })
-        return base
-    }
-
-    const email = (claims.email as string).toLowerCase()
+    // Without the scope to read it, a token holds no address.
+    const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : ''
     // Of any other domain Google only checked the address once: `email_verified` says no more.
     const authoritative = email.endsWith('@gmail.com') || (typeof claims.hd === 'string' && claims.hd !== '')
+    const problem = !verified.ok
+        ? verified.reason
+        : `users/${String(claims.sub)}` !== externalId
+          ? 'token is for another user'
+          : email === ''
+            ? 'no email'
+            : claims.email_verified !== true
+              ? 'email not verified'
+              : !audiences.some((aud) => typeof aud === 'string' && config.userTokenAudiences.includes(aud))
+                ? 'audience not allowed'
+                : undefined
+
+    if (problem) {
+        // The audience is no secret, but it came with the event's body, which Chat does not sign: it may be
+        // another app's, whose tokens must prove no one (D-11.23).
+        ctx.log.warn('The user ID token in a Google Chat event was not used; the actor has no email', {
+            reason: problem,
+            ...(verified.ok && { aud: claims.aud, allowed: config.userTokenAudiences }),
+            ...(problem === 'audience not allowed' && {
+                hint: authoritative
+                    ? 'Allow only the add-on’s own OAuth client ID, as the Google Cloud console shows it. Never add an aud that differs from it.'
+                    : 'The address in this token is of a domain Google does not vouch for, so allowing an audience would change nothing.'
+            })
+        })
+        // A hint only where doing as it says could change the answer.
+        const hint =
+            problem === 'no email'
+                ? NO_EMAIL
+                : problem === 'audience not allowed' && authoritative
+                  ? AUDIENCE_NOT_ALLOWED
+                  : undefined
+
+        return { ...base, ...(hint && { identityHint: hint }) }
+    }
 
     // Google signed this token for this add-on and this user: the press is theirs (D-11.27).
     return {

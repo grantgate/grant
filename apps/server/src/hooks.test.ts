@@ -507,12 +507,29 @@ describe('a message to the app', () => {
         const message = await addonMessage(await say(chat.addonEvent('message', { user: USER, userIdToken })))
 
         expect(message.text).toContain('Grant cannot tell from this message who you are')
+        // No setting would change this.
+        expect(message.text).not.toContain('User token audiences')
     })
 
-    it('shows nothing to who sends no token of their own', async () => {
+    it('shows nothing to who sends no token of their own, and says what an admin checks', async () => {
         const message = await addonMessage(await say(chat.addonEvent('message', { user: USER })))
 
         expect(message.text).toContain('Grant cannot tell from this message who you are')
+        expect(message.text).toContain('the scope to read the user’s email')
+        expect(message.text).not.toContain('v1.2.0')
+    })
+
+    it('names the setting where the connection does not allow the add-on’s user tokens', async () => {
+        hook = await connect({ config: { signer: chat.addonSigner } })
+        const userIdToken = await userToken()
+        const message = await addonMessage(await say(chat.addonEvent('message', { user: USER, userIdToken })))
+
+        expect(message.text).toContain('Grant cannot tell from this message who you are')
+        expect(message.text).toContain('“User token audiences” on the Google Chat connection')
+        expect(message.text).toContain('OAuth client ID, as the Google Cloud console shows it')
+        // The token's own audience is never offered: it may be another app's. Nor is the address.
+        expect(message.text).not.toContain(AUDIENCE)
+        expect(message.text).not.toContain('alice@acme.test')
         expect(message.text).not.toContain('v1.2.0')
     })
 
@@ -527,6 +544,7 @@ describe('a message to the app', () => {
 
         expect(message.privateMessageViewer).toEqual({ name: 'users/1001' })
         expect(message.text).toContain('Grant cannot tell from this message who you are')
+        expect(message.text).not.toContain('User token audiences')
     })
 })
 
