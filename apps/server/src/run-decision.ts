@@ -16,7 +16,8 @@ import {
     type Environment,
     parseConfig,
     type ReleaseStatus,
-    type RunStatus
+    type RunStatus,
+    resultModeOf
 } from '@grantgate/config-model'
 import {
     type Clock,
@@ -42,6 +43,7 @@ import type {
 import type { OrgAccess } from './org-access.ts'
 import type { Problem } from './problem.ts'
 import { matchesRevisionHash } from './revision-hash.ts'
+import { readRunDispatchSnapshot } from './run-dispatch-snapshot.ts'
 import {
     calendarHold,
     calendarUnreadable,
@@ -118,17 +120,36 @@ const mayEndChecklist = 'someone who may work on this checklist, or a project ad
 /** A checklist run keeps the words people read while they work: nothing of it was sent to a provider. */
 const workedOn = ({ status, executorState }: Pick<StoredRunDetail, 'status' | 'executorState'>) =>
     status === 'running' && executorState?.renderedText !== undefined
+const endedByHand =
+    'someone who may run its action, or a project admin, can finish it as failed, or it ends at its time limit. Stop it in your CI or provider too if it must not go on.'
+
+/** What the wording of a run that a person finishes is read from. */
+type ModeReads = Pick<RunDecisionReads, 'getRunAdmission' | 'getRevision'>
+
+/** Whether a person says how this run went. False where that cannot be read, as only words depend on it. */
+async function finishedByHand(store: ModeReads, orgId: string, runId: string): Promise<boolean> {
+    const snapshot = await readRunDispatchSnapshot(store, { orgId }, runId).catch(() => undefined)
+    return !!snapshot && resultModeOf(snapshot.action) === 'manual'
+}
+
 /** `nextStep`, for this run. */
-export const nextStepOf = (run: StoredRunDetail) =>
-    workedOn(run)
-        ? `It is a checklist being worked through, ${undecidable} If it must not go on, ${mayEndChecklist}.`
-        : nextStep[run.status]
-export const notWaiting = (run: StoredRunDetail): Problem => ({
+export async function nextStepOf(store: ModeReads, orgId: string, run: StoredRunDetail): Promise<string> {
+    if (workedOn(run))
+        return `It is a checklist being worked through, ${undecidable} If it must not go on, ${mayEndChecklist}.`
+    if (run.status === 'running' && (await finishedByHand(store, orgId, run.id)))
+        return `A person finishes this run, ${undecidable} If it must not go on, ${endedByHand}`
+    return nextStep[run.status]
+}
+export const notWaiting = async (
+    store: ModeReads,
+    orgId: string,
+    run: StoredRunDetail
+): Promise<Problem> => ({
     ...refusal(
         409,
         'run.invalid_transition',
         'Run is not waiting for approval',
-        `The run is ${run.status}. ${nextStepOf(run)}`
+        `The run is ${run.status}. ${await nextStepOf(store, orgId, run)}`
     ),
     run: runView(run)
 })
@@ -265,7 +286,7 @@ export async function evaluateRunDecision(
     // Read after the run: a decision stored between the two reads is still seen.
     const prior = await store.getRunApprovalDecision(scope, run.id, userId)
     if (prior) return { kind: 'decided', decision: prior }
-    if (run.status !== 'awaiting_approval') return refused(notWaiting(run))
+    if (run.status !== 'awaiting_approval') return refused(await notWaiting(store, orgId, run))
 
     const admission = await store.getRunAdmission(scope, run.id)
     if (!admission?.expiresAt) return refuseUnlessMoved(invalidConfig)
@@ -346,7 +367,9 @@ export async function evaluateRunDecision(
                   )
         )
     if (outcome.kind !== 'record')
-        return refuseUnlessMoved(outcome.kind === 'closed' ? notWaiting(run) : invalidConfig)
+        return refuseUnlessMoved(
+            outcome.kind === 'closed' ? await notWaiting(store, orgId, run) : invalidConfig
+        )
 
     // Only the vote that would queue the run answers to the release's status and the calendar, and before
     // anyone signs in again for it.
@@ -411,10 +434,18 @@ export async function evaluateRunDecision(
     return { kind: 'ready', status, approvals: outcome.approvals, evidence }
 }
 
-/** What a cancellation reads: the run and who is asking, never its release, configuration or calendar. */
+/**
+ * What a cancellation reads: the run and who is asking, never its release or calendar. The admitted
+ * configuration only words the refusal of a running run.
+ */
 export type RunCancellationReads = Pick<
     RunDecisionReads,
-    'getProject' | 'getRunDetail' | 'databaseTime' | 'listApprovalCandidates'
+    | 'getProject'
+    | 'getRunDetail'
+    | 'databaseTime'
+    | 'listApprovalCandidates'
+    | 'getRunAdmission'
+    | 'getRevision'
 >
 
 export type RunCancellationEvaluation =
@@ -502,6 +533,8 @@ export async function evaluateRunCancellation(
         return notNow(
             `It is a checklist being worked through, so there is nothing to cancel: ${mayEndChecklist}, or it ends at its time limit.`
         )
+    if (run.status === 'running' && (await finishedByHand(store, orgId, run.id)))
+        return notNow(`A person finishes this run, so there is nothing to cancel: ${endedByHand}`)
     if (!cancellable || (run.dispatchUncertain && !mayStillBeRunning)) return notNow(cancelStep[run.status])
     const over = claimedAt(run) + IN_FLIGHT_GRACE_MS
     if (run.dispatchUncertain && now.getTime() < over)

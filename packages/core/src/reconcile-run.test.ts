@@ -350,7 +350,13 @@ describe('a running run past its time limit', () => {
         })
         await reconcile({})
         clock.advance(TOKEN_GRACE_MS - 1)
-        const callbacks = { results: runs, tokens, clock: storeClock(clock), onResultIssue: () => undefined }
+        const callbacks = {
+            results: runs,
+            resultMode: async () => undefined,
+            tokens,
+            clock: storeClock(clock),
+            onResultIssue: () => undefined
+        }
         const authenticated = await authenticateRunToken(callbacks, 'r1', issued.token)
         if (!authenticated.ok) throw new Error(authenticated.detail)
 
@@ -754,7 +760,13 @@ describe('an uncertain dispatch', () => {
         clock.advance(waited)
         await reconcile({})
         expect(run().status).toBe(status)
-        const callbacks = { results: runs, tokens, clock: storeClock(clock), onResultIssue: () => undefined }
+        const callbacks = {
+            results: runs,
+            resultMode: async () => undefined,
+            tokens,
+            clock: storeClock(clock),
+            onResultIssue: () => undefined
+        }
         const authenticated = await authenticateRunToken(callbacks, 'r1', issued.token)
         if (!authenticated.ok) throw new Error(authenticated.detail)
 

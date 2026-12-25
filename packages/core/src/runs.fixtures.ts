@@ -15,6 +15,7 @@ import type {
 import {
     type CallbackEventEvidence,
     type CallbackResultEvidence,
+    type CallbackStartEvidence,
     EVENTS_GRACE_MS,
     type GuardedCallbackResults,
     type GuardedRunDetail
@@ -33,6 +34,8 @@ export interface MemoryRuns extends RunRepository, Omit<GuardedCallbackResults, 
     evidenceHolds?: (evidence: DispatchEvidence) => boolean
     /** Called before each guarded result is written, to simulate a concurrent writer. */
     beforeCommit?: (input: CallbackResultEvidence) => void
+    /** The same for a guarded start. */
+    beforeStart?: (input: CallbackStartEvidence) => void
 }
 
 export function memoryRuns(clock: Clock): MemoryRuns {
@@ -172,6 +175,7 @@ export function memoryRuns(clock: Clock): MemoryRuns {
             return true
         },
         async commitCallbackStart(input) {
+            repo.beforeStart?.(input)
             const run = current(input)
             const now = clock.now()
             if (!run || run.version !== input.version || run.status !== 'queued' || !run.dispatchUncertain) {

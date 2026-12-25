@@ -5,6 +5,7 @@ import { openSqlite } from '@grantgate/db'
 import type { Hono } from 'hono'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from './app.ts'
+import { readResultMode } from './run-dispatch-snapshot.ts'
 import { CALLBACK_BODY_LIMIT, MAX_LINK_URL, MAX_LINKS, MAX_NOTE_LENGTH } from './runs.ts'
 
 const ORG = '0193d1f2-0000-7000-8000-0000000000aa'
@@ -25,6 +26,7 @@ const issues: CallbackResultIssue[] = []
 const onResultIssue = (issue: CallbackResultIssue) => {
     issues.push(issue)
 }
+const resultMode = ({ orgId, id }: { orgId: string; id: string }) => readResultMode(store, { orgId }, id)
 
 /** Opens a running run whose token expires at `expiresAt`; the routes check it at 2026-12-07 08:00. */
 async function open(expiresAt: Date) {
@@ -54,7 +56,7 @@ async function open(expiresAt: Date) {
     app = createApp({
         version: 'test',
         baseUrl: 'https://grant.example.com',
-        runs: { results: store, tokens, clock: storeClock, onResultIssue }
+        runs: { results: store, resultMode, tokens, clock: storeClock, onResultIssue }
     })
     await store.createRun({
         id: RUN,
@@ -316,6 +318,7 @@ describe('run callback routes', () => {
                     commitCallbackStart: fail,
                     appendCallbackEvent: fail
                 },
+                resultMode,
                 tokens,
                 clock: storeClock,
                 // The composition root logs this: the caller is never shown the driver's message.
@@ -351,6 +354,7 @@ describe('run callback routes', () => {
                     commitCallbackStart: (input) => store.commitCallbackStart(input),
                     appendCallbackEvent: (input) => store.appendCallbackEvent(input)
                 },
+                resultMode,
                 tokens,
                 clock: storeClock,
                 onResultIssue

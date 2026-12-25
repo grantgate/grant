@@ -289,7 +289,8 @@ describe('POST /api/v1/runs/{runId}/reject, beside other decisions', () => {
         ['created', 'Send your decision again in a moment.'],
         ['blocked', 'an organization owner or admin can cancel it.'],
         ['queued', 'If it has not been sent to your provider yet,'],
-        ['running', 'Stop it in your CI or provider if it must not go ahead.'],
+        // The action here is a checklist, whose result a person says.
+        ['running', 'A person finishes this run'],
         ['succeeded', 'nothing more to do.'],
         ['rejected', 'start a new run.'],
         ['expired', 'start a new run.'],

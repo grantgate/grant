@@ -5,7 +5,7 @@
 // checks the person and the run again as it writes.
 
 import { permissionsOfOrgRole, sessionValidUntil } from '@grantgate/auth'
-import { EXECUTOR_CAPABILITIES, parseConfig, type RunStatus } from '@grantgate/config-model'
+import { parseConfig, type RunStatus, resultModeOf } from '@grantgate/config-model'
 import { type Checklist, readChecklist } from '@grantgate/connector-manual'
 import { checklistTicks, mayWorkOnChecklist, missingForSuccess } from '@grantgate/core'
 import type { EvaluatedRunWork, RunStore, StoredRunDetail } from '@grantgate/db'
@@ -203,7 +203,7 @@ export async function evaluateRunWork(
     }
 
     const action = current.actions.find(({ id }) => id === snapshot.action.id)
-    const manual = (snapshot.action.result.mode ?? EXECUTOR_CAPABILITIES[kind].modes[0]) === 'manual'
+    const manual = resultModeOf(snapshot.action) === 'manual'
     const completedBy = checklist?.completedBy ?? 'runners'
     const orgWide = permissionsOfOrgRole(member.orgRole).has('org.manage')
     const person = {

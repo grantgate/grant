@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { type Action, type Environment, type ProjectConfig, parseConfig } from '@grantgate/config-model'
+import {
+    type Action,
+    type Environment,
+    type ProjectConfig,
+    parseConfig,
+    type ResultMode,
+    resultModeOf
+} from '@grantgate/config-model'
 import type { OrgScope } from '@grantgate/core'
-import type { ConfigStore, RunAdmissionSnapshot, RunStore } from '@grantgate/db'
+import type { ConfigStore, GuardedCallbackResultStore, RunAdmissionSnapshot, RunStore } from '@grantgate/db'
 import { matchesRevisionHash } from './revision-hash.ts'
 
 type SnapshotStore = Pick<RunStore, 'getRunAdmission'> & Pick<ConfigStore, 'getRevision'>
@@ -60,4 +67,21 @@ export async function readRunDispatchSnapshot(
         if (input.type === 'secret') delete inputs[input.key]
     }
     return { admission: { ...admission, inputs }, document: revision.document, config, action, environment }
+}
+
+/**
+ * How the run's result is learnt, by the revision it was admitted with, for the run callbacks. Undefined only
+ * for a run with no revision, which was never admitted. Throws for any other run whose admission or revision
+ * cannot be read: a result must not end a run a person is to finish.
+ */
+export async function readResultMode(
+    store: SnapshotStore & Pick<GuardedCallbackResultStore, 'getRunDetail'>,
+    scope: OrgScope,
+    runId: string
+): Promise<ResultMode | undefined> {
+    const run = await store.getRunDetail(runId)
+    if (run?.orgId === scope.orgId && run.configRevisionId === null) return undefined
+    const snapshot = await readRunDispatchSnapshot(store, scope, runId)
+    if (!snapshot) throw new Error('The admission of the run, or its revision, could not be verified')
+    return resultModeOf(snapshot.action)
 }
