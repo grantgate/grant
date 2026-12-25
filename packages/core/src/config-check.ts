@@ -31,6 +31,7 @@ import {
     parseTemplate,
     type Target
 } from '@grantgate/expression'
+import { conditionListCheck } from './condition-lists.ts'
 import { type ConditionPlace, conditionNameCheck } from './condition-names.ts'
 import { conditionNullCheck } from './condition-nulls.ts'
 import { conditionTypeCheck } from './condition-types.ts'
@@ -282,6 +283,7 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
     const conditionNames = conditionNameCheck(config)
     const conditionNulls = conditionNullCheck(config)
     const conditionTypes = conditionTypeCheck(config)
+    const conditionLists = conditionListCheck(config)
 
     for (const expression of expressionsOf(config)) {
         if (expression.target === undefined) {
@@ -295,8 +297,9 @@ export function checkConfig(document: unknown, context: ConfigCheckContext): Con
                 add(expression.pointer, found, true)
             }
             // Advice only, which stops nothing.
-            const advice = place ? [...conditionNulls(place, source), ...conditionTypes(place, source)] : []
-            for (const found of advice) add(expression.pointer, found)
+            for (const check of place ? [conditionNulls, conditionTypes, conditionLists] : []) {
+                for (const found of check(place as ConditionPlace, source)) add(expression.pointer, found)
+            }
 
             continue
         }

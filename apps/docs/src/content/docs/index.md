@@ -118,9 +118,9 @@ name nothing has. `environment != null` and the like vouch for the names under w
 condition is not narrowed by a release's type or status. A rule that reads a fact Grant does not record yet
 is a warning that says what the rule will then do to its actions, and a route's says what else gets nothing
 when it fails. Importing and exporting only warn. `default.expr` is not checked, nor is a namespace reached
-other than by its name, as in `dyn(environment).name`. A position in a list, such as `changes[0]`, is checked
-only in a list a release event always has empty: refused where the condition cannot succeed with it, and
-warned of where nothing else in the condition looks at the list.
+other than by its name, as in `dyn(environment).name`. The name at a position in a list, such as `changes[0]`,
+is checked only in a list a release event always has empty: refused where the condition cannot succeed with
+it, and warned of where nothing else in the condition looks at the list.
 
 A release does not always come with its authors or its changes, and Grant cannot tell a list it was told
 nothing of from an empty one. So in a rule, and in a `visibleWhen`, `release.authors`, `release.changes` and
@@ -131,9 +131,22 @@ is false there. Say what a condition holds of a release without them: `release.c
 that is to hold, `release.changes != null && …` for one that is not, and the same with `authors`. Templates
 and cards write an empty list, and a release event carries no change list at all.
 
-A condition is given the newest 250 changes, and `release.changesTruncated` is true where there are more: a
-guard that looks among them holds for a longer list too with `|| release.changesTruncated`. Of the authors,
-the 100 with the most commits are kept, and nothing tells a condition that there were more.
+A condition is given the newest 250 changes, and `release.changesTruncated` is true where there are more.
+A rule that looks among them holds for a longer list too with `|| release.changesTruncated`. In a
+`visibleWhen` true shows the button or the input, so the guard there is the other way round:
+`(…) && !release.changesTruncated`. Beside a check for null either goes inside it, as in
+`release.changes != null && (… || release.changesTruncated)` and
+`release.changes == null || (… && !release.changesTruncated)`: without the parentheses,
+`release.changes != null && … || release.changesTruncated` fails for every release that was sent no list. Of
+the authors, the 100 with the most commits are kept, and nothing tells a condition that there were more.
+
+Publishing warns of a rule or `visibleWhen` that compares one of the three with anything but null and never
+asks for null, or asks `has()` of one; and of one that looks through `release.changes`, or compares their
+number so that 250 answers otherwise than more would, and never asks `release.changesTruncated`. It does not
+look into `dyn()`, a list written out or the sides of `?:` around these, so no warning is not proof.
+
+`has()` is true of a name that holds null, such as `has(release.buildUrl)` of a release with no build link, or
+`has(c.pr)` of a change with no pull request: compare with `!= null` instead.
 
 A comparison between two types is warned of too, where the types are known: of names, of written values,
 and of what `size()`, `int()`, `timestamp()` and a few others answer. `release.version.major == "1"` is never
@@ -147,7 +160,10 @@ event, which has no environment, only does not match. A null given to a function
 failure like any other: guard it, as in `event.release.url != null && event.release.url.startsWith("https")`.
 Publishing warns of the plain case of this: a value that may be null given straight to a function, arithmetic or
 `<` and its like, in a condition that neither compares it, or what it is under, nor asks for it with `in` or
-`has()`. It looks for no other case, so no warning is not proof that a condition cannot fail.
+`has()`. In a rule or `visibleWhen` it warns too of a read through a position of `release.authors` or
+`release.changes`, of `release.changesTruncated` given as the condition of `?:`, and of it left beside
+`release.changes != null && …` in an `||`. It looks for no other case, so no warning is not proof that a
+condition cannot fail.
 
 ## What isn't wired in yet
 

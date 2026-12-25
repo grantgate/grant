@@ -12,6 +12,8 @@ export interface Mention {
     path: Path
     /** Only asked about, by `has()`, a comparison with null or `in` with a text written out: not taken. */
     asked: boolean
+    /** Of those, only whether it is there, by `has()` or `in`, which answer true of a null too. */
+    present?: true
 }
 
 const isNode = (value: unknown): value is Node => typeof value === 'object' && value !== null && 'op' in value
@@ -61,7 +63,12 @@ export function mentionedNames(source: string, context: ContextId): Mention[] {
 
         if (value.op === 'call') {
             const [name, args] = value.args as [string, Node[]]
-            if (name === 'has' && args[0] && mention(args[0], true)) return
+            const path = name === 'has' && args[0] ? pathOf(args[0]) : undefined
+
+            if (path) {
+                mentions.push({ path, asked: true, present: true })
+                return
+            }
         }
         if (value.op === '==' || value.op === '!=') {
             const [left, right] = value.args as [Node, Node]
@@ -77,7 +84,7 @@ export function mentionedNames(source: string, context: ContextId): Mention[] {
 
             // Of a list it asks for a value, not for a key: whoever reads this sees what stands there.
             if (typeof key === 'string' && path) {
-                mentions.push({ path: [...path, key], asked: true })
+                mentions.push({ path: [...path, key], asked: true, present: true })
                 return
             }
         }

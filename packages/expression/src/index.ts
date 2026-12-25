@@ -2,7 +2,7 @@
 // CEL conditions and `{{ path }}` templates (.plan/07). The CEL engine stays behind this module so it
 // can be replaced without touching callers (D-04).
 
-export { type BareUse, bareUses, type Held } from './bare-uses.ts'
+export { type BareUse, bareUses, type Held, type OrSide, orSides } from './bare-uses.ts'
 export {
     type CompiledProgram,
     compileCel,

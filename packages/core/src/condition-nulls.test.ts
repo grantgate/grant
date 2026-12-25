@@ -28,6 +28,28 @@ function messages(of: { rule?: string; asked?: string; route?: string; scheme?: 
 }
 
 describe('a value that may be null, given straight to what fails on one', () => {
+    // `||` takes the null of `changesTruncated` however its other side was guarded.
+    it.each([
+        'release.changes != null && size(release.changes) > 50 || release.changesTruncated',
+        'release.changes != null && release.changes.exists(c, c.pr == 1) || !release.changesTruncated',
+        'release.tag == "a" || release.changes != null && release.tag == "b" || release.changesTruncated'
+    ])('is said of %s, whose check is beside what it guards', (rule) => {
+        const said = messages({ rule })
+
+        expect(said).toHaveLength(1)
+        expect(said[0]).toContain('`release.changesTruncated` may be null here')
+        expect(said[0]).toContain('`release.changes != null && (… || release.changesTruncated)`')
+    })
+
+    it.each([
+        'release.changes != null && (size(release.changes) > 50 || release.changesTruncated)',
+        'release.changes == null || size(release.changes) > 50 || release.changesTruncated',
+        'release.changesTruncated == null || release.changes != null || release.changesTruncated',
+        'release.changes != null && release.changesTruncated'
+    ])('is not said of %s', (rule) => {
+        expect(messages({ rule })).toEqual([])
+    })
+
     it.each([
         ['release.changes[0].message.startsWith("x")', 'release.changes', 'release.changes != null'],
         ['release.changes[0].sha == "x"', 'release.changes', 'release.changes != null'],

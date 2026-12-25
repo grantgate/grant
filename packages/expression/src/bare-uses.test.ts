@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { bareUses } from './bare-uses.ts'
+import { bareUses, orSides } from './bare-uses.ts'
 import { evaluateCondition } from './cel.ts'
 
 /** The names said of, taking `event.fixed` to hold null and nothing else. */
@@ -124,4 +124,27 @@ describe('bareUses', () => {
         )
         expect(warned).toBeGreaterThan(1000)
     }, 60_000)
+})
+
+describe('orSides', () => {
+    it('tells of each side of a top `||` what it is alone and what it compares with null', () => {
+        const source =
+            'event.a != null && event.b > 1 && null != event.c || !event.d || event.e == null || event.f.g'
+
+        expect(orSides(source, 'routing.when')).toEqual([
+            {
+                notNull: [
+                    ['event', 'a'],
+                    ['event', 'c']
+                ]
+            },
+            { alone: ['event', 'd'], notNull: [] },
+            { isNull: ['event', 'e'], notNull: [] },
+            { alone: ['event', 'f', 'g'], notNull: [] }
+        ])
+        expect(orSides('event.a != null && (event.b || event.c)', 'routing.when')).toEqual([
+            { notNull: [['event', 'a']] }
+        ])
+        expect(orSides('event.a ==', 'routing.when')).toEqual([])
+    })
 })

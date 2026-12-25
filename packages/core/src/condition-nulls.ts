@@ -3,7 +3,14 @@
 // has nothing that could be its guard (`bareUses`). Only warnings, beside what is said of names.
 
 import type { ProjectConfig } from '@grantgate/config-model'
-import { bareUses, type Held, type Issue, mentionedNames, nullRulesOutTrue } from '@grantgate/expression'
+import {
+    bareUses,
+    type Held,
+    type Issue,
+    mentionedNames,
+    nullRulesOutTrue,
+    orSides
+} from '@grantgate/expression'
 import { type ConditionPlace, code, consequences, mayBeEmpty, whereOf } from './condition-names.ts'
 import { releaseEventNulls } from './release-card.ts'
 import { RUN_EVENT_NULLS } from './run-card.ts'
@@ -153,6 +160,20 @@ export function conditionNullCheck(config: ProjectConfig) {
                 `${fails}, so this condition may fail${consequences(config, place)[1]}. Guard it with \`${guard.filter(Boolean).join(' && ')}\`.`
             ]
         })
+
+        const alternatives = routed ? [] : orSides(source, place.context)
+        const names = (path?: Array<string | number>) => (path ? short(path) : '')
+        // A look at the list guards whether there is more only from the same side of an `||`: beside it, the
+        // `||` takes the null all the same.
+        if (
+            alternatives.some(({ alone }) => names(alone) === 'release.changesTruncated') &&
+            alternatives.some(({ notNull }) => notNull.some((path) => names(path) === 'release.changes')) &&
+            !alternatives.some(({ isNull }) => /^release\.changes(Truncated)?$/.test(names(isNull)))
+        ) {
+            said.push(
+                `\`release.changesTruncated\` may be null here, and \`||\` fails when it is null, so this condition may fail${consequences(config, place)[1]}. Guard it with \`release.changes != null && (… || release.changesTruncated)\`.`
+            )
+        }
 
         // Two reads under one list fail for one reason.
         return [...new Set(said)].map((message) => ({ code: 'EXP-121', severity: 'warning', message }))

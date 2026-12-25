@@ -45,7 +45,7 @@ export function runRuleContext({
     )
     // Grant cannot tell a list it was told nothing of from a list of nothing, and says neither: what takes it
     // fails, as for a fact not recorded, so what a rule holds stays held (07 D-07.4). A comparison with it
-    // answers instead, so a condition that guards something asks for null first.
+    // answers instead, so a condition that guards something asks for null first: publishing warns of one.
     const listed = changes.length > 0
     // Do not interpret unavailable history as an empty history, including in CEL presence checks.
     return {

@@ -12,8 +12,8 @@ export type Operand =
     /** A value written out; a `uint` is its number. */
     | { literal: string | number | bigint | boolean | null }
     | { list: Operand[] }
-    /** A call of a function or a method, by its name. */
-    | { call: string }
+    /** A call of a function or a method, by its name; of `size()`, what it counts, where that is a name. */
+    | { call: string; of?: Segment[] }
     /** Anything else: a sum, a map, a bound variable, a name under a key worked out. */
     | { other: true }
 
@@ -47,7 +47,13 @@ function operandOf(node: Node, bound: ReadonlySet<string>): Operand {
             : OTHER
     }
     // A function, `['size', [x]]`, or a method, `['size', x, []]`.
-    if (node.op === 'call' || node.op === 'rcall') return { call: (node.args as [string])[0] }
+    if (node.op === 'call' || node.op === 'rcall') {
+        const [called, first] = node.args as [string, Node | Node[]]
+        const target = node.op === 'call' ? (first as Node[])[0] : (first as Node)
+        const counted = called === 'size' && target ? operandOf(target, bound) : undefined
+
+        return { call: called, ...(counted && 'name' in counted && { of: counted.name }) }
+    }
 
     const { from, steps } = chainOf(node)
 
